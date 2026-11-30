@@ -28,7 +28,7 @@ import { commandsActive, agentRunsActive, cliAdmission } from '../worker/runner.
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
 import { conflictMarkers, resolveTarget, terminalFolderAllowed } from './folders.ts';
 import { git, resolveBase } from '../worker/git.ts';
-import { safeBranch } from '../core/validation.ts';
+import { safeBranch, taskCreationInput } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts } from './builds.ts';
 import { buildSpeed } from '../worker/build-copy.ts';
@@ -674,7 +674,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const input = await body(req);
       const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
       const projectId = match[1];
-      const create = () => store.createTask(projectId, { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, lane: input.lane, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch, feature: input.feature });
+      const taskInput = taskCreationInput(input, infer ? fallbackTitle(input.request) : input.title);
+      const create = () => store.createTask(projectId, taskInput);
       const task = input.plan_follow_up === true && input.backlog === true && Array.isArray(input.links) && input.links.length === 1
         ? await withLock('plan-follow-up:' + projectId, async () => {
           const matches = await store.listTaskSummaries(projectId, t =>

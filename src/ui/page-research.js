@@ -1,6 +1,7 @@
 import { taskFeatureControls, taskFeatureName, taskFeatureStatus } from "./features.js";
 import { stageRail } from "./stage-rail.js";
 import { suggestionList } from "./suggested-tasks.js";
+import { deepReviewLabel } from "./view-helpers.js";
 
 export function researchPage(page, {
   esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
@@ -16,6 +17,7 @@ export function researchPage(page, {
   return `<header class="page-head task-heading">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>
       <span>Research</span><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}
+      ${t.deep_review ? `<span>${esc(deepReviewLabel(t))}</span>` : ""}
     </div></header>
     ${report ? reportAnswer(report, esc) : ""}
     ${progress || `<div class="card stack"><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${backlogControls(t)}</div>`}

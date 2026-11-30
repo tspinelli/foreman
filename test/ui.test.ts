@@ -17,7 +17,7 @@ import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
-import { cacheUsage } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel } from '../src/ui/view-helpers.js';
 
 test('release rail shows the App Store and command stages with selectable status details', () => {
   const since = '2026-01-01T00:00:00.000Z';
@@ -674,7 +674,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail });
+  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail, deepReviewLabel });
 }
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
@@ -691,7 +691,8 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   const deps = { esc: String, pdot: () => '', projectName: String, actions: () => '', actionLabel: () => 'Review result', activity: () => '' };
   const overview = {
     needs_you: [owner('later', 5), owner('first', 30), owner('other', 10, 'Other project')],
-    running: [task, { ...task, id: 'demo-2', title: 'Ship fixes', stages: [{ name: 'Ship', state: 'in progress', current: true, waiting_reason: 'Waiting for other tasks to land first.', queue_ahead: 2, expected_ms: 240000 }] },
+    running: [{ ...task, deep_review: { agent: 'claude', model: 'fable' }, budget: { minutes: 240, tokens: 10_000_000 } },
+      { ...task, id: 'demo-2', title: 'Ship fixes', stages: [{ name: 'Ship', state: 'in progress', current: true, waiting_reason: 'Waiting for other tasks to land first.', queue_ahead: 2, expected_ms: 240000 }] },
       { ...task, id: 'demo-4', title: 'Wait for checks', stages: [{ name: 'Verify', state: 'in progress', current: true, waiting_reason: 'Waiting its turn: 2 jobs ahead', queue_ahead: 2, expected_ms: 240000 }] },
       { ...task, id: 'demo-5', title: 'Finish checks', stages: [{ ...stages[2], label: 'Tests, less than a minute left', remaining_ms: 30000 }] }],
   };
@@ -703,6 +704,7 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(moving, /4 in motion.*Estimated queue time/);
   assert.match(moving, /class="board-row" href="\/t\/demo-1"/);
   assert.match(moving, /Verify<\/strong>: Tests, about 4 min left/);
+  assert.match(moving, /Deep review with claude fable, up to 4 h and 10M tokens/);
   assert.match(moving, /Ship<\/strong>: Waiting for other tasks to land first, 2 ahead<\/span>/);
   assert.match(moving, /Verify<\/strong>: Tests, less than a minute left<\/span>/);
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
@@ -813,8 +815,8 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   const composerEvents = new Map<string, () => void>();
   let expanded = '';
   let focused = '';
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach'].map(id => [id, {
-    value: '', textContent: '', placeholder: '', hidden: id === 'c-extra',
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review'].map(id => [id, {
+    value: '', textContent: '', placeholder: '', hidden: id === 'c-extra' || id === 'c-deep-field',
     addEventListener(event: string, callback: () => void) { composerEvents.set(id + '-' + event, callback); },
     setAttribute(_name: string, value: string) { expanded = value; },
     focus() { focused = id; },
@@ -855,11 +857,13 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(titleLabel.textContent, 'Question');
   assert.equal(fields['c-go'].textContent, 'Start research');
   assert.equal(fields['c-lane-field'].hidden, true);
+  assert.equal(fields['c-deep-field'].hidden, false);
   assert.match(fields['c-kind-hint'].textContent, /never changes code/);
   kind = 'change'; listeners.get(kind)!();
   assert.equal(titleLabel.textContent, 'New task');
   assert.equal(fields['c-go'].textContent, 'Add task');
   assert.equal(fields['c-lane-field'].hidden, false);
+  assert.equal(fields['c-deep-field'].hidden, true);
   assert.equal(fields['c-title'].value, 'Which library version should we use?');
 });
 

@@ -1,6 +1,6 @@
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, actionsHtml, finishedRow, bind } from "./app.js";
 import { compactStageRail } from "./stage-rail.js";
-import { api, esc, section } from "./view-helpers.js";
+import { api, esc, section, deepReviewLabel } from "./view-helpers.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
 function moveProject(id, beforeId) {
@@ -164,6 +164,7 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
   const project = id => pdot(id) + esc(projectName(id));
   const id = t => t.href ? "" : `<span class="tnum">${esc(t.id)}</span>`;
   const rail = t => compactStageRail(t.stages, esc, t.state === "stuck");
+  const review = t => t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : "";
   const link = (t, label, classes) => `<a class="${classes}" href="${href(t)}">${esc(label)}</a>`;
   const since = t => t.since || t.stage_since || t.updated || t.created;
   const age = t => Number.isFinite(Date.parse(since(t))) ? duration(now - Date.parse(since(t))) : "an unknown time";
@@ -179,6 +180,7 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
   const reason = next?.blocked || next?.decision?.headline || next?.needs_you_reason || active(next)?.waiting_reason;
   const waiting = next ? `<section class="card board-next" data-key="next-for-you"><h2>Next for you, waiting ${age(next)}</h2>
     <p class="hint">${id(next)} ${project(next.project)}</p><h3>${link(next, next.title, "board-title")}</h3>
+    ${review(next)}
     ${rail(next)}
     <p>${done?.length ? esc(done.join(", ") + (done.length === 1 ? " is complete." : " are complete.")) : "No stages are complete yet."}</p>
     ${reason ? `<details class="adv"><summary class="${next.state === "stuck" ? "board-failed" : ""}">${next.state === "stuck" ? "Stuck. Read the reason" : "Why it is waiting"}</summary><p class="${next.state === "stuck" ? "board-failed" : "hint"}">${esc(reason)}</p></details>` : ""}
@@ -191,7 +193,7 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
   }
   const needed = [...groups].map(([key, tasks]) => `<div class="board-wait-group"><h3>${project(key)}</h3><ul class="rows board-rows">${tasks.map(t =>
     `<li class="board-row" data-key="${esc(t.id)}">${id(t) || '<span aria-hidden="true"></span>'}${link(t, t.title, "board-title")}<span>${rail(t)}</span><span class="${t.state === "stuck" ? "board-failed" : "hint"}">${t.state === "stuck" ? '<span class="stuck-segment">Stuck, needs you</span>. ' : ""}Waiting ${age(t)}</span>${link(t, t.href ? "Open for review" : actionLabel(t), "btn quiet")}
-      ${t.state === "stuck" && t.needs_you_reason ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(t.needs_you_reason)}</p></details>` : ""}</li>`).join("")}</ul></div>`).join("");
+      ${review(t)}${t.state === "stuck" && t.needs_you_reason ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(t.needs_you_reason)}</p></details>` : ""}</li>`).join("")}</ul></div>`).join("");
   const moving = running.map(t => {
     const stage = active(t);
     const label = stage?.waiting_reason || (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
@@ -200,7 +202,7 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
     const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
       : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
-      ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span></a>
+      ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${review(t)}</a>
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
   return `<h1>Board</h1>

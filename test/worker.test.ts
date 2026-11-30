@@ -28,6 +28,22 @@ test('research saves its confidence, method and files alongside its sources', as
   assert.match(saved?.content ?? '', /Confidence.*High\. The export is explicit\.[\s\S]+How it was found[\s\S]+Looked at[\s\S]+answer.js, line 1[\s\S]+Sources/);
 });
 
+test('a deep review uses its stored model and skips the project model trial', async t => {
+  const f = await fixture(t);
+  const projectRule = { agent: 'codex', model: 'gpt-6.1-sol' } as const;
+  const trialRule = { agent: 'claude', model: 'opus' } as const;
+  const deepReview = { agent: 'claude', model: 'fable' } as const;
+  await writeFile(await f.store.path('models.json'), JSON.stringify({ agents: { claude: [{ id: trialRule.model }, { id: deepReview.model }], codex: [{ id: projectRule.model }] } }));
+  await f.store.writeProject({ ...await f.store.getProject('trial'), model_rules: { research: projectRule },
+    effort_trial: { step: 'plan', arms: [trialRule, projectRule], started: f.task.created } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], deep_review: deepReview }));
+  await f.start();
+  assert.equal((await f.state('ready')).trial_arm, undefined);
+  const run = (await f.store.readRuns(f.task.id)).find(run => run.step === 'research');
+  assert.equal(run?.agent, deepReview.agent);
+  assert.equal(run?.model, deepReview.model);
+});
+
 test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {
   const { saveProposal } = await import('../src/core/proposals.ts');
   const { store, task, start } = await fixture(t);

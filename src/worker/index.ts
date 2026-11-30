@@ -1208,11 +1208,11 @@ export class Worker {
     const judging = step === 'arbiter' || step === 'critic';
     const configuredStep = step === 'arbiter' || step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
     const trialStep = configuredStep === 'security' ? 'review' : configuredStep === 'research' ? 'plan' : configuredStep;
-    if (!judging && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
+    if (!task.deep_review && !judging && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
     const category = taskCategory(task).category;
     const trialRule = !judging && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
-    let rule = trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
+    let rule = (step === 'research' ? task.deep_review : undefined) ?? trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
     const categoryRules = [project.model_rules_by_category?.[category], settings.model_rules_by_category?.[category]];
     let categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(rule));
     const originalExtra = extra;

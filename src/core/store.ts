@@ -4,6 +4,7 @@ import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
 import { baseHead, featureHead, git, resolveBase } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
+import { deepReviewConfig } from '../worker/config.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
@@ -16,7 +17,7 @@ import { openCache } from './cache-storage.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { sharedEntries, taskIdForNumber } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
-import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
+import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess, taskCreationKind } from './validation.ts';
 import { modelCatalog, type ModelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { lstatSync, watch } from 'node:fs';
@@ -31,7 +32,7 @@ import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, mis
 import { transition, transitionStamp } from './transitions.ts';
 import { landingNetworkRecovered, taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
-import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
+import type { Allowance, Agent, Settings, Project, Task, TaskInput, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
 const run = promisify(execFile);
@@ -495,10 +496,10 @@ export class ForemanStore {
     if (featureFinish(await this.listTasks(project), branch)) throw new ForemanError('This feature is finishing or has finished.', 409);
     return branch;
   }
-  async createTask(project: string, input: { title: string; request: string; lane?: Task['lane']; feature?: string; from_branch?: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: TaskInput, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.lane !== undefined && !['fast', 'full'].includes(input.lane)) throw new ForemanError('Choose Quick change or Full process.');
     if (input.category !== undefined && !isCategory(input.category)) throw new ForemanError('Choose a task category.');
-    if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
+    taskCreationKind(input, Boolean(prepare));
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.from_branch !== undefined && !safeBranch(input.from_branch)) throw new ForemanError('Choose a valid local branch to copy.');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
@@ -526,6 +527,7 @@ export class ForemanStore {
       if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
       if (input.kind === 'batch') task = { ...task, kind: 'batch', steps: ['plan'] };
       if (input.kind === 'research') task = { ...task, kind: 'research', outcome: 'research', steps: ['research'], ...(after.length ? { state: 'queued' as const } : {}), research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
+      if (input.deep_review) task = { ...task, ...await deepReviewConfig(this, settings) };
       const proposalId = input.proposal_ids?.[0] ?? input.proposal_id;
       if (input.proposal_ids?.length) task.proposal_ids = input.proposal_ids;
       if (proposalId) { task.state = 'landing'; task.proposal_id = proposalId; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }

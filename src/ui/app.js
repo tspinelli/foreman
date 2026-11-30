@@ -5,7 +5,7 @@ import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
-import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
+import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule, researchModule, tryPage;
 
@@ -1212,12 +1212,13 @@ function row(t, { move = false, where = true, sub } = {}) {
   return `<li data-key="${esc(t.id)}">
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
-    <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
+    <span class="sub">${t.deep_review ? esc(deepReviewLabel(t)) + ". " : ""}${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
     ${move ? backlogAction(t) : ""}${move && store.errors.has(t.id) ? `<span class="inline-error" role="alert">${esc(store.errors.get(t.id))}</span>` : ""}
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
-  return `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
+  return `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>
+    <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) : ""}${t.deep_review ? (where ? ". " : "") + esc(deepReviewLabel(t)) : ""}</span></li>`;
 }
 function recentRows(items, render, cls, id, limit = 5, label) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;

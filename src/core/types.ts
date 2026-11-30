@@ -37,6 +37,7 @@ export interface Settings {
   related_tests_migrated?: boolean;
   landing_batch_size?: number;
   budget: Budget;
+  deep_review_budget?: Budget;
   terminal_app?: string;
   board_address?: string;
   other_address?: string;
@@ -173,6 +174,7 @@ export interface Task {
   batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; areas?: Task['areas']; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
   approved_in_batch?: string;
   from_research?: string;
+  deep_review?: ModelRule;
   suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
   suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };
@@ -232,6 +234,12 @@ export interface Task {
   build?: string; land_first?: boolean; landing_queued_at?: string; landing?: { review_head?: string; resolved_files?: string[]; isolate?: boolean; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string } };
   tests_spent_ms?: number; tests_budget_minutes?: number;
   worker?: WorkerCheckpoint;
+}
+export interface TaskInput {
+  title: string; request: string; lane?: Task['lane']; feature?: string; from_branch?: string;
+  category?: Task['category']; kind?: Task['kind']; deep_review?: boolean; backlog?: boolean;
+  after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira';
+  proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'];
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk; wait_kind?: WaitKind } }
 export interface AgentUsage {

@@ -1,7 +1,7 @@
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow } from "./app.js";
 import { compactStageRail } from "./stage-rail.js";
 import { imagePreview } from "./ui-helpers.js";
-import { esc, api, section } from "./view-helpers.js";
+import { esc, api, section, deepReviewLabel } from "./view-helpers.js";
 
 function projectComposer(branchOptions) {
   return `<form class="composer" id="composer" autocomplete="off">
@@ -13,6 +13,8 @@ function projectComposer(branchOptions) {
     <div id="c-extra" class="stack" hidden>
       <fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
       <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p>
+      <div id="c-deep-field" hidden><label class="pick"><input type="checkbox" id="c-deep-review" aria-describedby="c-deep-hint"> Deep review</label>
+        <p class="hint" id="c-deep-hint">Uses the strongest available model and a larger time and token limit (4 hours and 10 million tokens unless changed in settings). Use it for thorough reviews.</p></div>
       <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div>
       <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
         <div><label for="c-feature">Add to a feature</label>
@@ -65,6 +67,7 @@ function projectNeedsRow(t) {
     <span>${pdot(t.project)}${tnum(t.id)}<strong>${esc(t.title)}</strong></span>
     ${compactStageRail(t.stages, esc, stuck)}
     <a href="${href}" class="btn quiet" aria-label="${esc(action + " for " + t.title)}">${action}</a>
+    ${t.deep_review ? `<span class="sub">${esc(deepReviewLabel(t))}</span>` : ""}
     ${stuck ? `<details class="adv board-failed"><summary>Stuck. Read the reason</summary><p>${esc(t.needs_you_reason || "Open the task to see what happened.")}</p></details>` : ""}
   </li>`;
 }
@@ -134,9 +137,11 @@ export const project = {
         after.querySelector("summary").focus();
       });
       const researchSelected = () => form.querySelector('input[name="c-kind"]:checked').value === "research";
+      const deepReview = document.getElementById("c-deep-review");
       const updateKind = () => {
         const research = researchSelected();
         document.getElementById("c-lane-field").hidden = research;
+        document.getElementById("c-deep-field").hidden = !research;
         form.querySelector('label[for="c-title"]').textContent = research ? "Question" : "New task";
         document.getElementById("c-title").placeholder = research ? "What would you like to find out?" : "What needs doing?";
         document.getElementById("c-req").placeholder = research ? "Add context or anything you'd like investigated. Paste or drop screenshots here." : "What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here.";
@@ -193,10 +198,17 @@ export const project = {
         if (!title.value.trim() && !req.value.trim()) { err.textContent = "Enter a title or describe the task in Details."; err.hidden = false; req.focus(); return; }
         btn.disabled = true; document.getElementById("c-backlog").disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { ...featuresModule.taskBranchFields(feature), title: title.value.trim(), request: req.value, lane: researchSelected() ? undefined : form.querySelector("#c-lane").value || undefined, attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
+          const research = researchSelected();
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: {
+            ...featuresModule.taskBranchFields(feature), title: title.value.trim(), request: req.value,
+            ...(research ? { kind: "research", ...(deepReview.checked ? { deep_review: true } : {}) } : { lane: form.querySelector("#c-lane").value || undefined }),
+            attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog",
+            after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"),
+          } });
           selectedAfter().forEach(input => { input.checked = false; });
           updateAfter(); after.open = false;
           featuresModule.resetTaskBranches(feature); title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles();
+          deepReview.checked = false;
           options.open = false;
           expand(false);
           btn.disabled = false;

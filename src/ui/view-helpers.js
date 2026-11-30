@@ -37,6 +37,12 @@ function tokens(n) {
   if (n >= 1e3) return Math.round(n / 1e3) + "k";
   return String(n);
 }
+function deepReviewLabel(t) {
+  if (!t.deep_review) return "";
+  const { agent, model } = t.deep_review, { minutes, tokens: limit } = t.budget;
+  const time = minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
+  return `Deep review with ${agent} ${model}, up to ${time} and ${tokens(limit)} tokens`;
+}
 // List prices per million tokens: input, five-minute cache write, cache hit.
 const PRICES = { "opus-5-5": [4, 5, 0.20], "opus 5.5": [4, 5, 0.20], "fable-5-2": [8, 10, 0.20] };
 function cacheUsage(runs) {
@@ -138,4 +144,4 @@ function jiraDoneHint({ key, status, done_status, build, moved, pending, waiting
   return { text: `${key} shows ${status} in Jira, not ${done_status}. Foreman has no confirmed move for this ticket.`, update: true };
 }
 
-export { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, jiraDoneHint };
+export { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, jiraDoneHint };

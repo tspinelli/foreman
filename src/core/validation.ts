@@ -4,13 +4,22 @@ import { isCategory } from './task-kinds.ts';
 import { parseDecision } from './decision.ts';
 import type { ModelCatalog } from './models.ts';
 import { ForemanError, states } from './types.ts';
-import type { Settings, Project, Task, RunReceipt, TaskEvent } from './types.ts';
+import type { Settings, Project, Task, TaskInput, RunReceipt, TaskEvent } from './types.ts';
 export const object = (value: unknown): value is Record<string, any> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 export function required(value: unknown, label: string): asserts value is string {
   if (typeof value !== 'string' || !value.trim()) throw new ForemanError(`Enter ${label}.`);
 }
 export function string(value: unknown, label: string): asserts value is string {
   if (typeof value !== 'string') throw new ForemanError(`The ${label} must be text.`);
+}
+export function taskCreationInput(input: Record<string, any>, title: string): TaskInput {
+  const { request, attachments, lane, jira_key, kind, deep_review, backlog, links, after, from_branch, feature } = input;
+  if (deep_review !== undefined && typeof deep_review !== 'boolean') throw new ForemanError('Choose whether to use Deep review.');
+  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, backlog: backlog === true, links, after, from_branch, feature };
+}
+export function taskCreationKind(input: TaskInput, prepared: boolean): void {
+  if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepared)) throw new ForemanError('Choose a task kind.');
+  if (input.deep_review && input.kind !== 'research') throw new ForemanError('Deep review is only for research tasks.');
 }
 function validFile(valid: boolean, name: string): void {
   if (!valid) throw new ForemanError(`The ${name} file has missing or invalid fields.`, 500, 'INVALID_FILE');
@@ -85,6 +94,7 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
   validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule, catalog) && steps.includes(rule.step)) : modelRules(value.model_rules, catalog)) && (value.limits === undefined || object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0) && (value.landing_batch_size === undefined || Number.isInteger(value.landing_batch_size) && value.landing_batch_size >= 1 && value.landing_batch_size <= 10) && (value.test_files_at_once === undefined || testFileConcurrency(value.test_files_at_once)) && (value.related_tests_migrated === undefined || typeof value.related_tests_migrated === 'boolean') && budget(value.budget), 'settings');
   validFile(categoryRules(value.model_rules_by_category, catalog), 'category model rules');
+  validFile(value.deep_review_budget === undefined || budget(value.deep_review_budget) && value.deep_review_budget.minutes > 0 && value.deep_review_budget.tokens > 0, 'deep review budget');
   if (value.providers !== undefined) {
     if (!object(value.providers) || !Object.entries(value.providers).every(([key, provider]) => agent(key) && object(provider) && Object.keys(provider).every(k => k === 'off') && (provider.off === undefined || typeof provider.off === 'boolean'))) throw new ForemanError('Choose an on or off setting for each AI provider.');
     if (value.providers.codex?.off && value.providers.claude?.off) throw new ForemanError('Keep at least one AI provider switched on.');
@@ -235,6 +245,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => (/^https?:\/\//.test(link) || /^[a-z0-9]+-\d{4}$/.test(link)) && link.length <= 2000), 'task links');
   validFile(value.kind === undefined || value.kind === 'research' || value.kind === 'batch' && object(value.batch) && strings(value.batch.items), 'task kind');
   validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
+  validFile(value.deep_review === undefined || value.kind === 'research' && modelRule(value.deep_review), 'task deep review');
   validFile(value.mismatch === undefined || object(value.mismatch) && ['project', 'reason'].every(key => typeof value.mismatch[key] === 'string' && value.mismatch[key].trim()) && (value.mismatch.handoff === undefined || typeof value.mismatch.handoff === 'string'), 'task mismatch');
   validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');
   if (value.research?.report !== undefined) researchReport(value.research.report);

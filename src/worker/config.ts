@@ -9,6 +9,7 @@ import { supportedRule } from '../core/validation.ts';
 import { modelCatalog, type ModelCatalog } from '../core/models.ts';
 import { storedTable } from '../core/model-table-load.ts';
 import { tableFallback, tableLadder, tableRule } from '../core/model-table.ts';
+import { ForemanError } from '../core/types.ts';
 import type { Agent, Independence, Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size'], category?: Category): ModelRule {
@@ -82,6 +83,23 @@ function compareModels(agent: ModelRule['agent'], a: string, b: string) {
 export function retryModels(catalog: ModelCatalog, agent: ModelRule['agent']) {
   return catalog[agent].map(m => m.id).filter(id => retryTier(agent, id) >= 0)
     .sort((a, b) => compareModels(agent, a, b));
+}
+
+export function deepReviewRule(settings: Settings, catalog: ModelCatalog): ModelRule | undefined {
+  const candidates = (['claude', 'codex'] as const).flatMap(agent => {
+    if (settings.providers?.[agent]?.off) return [];
+    const model = retryModels(catalog, agent).at(-1);
+    return model ? [{ agent, model }] : [];
+  });
+  const rank = ({ agent, model }: ModelRule) => retryTier(agent, model) / (agent === 'claude' ? 3 : 2);
+  // Keep Claude first when both providers reach the same share of their top tier.
+  return candidates.sort((a, b) => rank(b) - rank(a))[0];
+}
+
+export async function deepReviewConfig(store: ForemanStore, settings: Settings) {
+  const rule = deepReviewRule(settings, await modelCatalog(store, false, true));
+  if (!rule) throw new ForemanError('Foreman has not found which models are available yet. Try again in a minute.', 409);
+  return { deep_review: rule, budget: { ...(settings.deep_review_budget ?? { minutes: 240, tokens: 10_000_000 }) } };
 }
 
 export function defaultCeiling(catalog: ModelCatalog) {
