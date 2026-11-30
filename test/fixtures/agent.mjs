@@ -215,6 +215,9 @@ if (step === 'research') {
       const file = scenario === 'manifest' ? 'package.json' : scenario === 'untracked' ? 'new.txt' : 'page.css';
       writeFileSync(file, scenario === 'manifest' ? '{"name":"updated"}\n' : 'main { display: block; }\n'.repeat(scenario === 'large' ? 41 : 1));
     }
+    if ((scenario === 'ui' || scenario === 'full') && prompt.includes('Owner notes:\nKeep the update and add a comment.')) {
+      appendFileSync(scenario === 'ui' ? 'page-example.js' : 'page.css', '/* Revised */\n');
+    }
     done({ summary: 'Updated the fixture.', screenshot_path: scenario === 'ui' ? undefined : '/example', how_to_test: 'Open the example.', learned: [] });
     process.exit(0);
   }

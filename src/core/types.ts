@@ -151,6 +151,7 @@ export interface Task {
   lane?: 'fast' | 'full';
   lane_source?: 'owner' | 'auto';
   lane_exit?: string;
+  change_size?: { lines: number; files: number };
   started_at?: string;
   screenshots_missing?: string; // Legacy decision created before page checks.
   page_check?: { at: string; duration_ms?: number; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string; width?: number; theme?: 'light' | 'dark' }[];

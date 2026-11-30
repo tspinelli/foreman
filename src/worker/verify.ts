@@ -8,7 +8,7 @@ import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
 import { fastLaneExit, requiredGates } from './config.ts';
 import { taskForkPoint } from './feature-updates.ts';
-import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats } from './git.ts';
+import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { firstLine, Interrupted } from './landing.ts';
 import { acceptRuling, applyRulings, arbitrate, taskPodReport } from './reviews.ts';
@@ -103,13 +103,24 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       throw new Interrupted('The review fix changed nothing.');
     }
 }
+async function recordChangeSize(host: VerifyHost, ctx: Context, project: Project, task: Task, stats?: DiffStats, reason?: string) {
+    const { signal } = ctx.controller;
+    // The tightening comparison uses the diff at first Ready.
+    const wasReady = (await host.store.readEvents(ctx.id)).some(e => e.data.to === 'ready' || e.type === 'ready');
+    if (!wasReady) stats ??= await diffStats(task, project.subdir, signal, await taskForkPoint(project, task, signal));
+    const size = !wasReady && stats?.ok ? { lines: stats.files.reduce((sum, f) => sum + f.added + f.removed, 0), files: stats.files.length } : undefined;
+    const changed = size && (size.lines !== task.change_size?.lines || size.files !== task.change_size?.files);
+    if (!changed && !reason) return task;
+    return host.save(ctx, t => ({ ...t, ...(changed ? { change_size: size } : {}), ...(reason ? { lane: 'full', lane_exit: reason } : {}) }));
+}
+
 export async function checkLane(host: VerifyHost, ctx: Context, project: Project, task: Task) {
     if (task.lane !== 'fast') return task;
     const fork = await taskForkPoint(project, task, ctx.controller.signal);
-    const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal, fork));
-    if (!reason) return task;
-    const updated = await host.save(ctx, t => ({ ...t, lane: 'full', lane_exit: reason }));
-    await host.event(ctx.id, 'lane-changed', 'Left the quick lane: ' + reason + '. It gets the full checks from here.');
+    const stats = await diffStats(task, project.subdir, ctx.controller.signal, fork);
+    const reason = fastLaneExit(project, task, stats);
+    const updated = await recordChangeSize(host, ctx, project, task, stats, reason);
+    if (reason) await host.event(ctx.id, 'lane-changed', 'Left the quick lane: ' + reason + '. It gets the full checks from here.');
     return updated;
 }
 export async function recordWeakening(host: VerifyHost, ctx: Context, project: Project, task: Task, source: string, pending = task.worker?.pending_fix) {
@@ -158,6 +169,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         await host.event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
       const files = await changedFiles(task, project, ctx.controller.signal);
+      const measured = task.lane === 'fast';
       task = await checkLane(host, ctx, project, task);
       const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
       if (additional.length) task = await host.save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
@@ -170,7 +182,10 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         }
       }
       const pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
-      if (!pending.length) return;
+      if (!pending.length) {
+        if (!measured) await recordChangeSize(host, ctx, project, task);
+        return;
+      }
       const gateHost = { store: host.store, releasing: host.releasing, gateSave: host.gateSave, event: host.event, runReview: host.runReview, shell: host.shell, runCheck: host.runCheck, stopScreenshots: host.stopScreenshots, baselineProblems: host.baselineProblems, confirmProblems: host.confirmProblems, updateScreenshots: host.updateScreenshots, buildCommand };
       const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');

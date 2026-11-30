@@ -60,6 +60,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
       }
       const events = await store.readEvents(task.id), runs = await store.readRuns(task.id);
       assert.equal(task.state, 'ready', task.needs_you_reason);
+      if (scenario === 'ui' || scenario === 'full') assert.deepEqual(task.change_size, { lines: 2, files: 1 });
       assert.equal(runs.some(r => r.step === 'plan'), scenario === 'full');
       if (scenario === 'ui' || scenario === 'missing screenshots') {
         assert.equal(task.lane, 'fast');
@@ -87,6 +88,16 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
           assert.ok(runs.some(r => r.step === 'review'));
           assert.equal(runs.some(r => r.step === 'security'), scenario === 'manifest');
         }
+      }
+      if (scenario === 'ui' || scenario === 'full') {
+        const reopened = await store.transition(task.id, 'request-changes', 'Keep the update and add a comment.');
+        assert.ok(reopened.ok);
+        task = reopened.task;
+        await waitForOwner();
+        assert.equal(task.state, 'ready', task.needs_you_reason);
+        const file = scenario === 'ui' ? `${subdir}/page-example.js` : 'page.css';
+        assert.equal(git('-C', task.worktree!, 'diff', '--numstat', task.base!, 'HEAD'), `2\t1\t${file}`);
+        assert.deepEqual(task.change_size, { lines: 2, files: 1 });
       }
     } finally { await worker.stop(); }
   });
@@ -305,24 +316,55 @@ test('rework separates queue time from coding and counts a subsequent full-lane 
 });
 
 test('the hourly pass drafts tighter limits once after enough quick tasks need rework', async t => {
-  const { store } = await fixture(t);
-  await store.saveProject({ fast_lane: { lines: 30, files: 3 } }, 'trial');
-  const now = new Date();
-  const record = async (lane: 'fast' | 'full', title: string, reopened = false) => {
-    const task = await store.createTask('trial', { title, request: title, lane });
-    await store.appendEvent(task.id, { t: now.toISOString(), type: 'ready', text: 'Ready for review.', data: { to: 'ready' } });
-    if (reopened) await store.appendEvent(task.id, { t: now.toISOString(), type: 'queued', text: 'Queued the requested changes.', data: { from: 'ready', to: 'queued' } });
-  };
-  await record('full', 'Full comparison');
-  for (let i = 0; i < 4; i++) await record('fast', 'Quick ' + i, i < 2);
-  const proposals = async () => (await store.listTasks('trial')).filter(t => t.title.startsWith('Tighten quick-change'));
-  await proposeLaneTightening(store, 'trial', now);
-  assert.equal((await proposals()).length, 0);
-  await record('fast', 'Fifth quick change');
-  await proposeLaneTightening(store, 'trial', now);
-  await proposeLaneTightening(store, 'trial', now);
-  const drafts = await proposals();
-  assert.equal(drafts.length, 1);
-  assert.equal(drafts[0].backlog, true);
-  assert.match(drafts[0].request, /2 of 5.*15 changed lines and 2 files/);
+  for (const evidence of ['nine quick changes', 'ambiguous notes', 'undos only', 'nine sized', 'equal averages', 'larger same-symptom reopens']) {
+    await t.test(evidence, async t => {
+      const { store } = await fixture(t);
+      await store.saveProject({ fast_lane: { lines: 30, files: 3 } }, 'trial');
+      const readyAt = new Date(Date.now() - 1000).toISOString();
+      const record = async (lane: 'fast' | 'full', title: string, change_size?: Task['change_size']) => {
+        const { id } = await store.createTask('trial', { title, request: 'Keep alignment.', lane });
+        if (change_size) await store.updateTask(id, task => ({ ...task, change_size }));
+        await store.appendEvent(id, { t: readyAt, type: 'ready', text: 'Ready for review.', data: { to: 'ready' } });
+        return id;
+      };
+      const reopen = (id: string, note?: string, text = 'Queued the task with your requested changes.') =>
+        store.appendEvent(id, { t: new Date().toISOString(), type: 'queued', text, data: { from: 'ready', to: 'queued', note } });
+      await reopen(await record('full', 'Header appearance'), 'Unclear request about header alignment.');
+      const count = evidence === 'nine quick changes' ? 9 : 10;
+      for (let i = 0; i < count; i++) {
+        const title = 'Header requested changes ' + i;
+        const lines = i < 2 && evidence !== 'equal averages' ? 20 + 2 * i : 10;
+        const id = await record('fast', title, evidence === 'nine sized' && i === 9 ? undefined : { lines, files: i < 2 ? 2 + i : 1 });
+        if (i >= 2) continue;
+        if (evidence === 'ambiguous notes') {
+          for (const note of ['Unclear request about header alignment.', '  ', 'Header header looks wrong.', undefined]) await reopen(id, note);
+          await reopen(id, '', 'Header alignment is off.');
+        } else if (evidence === 'undos only') {
+          await store.updateTask(id, task => ({ ...task, undone: { by: 'trial-0099', commit: 'a'.repeat(40) } }));
+        } else if (i === 0) {
+          await reopen(id, 'Header alignment is off.');
+        } else {
+          await store.createTask('trial', { title: 'Fix again: ' + title, request: `Header alignment slipped.\n\nThis came back after ${id} ("${title}") was done.\n\nKeep alignment.` });
+        }
+      }
+      const now = new Date();
+      await proposeLaneTightening(store, 'trial', now);
+      await proposeLaneTightening(store, 'trial', now);
+      const drafts = (await store.listTasks('trial')).filter(t => t.title.startsWith('Tighten quick-change'));
+      const qualifies = evidence === 'larger same-symptom reopens';
+      assert.equal(drafts.length, qualifies ? 1 : 0);
+      if (!qualifies) return;
+      assert.equal(drafts[0].backlog, true);
+      const sentences = drafts[0].request.split(/(?<=\.) /);
+      assert.deepEqual(sentences.slice(0, 2), [
+        'Among tasks first ready in the last seven days, 2 of 10 quick changes reopened on the same symptom, compared with 0% of full-process tasks.',
+        'The reopen counts exclude unclear requests, unrelated or empty notes, and undos.',
+      ]);
+      assert.equal(sentences[2], 'Of the 10 quick changes with measured sizes, 2 reopened and averaged 21.0 lines and 2.5 files.');
+      assert.deepEqual(sentences.slice(3), [
+        'The 8 that held averaged 10.0 lines and 1.0 files.',
+        'Review the outcomes for Trial and consider limits of 15 changed lines and 2 files.',
+      ]);
+    });
+  }
 });

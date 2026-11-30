@@ -14,15 +14,27 @@ function median(values: number[]) {
   return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2;
 }
 
+const filler = new Set('this that with when what should still again does from have into fix fixed change task work works'.split(' '));
+const symptomWords = (text: string) => (text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter(word => !filler.has(word));
+function sameSymptom(note: unknown, words: Set<string>) {
+  if (typeof note !== 'string' || !note.trim() || /unclear|misunderstood|not what i (meant|asked)|i meant|clarif|wrong (task|thing)/i.test(note)) return false;
+  return new Set(symptomWords(note).filter(word => words.has(word))).size >= 2;
+}
+
 // Compare tasks by their lane at first Ready. A later request for changes can move a quick task to full.
-function quickOutcomes(history: History[], since: number, until: number) {
+function quickOutcomes(history: History[], since: number, until: number, strict = false) {
   const durations: number[] = [], queues: number[] = [];
-  const fixes = new Map<string, number>();
+  const sizes = { affected: [] as NonNullable<Task['change_size']>[], held: [] as NonNullable<Task['change_size']>[] };
+  const fixes = new Map<string, { created: number; note: string }[]>();
   for (const { task } of history) {
     const created = Date.parse(task.created);
     if (task.title.startsWith('Fix again: ') && created <= until) {
-      const key = task.project + '/' + task.title.slice('Fix again: '.length);
-      fixes.set(key, Math.max(created, fixes.get(key) ?? 0));
+      const [note, reference] = strict ? task.request.split('\n\nThis came back after ', 2) : [''];
+      const key = strict ? reference?.split(/\s/, 1)[0] : task.project + '/' + task.title.slice('Fix again: '.length);
+      if (!key) continue;
+      const rows = fixes.get(key) ?? [];
+      rows.push({ created, note });
+      fixes.set(key, rows);
     }
   }
   let tasks = 0, left = 0, reopened = 0, undone = 0, affected = 0, others = 0, otherAffected = 0;
@@ -35,25 +47,29 @@ function quickOutcomes(history: History[], since: number, until: number) {
     if (!ready) continue;
     const at = Date.parse(ready.t);
     if (at < since || at > until) continue;
-    const again = events.some(e => e.type === 'queued' && e.data.from === 'ready' && Date.parse(e.t) <= until)
-      || (fixes.get(task.project + '/' + task.title) ?? -Infinity) > at;
+    const words = new Set(strict ? symptomWords(`${task.title} ${task.request}`) : []);
+    const again = events.some(e => e.type === 'queued' && e.data.from === 'ready' && Date.parse(e.t) <= until
+      && (!strict || sameSymptom(e.data.note ?? (e.text === 'Queued the task with your requested changes.' ? '' : e.text), words)))
+      || Boolean(fixes.get(strict ? task.id : task.project + '/' + task.title)?.some(fix => fix.created > at && (!strict || sameSymptom(fix.note, words))));
     const undo = events.find(e => e.type === 'undone');
     const reverted = Boolean(task.undone && (!undo || Date.parse(undo.t) <= until));
+    const needsRework = again || (!strict && reverted);
     if (task.lane !== 'fast' && !(exit && exited > at)) {
       others++;
-      if (again || reverted) otherAffected++;
+      if (needsRework) otherAffected++;
       continue;
     }
     tasks++;
     if (again) reopened++;
     if (reverted) undone++;
-    if (again || reverted) affected++;
+    if (needsRework) affected++;
+    if (strict && task.change_size && (again || !reverted)) sizes[again ? 'affected' : 'held'].push(task.change_size);
     const start = Date.parse(task.started_at ?? events.find(e => e.data.to === 'running' || e.type === 'run-started')?.t ?? '');
     const created = Date.parse(task.created);
     if (start <= at) durations.push((at - start) / 60000);
     if (created <= start && start <= at) queues.push((start - created) / 60000);
   }
-  return { tasks, left, reopened, undone, affected, other_reopen_rate: others ? otherAffected / others : null,
+  return { tasks, left, reopened, undone, affected, sizes, other_reopen_rate: others ? otherAffected / others : null,
     median_start_to_ready_minutes: median(durations), median_queue_minutes: median(queues) };
 }
 
@@ -201,7 +217,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
   overlap.held_minutes = Math.round(overlap.held_minutes);
-  const { affected, ...fast_lane } = quickOutcomes(history, since, until);
+  const { affected, sizes, ...fast_lane } = quickOutcomes(history, since, until);
   return { review_counts, fast_lane, overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     hiccup_weeks: [...hiccupWeeks.values()].sort((a, b) => b.week.localeCompare(a.week)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
@@ -249,11 +265,22 @@ export async function proposeLaneTightening(store: ForemanStore, self: string, n
     const members = tasks.filter(t => t.project === project.id);
     if (project.fast_lane?.off || coveredTitles.has(title) || !members.some(t => t.lane === 'fast' || t.lane_exit)) continue;
     const history = await Promise.all(members.map(async task => ({ task, events: await store.readEvents(task.id) })));
-    const r = quickOutcomes(history, start, +now);
-    if (r.tasks < 5 || r.affected < 2 || r.other_reopen_rate === null || r.affected / r.tasks < r.other_reopen_rate + 0.15) continue;
+    const r = quickOutcomes(history, start, +now, true);
+    const { affected, held } = r.sizes;
+    const sized = affected.length + held.length;
+    if (r.tasks < 10 || sized < 10 || affected.length < 2 || !held.length || r.other_reopen_rate === null || r.affected / r.tasks < r.other_reopen_rate + 0.15) continue;
+    const average = (group: typeof affected, key: 'lines' | 'files') => group.reduce((sum, size) => sum + size[key], 0) / group.length;
+    const reopenedLines = average(affected, 'lines'), heldLines = average(held, 'lines');
+    if (reopenedLines <= heldLines) continue;
     const lines = Math.max(1, Math.floor((project.fast_lane?.lines ?? 40) / 2));
     const files = Math.max(1, (project.fast_lane?.files ?? 3) - 1);
-    const request = `Among tasks first ready in the last seven days, ${r.affected} of ${r.tasks} quick changes were reopened or undone, compared with ${Math.round(r.other_reopen_rate * 100)}% of full-process tasks. Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`;
+    const request = [
+      `Among tasks first ready in the last seven days, ${r.affected} of ${r.tasks} quick changes reopened on the same symptom, compared with ${Math.round(r.other_reopen_rate * 100)}% of full-process tasks.`,
+      'The reopen counts exclude unclear requests, unrelated or empty notes, and undos.',
+      `Of the ${sized} quick changes with measured sizes, ${affected.length} reopened and averaged ${reopenedLines.toFixed(1)} lines and ${average(affected, 'files').toFixed(1)} files.`,
+      `The ${held.length} that held averaged ${heldLines.toFixed(1)} lines and ${average(held, 'files').toFixed(1)} files.`,
+      `Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`,
+    ].join(' ');
     await store.createTask(self, { title, request, backlog: true, lane: 'full' });
   }
 }

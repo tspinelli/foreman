@@ -151,6 +151,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.lane === undefined || ['fast', 'full'].includes(value.lane), 'task lane');
   validFile(value.lane_source === undefined || ['owner', 'auto'].includes(value.lane_source), 'task lane choice');
   validFile(value.lane_exit === undefined || typeof value.lane_exit === 'string', 'task lane reason');
+  validFile(value.change_size === undefined || object(value.change_size) && [value.change_size.lines, value.change_size.files].every(n => Number.isSafeInteger(n) && n >= 0), 'task change size');
   validFile(value.screenshots_missing === undefined || typeof value.screenshots_missing === 'string', 'screenshot reason');
   const check = value.page_check;
   validFile(check === undefined || object(check) && date(check.at) && [check.pages, check.notes, check.unchecked, check.would_block].every(strings) &&
