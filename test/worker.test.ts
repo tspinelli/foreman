@@ -59,14 +59,30 @@ test('scenario: an idle worker skips task scans and remembers settled proposals'
   assert.equal(proposalReads(), 1, 'a new pass skips already settled proposals');
 });
 
-for (const request of ['sandbox-blocked-plan', 'sandbox-blocked-code', 'sandbox-prose', 'sandbox-summary']) test('scenario: db-0009 sandbox limit stops as Stuck, not a decision — ' + request, async t => {
+for (const request of ['sandbox-blocked-plan', 'sandbox-blocked-code', 'sandbox-tool-denial']) test('scenario: db-0009 sandbox limit stops as Stuck, not a decision — ' + request, async t => {
   const f = await fixture(t, request, request !== 'sandbox-blocked-plan');
   await f.start();
   const task = await f.state('stuck');
   assert.match(task.needs_you_reason, /^The agent's sandbox stopped it: .*\.git\/objects/);
-  assert.equal(task.result, '### What went wrong\n\n' + task.needs_you_reason);
+  assert.ok(task.agent_note.includes(request === 'sandbox-tool-denial'
+    ? 'I could not finish the requested work.' : '"sandbox_blocked"'));
+  assert.equal(task.result, '### What went wrong\n\n' + task.needs_you_reason + '\n\n### Agent’s final message\n\n' + task.agent_note);
   assert.equal(task.decision, undefined);
   assert.ok(!(await f.store.readEvents(task.id)).some(event => event.type === 'decision-needed'));
+});
+
+test('scenario: sandbox errors quoted in structured results do not stop the run', async t => {
+  const report = await fixture(t, 'sandbox-prose', true);
+  await report.start();
+  assert.match((await report.state('decision')).decision.report, /EPERM in the sandbox: Operation not permitted/);
+});
+
+test('scenario: a completion summary quoting a sandbox error gets normal no-change handling', async t => {
+  const code = await fixture(t, 'sandbox-summary', true);
+  await code.start();
+  const task = await code.state('stuck');
+  assert.equal(task.needs_you_reason, 'The agent finished without changing anything.');
+  assert.match(task.agent_note, /could not read \.git\/objects in the sandbox/);
 });
 
 for (const stillBlocked of [false, true]) test('scenario: db-0012 retries a restricted Git read once — ' + (stillBlocked ? 'still blocked' : 'continues'), async t => {

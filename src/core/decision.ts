@@ -29,7 +29,7 @@ export function sandboxReport(text: unknown): string | undefined {
   const limit = /\b(?:sandbox(?:ed)?|permission profile)\b|\.git\/objects/gi;
   const failure = /\b(?:cannot|can['’]t|could not|couldn['’]t|unable|blocked|denied|not permitted|unavailable|disabled|does not allow|won['’]t start|will not start|forbids?|prevents?|restricts?)\b/i;
   return text.split(/(?<=[.!?])\s+|\n+/).map(line => line.trim()).find(line =>
-    /\b(?:EPERM|EACCES|no (?:network|git history) access)\b/i.test(line) ||
+    /\b(?:EPERM|EACCES|operation not permitted|no (?:network|git history) access)\b/i.test(line) ||
     [...line.matchAll(limit)].some(match =>
       failure.test(line.slice(Math.max(0, match.index - 80), match.index + match[0].length + 80))));
 }

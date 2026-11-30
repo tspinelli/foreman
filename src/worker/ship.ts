@@ -21,7 +21,7 @@ interface ShipHost extends Pick<TaskLandingHost, 'store' | 'task' | 'save' | 'mo
   landings: Map<string, { holder: string; tail: Promise<void> }>;
   featureUpdates: FeatureUpdates;
   finishedProposals: FinishedProposals;
-  SandboxBlocked: new (message: string) => Error;
+  SandboxBlocked: new (message: string, final: string) => Error;
   agent(ctx: Context, project: Project, step: 'fix', cwd: string, extra: string): Promise<unknown>;
   prepareProposal(ctx: Context, project: Project, task: Task): Promise<Task>;
   landingHost(): Parameters<typeof landBatch>[0] & Omit<TaskLandingHost, 'featureUpdates' | 'isControlError'>;

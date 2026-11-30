@@ -1,3 +1,4 @@
+import { sandboxReport } from '../core/decision.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { providerLevels, providerQueued, providerWaitReason } from './provider-levels.ts';
 import { allowanceHold } from './allowance-wait.ts';
@@ -107,6 +108,7 @@ export class EventParser {
   sessionId = '';
   final = '';
   firstText = '';
+  toolDenial?: string;
   tokens: Tokens = { input: 0, cached: 0, output: 0 };
   effort?: string;
   usage?: AgentUsage;
@@ -155,6 +157,10 @@ export class EventParser {
       }
       for (const block of event.message?.content ?? []) {
         if (block.type === 'text' && event.type === 'assistant') { this.firstText ||= block.text; this.final = block.text; }
+        if (block.type === 'tool_result' && block.is_error) {
+          const output = Array.isArray(block.content) ? block.content.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('\n') : block.content;
+          this.toolDenial ||= sandboxReport(output);
+        }
         if (block.type === 'tool_use') {
           const name = block.name; const input = block.input ?? {};
           if (/Read|Glob|Grep/.test(name)) return name === 'Read' && input.file_path ? fileActivity(input.file_path, this.cwd, this.root) : { text: 'Looking through the code', meaningful: false };
@@ -169,7 +175,10 @@ export class EventParser {
       const item = event.item;
       if (!item) return;
       if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') { this.firstText ||= item.text ?? ''; this.final = item.text ?? this.final; }
-      if (['command_execution', 'commandExecution'].includes(item.type) && event.type === 'item.started') return commandActivity(item.command ?? '', this.cwd, this.root);
+      if (['command_execution', 'commandExecution'].includes(item.type)) {
+        if (event.type === 'item.started') return commandActivity(item.command ?? '', this.cwd, this.root);
+        if (event.type === 'item.completed' && item.exit_code !== 0) this.toolDenial ||= sandboxReport(item.aggregated_output);
+      }
       if (['file_change', 'fileChange'].includes(item.type)) return fileActivity(item.changes?.[0]?.path ?? '.', this.cwd, this.root, true);
       if (item.type === 'reasoning') return { text: 'Thinking about the plan', meaningful: false };
     }

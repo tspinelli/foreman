@@ -15,7 +15,7 @@ import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts
 import { answerApprovedDecision } from './approved-decision.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
-import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
+import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, usableChoices } from '../core/decision.ts';
 import { parseChangeReport } from './change-report.ts';
 import { storyProject } from '../core/types.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
@@ -103,7 +103,10 @@ class NeedsDecision extends Error {
   decision: NonNullable<Task['decision']>;
   constructor(decision: NonNullable<Task['decision']>) { super('Needs your decision.'); this.decision = decision; }
 }
-class SandboxBlocked extends Error {}
+class SandboxBlocked extends Error {
+  readonly final: string;
+  constructor(message: string, final: string) { super(message); this.final = final; }
+}
 function sandboxLimit(value: any) {
   const limit = value?.sandbox_blocked;
   if (typeof limit?.what !== 'string' || !limit.what.trim() || typeof limit.why !== 'string' || !limit.why.trim()) return;
@@ -121,8 +124,6 @@ class UnsupportedDecision extends Error {
 }
 function decisionStop(value: unknown, saved = false) {
   const decision = parseDecision(value);
-  const limit = sandboxReport(decision.report);
-  if (limit) return new SandboxBlocked(limit);
   const prose = saved ? choicesFromNote(decision.report) : undefined;
   if (processOnlyDecision(decision) || prose && JSON.stringify(prose.choices) === JSON.stringify(decision.choices)) return new NeedsDecision(decision);
   const usable = usableChoices(decision);
@@ -756,11 +757,11 @@ export class Worker {
         if (latest.worker?.epoch !== ctx.epoch || !activeStates.includes(latest.state)) return;
         const reason = ctx.controller.signal.reason;
         if (reason instanceof Interrupted) return;
-        const limit = error instanceof SandboxBlocked ? error.message : error instanceof NoChanges && sandboxReport((error.value as Partial<CodeResult>)?.summary);
-        if (limit) {
-          const detail = limit.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
+        if (error instanceof SandboxBlocked) {
+          const detail = error.message.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
           const note = `The agent's sandbox stopped it: ${detail}. Foreman can't do this inside the agent's sandbox. Change the request and try again, or start a new task from a branch so Foreman copies the work first.`;
-          await this.#save(ctx, task => ({ ...task, decision: undefined, agent_note: undefined, result: '### What went wrong\n\n' + note }));
+          const final = error.final.trim();
+          await this.#save(ctx, task => ({ ...task, decision: undefined, agent_note: final || undefined, result: '### What went wrong\n\n' + note + (final ? '\n\n### Agent’s final message\n\n' + final : '') }));
           await this.#move(ctx, 'stuck', note); return;
         }
         if (error instanceof UnsupportedDecision) {
@@ -1385,19 +1386,16 @@ export class Worker {
       const explicitLimit = sandboxLimit(answer);
       if (restrictedHistory && !gitRetry && !outcome.exit && !outcome.parser.pause && !outcome.parser.error && explicitLimit && blockedGitRead(answer.sandbox_blocked.what, answer.sandbox_blocked.why)) {
         retryGitRead = true;
-        throw new SandboxBlocked(explicitLimit);
+        throw new SandboxBlocked(explicitLimit, outcome.parser.final);
       }
       if (continuation && !outcome.parser.pause && !outcome.exit && !outcome.parser.error) {
         const reply = outcome.parser.firstText || outcome.parser.final;
         await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
+      const limit = explicitLimit || (!answer && !outcome.exit && !outcome.parser.error && outcome.parser.toolDenial);
+      if (limit && !outcome.parser.pause) throw new SandboxBlocked(limit, outcome.parser.final);
       if (!outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const limit = explicitLimit || sandboxReport(answer ? answer.decision?.report : outcome.parser.final);
-        if (limit) throw new SandboxBlocked(limit);
-        const summaryLimit = sandboxReport(answer?.summary);
-        const beforeEdits = step === 'fix' ? task.worker?.pending_fix?.before : initialSnapshot;
-        if (summaryLimit && (!beforeEdits || beforeEdits === await snapshot(task, ctx.controller.signal))) throw new SandboxBlocked(summaryLimit);
         if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined)
           rerun = await this.#dependsOn(ctx, project, task, answer.depends_on, !dependencyRetry);
         if (!rerun && !instructionsOnly && step === 'code' && answer?.decision && !projectMismatch(answer) && await answerApprovedDecision(this.store, await this.#task(ctx), answer.decision)) rerun = 'approved-decision';
@@ -1536,7 +1534,7 @@ export class Worker {
     return {
       get store() { return worker.store; },
       get releasing() { return worker.releasing; },
-      SandboxBlocked, gateOutcomes,
+      gateOutcomes,
       task: this.#task.bind(this),
       save: this.#save.bind(this),
       move: this.#move.bind(this),

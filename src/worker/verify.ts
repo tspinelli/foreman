@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
-import { choicesFromNote, sandboxReport } from '../core/decision.ts';
+import { choicesFromNote } from '../core/decision.ts';
 import type { Action, CodeResult, Gate, Project, ReviewGate, Task } from '../core/index.ts';
 import { ownerChecks } from '../core/owner-checks.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
@@ -18,7 +18,6 @@ import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
 
 interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildCommand'> {
-  SandboxBlocked: new (message: string) => Error;
   gateOutcomes(task: Task): string;
   task(ctx: Context): Promise<Task>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
@@ -89,8 +88,6 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     });
     if (unchangedReview) {
       const gate = task.gates!.find(g => g.key === pending.gate)!;
-      const limit = sandboxReport(result.summary);
-      if (limit) throw new host.SandboxBlocked(limit);
       const decision = choicesFromNote(result.summary);
       if (decision) {
         await host.save(ctx, task => ({ ...task, decision, agent_note: decision.report }));

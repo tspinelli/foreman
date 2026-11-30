@@ -52,12 +52,18 @@ if (step === 'code' && request.includes('restricted-git-retry')) {
   process.exit(0);
 }
 if (step === 'code' && request.includes('sandbox-summary')) {
-  done({ summary: 'I cannot read .git/objects in the sandbox. Owner choices: (1) Retry elsewhere. (2) Import patches.', how_to_test: '', learned: [] }); process.exit(0);
+  done({ summary: 'The earlier run could not read .git/objects in the sandbox.', how_to_test: '', learned: [] }); process.exit(0);
+}
+if (step === 'code' && request.includes('sandbox-tool-denial')) {
+  emit({ type: 'item.completed', item: { type: 'command_execution', exit_code: 1, aggregated_output: 'fatal: .git/objects: Operation not permitted' } });
+  emit({ type: 'item.completed', item: { type: 'agent_message', text: 'I could not finish the requested work.' } });
+  process.exit(0);
 }
 if (step === 'code' && request.includes('sandbox-prose')) {
-  done({ decision: { report: 'I cannot read .git/objects in the sandbox.', choices: [
-    { label: 'Retry in a Git-enabled task copy', effect: 'Cherry-pick both commits.' },
-    { label: 'Import exported patches instead', effect: 'Use patches.' },
+  emit({ type: 'item.completed', item: { type: 'command_execution', exit_code: 1, aggregated_output: 'EPERM: Operation not permitted' } });
+  done({ decision: { report: 'Another run hit EPERM in the sandbox: Operation not permitted.', choices: [
+    { label: 'Update the error handling', effect: 'Preserve the report.', action: 'code' },
+    { label: 'Keep the current behavior', effect: 'Leave the code as it is.', action: 'none' },
   ] } }); process.exit(0);
 }
 if (step === 'code' && request.includes('approved-finding-decision') && !request.includes('Use 42 and keep the test.')) {
