@@ -234,7 +234,10 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.merge_with === undefined || typeof value.merge_with === 'string', 'conflicting landing');
   validFile(value.resolve_files === undefined || fileList(value.resolve_files) && value.resolve_files.length > 0, 'conflicted files');
   const review = value.merge_review;
-  validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean'), 'merge review');
+  validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean')
+    && (review.checks === undefined || object(review.checks) && strings(review.checks.passed)
+      && (review.checks.failed === undefined || Array.isArray(review.checks.failed)
+        && review.checks.failed.every((check: unknown) => object(check) && typeof check.name === 'string' && typeof check.output === 'string'))), 'merge review');
   for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');
   validFile(value.arbitration === undefined || object(value.arbitration) && Object.entries(value.arbitration).every(([gate, entry]) =>
     ['review', 'security'].includes(gate) && object(entry) && ['ruled', 'scoped', 'decision', 'final', 'accepted'].includes(entry.phase)

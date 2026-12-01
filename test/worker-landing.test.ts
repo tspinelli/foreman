@@ -466,6 +466,64 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
   assert.ok(events.slice(resolved + 1).some(event => event.type === 'check-passed'));
 });
 
+async function sensitiveMerge(t: Parameters<typeof fixture>[0], request: string) {
+  const f = await fixture(t, request);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start();
+  await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  return f;
+}
+
+test('a sensitive merge retries failed landing checks with the diagnostics and allowed files', async t => {
+  const f = await sensitiveMerge(t, 'Fix answer.js merge-check-fails');
+  await writeFile(join(f.repo, 'analyticsEvents.ts'), 'export const event = "open";\n');
+  await writeFile(join(f.repo, 'check-types.js'), `import { readFileSync } from 'node:fs';
+if (readFileSync('answer.js', 'utf8').includes('duplicate event')) {
+  console.error('analyticsEvents.ts(1,1): error TS1117: Duplicate event definition.');
+  process.exitCode = 1;
+}
+`);
+  f.git('add', '.'); f.git('commit', '-qm', 'Add newer work and an event'); f.git('push', '-q');
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, gates: { ...project.gates,
+    types: `${process.execPath} check-types.js`, tests: `${process.execPath} --test {files}`,
+  } });
+  const before = (await f.store.readRuns(f.task.id)).length;
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const stuck = await f.state('stuck');
+
+  const attempts = (await f.store.readRuns(f.task.id)).slice(before);
+  assert.equal(attempts.length, 3);
+  for (const attempt of attempts.slice(1)) {
+    const { prompt } = await f.store.readRunFiles(f.task.id, attempt.run);
+    assert.match(prompt, /Type check \([^\n]*check-types\.js\)\n[^\n]*analyticsEvents\.ts.*TS1117/);
+    assert.ok(prompt.includes('Files you may edit\nanswer.js\nanalyticsEvents.ts\nFix these check failures'));
+  }
+  assert.match(stuck.needs_you_reason, /The prepared resolution still fails Type check/);
+  assert.deepEqual(stuck.merge_review?.files, ['answer.js', 'analyticsEvents.ts']);
+  assert.equal(stuck.merge_review?.checks?.failed?.[0]?.name, 'Type check');
+  assert.match(stuck.merge_review?.checks?.failed?.[0]?.output ?? '', /TS1117/);
+  assert.ok(stuck.merge_review?.checks?.passed?.includes('Related tests'));
+  assert.match((await mergeReviewDiff(f.store, stuck)).diff, /\+\/\/ Retry edit/);
+});
+
+test('Try again passes the owner’s merge instruction to the resolver', async t => {
+  const f = await sensitiveMerge(t, 'Fix answer.js');
+  f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const first = await f.state('stuck');
+  assert.ok(first.merge_review);
+  assert.ok((await f.store.transition(f.task.id, 'retry', 'Preserve the event used by saved reports.')).ok);
+  assert.ok((await f.state('stuck')).merge_review);
+  const attempt = (await f.store.readRuns(f.task.id)).at(-1)!;
+  const { prompt } = await f.store.readRunFiles(f.task.id, attempt.run);
+  assert.match(prompt, /FOREMAN_MERGE_RESOLVE[\s\S]*The owner's instruction for this merge \(follow it\): Preserve the event used by saved reports\./);
+});
+
 test('landing compares failing tests without counting a new passing Node test', () => {
   const base = problemLines('✖ existing failure (10ms)\nℹ fail 1', []);
   const current = problemLines('✔ new test (2ms)\n✖ existing failure (12ms)\nℹ fail 1', []);

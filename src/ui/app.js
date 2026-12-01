@@ -556,9 +556,10 @@ function actionsFor(t) {
       { key: "retry-note", action: "retry", label: "Try again with a note", busy: "Starting again…", note: "What should it know this time?", send: "Try again with this note" },
     ];
     if (t.merge_review) {
+      const failed = Boolean(t.merge_review.checks?.failed?.length);
       list[0].primary = false;
-      list[1] = { ...list[1], label: "Ask for a different merge", note: "What should the merge do differently?", send: "Request a different merge" };
-      list.unshift({ key: "use-resolution", action: "use-resolution", label: "Approve this result and land", busy: "Applying…", primary: true },
+      list[1] = { ...list[1], primary: failed, label: "Ask for a different merge", note: "What should the merge do differently?", send: "Request a different merge" };
+      list.unshift({ key: "use-resolution", action: "use-resolution", label: failed ? "Approve anyway (fails its checks)" : "Approve this result and land", busy: "Applying…", primary: !failed },
         { key: "resolve-myself", action: "resolve-myself", label: "I'll resolve it myself", busy: "Saving…" });
     }
     if (!push && /budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
@@ -876,6 +877,7 @@ async function sendAnswers(taskId) {
 }
 
 function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, stop, move } = {}) {
+  if (stagePart === "merge" && t.merge_review?.checks?.failed?.length) stop = undefined;
   const quietPrimary = stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&

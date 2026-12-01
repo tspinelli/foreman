@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { mergeReviewHtml, mountMergeReview, syncMergeReview } from '../src/ui/page-merge-review.js';
 
-const task = { id: 'demo-0002', title: 'Add a retry button', merge_review: { incoming: 'first' }, state: 'stuck', needs_you: true };
+const task = { id: 'demo-0002', title: 'Add a retry button', merge_review: { incoming: 'first', checks: { passed: ['Type check', 'Related tests'] } }, state: 'stuck', needs_you: true };
 const conflict = '<<<<<<< HEAD\nRetry <soon>\n||||||| base\nTry again\n=======\nOpen saved guide\n>>>>>>> main';
 const proposal = {
   files: [{ name: 'download.js', conflict, proposed: 'Open saved guide or retry soon' }],
@@ -38,9 +38,14 @@ test('one place shows all three versions, the landing attribution and the test s
   assert.match(host.innerHTML, /This task.*demo-0002 · Add a retry button.*Retry &lt;soon&gt;/);
   assert.match(host.innerHTML, /Newer work on main.*datetime="2026-11-25T12:00:00Z"/);
   assert.match(host.innerHTML, /Proposed result.*Open saved guide or retry soon/);
-  assert.match(host.innerHTML, /Why this result.*Tests for both tasks are unverified/);
+  assert.match(host.innerHTML, /Why this result.*Passed checks include Type check, Related tests/);
   assert.match(host.innerHTML, /See the whole file/);
   assert.ok(host.attributes.has('data-approval-ready'));
+
+  const failed = { ...task, merge_review: { ...task.merge_review, checks: { passed: [], failed: [{ name: 'Type check', output: 'Cannot use <Event>' }] } } };
+  await mountMergeReview(host, { task: failed, api: async () => proposal, mountDiff() {} });
+  assert.match(host.innerHTML, /role="alert">This resolution fails Type check/);
+  assert.match(host.innerHTML, /<pre>Cannot use &lt;Event&gt;<\/pre>/);
 });
 
 test('several places step in order, and a new proposal starts at the first place', async () => {
@@ -93,6 +98,13 @@ test('the merge review offers manual resolution and the task then shows its fold
   assert.match(review, /data-act="retry-note"[^>]*>Ask for a different merge/);
   assert.doesNotMatch(actionsHtml(task, { stagePart: 'main' }), /data-act="use-resolution"/);
   assert.equal(actionsFor(task).find((action: { key: string }) => action.key === 'resolve-myself').action, 'resolve-myself');
+
+  const failed = { ...task, merge_review: { ...task.merge_review, checks: { passed: [], failed: [{ name: 'Type check', output: 'Duplicate event' }] } } };
+  const failedActions = actionsFor(failed);
+  assert.equal(failedActions.find((action: { primary?: boolean }) => action.primary).key, 'retry-note');
+  const warnings = mergeReviewHtml(failed, (task, options) => actionsHtml(task, { ...options, stop: { recommendation: { key: 'use-resolution' } } }));
+  assert.match(warnings, /class="" data-act="use-resolution"[^>]*>Approve anyway \(fails its checks\)/);
+  assert.match(warnings, /class="primary" data-act="retry-note"[^>]*>Ask for a different merge/);
 
   const manual = { ...task, merge_review: undefined, resolve_files: ['download.js'], worktree: '/tmp/demo-task' };
   const panel = mergeReviewHtml(manual, actionsHtml, { folderPath, conflictPanel: '<button id="mark-resolved">Mark resolved and try again</button>' });

@@ -171,7 +171,8 @@ export interface Task {
   overlap_ok?: boolean;
   merge_with?: string;
   resolve_files?: string[];
-  merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean };
+  merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean;
+    checks?: { passed: string[]; failed?: { name: string; output: string }[] } };
   backlog?: boolean; backlog_ordered?: boolean; rank?: number; links?: string[];
   kind?: 'research' | 'batch';
   batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; areas?: Task['areas']; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };

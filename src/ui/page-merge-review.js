@@ -91,6 +91,9 @@ export async function mountMergeReview(host, { task, api, mountDiff }) {
     const landed = data.newer?.landed;
     const newer = (source ? esc(source) : "Task unknown") +
       (landed ? ` · Landed <time datetime="${esc(landed)}">${esc(new Date(landed).toLocaleString())}</time>` : " · Landing time unavailable");
+    const checks = task.merge_review?.checks;
+    const passed = checks?.passed.length ? `Passed checks include ${esc(checks.passed.join(", "))}.`
+      : checks?.failed?.length ? "" : checks ? "No checks apply to these files." : "Check results are unavailable for this proposal.";
     let current = 0;
     const paint = () => {
       const place = list[current], file = place.file;
@@ -101,9 +104,15 @@ export async function mountMergeReview(host, { task, api, mountDiff }) {
       </div>
       <article class="mc-card">
         <h3 tabindex="-1">${current + 1} of ${list.length} · ${esc(file.name)}</h3>
+        ${checks?.failed?.length ? `<div class="card merge-wait">
+          <p role="alert">This resolution fails ${esc(checks.failed.map(check => check.name).join(", "))}. Approving it would land code that does not pass.</p>
+          <details class="adv"><summary>See check failures</summary>
+            ${checks.failed.map(check => `<h4>${esc(check.name)}</h4><pre>${esc(check.output)}</pre>`).join("")}
+          </details>
+        </div>` : ""}
         ${place.ours && place.base === null ? '<p class="hint">A plus marks a line that appears only in that version.</p>' : ""}
         ${comparison(place, task, newer)}
-        <div><h4>Why this result</h4><p>${esc(reason(place))} Tests for both tasks are unverified on this result because the landing checks run after approval.</p></div>
+        <div><h4>Why this result</h4><p>${esc(reason(place))}</p>${passed ? `<p class="hint">${passed}</p>` : ""}</div>
         <details class="adv"><summary>See the whole file</summary>
           <h4>Proposed file</h4><pre><code>${esc(file.proposed)}</code></pre>
           <details class="adv" data-merge-clean><summary>Merged without conflict</summary><div></div></details>

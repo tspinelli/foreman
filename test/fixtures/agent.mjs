@@ -216,7 +216,9 @@ if (step === 'research') {
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
-    writeFileSync('answer.js', 'export const answer = 42;\n');
+    const failure = request.includes('merge-check-fails') ? '// duplicate event\n' : '';
+    writeFileSync('answer.js', 'export const answer = 42;\n' + failure);
+    if (failure && prompt.includes('Files you may edit')) appendFileSync('analyticsEvents.ts', '// Retry edit\n');
     if (!prompt.includes('Do NOT stage')) execFileSync('git', ['add', '--', 'answer.js']);
   }
   done({ summary: 'Merged both changes.', how_to_test: 'node --test', learned: [] });

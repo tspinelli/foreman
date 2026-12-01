@@ -1028,6 +1028,8 @@ test('scenario: a sensitive landing conflict directs the owner to Merge review',
   const stuck = await f.state('stuck');
   assert.equal(stuck.merge_with, 'trial-0099');
   assert.match(stuck.needs_you_reason, /trial-0099.*marked sensitive.*Open Merge review below/);
+  assert.ok(Array.isArray(stuck.merge_review?.checks?.passed));
+  assert.equal(stuck.merge_review.checks.failed, undefined);
 });
 
 test('scenario: a conflict resolved at landing comes back to Ready', async t => {
