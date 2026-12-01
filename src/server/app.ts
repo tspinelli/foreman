@@ -643,7 +643,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           url.searchParams.get('try') === '1' ? buildSpeed(store, project) : undefined,
           url.searchParams.get('release') === '1' ? releases.nextBuild(id) : undefined,
         ]);
-        return send(res, { project: { try: project.try?.map(({ name }) => ({ name })), release: Boolean(project.release), last_build: project.last_build }, build_speed, next_build });
+        return send(res, { project: { try: project.try?.map(({ name, full }) => ({ name, ...(full?.includes('{device}') ? { full: '{device}' } : {}) })), release: Boolean(project.release), last_build: project.last_build }, build_speed, next_build });
       }
       const view = url.searchParams.get('view');
       const branchesFor = () => {
