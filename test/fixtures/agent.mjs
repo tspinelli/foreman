@@ -33,6 +33,10 @@ const done = value => {
   if (claude) emit({ type: 'result', subtype: 'success', num_turns: 2, duration_ms: 1234, session_id: `claude-${Date.now()}`, result, total_cost_usd: 0.012, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } }, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
+if (claude && args.includes('--resume') && !step && prompt.includes('fix only the result') && existsSync('.fake-bad-owner-check')) {
+  done(readFileSync('.fake-bad-owner-check', 'utf8') === 'twice' ? { blocking: [], notes: [], owner_checks: ['  '] } : { blocking: [], notes: [] });
+  process.exit(0);
+}
 if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-image')) {
   const path = prompt.match(/Images the owner attached \(view them; do not edit or commit them\): (.+)/)?.[1];
   if (!path || !path.startsWith('.foreman-chat') || readFileSync(path, 'utf8') !== 'chat image') throw new Error('Continuation image was not readable inside the worktree.');
@@ -161,6 +165,11 @@ if (step === 'research') {
   }
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
+  if (step === 'review' && request.includes('bad-owner-check')) {
+    writeFileSync('.fake-bad-owner-check', request.includes('bad-owner-check-twice') ? 'twice' : 'once');
+    done({ blocking: [], notes: [], owner_checks: ['  '] });
+    process.exit(0);
+  }
   if (request.includes('owner-only-rule')) {
     done(prompt.includes('owner_checks') && prompt.includes('Never list them as blocking')
       ? { blocking: [], notes: [], owner_checks: ['Watch the Try it replay.', 'Watch the Try it replay.'] }

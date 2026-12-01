@@ -232,6 +232,28 @@ export async function reviewMaterial(host: ReviewHost, ctx: Context, project: Pr
     const legacyScope = 'review_waived' in task || 'review_block_only' in task;
     return { extra, generated_paths: generatedInScope(pairs, files), hash: scopeChoice || legacyScope ? digest(JSON.stringify([hash, scopeChoice ?? null])) : hash };
 }
+function reviewFormatFault(review: any, gate: 'report' | ReviewGate, previous?: ReviewRecord): string | undefined {
+  if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
+    return 'Each owner check must say what the owner should check.';
+  if (review?.plan_wrong) {
+    const { reason, corrected_plan } = review.plan_wrong;
+    if (![reason, corrected_plan].every(item => typeof item === 'string' && item.trim()))
+      return 'The reviewer did not explain the plan problem and its correction.';
+    return;
+  }
+  if (gate === 'report') {
+    const notes = review?.notes ?? [];
+    if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(notes) || !notes.every((item: unknown) => typeof item === 'string'))
+      return 'The reviewer did not return the required review JSON.';
+  } else {
+    try { normalizeReview(review); }
+    catch (error) { if (error instanceof Error) return error.message; throw error; }
+  }
+  if (Array.isArray(review.resolved) && Array.isArray(review.withdrawn) && review.resolved.some((n: number) =>
+    Number.isInteger(n) && n >= 1 && n <= (previous?.findings.length ?? 0) && review.withdrawn.includes(n)))
+    return 'A previous finding cannot be both resolved and withdrawn.';
+}
+
 export async function runReview(host: ReviewHost, ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     const step = gate === 'security' ? 'security' : 'review';
     const materialFor = async (current: Task, fork: string) => gate === 'report'
@@ -290,6 +312,17 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       try {
         review = await host.agent(ctx, project, step, cwd, extra + guidance);
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
+        const fault = reviewFormatFault(review, gate, previous);
+        if (fault) {
+          await host.event(ctx.id, 'result-reasked', `The reviewer's result had a format fault: ${fault} Asked the same reviewer once more to fix only the result.`, { gate, fault });
+          const text = `\n\nForeman rejected the review result: ${fault}\nRejected JSON:\n${JSON.stringify(review)}\nKeep the code as is; fix only the result. Return the same JSON with only that fixed.`;
+          ctx.reask = { session: receipt?.session_id ?? '', text };
+          try { review = await host.agent(ctx, project, step, cwd, extra + guidance); }
+          finally { delete ctx.reask; }
+          receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
+          const repeat = reviewFormatFault(review, gate, previous);
+          if (repeat) throw new Error(`The reviewer's result was in the wrong format twice (${repeat.replace(/\.$/, '')}). This was a result-format fault only; the code and tests are intact. Choose Try again to ask the reviewer again.`);
+        }
       }
       catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
     }

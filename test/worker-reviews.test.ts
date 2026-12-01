@@ -124,6 +124,29 @@ test('scenario: an observed Try it replay is saved as an owner check at Ready', 
   assert.ok(review.notes.includes('Needs a device check: Watch the Try it replay.'));
 });
 
+test('scenario: an invalid owner check is re-asked once in the reviewer session and reaches Ready', async t => {
+  const f = await fixture(t, 'review-needed bad-owner-check');
+  await f.start();
+  await f.state('ready');
+  const events = (await f.store.readEvents(f.task.id)).filter(e => e.type === 'result-reasked');
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].data, { gate: 'review', fault: 'Each owner check must say what the owner should check.' });
+  const runs = (await f.store.readRuns(f.task.id)).filter(r => r.step === 'review');
+  assert.equal(runs.length, 2);
+  const { prompt } = await f.store.readRunFiles(f.task.id, runs[1].run);
+  assert.match(prompt, /FOREMAN_STEP: review[\s\S]*Each owner check must say what the owner should check\./);
+  assert.match(prompt, /"owner_checks":\["  "\]\}\nKeep the code as is; fix only the result\. Return the same JSON with only that fixed\.$/);
+});
+
+test('scenario: two invalid owner checks stop with a result-format reason', async t => {
+  const f = await fixture(t, 'review-needed bad-owner-check-twice');
+  await f.start();
+  const stuck = await f.state('stuck');
+  assert.equal((await f.store.readEvents(f.task.id)).filter(e => e.type === 'result-reasked').length, 1);
+  assert.match(stuck.needs_you_reason, /wrong format twice \(Each owner check must say what the owner should check\)/);
+  assert.match(stuck.needs_you_reason, /result-format fault only; the code and tests are intact/);
+});
+
 async function arbitrationFixture(t: any, request: string, security = false) {
   const f = await fixture(t, request, true);
   await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: security ? ['review', 'security'] : ['review'] }));
