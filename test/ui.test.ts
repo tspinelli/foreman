@@ -6,7 +6,7 @@ import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
-import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
+import { acceptMoveNote, taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
@@ -132,7 +132,7 @@ test('task durations use minutes, hours and days', () => {
 
 test('the task top card places the feature picker beside the other side actions', () => {
   const empty = () => '';
-  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string }, state = 'plan-ready', also_read?: string[]) => {
+  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[]) => {
     const data = {
       task: {
         id: 'trial-0001', state, current_stage: 'Plan', feature, also_read,
@@ -154,7 +154,7 @@ test('the task top card places the feature picker beside the other side actions'
   assert.match(html, /<h2>Your call<\/h2>[\s\S]*?<div class="stage-side">/);
   assert.match(html, /<div class="stage-side">(?:(?!<\/div>)[\s\S])*Move to backlog[\s\S]*?Add a note[\s\S]*?<summary>Add to a feature<\/summary>/);
   assert.match(html, /<option value="feature\/offline">Offline reading<\/option>/);
-  const moved = render('feature/offline', { id: 'trial-0001', branch: 'feature/offline', name: 'Offline reading' });
+  const moved = render('feature/offline', { id: 'trial-0001', branch: 'feature/offline', name: 'Offline reading', state: 'done' });
   assert.match(moved, /trial-0001<\/button>\s*<span>Offline reading<\/span>/);
   assert.match(moved, /role="status">Moved to Offline reading<\/p>/);
   assert.match(moved, /<summary>Move to another feature<\/summary>/);
@@ -162,6 +162,51 @@ test('the task top card places the feature picker beside the other side actions'
   assert.doesNotMatch(html, /Can also read/);
   assert.match(render(undefined, undefined, 'done'), /<header class="page-head task-heading">[\s\S]*?class="state good">Finished<\/span>[\s\S]*?<\/header>/);
   assert.match(render(undefined, undefined, 'done', ['other']), /<span>Can also read: Other project<\/span>/);
+});
+
+test('a refused feature move keeps its destination, offers the exact fix and leaves Accept enabled', async () => {
+  const task = { id: 'trial-0001', state: 'ready' };
+  const data = { task, can_move_to_feature: true, task_features: [
+    { name: 'Other feature', branch: 'feature/other', open: true },
+    { name: 'Offline reading', branch: 'feature/offline', open: true },
+  ] };
+  const fix = { task: 'trial-0003', waits_on: 'trial-0002', after: [] };
+  const reason = 'trial-0003 has already started.';
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
+    part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
+    esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, buildBox: () => ({}),
+    store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+  });
+  const handlers = new Map<string, (event?: any) => Promise<void>>();
+  const bind = (node: string, _type: string, handler: (event?: any) => Promise<void>) => handlers.set(node, handler);
+  const root = { querySelector: (selector: string) => selector };
+  const calls: unknown[] = [];
+  let move: any;
+  const setMove = (next: object) => { move = next; };
+  const api = async (path: string, input: object) => {
+    calls.push([path, input]);
+    if (path.endsWith(task.id)) throw Object.assign(new Error(reason), { fix });
+  };
+  bindTaskFeature(root, bind, api, task.id, setMove, move);
+  const submit = handlers.get('#task-feature-move')!({
+    preventDefault() {}, submitter: { disabled: false },
+    currentTarget: { elements: { namedItem: () => ({ selectedOptions: [{ value: 'feature/offline', label: 'Offline reading' }] }) } },
+  });
+  assert.match(taskFeatureControls(data, String, move), /disabled>Moving…<\/button>/);
+  assert.match(actions(task, { stagePart: 'main', move }), /data-act="accept"[^>]*disabled[^>]*>Accept<\/button>.*Wait for the move to finish/);
+  await submit;
+  const refused = taskFeatureControls(data, String, move);
+  assert.match(refused, /id="task-feature" open/);
+  assert.match(refused, /value="feature\/offline" selected>Offline reading<\/option>\s*<\/select>\s*<p class="hint"[^>]*>trial-0003 has already started\.<\/p>/);
+  assert.equal((refused.match(/id="task-feature-fix"/g) || []).length, 1);
+  assert.match(refused, /Stop trial-0003 waiting on trial-0002<\/button>/);
+  assert.match(actions(task, { stagePart: 'main', move }), /<button class="primary" data-act="accept" data-task="trial-0001"\s+aria-describedby="[^"]+">Accept<\/button>.*Accept will land this task on the project base/);
+  bindTaskFeature(root, bind, api, task.id, setMove, move);
+  await handlers.get('#task-feature-fix')!();
+  assert.deepEqual(calls[1], ['/api/tasks/trial-0003', { method: 'PUT', body: { after: [], stop_waiting_on: 'trial-0002' } }]);
+  assert.match(taskFeatureControls(data, String, move), /Wait removed\. Choose Move task again\./);
 });
 
 test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
@@ -1220,7 +1265,7 @@ test('research page uses task styling, live history and usage without note metad
   const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
-  const start = source.indexOf('    paint() {', source.indexOf('export const task'));
+  const start = source.indexOf('    paint(immediate', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
     bind() {}, api() {}, researchModule: { researchPage }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
@@ -1397,7 +1442,7 @@ test('stuck research shows the reason and recommendation alongside the original 
     stages: [{ name: 'Research', state: 'in progress', label: 'Researching' }],
   };
   let rendered = '';
-  const render = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n(function () {\n' + source.slice(start, end) + '\n}})', {
+  const render = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n(function (immediate = false) {\n' + source.slice(start, end) + '\n}})', {
     t: task, stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
     tnum: (id: string) => id + ' ',
     categoryControls: '', trialBadge: '', stateClass: () => 'tone-bad', wireTaskControls() {}, bindStageRail() {},

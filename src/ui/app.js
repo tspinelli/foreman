@@ -875,7 +875,7 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, stop } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, stop, move } = {}) {
   const quietPrimary = stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
@@ -902,6 +902,12 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
   const isPrimary = a => stop ? a === recommended : a.primary;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
+  const accepts = a => ["accept", "accept-anyway"].includes(a.action);
+  const acceptNote = move && featuresModule.acceptMoveNote(t, move);
+  const disabled = a => busy || accepts(a) && move?.state === "pending";
+  const noteId = `accept-move-${esc(t.id)}`;
+  const noteAttrs = a => accepts(a) && acceptNote ? ` aria-describedby="${noteId}"` : "";
+  const moveHint = a => accepts(a) && acceptNote ? `<span class="hint" id="${noteId}" role="status">${esc(acceptNote)}</span>` : "";
   let html = stop?.hint?.(recommended, esc) || "";
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
@@ -910,12 +916,13 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${!stop || open === recommended ? (quietPrimary ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>${["accept", "accept-anyway"].includes(open.action) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
+        <button class="${!stop || open === recommended ? (quietPrimary && !accepts(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(busy || open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${isPrimary(a) && !quietPrimary ? "primary" : isPrimary(a) || a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>${["accept", "accept-anyway"].includes(a.action) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}`).join("") +
+      `<button class="${isPrimary(a) && (!quietPrimary || accepts(a)) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
+      moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : "")).join("") +
       (busy && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
     for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
@@ -976,7 +983,7 @@ async function act(taskId, key, note) {
   const t = knownTasks.get(taskId);
   if (!t) return;
   const a = actionsFor(t).find((x) => x.key === key);
-  if (!a) return;
+  if (!a || ["accept", "accept-anyway"].includes(a.action) && current?.featureMove?.id === taskId && current.featureMove.state === "pending") return;
   if (key === "finish-unlanded" && !confirm(`Finish without landing the code? ${t.unlanded ? t.unlanded + (t.unlanded === 1 ? " changed file stays" : " changed files stay") : "The changed files stay"} on branch ${t.branch} without being merged into the base. You can land them later from this task with Land it now.`)) return;
   if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
   const draft = note === undefined ? store.drafts.get(taskId) : { key, text: note, files: store.drafts.get(taskId)?.key === key ? store.drafts.get(taskId).files : [] };
@@ -1245,7 +1252,7 @@ function lazyPage(importPage) {
       return this.implementation.load.call(this, params);
     },
     refresh(...args) { return this.implementation?.refresh?.apply(this, args); },
-    paint() { this.implementation?.paint?.call(this); },
+    paint(...args) { this.implementation?.paint?.apply(this, args); },
     unmount() { this.implementation?.unmount?.call(this); },
   };
 }

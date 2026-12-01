@@ -1130,7 +1130,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     void route(req, res).finally(() => { if (mutation) activeRequests--; }).catch(error => {
       if (res.headersSent) { res.destroy(); return; }
       const expected = error instanceof ForemanError;
-      send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
+      send(res, { error: expected ? error.message : 'Foreman could not complete that request.', fix: expected ? error.fix : undefined }, expected ? error.status : 500);
     });
   });
   const proxy = new ProxyListener(store, server, options);

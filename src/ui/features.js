@@ -162,43 +162,67 @@ export function taskFeatureName({ task, task_features = [] }) {
 }
 
 export function taskFeatureStatus(task, move, esc) {
-  const message = move && move.id === task.id && move.branch === (task.feature || "") ? `Moved to ${esc(move.name)}` : "";
+  const message = move?.state === "done" && move.id === task.id && move.branch === (task.feature || "") ? `Moved to ${esc(move.name)}` : "";
   return `<p class="hint" role="status">${message}</p>`;
 }
 
-export function taskFeatureControls({ task, task_features = [], can_move_to_feature }, esc) {
+export function acceptMoveNote(task, move) {
+  if (move?.state === "pending") return "Wait for the move to finish.";
+  if (move?.state === "refused" || move?.state === "retry") return `Accept will land this task on ${task.feature || "the project base"}.`;
+  return "";
+}
+
+export function taskFeatureControls({ task, task_features = [], can_move_to_feature }, esc, move) {
   const destinations = task_features.filter(feature => feature.open && feature.branch !== task.feature);
   if (task.feature) destinations.unshift({ name: "Project base", branch: "" });
   if (!can_move_to_feature || !destinations.length) return "";
-  return `<details class="adv card" id="task-feature">
+  const active = move && move.state !== "done";
+  const pending = move?.state === "pending", disabled = pending || move?.fixing ? "disabled" : "";
+  const fix = active && move.fix;
+  return `<details class="adv card" id="task-feature"${active ? " open" : ""}>
     <summary>${task.feature ? "Move to another feature" : "Add to a feature"}</summary>
     <form class="stack" id="task-feature-move">
       <div><label for="task-feature-destination">Destination branch</label>
-      <select id="task-feature-destination" name="feature" aria-describedby="task-feature-hint">
-        ${destinations.map(({ name, branch }) => `<option value="${esc(branch)}">${esc(name)}</option>`).join("")}
+      <select id="task-feature-destination" name="feature" aria-describedby="task-feature-hint task-feature-status" ${disabled}>
+        ${destinations.map(({ name, branch }) => `<option value="${esc(branch)}"${active && move.branch === branch ? " selected" : ""}>${esc(name)}</option>`).join("")}
       </select>
+      <p class="hint" id="task-feature-status" role="status">${active ? esc(move.reason || "") : ""}</p>
+      ${fix ? `<button type="button" id="task-feature-fix" ${disabled}>Stop ${esc(fix.task)} waiting on ${esc(fix.waits_on)}</button>` : ""}
       <p class="hint" id="task-feature-hint">Choose where this task will land. The destination must already contain the task’s starting commit if work has begun.</p></div>
-      <div><button class="quiet" type="submit">Move task</button></div>
-      <p class="inline-error" role="alert"></p>
+      <div><button class="quiet" type="submit" ${disabled}>${pending ? "Moving…" : "Move task"}</button></div>
     </form>
   </details>`;
 }
 
-export function bindTaskFeature(root, bind, api, id, refresh) {
+export function bindTaskFeature(root, bind, api, id, setMove, move) {
   bind(root.querySelector("#task-feature-move"), "submit", async event => {
     event.preventDefault();
-    const form = event.currentTarget, button = event.submitter;
-    if (!button || button.disabled) return;
-    button.disabled = true;
+    if (!event.submitter || event.submitter.disabled || move?.state === "pending" || move?.fixing) return;
+    const { value: branch, label: name } = event.currentTarget.elements.namedItem("feature").selectedOptions[0];
+    const target = { id, branch, name };
+    setMove({ ...target, state: "pending" });
     try {
-      const destination = form.elements.namedItem("feature").selectedOptions[0];
-      const { value: branch, label: name } = destination;
       await api(`/api/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: { feature: branch } });
-      await refresh({ id, branch, name });
     } catch (error) {
-      form.querySelector('[role="alert"]').textContent = error.message;
-    } finally {
-      button.disabled = false;
+      setMove({ ...target, state: "refused", reason: error.message, fix: error.fix });
+      return;
+    }
+    await setMove({ ...target, state: "done" });
+  });
+  bind(root.querySelector("#task-feature-destination"), "change", event => {
+    if (move?.state !== "refused" && move?.state !== "retry") return;
+    const { value: branch, label: name } = event.currentTarget.selectedOptions[0];
+    setMove({ id, branch, name, state: "choosing" });
+  });
+  bind(root.querySelector("#task-feature-fix"), "click", async () => {
+    if (!move?.fix || move.fixing) return;
+    const { task, waits_on, after } = move.fix;
+    setMove({ ...move, fixing: true });
+    try {
+      await api(`/api/tasks/${encodeURIComponent(task)}`, { method: "PUT", body: { after, stop_waiting_on: waits_on } });
+      setMove({ id, branch: move.branch, name: move.name, state: "retry", reason: "Wait removed. Choose Move task again." });
+    } catch (error) {
+      setMove({ ...move, reason: error.message, fixing: false });
     }
   });
 }

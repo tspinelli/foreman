@@ -11,7 +11,7 @@ export function researchPage(page, {
   const report = t.research?.report;
   const featureName = taskFeatureName(page.data);
   const progress = stageRail(t, page.selectedStage, {
-    esc, reason: statusSentence(t), controls: `${agentNote(t)}${actionsHtml(t, { stagePart: "main" })}`,
+    esc, reason: statusSentence(t), controls: `${agentNote(t)}${actionsHtml(t, { stagePart: "main", move: page.featureMove })}`,
     side: `${backlogControls(t)}${actionsHtml(t, { stagePart: "side" })}`,
   });
   return `<header class="page-head task-heading">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>
@@ -22,9 +22,9 @@ export function researchPage(page, {
     </div></header>
     ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}
     ${report ? reportAnswer(report, esc) : ""}
-    ${progress || `<div class="card stack"><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${backlogControls(t)}</div>`}
+    ${progress || `<div class="card stack"><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t, { move: page.featureMove })}${backlogControls(t)}</div>`}
     ${report ? reportDetails(t, report, { esc, md }) : ""}
-    ${taskFeatureStatus(t, page.featureMove, esc)}${taskFeatureControls(page.data, esc)}
+    ${taskFeatureStatus(t, page.featureMove, esc)}${taskFeatureControls(page.data, esc, page.featureMove)}
     <details class="adv card" id="research-question"><summary>Your question and details</summary><div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${featureName ? `<p class="hint">Part of ${esc(featureName)}.</p>` : ""}${categoryControls}${trialBadge}
           ${taskLinks(t)}${taskEditor(t)}

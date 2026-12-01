@@ -126,10 +126,36 @@ test('scenario: a feature move preserves a plan and refuses running work or a mi
   await assert.rejects(f.store.editTask(id, { feature }), /Wait for this step to finish/);
   await f.store.updateTask(id, task => ({ ...task, state: 'plan-ready', plan: 'Keep this plan.' }));
   const dependent = await f.store.createTask(project.id, { title: 'Wait for the answer', request: 'Use the answer', after: [id] });
-  await assert.rejects(f.store.editTask(id, { feature }), new RegExp('Starts after on ' + dependent.id));
-  await f.store.editTask(dependent.id, { after: [] });
+  const backlog = await f.store.createTask(project.id, { title: 'Wait for the follow-up', request: 'Use the follow-up', after: [dependent.id], backlog: true });
+  const batch = await f.store.createTask(project.id, { title: 'Plan the follow-up', request: 'Plan these items', kind: 'batch' },
+    task => ({ ...task, batch: { items: [backlog.id, copy.id] } }));
+  const fix = { task: backlog.id, waits_on: dependent.id, after: [] };
+  await assert.rejects(f.store.editTask(id, { feature }), {
+    status: 409,
+    message: new RegExp(backlog.id + ' is part of an open batch'),
+    fix,
+  });
+  for (const task of [f.task, dependent, backlog]) assert.equal((await f.store.getTask(task.id)).feature, undefined);
+  await f.store.updateTask(batch.id, task => ({ ...task, state: 'cancelled' }));
   assert.equal((await f.store.editTask(id, { feature })).plan, 'Keep this plan.');
+  for (const [waiter, waitsOn] of [[dependent, id], [backlog, dependent.id]] as const) {
+    const moved = await f.store.getTask(waiter.id);
+    assert.equal(moved.feature, feature);
+    assert.deepEqual(moved.after, [waitsOn]);
+  }
   assert.equal((await f.store.editTask(id, { feature: '' })).feature, undefined);
+  await f.store.updateTask(backlog.id, task => ({ ...task, state: 'queued', base: startingCommit }));
+  await assert.rejects(f.store.editTask(id, { feature }), {
+    status: 409,
+    message: new RegExp(backlog.id + " has already started, so it can't follow " + dependent.id),
+    fix,
+  });
+  for (const task of [f.task, dependent, backlog]) assert.equal((await f.store.getTask(task.id)).feature, undefined);
+  await f.store.updateTask(backlog.id, task => ({ ...task, state: 'running' }));
+  await f.store.editTask(fix.task, { after: fix.after, stop_waiting_on: fix.waits_on });
+  assert.equal((await f.store.editTask(id, { feature })).feature, feature);
+  assert.equal((await f.store.getTask(backlog.id)).feature, undefined);
+  await f.store.editTask(id, { feature: '' });
 
   f.git('commit', '--allow-empty', '-qm', 'New starting commit');
   const base = f.git('rev-parse', 'HEAD');

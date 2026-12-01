@@ -1,8 +1,8 @@
 import { learnedIsolation, recentIsolation, type IsolationEvidence } from './test-isolation.ts';
-import { featuresFor, featureFinish, featureMoveProblem } from './features.ts';
+import { featuresFor, featureFinish, featureMoveProblem, featureWaiters, checkFeatureMove, checkFeatureWaiters, moveToFeature, withWaiterLocks, saveFeatureMove } from './features.ts';
 import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
-import { baseHead, featureHead, git, resolveBase } from '../worker/git.ts';
+import { baseHead } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { deepReviewConfig } from '../worker/config.ts';
 import { sharedRules } from './rules.ts';
@@ -613,10 +613,11 @@ export class ForemanStore {
       backlog: true, backlog_ordered: undefined, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
       worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
   }
-  async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }, stepRunning = () => false): Promise<Task> {
+  async editTask(id: string, { stop_running, stop_waiting_on, ...input }: { stop_running?: boolean; stop_waiting_on?: string; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }, stepRunning = () => false): Promise<Task> {
     const all = input.backlog === true ? await this.listTasks() : [];
     let from: Task['state'] | undefined;
     let released = false;
+    const move = { locks: [] as string[], waiters: new Map<Task, Task>() };
     const edit = () => this.updateTask(id, async task => {
       if (input.category !== undefined) {
         if (!isCategory(input.category)) throw new ForemanError('Choose a task category.');
@@ -636,38 +637,24 @@ export class ForemanStore {
         if (problem) throw new ForemanError(problem, 409);
         const feature = input.feature === '' ? undefined : await this.openFeature(task.project, input.feature);
         if (feature === task.feature) return task;
-        const tasks = await this.listTasks();
-        this.#after(task.after ?? [], tasks, task.project, id, feature);
-        const waiting = tasks.find(other => other.after?.includes(id) && (other.feature !== feature || other.project !== task.project));
-        if (waiting) throw new ForemanError(`Remove ${id} from Starts after on ${waiting.id} before moving this task.`, 409);
-        if ((task.worktree || task.branch || task.base) && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(task.base ?? '')) {
-          throw new ForemanError('Foreman could not find the starting commit for this task.', 409);
-        }
-        if (task.base) {
-          const project = await this.getProject(task.project);
-          const signal = AbortSignal.timeout(20000);
-          const destination = feature ?? 'the project base';
-          let common: string;
-          try {
-            const tip = feature ? await featureHead(project.repo, feature, signal) : await this.#moveBaseTip(project, signal);
-            common = await git(project.repo, ['merge-base', '--all', task.base, tip], signal);
-          } catch (error) {
-            if (!(error instanceof Error) || error.message !== 'git merge-base failed') {
-              throw new ForemanError(`Foreman could not check the task's starting commit against ${destination}. Check that the branch is available, then try again.`, 409);
-            }
-            common = '';
-          }
-          if (common !== task.base) throw new ForemanError(`The task's starting commit is not in ${destination}. Bring ${destination} up to date first, then move the task.`, 409);
-        }
+        await checkFeatureMove(this, task, feature);
         const running = featureMoveProblem(task, stepRunning());
         if (running) throw new ForemanError(running, 409);
-        // A worker that just claimed an inbox or queued task must read the new destination.
-        if (task.worker && ['inbox', 'queued'].includes(task.state)) task.worker.epoch = randomUUID();
-        return { ...task, feature, after_hint: undefined, overlap: undefined, overlap_ok: undefined };
+        await checkFeatureWaiters(this, task, feature, move, (waiter, projected) =>
+          this.#after(waiter.after ?? [], projected, waiter.project, waiter.id, feature));
+        return moveToFeature(task, feature);
       }
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
         return { ...task, overlap_ok: true, overlap: undefined };
+      }
+      if (stop_waiting_on !== undefined) {
+        const remaining = task.after?.filter(dependency => dependency !== stop_waiting_on);
+        if (Object.keys(input).length !== 1 || !task.after?.includes(stop_waiting_on) ||
+            !Array.isArray(input.after) || JSON.stringify(remaining) !== JSON.stringify(input.after)) {
+          throw new ForemanError('Starts after changed. Choose Move task again to see what still needs to change.', 409);
+        }
+        return { ...task, after: remaining?.length ? remaining : undefined, after_hint: undefined };
       }
       if (task.state !== 'inbox' && !(input.title !== undefined && Object.keys(input).length === 1) && !(['plan-ready', 'queued'].includes(task.state) && input.after !== undefined && Object.keys(input).length === 1) && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
@@ -688,24 +675,16 @@ export class ForemanStore {
         released = Boolean(task.backlog && !input.backlog); task.backlog = input.backlog;
       }
       return task;
+    }, input.feature === undefined ? undefined : move);
+    const editWaits = () => withLock(join(this.root, 'task-ids'), async () => {
+      if (input.feature !== undefined) move.locks = [...featureWaiters(id, await this.listTasks()).keys()].map(t => t.id).sort();
+      return edit();
     });
-    const editWaits = () => withLock(join(this.root, 'task-ids'), edit);
-    const task = input.feature === undefined ? await (input.after === undefined ? edit() : editWaits()) :
+    const task = input.feature === undefined ? await (input.after === undefined && stop_waiting_on === undefined ? edit() : editWaits()) :
       await withLock(await this.path('features', (await this.getTask(id)).project + '.json'), editWaits);
+    for (const waiter of move.waiters.keys()) await this.appendEvent(waiter.id, { t: task.updated, type: 'edited', text: `Followed ${id} to ${task.feature ?? 'the project base'}.`, data: {} });
     await this.appendEvent(id, { t: new Date().toISOString(), type: from ? 'backlogged' : released ? 'released' : 'edited', text: from ? 'Moved back to the backlog.' : input.overlap_ok ? 'The owner chose Start anyway.' : released ? 'Started the backlog task.' : 'Edited the task.', data: from ? { from, to: task.state } : {} });
     return task;
-  }
-  async #moveBaseTip(project: Project, signal: AbortSignal): Promise<string> {
-    const { repo } = project;
-    const { name, commit } = await resolveBase(repo, signal, project.base);
-    const remotes = (await git(repo, ['remote'], signal)).split('\n').filter(Boolean);
-    const configured = await git(repo, ['config', '--get', `branch.${name}.remote`], signal).catch(() => '');
-    const remote = remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes[0];
-    if (!remote) return commit;
-    if (remote === 'origin') return featureHead(repo, name, signal);
-    const tracking = `refs/remotes/${remote}/${name}`;
-    await git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', remote, `refs/heads/${name}:${tracking}`], signal);
-    return git(repo, ['rev-parse', '--verify', tracking + '^{commit}'], signal);
   }
   async prepareBacklogSelection(project: string, selection: { id: string; after: (task: Readonly<Task>) => string[]; auto_plan?: boolean }[], destination?: { feature?: string }) {
     const prepare = () => withLock(join(this.root, 'task-ids'), async () => {
@@ -788,13 +767,16 @@ export class ForemanStore {
     const [file] = this.#attachments([attachment], maxBytes);
     return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });
   }
-  async updateTask(id: string, update: (task: Task) => Task | Promise<Task>): Promise<Task> {
-    return withLock(join(this.root, id), async () => {
+  async updateTask(id: string, update: (task: Task) => Task | Promise<Task>, move?: { locks: string[]; waiters: Map<Task, Task> }): Promise<Task> {
+    return withLock(join(this.root, id), () => withWaiterLocks(this.root, move?.locks ?? [], async () => {
       const task = await this.getTask(id); const next = await update(structuredClone(task));
       if (next.id !== task.id || next.project !== task.project) throw new ForemanError('A task cannot change its id or project.');
       if (task.state !== 'stuck' && next.state === 'stuck') throw new ForemanError('A task can only be stopped through the stop sorter.');
-      next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
-    });
+      next.updated = new Date().toISOString();
+      if (move?.waiters.size) await saveFeatureMove(this, task, next, move.waiters, (path, record) => this.#saveTask(path, record));
+      else await this.#saveTask(await this.taskFile(id), next);
+      return this.getTask(id);
+    }));
   }
   async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; land_first?: boolean; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');

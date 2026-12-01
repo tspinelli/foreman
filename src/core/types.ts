@@ -307,8 +307,9 @@ export const PROJECT_COLORS = ['blue', 'sage', 'clay', 'plum', 'teal', 'ochre', 
 export class ForemanError extends Error {
   code: string;
   status: number;
-  constructor(message: string, status = 400, code = 'INVALID_INPUT') {
-    super(message); this.name = 'ForemanError'; this.code = code; this.status = status;
+  fix?: { task: string; waits_on: string; after: string[] };
+  constructor(message: string, status = 400, code = 'INVALID_INPUT', fix?: ForemanError['fix']) {
+    super(message); this.name = 'ForemanError'; this.code = code; this.status = status; this.fix = fix;
   }
 }
 export interface ActionError { code: 'INVALID_ACTION'; message: string }

@@ -116,7 +116,7 @@ export const task = {
     },
     async load({ id }) { this.id = id; this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     landingPriorityControl(task, disabled) { return task.id === this.id ? landingPriorityControl(task, disabled) : ""; },
-    async refresh(taskOnly = false, tabOnly = false) {
+    async refresh(taskOnly = false, tabOnly = false, immediate = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
       const request = this.detailRequest = api(`/api/tasks/${encodeURIComponent(this.id)}?view=${tab}`);
       try {
@@ -170,9 +170,9 @@ export const task = {
       if (this.data?.task.kind === "research" && this.data.task.state === "ready" && !this.data.task.research?.seen) {
         try { this.data.task = (await api(`/api/tasks/${encodeURIComponent(this.id)}/seen`, { method: "POST" })).task; } catch {}
       }
-      this.paint();
+      this.paint(immediate);
     },
-    paint() {
+    paint(immediate = false) {
       const root = document.getElementById("task"); if (!root) return;
       if (this.error) return patch(root, `<p class="crumb"><a href="/">Home</a></p><p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
@@ -184,8 +184,9 @@ export const task = {
         featuresModule.bindTaskFeature(root, bind, api, t.id, move => {
           if (current !== this || this.id !== move.id) return;
           this.featureMove = move;
-          return this.refresh();
-        });
+          if (move.state === "done") return this.refresh(false, false, true);
+          this.paint(true);
+        }, this.featureMove);
         if (!this.data.category_info) return;
         const category = root.querySelector("#task-category");
         if (category) category.onchange = async () => {
@@ -270,7 +271,7 @@ export const task = {
           esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
           agentNote, actionsHtml: stop ? (task, options) => actionsHtml(task, { ...options, stop }) : actionsHtml,
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord,
-        }));
+        }), undefined, immediate);
         bindStageRail(root, this);
         wireTaskControls();
         patch(document.getElementById("task-rest"), history);
@@ -302,7 +303,7 @@ export const task = {
       }) : "";
       const trySection = showingChanges ? "" : tryHtml(t, this.project);
       const railActions = (task, options) =>
-        (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) ? "" : actionsHtml(task, options);
+        (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) ? "" : actionsHtml(task, { ...options, move: this.featureMove });
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];
       const imageUrl = file => `/api/tasks/${encodeURIComponent(t.id)}/snapshot?file=${encodeURIComponent(file)}`;
@@ -325,7 +326,7 @@ export const task = {
         ${finish}
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
         ${taskTop(this, { esc, clock, md, projectName, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
-          categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc),
+          categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
           latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
@@ -343,7 +344,7 @@ export const task = {
         ${tabBar}
         ${showingChanges && remarks.length ? `<details class="adv card" id="test-review-remarks" open><summary>What the reviewer said about tests</summary>
           <p class="hint">These notes do not block landing. Read them in case one points to a fault.</p>
-          <ul class="rows">${remarks.map(n => `<li><span class="sub">${esc(n.slice("About a test file:".length).trim())}</span></li>`).join("")}</ul></details>` : ""}`);
+          <ul class="rows">${remarks.map(n => `<li><span class="sub">${esc(n.slice("About a test file:".length).trim())}</span></li>`).join("")}</ul></details>` : ""}`, undefined, immediate);
       bindStageRail(root, this);
       showUndo(document.getElementById("undo-host"), t);
       if (finishOverview) bindFeatureFinish(root, { project: t.project, review: featureReview, task: t, go, refresh: () => this.refresh() });
@@ -442,10 +443,10 @@ export const task = {
       diffHost.hidden = !showingChanges;
       const changesActions = document.getElementById("change-actions");
       const controls = showingChanges
-        ? (actionsBelow ? actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel }) : "") + tryHtml(t, this.project)
+        ? (actionsBelow ? actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel, move: this.featureMove }) : "") + tryHtml(t, this.project)
         : "";
       changesActions.hidden = !controls;
-      patch(changesActions, controls);
+      patch(changesActions, controls, undefined, immediate);
       // The diff lives outside the repainted region so comments and scroll survive live updates.
       const review = mergeReviewModule.syncMergeReview(document.getElementById("merge-diff-host"), t, api, mountDiff);
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
