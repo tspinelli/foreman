@@ -223,6 +223,8 @@ if (step === 'research') {
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
     const failure = request.includes('merge-check-fails') ? '// duplicate event\n' : '';
     writeFileSync('answer.js', 'export const answer = 42;\n' + failure);
+    if (request.includes('merge-touched-edit')) appendFileSync('analyticsEvents.ts', '// merged fix\n');
+    if (request.includes('merge-untouched-edit')) appendFileSync('.gitignore', '# unrelated resolver edit\n');
     if (failure && prompt.includes('Files you may edit')) appendFileSync('analyticsEvents.ts', '// Retry edit\n');
     if (!prompt.includes('Do NOT stage')) execFileSync('git', ['add', '--', 'answer.js']);
   }

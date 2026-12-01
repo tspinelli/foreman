@@ -118,6 +118,11 @@ export async function landingSlot(host: ShipHost, ctx: Context, key: string) {
 export async function resolveConflict(host: ShipHost, ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>, { resume = false } = {}): Promise<boolean> {
     const signal = ctx.controller.signal, cwd = task.worktree!;
     const run = (args: string[]) => git(cwd, args, signal);
+    if (resume && files.some(file => sensitivePath(project, file))) {
+      // A prepared merge also lists working-tree edits to paths that merged cleanly.
+      const conflicted = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+      if (conflicted.some(file => sensitivePath(project, file))) files = conflicted;
+    }
     const unmerged = () => run(['diff', '--name-only', '--diff-filter=U']);
     const merging = async () => { try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); return true; } catch { return false; } };
     const log = await run(['--literal-pathspecs', 'log', '--format=%B', 'HEAD..MERGE_HEAD', '--', ...files]);
@@ -140,13 +145,27 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     const titles = await run(['log', '--format=%s', '-30', 'HEAD..MERGE_HEAD']);
     const index = sensitive ? digest(await run(['ls-files', '-s', '-z'])) : '';
     const incoming = await run(['rev-parse', 'MERGE_HEAD']);
+    const touched = new Set<string>();
+    if (sensitive) {
+      const common = await run(['merge-base', head, incoming]);
+      for (const side of [head, incoming]) {
+        for (const file of (await run(['diff', '--name-only', '--no-renames', '-z', common, side])).split('\0')) {
+          if (file && !files.includes(file) && !file.endsWith('docs/agent-handoff.md') &&
+            agentsMayRead(project, file) && agentsMayRead(project, relative(project.subdir || '.', file))) touched.add(file);
+        }
+      }
+    }
+    const namedIn = (file: string, output: string) => {
+      const paths = [file, relative(project.subdir || '.', file), join(cwd, file)].map(path => RegExp.escape(path)).join('|');
+      return new RegExp(`(?<![\\w/.-])(?:${paths})(?![\\w/-]|\\.\\w)`).test(output);
+    };
     const reviewDir = sensitive ? await safePath(dirname(await host.store.taskFile(task.id)), 'merge-review') : '';
     const lastChange = (await host.store.readEvents(task.id)).findLast(event => typeof event.data.to === 'string' && event.data.from !== event.data.to);
     const note = lastChange && ['retry', 'more-budget'].includes(String(lastChange.data.action)) && typeof lastChange.data.note === 'string' ? lastChange.data.note : '';
     const ownerInstruction = note ? `\nThe owner's instruction for this merge (follow it): ${note}` : '';
-    const snapshot = async (file: string, i: number) => {
+    const snapshot = async (file: string, i: number, fromIndex = resume) => {
       const conflict = await safePath(reviewDir, i + '.conflict');
-      const executable = resume ? await mergeConflictSnapshot(cwd, file, conflict, signal) : await (async () => {
+      const executable = fromIndex ? await mergeConflictSnapshot(cwd, file, conflict, signal) : await (async () => {
         await writeFile(conflict, await reviewText(cwd, file));
         return Boolean((await lstat(join(cwd, file))).mode & 0o100);
       })();
@@ -177,9 +196,9 @@ Conflicted files: ${files.join(', ')}
 The task's intent is in Request, Approved plan and Previous result above.${ownerInstruction}${resume ? '\nContinue from the working files as they are. The listed files may already contain a prepared resolution.' : ''}
 Incoming commit titles:
 ${titles}
-Keep BOTH changes' behaviour. Resolve every conflict marker.${retry || ' Change nothing else.'}
+Keep BOTH changes' behaviour. Resolve every conflict marker.${retry || (touched.size ? `\nThese files were merged without conflicts but you may edit them if the merged result needs it:\n${[...touched].join('\n')}` : ' Change nothing else.')}
 Do NOT stage or run git add; ${sensitive ? 'leave the result in the working files.' : 'leave the result in the working files and Foreman stages them itself.'}
-Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch ${retry ? 'files outside the list above' : 'other files'}.`);
+Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch ${retry || touched.size ? 'files outside the lists above' : 'other files'}.`);
       } catch (error) {
         if (signal.aborted) throw signal.reason;
         if (error instanceof Paused || error instanceof Interrupted) throw error;
@@ -188,7 +207,19 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
         else why = `the agent stopped: ${firstLine(error)}`;
       }
       if (!why && (!await merging() || await run(['rev-parse', 'HEAD']) !== head)) why = 'the agent committed or aborted the merge';
-      if (!why && sensitive && await sensitiveChanges()) why = 'the agent changed the index, merge target or other files';
+      if (!why && sensitive) {
+        const extra = (await run(['diff', '--name-only', '--no-renames', '-z'])).split('\0').filter(file => file && !editable.includes(file));
+        const outside = extra.filter(file => !touched.has(file));
+        if (outside.length) why = `the agent changed ${outside.join(', ')}, which neither side of the merge changed`;
+        else {
+          const firstExtra = editable.length;
+          editable.push(...extra);
+          if (await sensitiveChanges()) why = 'the agent changed the index, merge target or other files';
+          else try {
+            for (const [i, file] of extra.entries()) await snapshot(file, firstExtra + i, true);
+          } catch (error) { why = firstLine(error); }
+        }
+      }
       if (!why && !sensitive) {
         for (const file of files) {
           if (conflictMarkers.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
@@ -237,21 +268,7 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       } catch (error) { why = firstLine(error); break; }
       if (failed.length && attempt < 2) {
         const diagnostics = failed.map(({ name, output }, i) => `${name} (${failures[i].command})\n${output}`).join('\n\n');
-        const incomingFiles = (await run(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=ACM', '-z', 'HEAD'])).split('\0').filter(Boolean);
-        const mentions = [note, ...failures.map(check => check.output)];
-        try {
-          for (const file of incomingFiles) {
-            const local = relative(project.subdir || '.', file);
-            if (editable.includes(file) || !agentsMayRead(project, file) || !agentsMayRead(project, local)) continue;
-            if (file.endsWith('docs/agent-handoff.md')) continue;
-            const paths = [file, local, join(cwd, file)].map(path => RegExp.escape(path)).join('|');
-            const named = new RegExp(`(?<![\\w/.-])(?:${paths})(?![\\w/-]|\\.\\w)`);
-            if (!mentions.some(text => named.test(text))) continue;
-            await snapshot(file, editable.length);
-            editable.push(file);
-          }
-        } catch (error) { why = firstLine(error); break; }
-        retry = `\nThe prepared merge failed its checks:\n${diagnostics}\n\nFiles you may edit\n${editable.join('\n')}\nFix these check failures by editing only the files in that list. Keep both changes' behaviour.`;
+        retry = `\nThe prepared merge failed its checks:\n${diagnostics}\n\nFiles you may edit\n${[...files, ...touched].join('\n')}\nFix these check failures by editing only the files in that list. Keep both changes' behaviour.`;
         continue;
       }
 
@@ -259,7 +276,11 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: undefined },
         merge_review: { head, incoming, index, files: editable, hashes, with: collision, checks } }));
       const status = failed.length ? ` The prepared resolution still fails ${failed.map(check => check.name).join(', ')}.` : '';
-      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy.${status} Open Merge review below to choose what happens next`, mergeRetryAdvice(base));
+      const missingFixes = [...touched].filter(file => !editable.includes(file) && failures.some(check => namedIn(file, check.output)));
+      const extra = editable.slice(files.length);
+      const extraStatus = extra.length ? ` It also changed ${extra.join(', ')}, which git merged without conflicts.` : '';
+      const missingStatus = missingFixes.length ? ` The merge also needs changes in ${missingFixes.join(', ')}.` : '';
+      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy.${status}${extraStatus}${missingStatus} Open Merge review below to choose what happens next`, mergeRetryAdvice(base));
     }
     if (why) {
       const saved = await abortMergeSafely(host.store, task, signal);

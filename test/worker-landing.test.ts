@@ -481,6 +481,27 @@ async function sensitiveMerge(t: Parameters<typeof fixture>[0], request: string)
   return f;
 }
 
+test('a review-needed merge keeps edits to files the merge touched and rejects edits to untouched files', async t => {
+  for (const scenario of ['touched', 'untouched']) await t.test(scenario, async t => {
+    const f = await sensitiveMerge(t, `Fix answer.js merge-${scenario}-edit`);
+    await writeFile(join(f.repo, 'analyticsEvents.ts'), 'export const event = "open";\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'Add newer work and an event'); f.git('push', '-q');
+    assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+    const stuck = await f.state('stuck');
+    if (scenario === 'touched') {
+      assert.deepEqual(stuck.merge_review?.files, ['answer.js', 'analyticsEvents.ts']);
+      assert.match((await mergeReviewDiff(f.store, stuck)).diff, /\+\/\/ merged fix/);
+      assert.match(stuck.needs_you_reason, /It also changed analyticsEvents\.ts/);
+      assert.ok((await f.store.transition(f.task.id, 'use-resolution')).ok);
+      await f.state('done');
+      assert.match(f.git('show', 'origin/main:analyticsEvents.ts'), /\/\/ merged fix/);
+    } else {
+      assert.equal(stuck.merge_review, undefined);
+      assert.match(stuck.needs_you_reason, /changed \.gitignore, which neither side of the merge changed/);
+    }
+  });
+});
+
 test('scenario: a sandbox-blocked merge saves partial edits and shows the sandbox stop', async t => {
   const f = await sensitiveMerge(t, 'Fix answer.js merge-sandbox-blocked');
   f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
@@ -582,10 +603,15 @@ test('scenario: Try again finishes a non-sensitive merge left in progress', asyn
 
 test('a sensitive merge retries failed landing checks with the diagnostics and allowed files', async t => {
   const f = await sensitiveMerge(t, 'Fix answer.js merge-check-fails');
+  const ready = await f.state('ready');
+  await writeFile(join(ready.worktree, 'taskEvents.ts'), 'export const taskEvent = "close";\n');
+  f.git('-C', ready.worktree, 'add', 'taskEvents.ts');
+  f.git('-C', ready.worktree, 'commit', '-qm', 'Add task event');
   await writeFile(join(f.repo, 'analyticsEvents.ts'), 'export const event = "open";\n');
   await writeFile(join(f.repo, 'check-types.js'), `import { readFileSync } from 'node:fs';
 if (readFileSync('answer.js', 'utf8').includes('duplicate event')) {
   console.error('analyticsEvents.ts(1,1): error TS1117: Duplicate event definition.');
+  console.error('taskEvents.ts(1,1): error TS1117: Duplicate task event definition.');
   process.exitCode = 1;
 }
 `);
@@ -603,9 +629,10 @@ if (readFileSync('answer.js', 'utf8').includes('duplicate event')) {
   for (const attempt of attempts.slice(1)) {
     const { prompt } = await f.store.readRunFiles(f.task.id, attempt.run);
     assert.match(prompt, /Type check \([^\n]*check-types\.js\)\n[^\n]*analyticsEvents\.ts.*TS1117/);
-    assert.ok(prompt.includes('Files you may edit\nanswer.js\nanalyticsEvents.ts\nFix these check failures'));
+    assert.ok(prompt.includes('Files you may edit\nanswer.js\ntaskEvents.ts\nanalyticsEvents.ts\ncheck-types.js\nFix these check failures'));
   }
   assert.match(stuck.needs_you_reason, /The prepared resolution still fails Type check/);
+  assert.match(stuck.needs_you_reason, /The merge also needs changes in taskEvents\.ts\./);
   assert.deepEqual(stuck.merge_review?.files, ['answer.js', 'analyticsEvents.ts']);
   assert.equal(stuck.merge_review?.checks?.failed?.[0]?.name, 'Type check');
   assert.match(stuck.merge_review?.checks?.failed?.[0]?.output ?? '', /TS1117/);
