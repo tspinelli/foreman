@@ -20,13 +20,15 @@ export function buildErrorHtml(task, details, busy = false, md = esc) {
     ${build ? `
     ${details.diagnoses.map(d => `<p>${esc(d.meaning)}</p>`).join('')}
     ${details.leftovers.length ? `<ul class="rows">${details.leftovers.map(b => `<li><code>${esc(b.pid)}: ${esc(b.command)}</code></li>`).join('')}</ul>` : ''}
-    <div class="actions">${fixes.map(f => `<button type="button" data-build-repair="${f}" ${busy || task.trying?.running ? 'disabled' : ''}>${esc(gateFailed && f === "build" ? "Run check again" : names[f])}</button>`).join('')}<button type="button" class="quiet" data-build-copy="commands">Copy the commands for Terminal</button><button type="button" class="quiet" data-build-diagnose ${busy ? 'disabled' : ''}>${busy ? 'Working…' : 'Ask an agent to diagnose'}</button></div>
+    <div class="actions">${fixes.map(f => `<button type="button" data-build-repair="${f}" ${busy || task.trying?.running ? 'disabled' : ''}>${esc(gateFailed && f === "build" ? "Run check again" : names[f])}</button>`).join('')}
+    ${details.commands ? '<button type="button" class="quiet" data-build-copy="commands">Copy the commands for Terminal</button>' : ''}
+    <button type="button" class="quiet" data-build-diagnose ${busy ? 'disabled' : ''}>${busy ? 'Working…' : 'Ask an agent to diagnose'}</button></div>
     ${fixes.includes('accept-lock') ? `<p class="hint">Accept CocoaPods lockfile prepares this copy again, keeps the Podfile.lock that pod install writes, and puts every other file back as it was. It commits only Podfile.lock to this task's branch. ${gateFailed ? 'Choose Run check again to compile the updated copy.' : 'Then check the copy again.'} Review that commit in the task's changes before you accept the task.</p>` : ''}
     ${details.legacy ? `<p class="hint">This task was stopped because the agent tried to build. Foreman now owns that step.</p><button type="button" data-build-finish ${busy ? 'disabled' : ''}>Finish without the agent's build</button>` : ''}
     ` : ''}
     <details class="adv" id="build-full-log"><summary>Show the full log</summary><div class="form"><label for="build-log-search">Find in the log</label><input id="build-log-search" type="search" data-build-search data-keep="build-log-search" value="${esc(details.search || '')}"><button type="button" class="quiet" data-build-copy="log">Copy full log</button><pre class="log" tabindex="0" data-build-full-text data-log="build-full"><code>${esc(details.search ? details.log.split('\n').filter(line => line.toLowerCase().includes(details.search.toLowerCase())).join('\n') || 'No matching lines.' : details.log)}</code></pre></div></details>
     ${build ? `
-    <details class="adv" id="build-terminal"><summary>Commands for Terminal</summary><pre class="log"><code>${esc(details.commands)}</code></pre></details>
+    ${details.commands ? `<details class="adv" id="build-terminal"><summary>Commands for Terminal</summary><pre class="log"><code>${esc(details.commands)}</code></pre></details>` : ''}
     ${details.preparation ? `<details class="adv" id="build-preparation"><summary>Preparation log</summary><pre class="log"><code>${esc(details.preparation)}</code></pre></details>` : ''}
     ${details.diagnosis ? `<div class="prose"><h3>Agent diagnosis</h3>${md(details.diagnosis.cause)}<pre class="log"><code>${esc([...details.diagnosis.evidence, ...details.diagnosis.fixes].join('\n'))}</code></pre></div>` : ''}
     ` : ''}

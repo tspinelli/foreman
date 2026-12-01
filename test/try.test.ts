@@ -10,6 +10,11 @@ import { promisify } from 'node:util';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture } from './server-fixture.ts';
 import { confirmTaskBundle, simulatorStatus, simulatorTarget } from '../src/worker/try-simulator.ts';
+import { deviceProgress, TryDevices } from '../src/worker/try-devices.ts';
+import { buildErrorHtml } from '../src/ui/build-errors.js';
+import type { Task } from '../src/core/types.ts';
+import { TryManager } from '../src/worker/try.ts';
+import { tryTargets } from '../src/core/validation.ts';
 import { shareFiles } from '../src/core/shared.ts';
 
 async function repoFixture(t: any) {
@@ -355,4 +360,148 @@ test('opening the simulator app does not confirm a task until Metro serves its i
   assert.ok(opened);
   const confirmed = await confirmTaskBundle(target, session.signal, () => { output = 'iOS Bundled 42ms index.js (3 modules)\n'; }, () => output, services);
   assert.ok(Number.isFinite(Date.parse(confirmed)));
+});
+
+function physical(id: string, name: string, tunnel = 'connected', pairing = 'paired', reality = 'physical') {
+  return { identifier: 'core-' + id, hardwareProperties: { reality, udid: id, marketingName: 'iPhone' },
+    deviceProperties: { name }, connectionProperties: { pairingState: pairing, tunnelState: tunnel } };
+}
+
+async function fakeDevices(t: test.TestContext, devices: ReturnType<typeof physical>[], locks: Record<string, boolean>, failInstall = '') {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-fake-devices-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const xcrun = join(root, 'fake-xcrun'), log = join(root, 'calls');
+  await writeFile(xcrun, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+const id = args[args.indexOf('--device') + 1];
+const output = result => fs.writeFileSync(args.at(-1), JSON.stringify({ result }));
+if (args[0] === 'template') {
+  const app = path.join(process.env.FOREMAN_BUILD_DIR, 'Build/Products/Debug-iphoneos/Demo App.app');
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(app, 'Info.plist'), '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.demo</string></dict></plist>');
+} else if (args[1] === 'list') output({ devices: ${JSON.stringify(devices)} });
+else if (args[2] === 'info') {
+  const locked = ${JSON.stringify(locks)}[id];
+  if (locked === undefined) process.exit(1);
+  output({ passcodeRequired: locked });
+} else if (args[2] === 'install') {
+  if (!fs.existsSync(path.join(args.at(-1), 'Info.plist'))) process.exit(2);
+  if (id === ${JSON.stringify(failInstall)}) { console.error('The device is locked.'); process.exit(1); }
+} else if (args[2] !== 'process' || args.at(-1) !== 'test.demo') process.exit(3);
+`, { mode: 0o700 });
+  return { detector: new TryDevices(xcrun), template: { name: 'Device template', full: `'${xcrun}' template "{device}"` },
+    calls: async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]) };
+}
+
+test('connected devices are listed with plain states', async t => {
+  const { detector, template, calls } = await fakeDevices(t, [
+    physical('a', 'Phone'), physical('b', 'Tablet'), physical('c', 'New phone', 'connected', 'unpaired'), physical('d', 'Offline', 'disconnected'),
+  ], { a: false, b: true });
+  const { store } = await fixture(t);
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, try: [template, { name: 'Simulator', full: 'true' }] });
+  const task = await store.createTask(project.id, { title: 'Try devices', request: '' });
+  const manager = new TryManager(store, detector); t.after(() => manager.close());
+  const entries = await manager.targets(task.id);
+  assert.deepEqual(entries.map(d => 'name' in d && d.name), ['Simulator', 'Phone', 'Tablet', 'New phone', 'Offline']);
+  assert.deepEqual((await detector.list()).map(d => [d.status, d.pickable]), [
+    ['ready', true], ['locked', true], ['not trusted', false], ['not reachable', false],
+  ]);
+  assert.equal((await calls()).filter(args => args[1] === 'list').length, 1);
+  assert.ok(tryTargets([template]));
+  assert.ok(!tryTargets([template, { ...template, name: 'Other devices' }]));
+  assert.ok(!tryTargets([{ ...template, fast: 'true' }]));
+});
+
+test('unavailable and simulator devices are not offered', async t => {
+  const { detector, calls } = await fakeDevices(t, [
+    physical('sim', 'Simulator', 'connected', 'paired', 'simulated'), physical('off', 'Unavailable', 'unavailable'), physical('phone', 'My phone'),
+  ], { phone: false });
+  assert.deepEqual((await detector.list()).map(d => d.id), ['phone']);
+  assert.deepEqual((await calls()).filter(args => args.includes('lockState')).map(args => args[5]), ['phone']);
+});
+
+test('a failed lock check never shows a device as ready', async t => {
+  const { detector } = await fakeDevices(t, [physical('a', 'Phone'), physical('b', 'Tablet', 'connected', 'unpaired')], {});
+  assert.deepEqual((await detector.list()).map(d => [d.status, d.pickable]), [['could not check', true], ['not trusted', false]]);
+  await assert.rejects(detector.select(['b']), /Tablet does not trust this Mac/);
+});
+
+async function installOnDevices(t: test.TestContext, ids: string[], failInstall = '') {
+  const fake = await fakeDevices(t, [physical('a', 'My phone'), physical('b', 'My tablet'), physical('c', 'Spare phone')], { a: false, b: false, c: false }, failInstall);
+  const f = await repoFixture(t);
+  let manager: TryManager;
+  const { json, store, beforeClose } = await fixture(t, store => ({ trying: manager = new TryManager(store, fake.detector) }));
+  beforeClose(() => manager.close());
+  await store.writeProject({ ...f.project, try: [fake.template] });
+  const task = await store.createTask(f.project.id, { title: 'Install a device build', request: '' });
+  await store.updateTask(task.id, task => ({ ...task, state: 'ready', base: f.base, worktree: f.tree }));
+  await assert.rejects(manager!.start(task.id, { devices: ids }, false), /Only the owner/);
+  const path = `/api/tasks/${task.id}/try`;
+  assert.equal((await json(path, 'POST', { target: fake.template.name })).status, 409);
+  const start = await json(path, 'POST', { devices: ids });
+  assert.equal(start.status, 200);
+  assert.equal(start.data.task.trying.mode, 'full');
+  for (let i = 0; i < 1200 && (await store.getTask(task.id)).trying?.running; i++) await new Promise(r => setTimeout(r, 25));
+  const result = (await store.getTask(task.id)).trying!;
+  assert.equal(result.running, false, result.output);
+  return { result, calls: (await fake.calls()).filter(args => !args.includes('--json-output')) };
+}
+
+test('two devices install in turn with per-device progress', async t => {
+  const { result, calls } = await installOnDevices(t, ['b', 'a']);
+  assert.equal(result.exit, 0, result.output);
+  assert.deepEqual(result.devices?.map(d => [d.id, d.status]), [['b', 'installed'], ['a', 'installed']]);
+  assert.deepEqual(calls[0], ['template', 'b']);
+  assert.deepEqual(calls[1].slice(0, -1), ['devicectl', 'device', 'install', 'app', '--device', 'a']);
+  assert.match(calls[1].at(-1)!, /Debug-iphoneos\/Demo App\.app$/);
+  assert.deepEqual(calls.slice(2), [['devicectl', 'device', 'process', 'launch', '--device', 'a', 'test.demo']]);
+});
+
+test('a failing device reports plainly while the other installs', async t => {
+  const { result, calls } = await installOnDevices(t, ['a', 'b', 'c'], 'b');
+  assert.equal(result.exit, 1);
+  assert.deepEqual(result.devices?.map(d => [d.name, d.status]), [['My phone', 'installed'], ['My tablet', 'failed'], ['Spare phone', 'installed']]);
+  assert.match(result.devices![1].message!, /Unlock My tablet and try again/);
+  assert.deepEqual(calls.filter(args => args[2] === 'process').map(args => args[5]), ['c']);
+});
+
+test('device install errors stay in Try it and build repairs skip the device template', async t => {
+  const { store, json, dir } = await fixture(t);
+  const project = await store.getProject('ibird-react');
+  const template = { name: 'Devices', full: 'install "{device}"' };
+  await store.writeProject({ ...project, subdir: '', checks: [], try: [template] });
+  const task = await store.createTask(project.id, { title: 'Try on phone', request: '' });
+  const path = `/api/tasks/${task.id}/build`;
+  const start = t.mock.method(TryManager.prototype, 'start', async () => task);
+  const devices: NonNullable<Task['trying']>['devices'] = [{ id: 'phone', name: 'Phone', status: 'waiting' }];
+  const progress = deviceProgress(devices);
+  const save = () => store.updateTask(task.id, current => ({ ...current, state: 'ready', worktree: dir, trying: {
+    since: new Date().toISOString(), running: false, mode: 'full', exit: 1, target: template.name, devices,
+    output: 'error: device command failed', command: 'echo FOREMAN_DEVICE', reason: 'Trying on phone',
+  } }));
+  progress('FOREMAN_DEVICE phone start\nThe device is locked.\nFOREMAN_DEVICE phone end 1\n');
+  await save();
+  assert.equal(devices[0].message, 'Unlock Phone and try again.');
+  const locked = await json(path);
+  assert.equal(locked.data.source, 'none');
+  assert.equal(buildErrorHtml(task, locked.data), '');
+
+  progress('FOREMAN_DEVICE phone start\n** BUILD FAILED **\nFOREMAN_DEVICE phone end 1\n');
+  await save();
+  const failed = await json(path);
+  assert.equal(failed.data.source, 'try');
+  assert.equal(failed.data.commands, '');
+  assert.doesNotMatch(buildErrorHtml(task, failed.data), /data-build-copy="commands"|data-build-repair="build"/);
+  const repair = () => json(path + '/repair', 'POST', { action: 'build' });
+  assert.equal((await repair()).status, 409);
+  assert.equal(start.mock.callCount(), 0);
+
+  const simulator = { name: 'Simulator', full: 'run-simulator' };
+  await store.writeProject({ ...project, subdir: '', try: [template, simulator] });
+  assert.equal((await json(path)).data.command, simulator.full);
+  assert.equal((await repair()).status, 200);
+  assert.deepEqual(start.mock.calls[0].arguments, [task.id, { target: simulator.name, mode: 'full', force: true }]);
 });

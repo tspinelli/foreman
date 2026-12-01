@@ -16,6 +16,7 @@ import { planTests } from '../worker/related-tests.ts';
 import { fullSuite, gateCommand, requiredGates } from '../worker/config.ts';
 import { baseHead, workdir, diff, taskHasChanges, git, changedFiles, ensureWorktree } from '../worker/git.ts';
 import type { TryManager } from '../worker/try.ts';
+import { deviceBuildFailure } from '../worker/try-devices.ts';
 
 const diagnosing = new Set<string>();
 const read = async (file: string) => readFile(file, 'utf8').catch((error: any) => { if (error.code === 'ENOENT') return ''; throw error; });
@@ -47,6 +48,11 @@ export async function stuckRecheck(store: ForemanStore, task: Task, project: Pro
     if (reason) return { reason, drop, checks_only: await canRetryChecks(store, task, events, signal) };
   } catch { return; }
 }
+function repairTarget(project: Project, previous?: string) {
+  const targets = project.try?.filter(target => !target.full.includes('{device}'));
+  return targets?.find(target => target.name === previous) ?? targets?.[0];
+}
+
 export async function buildDetails(store: ForemanStore, id: string) {
   const task = await store.getTask(id), project = await store.getProject(task.project);
   const folder = dirname(await store.taskFile(id));
@@ -54,7 +60,9 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const failed = failedBuild || task.gates?.find(gate => gate.status === 'failed' && gate.log);
   let log = '';
   const preparationFailed = Boolean(task.preparation?.error) || task.state === 'stuck' && /^Couldn't get the project ready:/.test(task.needs_you_reason);
-  const tryFailed = !failedBuild && !preparationFailed && Boolean(task.trying?.exit) && (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
+  const devices = task.trying?.devices;
+  const tryFailed = !failedBuild && !preparationFailed && Boolean(task.trying?.exit) && (!devices || devices.some(d => d.message === deviceBuildFailure(d.name))) &&
+    (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
   const agentBlocked = oldAgentBuild(task) || !failed && task.state === 'stuck' && /^Foreman's check failed at /.test(task.needs_you_reason);
   const source = failedBuild ? 'check' : preparationFailed ? 'preparation' : tryFailed ? 'try' : agentBlocked ? 'agent' : failed ? 'check' : 'none';
   const may_be_fixed = task.state === 'stuck' && task.worktree ? await stuckRecheck(store, task, project, await store.readEvents(id)) : undefined;
@@ -65,25 +73,29 @@ export async function buildDetails(store: ForemanStore, id: string) {
   if (!log && task.state === 'stuck' && /^The push was rejected:/.test(task.needs_you_reason)) log = await read(join(folder, 'landing.log'));
   if (!log) log = source === 'preparation' ? preparation || task.preparation?.error || task.needs_you_reason : source === 'agent' ? [task.needs_you_reason, task.result].filter(Boolean).join('\n\n') : source === 'try' ? task.trying?.output || '' : task.needs_you_reason || task.result;
   const cwd = task.worktree ? await workdir(task.worktree, project.subdir) : '';
-  let command = source === 'preparation' ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command : undefined;
+  let command = source === 'preparation' ? project.setup : tryFailed ? (devices ? undefined : task.trying?.command) : failed ? failed.command : undefined;
   if (!command && failed && source === 'check') {
     const signal = AbortSignal.timeout(20000);
     const files = cwd ? await changedFiles(task, project, signal) : [];
     const tests = cwd && failed.key === 'tests' ? await planTests(store, project, cwd, files, signal, Boolean(task.landing)) : undefined;
     command = tests?.command ?? gateCommand(project, failed, files).command;
   }
-  const reproduce = command || project.try?.find(target => target.name === task.trying?.target)?.full || project.try?.[0]?.full || project.checks[0] || '';
+  const target = repairTarget(project, task.trying?.target);
+  const reproduce = command || target?.full || project.checks[0] || '';
   const buildDir = await buildDirectory(store, project);
   const savedDiagnosis = await read(join(folder, 'diagnosis', 'result.json'));
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
   const problems = buildProblems(source === 'preparation' && task.preparation?.error ? task.preparation.error : log, reproduce, source !== 'check' || /^Foreman's check failed at /.test(task.needs_you_reason));
   for (const diagnosis of problems.diagnoses) {
+    if (!target && project.try?.length && !(task.state === 'stuck' && source === 'check')) {
+      diagnosis.fixes = diagnosis.fixes.filter(fix => fix !== 'build');
+    }
     if (may_be_fixed?.drop.some(fix => diagnosis.fixes.includes(fix))) {
       diagnosis.fixes = diagnosis.fixes.filter(fix => !may_be_fixed.drop.includes(fix));
       diagnosis.meaning = may_be_fixed.reason;
     }
   }
-  return { ...problems, may_be_fixed, log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
+  return { ...problems, may_be_fixed, log, preparation, source, command: reproduce, commands: reproduce && cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
 }
 export async function diagnoseBuild(store: ForemanStore, id: string) {
   if (diagnosing.has(id)) throw new ForemanError('A diagnosis is already running for this task.', 409);
@@ -125,7 +137,11 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
       return next;
     }
     if (beforeAutomaticRepair) throw new ForemanError('The failed check is no longer available.', 409);
-    return trying.start(id, { target: task.trying?.target || project.try?.[0]?.name, mode: 'full', force: true });
+    const previous = task.trying?.target;
+    const deviceRun = task.trying?.devices || project.try?.some(t => t.name === previous && t.full.includes('{device}'));
+    const target = previous && !deviceRun ? previous : repairTarget(project)?.name;
+    if (!target && project.try?.length) throw new ForemanError('Pick a connected device in Try it to build again.', 409);
+    return trying.start(id, { target, mode: 'full', force: true });
   }
   if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ProjectRepairBusy('Stop this project’s running work before repairing its files.', 409);
   await beforeAutomaticRepair?.();

@@ -8,7 +8,7 @@ const statusWords = {
 const visible = task => task && !task.kind && !["done", "cancelled"].includes(task.state) && (["ready", "stuck"].includes(task.state) || task.trying?.running);
 
 function session(id) {
-  if (!state.has(id)) state.set(id, { checked: new Set() });
+  if (!state.has(id)) state.set(id, { checked: new Set(), devices: new Set() });
   return state.get(id);
 }
 
@@ -17,13 +17,26 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
   const local = session(task.id);
   const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try]);
   if (local.loading === key || (!reload && local.key === key)) return;
+  clearTimeout(local.deviceRefresh);
   local.key = local.loading = key;
   void api(`/api/tasks/${encodeURIComponent(task.id)}/try`).then(({ targets }) => {
-    if (local.key === key) { local.targets = targets; delete local.statusError; }
+    if (local.key === key) {
+      local.targets = targets;
+      delete local.statusError;
+      for (const id of local.devices) if (!targets.some(d => d.device && d.pickable && d.id === id)) local.devices.delete(id);
+    }
   }, () => {
     if (local.key === key) local.statusError = "Could not check the targets. Reload the page to try again.";
   }).finally(() => {
-    if (local.loading === key) { delete local.loading; paint(); }
+    if (local.loading !== key) return;
+    delete local.loading;
+    if (project.try.some(t => t.full?.includes("{device}"))) {
+      local.deviceRefresh = setTimeout(() => {
+        delete local.key;
+        if (document.getElementById("try-it")?.dataset.tryTask === task.id) paint();
+      }, 15000);
+    }
+    paint();
   });
 }
 
@@ -51,13 +64,42 @@ function trySteps(target, run) {
   ];
 }
 
+function connectedDevices(local, run, project, esc, disabled) {
+  const configured = project?.try?.some(t => t.full?.includes("{device}"));
+  const targets = local.targets?.filter(t => t.device) || [];
+  const failed = local.statusError || local.targets?.find(t => t.deviceError)?.deviceError;
+  const count = local.devices.size;
+  const hints = {
+    locked: "Unlock this device before installing.",
+    "not reachable": "Reconnect this device by cable or Wi-Fi.",
+    "not trusted": "Unlock this device and tap Trust on its screen.",
+    "could not check": "Foreman could not check whether this device is unlocked. Unlock it. Try it will tell you if it cannot install.",
+  };
+  let picker = "";
+  if (!configured) picker = '<p class="hint">Add one full Try it command with {device} in Project settings to install on connected devices.</p>';
+  else if (!run?.devices || !run.running) {
+    if (failed) picker = `<p class="hint">${esc(failed)}</p>`;
+    else if (!targets.length) picker = `<p class="empty">${local.targets ? "No connected devices. Connect an iPhone or iPad with a cable or on the same Wi-Fi, unlock it, then wait a moment." : "Checking for connected devices…"}</p>`;
+    else picker = `<p class="hint">Pick one or more devices. Foreman builds once for the first device you pick and installs that build on each device in order.</p>
+      <div class="try-targets">${targets.map(d => `<div class="card" data-key="device-${esc(d.id)}"><label class="pick">
+        <input type="checkbox" data-try-device="${esc(d.id)}" ${local.devices.has(d.id) ? "checked" : ""} ${!d.pickable || run?.running ? "disabled" : disabled}> ${esc(d.name)}</label>
+        <p>${esc(d.model)} <span class="state tone-${d.status === "locked" ? "wait" : "quiet"}">${esc(d.status)}</span></p>
+        ${hints[d.status] ? `<p class="hint">${hints[d.status]}</p>` : ""}</div>`).join("")}</div>
+      <div class="actions"><button class="primary" data-try-install ${!count || run?.running ? "disabled" : disabled}>${count ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button></div>`;
+  }
+  return `<section class="stack"><h3>Connected devices</h3>${picker}
+    ${run?.devices ? `<div class="card" role="status"><h4>${run.running ? "Installation progress" : "Installation results"}</h4><ul class="rows">${run.devices.map(d =>
+      `<li><strong>${esc(d.name)}</strong> <span class="state tone-${d.status === "failed" ? "bad" : d.status === "installed" ? "good" : "quiet"}">${esc(d.status)}</span>${d.message ? `<p class="hint">${esc(d.message)}</p>` : ""}</li>`).join("")}</ul></div>` : ""}
+  </section>`;
+}
+
 export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   if (!visible(task)) return "";
   const local = session(task.id);
   const id = esc(task.id), run = task.trying;
-  const targets = project?.try || [];
-  const selected = targets.find(t => t.name === (run?.running ? run.target : local.target || run?.target)) || targets[0];
-  const statuses = new Map((local.targets || []).map(target => [target.name, target]));
+  const targets = (project?.try || []).filter(t => !t.full?.includes("{device}"));
+  const selected = run?.running && run.devices ? undefined : targets.find(t => t.name === (run?.running ? run.target : local.target || run?.target)) || targets[0];
+  const statuses = new Map((local.targets || []).filter(t => !t.device).map(target => [target.name, target]));
   const info = selected && statuses.get(selected.name);
   const active = selected && run?.target === selected.name ? run : undefined;
   const web = active?.testCopy ?? info?.testCopy;
@@ -76,7 +118,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
       return `<div class="card"><button class="quiet" data-keep="try-target-${esc(name)}" aria-pressed="${selected?.name === name}" data-try-select="${esc(name)}" ${run?.running ? "disabled" : ""}>${esc(name)}</button>
         <p><span class="state tone-${tone}">${label}</span></p>
         ${active?.running && active.target === name ? "" : `<p class="hint">${esc(target ? target.installed + ". " + target.reason : local.statusError || "Checking what this target can run.")}</p>`}</div>`;
-    }).join("")}</div>` : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
+    }).join("")}</div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
     ${selected ? `<div class="card">
       <h3>${esc(selected.name)}</h3>
       ${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
@@ -90,6 +132,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
           ? button(selected.name, "Try it now", "", "primary") + (web && !selected.fast ? "" : button(selected.name, "Full build", "full"))
           : button(selected.name, "Build and try", "full", "primary")}</div>
     </div>` : run?.running ? `<p class="hint">${esc(run.reason)}</p><button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
+    ${connectedDevices(local, run, project, esc, disabled)}
     ${run?.log || run?.output ? `<details class="adv" id="try-build-log"><summary>Watch the build</summary><p class="hint">Shows output from the current or last run.</p><pre class="log" data-log="try-${id}"><code>${webLinks(esc(run.output || "Waiting for output…"))}</code></pre></details>` : ""}
     ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
     ${steps.length || task.watch_for?.length ? `<div class="card"><h3>What to check</h3><p class="hint">Tick each item after checking it on the target.</p>
@@ -104,11 +147,15 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
 }
 
 export function handleTryClick(event, { api, current, refreshAll, act }) {
-  const button = event.target.closest("[data-try-select], [data-try-check], [data-try-start], [data-try-stop], [data-try-run], [data-try-send]");
+  const button = event.target.closest("[data-try-device], [data-try-install], [data-try-select], [data-try-check], [data-try-start], [data-try-stop], [data-try-run], [data-try-send]");
   if (!button) return false;
   const id = button.closest("[data-try-task]").dataset.tryTask;
   const local = session(id), task = current.data.task;
-  if (button.hasAttribute("data-try-check")) {
+  if (button.hasAttribute("data-try-device")) {
+    if (button.checked) local.devices.add(button.dataset.tryDevice);
+    else local.devices.delete(button.dataset.tryDevice);
+    current.paint();
+  } else if (button.hasAttribute("data-try-check")) {
     const step = task.check_steps[button.dataset.tryCheck];
     if (button.checked) local.checked.add(step);
     else local.checked.delete(step);
@@ -126,7 +173,7 @@ export function handleTryClick(event, { api, current, refreshAll, act }) {
     const custom = button.hasAttribute("data-try-run");
     const command = custom && document.getElementById("try-cmd-" + id).value.trim();
     if (custom && !command) { local.error = "Enter a command to run in this task’s copy."; current.paint(); return true; }
-    const body = stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    const body = button.hasAttribute("data-try-install") ? { devices: [...local.devices] } : stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     local.busy = true;
     delete local.error;
     current.paint();
