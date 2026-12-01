@@ -175,6 +175,7 @@ export async function agentReferenceAccess(project: Project | undefined, worktre
   } : undefined;
   return {
     guard, locations, sqlite, roots: targets.map(entry => entry.target),
+    links: targets.map(({ link, target }) => ({ link, target })),
     folders: targets.filter(entry => entry.folder).map(entry => entry.target),
     reads: targets.filter(entry => !entry.folder).map(entry => `Read(/${entry.target})`),
     deny: locations.flatMap(path => ['Edit', 'Write'].flatMap(tool => [`${tool}(/${path})`, `${tool}(/${path}/**)`])),

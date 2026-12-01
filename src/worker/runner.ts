@@ -425,7 +425,7 @@ async function executeAgent(options: {
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
     '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)),
       JSON.stringify([...unscopedWithheld, ...[...scopedWithheld, ...extraGitDirs].map(path => path.slice(1))]),
-      ...researchRoots])}`);
+      JSON.stringify(reference.links), ...researchRoots])}`);
   if (options.agent === 'codex') args.push(...reference.codex);
   if (reportGit && options.agent === 'codex') args.push(
     '-c', 'mcp_servers.foreman_git.tools={git={approval_mode="approve"}}',

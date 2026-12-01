@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -70,6 +70,34 @@ test('SQLite refuses private or unlisted files and limits query runtime', async 
   const root = join(f.repo, 'assets/readme.txt');
   assert.equal(await researchFiles([root], 'list_files', {}), root);
   await assert.rejects(researchFiles([root], 'write_file', { path: root }), /read-only tool/);
+});
+
+test('Research files follow named reference links and skip them in whole-copy searches', async t => {
+  const f = await fixture(t);
+  const folder = 'assets/content', name = folder + '/sample.txt', query = 'reference-only text';
+  await writeFile(join(f.repo, name), query);
+  await writeFile(join(f.repo, folder, 'withheld.txt'), query);
+  const outside = await mkdtemp(join(tmpdir(), 'foreman-research-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await symlink(outside, join(f.tree, 'other'));
+  await symlink(join(f.repo, folder), join(f.tree, 'assets/other'));
+  const call = (tool: string, input: { path?: string; query?: string }) =>
+    researchFiles([f.tree, ...f.targets.map(({ target }) => target)], tool, input, ['withheld.txt'], f.targets);
+  const files = await call('list_files', { path: folder });
+  assert.ok((files as string).split('\n').includes(join(f.tree, name)));
+  assert.doesNotMatch(files as string, /withheld\.txt/);
+  assert.equal(await call('read_file', { path: name }), query);
+  assert.equal(await call('search_files', { path: folder, query }), join(f.tree, name) + ':1: ' + query);
+  assert.equal(await call('search_files', { path: 'assets', query }), join(f.tree, name) + ':1: ' + query);
+  assert.ok((await call('list_files', { path: 'assets' }) as string).split('\n').includes(join(f.tree, name)));
+  assert.equal(await call('search_files', { path: '.', query }), '');
+  assert.equal(await call('search_files', { query }), '');
+  await assert.rejects(call('list_files', { path: 'other' }), /Links and private files/);
+  await assert.rejects(call('list_files', { path: 'assets/other' }), /Links and private files/);
+  await assert.rejects(call('read_file', { path: folder + '/withheld.txt' }), /not available/);
+  await writeFile(join(f.repo, folder, '.env'), 'synthetic private fixture');
+  await assert.rejects(call('read_file', { path: folder + '/.env' }), /not available/);
+  assert.doesNotMatch(await call('list_files', { path: folder }) as string, /\.env/);
 });
 
 test('SQLite rejects writes and leaves a WAL-mode reference untouched', async t => {

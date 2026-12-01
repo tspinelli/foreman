@@ -114,7 +114,7 @@ test('the file MCP server reads an extra root and refuses private paths and writ
   const call = (name: string, path: string) => ({ method: 'tools/call', params: { name, arguments: { path, content: 'overwrite' } } });
   const requests = [{ method: 'tools/list' }, call('write_file', publicFile), call('read_file', publicFile), ...blocked.map(path => call('read_file', path))];
   const output = execFileSync(process.execPath, [fileURLToPath(new URL('../src/worker/research-files.ts', import.meta.url)),
-    JSON.stringify(['withheld.txt']), repo, other], {
+    JSON.stringify(['withheld.txt']), '[]', repo, other], {
     encoding: 'utf8', input: requests.map((request, id) => JSON.stringify({ jsonrpc: '2.0', id, ...request })).join('\n') + '\n',
   }).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(output[0].result.tools.map((tool: { name: string }) => tool.name), ['read_file', 'list_files', 'search_files']);
