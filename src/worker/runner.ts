@@ -18,7 +18,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
 import { basename, join, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
-import { gitHistoryRetryPrompt, restrictedHistoryPrompt } from './prompts.ts';
+import { gitHistoryRetryPrompt, gitToolPrompt, restrictedHistoryPrompt } from './prompts.ts';
 import { isManaged } from './managed-paths.ts';
 import type { AlsoRead } from './also-read.ts';
 import type { Agent, Effort, AgentUsage, RunReceipt } from '../core/index.ts';
@@ -351,6 +351,7 @@ async function executeAgent(options: {
   const patterns = [...privatePaths];
   const restrictHistory = !options.readonly && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
+  if (options.gitDir && !(options.research && options.readonly)) prompt += '\n\n' + gitToolPrompt;
   if (restrictHistory) {
     prompt += '\n\n' + restrictedHistoryPrompt;
     if (options.gitHistoryRetry) prompt += '\n' + gitHistoryRetryPrompt;
@@ -386,12 +387,11 @@ async function executeAgent(options: {
   if (!options.readonly) {
     for (const dir of readDirectories) deny.push(`Edit(/${dir}/**)`, `Write(/${dir}/**)`);
   }
-  // Other read-only workflows use the research flag for file tools, without a report worktree.
-  const reportWorktree = options.research === true && options.readonly ? options.worktree : undefined;
+  const reportWorktree = (options.research === true && options.readonly) || options.gitDir ? options.worktree : undefined;
   const reportGit = reportWorktree || alsoRead.length ? {
     command: process.execPath,
     args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(withheld), reportWorktree ?? '',
-      ...(alsoRead.length ? [JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo, withheld }) => [id, { repo, withheld }])))] : [])],
+      JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo, withheld }) => [id, { repo, withheld }]))), options.gitDir ?? ''],
   } : undefined;
   const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcp = reportGit || reference.sqlite;
@@ -401,6 +401,7 @@ async function executeAgent(options: {
   const additionalDirectories = [...readDirectories, ...reference.folders];
   const permissions = { additionalDirectories, deny, ...(reference.reads.length ? { allow: reference.reads } : {}) };
   const denyWrite = [...extraFolders, ...extraGitDirs, ...reference.locations];
+  if (restrictHistory && options.gitDir) denyWrite.push(resolve(options.gitDir, 'objects'));
   const claudeSettings = {
     forceLoginMethod: 'claudeai', ...(mcp ? { disableAllHooks: true } : {}),
     permissions,

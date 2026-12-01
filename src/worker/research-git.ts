@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { delimiter as pathDelimiter, isAbsolute, posix, resolve } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { delimiter as pathDelimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -51,11 +52,44 @@ const extraPrivate = ['.git', '.ssh', '.aws', 'node_modules', '.npmrc', '.pypirc
 const globLiteral = (path: string) => path.replace(/[\\*?[\]]/g, '\\$&');
 const excludes = (pattern: string) => [`:(top,exclude,icase,glob)**/${pattern}`, `:(top,exclude,icase,glob)**/${pattern}/**`];
 
-/** Run only committed-history queries, using the shared refs of the report worktree. */
-export async function researchGit(cwd: string, args: string[], withheld: string[] = []) {
+async function pinnedRepository(worktree: string, commonDir: string) {
+  const refusal = () => new Error("This task's Git folder points somewhere else, so the git tool will not read it.");
+  const common = await realpath(commonDir).catch(() => { throw refusal(); });
+  const dotGit = join(worktree, '.git');
+  const gitDir = await (async () => {
+    const entry = await lstat(dotGit);
+    if (entry.isDirectory()) {
+      if (await realpath(dotGit) === common) return common;
+    } else if (entry.isFile()) {
+      const target = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(await readFile(dotGit, 'utf8'))?.[1];
+      if (target) {
+        const folder = await realpath(resolve(worktree, target));
+        if (dirname(folder) === join(common, 'worktrees') && (await lstat(folder)).isDirectory()) return folder;
+      }
+    }
+    throw refusal();
+  })().catch(() => { throw refusal(); });
+  const objects = join(common, 'objects');
+  const exists = (path: string) => lstat(path).catch(error => {
+    if (error.code !== 'ENOENT') throw refusal();
+  });
+  for (const path of [objects, join(objects, 'pack')]) {
+    if (path !== objects && !await exists(path)) continue;
+    const actual = await realpath(path).catch(() => { throw refusal(); });
+    const fromCommon = relative(common, actual);
+    if (fromCommon === '..' || fromCommon.startsWith('..' + sep) || isAbsolute(fromCommon)) throw refusal();
+  }
+  for (const name of ['alternates', 'http-alternates']) {
+    if (await exists(join(objects, 'info', name))) throw new Error("This task's repository uses alternate Git objects, so the git tool will not read it.");
+  }
+  return { GIT_DIR: gitDir, GIT_COMMON_DIR: common, GIT_OBJECT_DIRECTORY: objects, GIT_WORK_TREE: worktree };
+}
+
+/** Run only committed-history queries. */
+export async function researchGit(cwd: string, args: string[], withheld: string[] = [], commonDir?: string) {
   if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw new Error('Supply Git arguments as a list of strings.');
   const [name, ...input] = args;
-  if (!Object.hasOwn(options, name)) throw new Error(name ? `Git ${name} is not allowed. Report agents can only read history.` : 'Supply a read-only Git subcommand.');
+  if (!Object.hasOwn(options, name)) throw new Error(name ? `Git ${name} is not allowed. Agents can only read history.` : 'Supply a read-only Git subcommand.');
   const command = name as Command;
   const privatePaths = withheld.map(path => posix.normalize(path).replace(/\/$/, '').toLowerCase());
   const isPrivate = (value: string) => {
@@ -115,6 +149,7 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
     HOME: process.env.HOME,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_PAGER: 'cat',
+    ...(commonDir ? await pinnedRepository(cwd, commonDir) : {}),
   };
   const run = async (argv: string[], treeListing = false) => (await exec('git', [
     ...gitOptions, ...(treeListing ? ['-c', 'core.quotePath=false'] : []), ...argv,
@@ -257,10 +292,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const withheld: string[] = JSON.parse(process.argv[2]);
   const cwd = process.argv[3];
   const projects: Record<string, { repo: string; withheld: string[] }> = JSON.parse(process.argv[4] ?? '{}');
+  const commonDir = process.argv[5];
   const ids = Object.keys(projects);
   const tool = {
     name: 'git',
-    description: (cwd ? 'Read committed Git history in the report worktree. ' : 'Read committed Git history. ') +
+    description: (cwd ? "Read committed Git history in this task's repository. " : 'Read committed Git history. ') +
       (ids.length ? `Use project to read one of these other repositories: ${ids.join(', ')}. ` : '') +
       'Supply Git arguments as separate strings, starting with the subcommand.',
     inputSchema: {
@@ -287,7 +323,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
           }
           if (project === undefined && !cwd) throw new Error(`Name one of these projects: ${ids.join(', ')}.`);
           const entry = project === undefined ? { repo: cwd, withheld } : projects[project];
-          result = { content: [{ type: 'text', text: await researchGit(entry.repo, args, entry.withheld) }] };
+          result = { content: [{ type: 'text', text: await researchGit(entry.repo, args, entry.withheld, project === undefined ? commonDir : undefined) }] };
         } catch (error) {
           result = { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Git history could not be read.' }] };
         }

@@ -168,25 +168,25 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
     const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline';
     const worktree = mode === 'auxiliary' ? undefined : dir;
-    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research: report || mode === 'auxiliary', worktree, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const gitDir = mode === 'plan' || mode === 'code' ? join(dir, '.git') : undefined;
+    const hasGit = report || Boolean(gitDir);
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args = JSON.parse(outcome.parser.final);
     const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
     assert.equal(args.includes(effortFlag), !research);
     if (!research && agent === 'claude') assert.equal(args[args.indexOf(effortFlag) + 1], 'low');
     if (agent === 'claude') {
-      assert.equal(args.includes('--safe-mode'), !report);
-      assert.equal(args[args.indexOf('--permission-mode') + 1], research && !report ? 'plan' : 'dontAsk');
+      assert.equal(args.includes('--safe-mode'), !hasGit);
+      assert.equal(args[args.indexOf('--permission-mode') + 1], research && !hasGit ? 'plan' : 'dontAsk');
       const tools = args[args.indexOf('--tools') + 1];
       if (report) assert.doesNotMatch(tools, /\b(?:Edit|Write|Bash)\b/);
       assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
-      assert.equal(args[args.indexOf('--allowedTools') + 1], report ? tools + ',mcp__foreman_git__git' : tools);
+      assert.equal(args[args.indexOf('--allowedTools') + 1], hasGit ? tools + ',mcp__foreman_git__git' : tools);
       const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
-      assert.deepEqual(Object.keys(mcpServers), report ? ['foreman_git'] : []);
-      if (report) {
-        assert.equal(mcpServers.foreman_git.args.length, 3);
-        assert.equal(mcpServers.foreman_git.args[2], worktree);
-      }
+      assert.deepEqual(Object.keys(mcpServers), hasGit ? ['foreman_git'] : []);
+      if (hasGit) assert.deepEqual(mcpServers.foreman_git.args.slice(2), [worktree, '{}', gitDir ?? '']);
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+      assert.equal(settings.disableAllHooks, hasGit ? true : undefined);
       assert.deepEqual(settings.permissions.additionalDirectories, [join(dir, 'notes')]);
       const deny = ['Read(//**/secrets*.json)', 'Glob(//**/secrets*.json)', 'Grep(//**/secrets*.json)'];
       assert.ok(settings.sandbox.filesystem.denyRead.includes('/**/.env*'));
@@ -194,6 +194,8 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(//**/secrets.json)'));
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(**/.env)'));
       } else {
+        assert.deepEqual(settings.sandbox.filesystem.allowWrite, [gitDir]);
+        assert.ok(!settings.sandbox.filesystem.denyWrite?.includes(join(dir, '.git', 'objects')));
         deny.push(`Edit(/${join(dir, 'notes')}/**)`, `Write(/${join(dir, 'notes')}/**)`);
       }
       for (const rule of deny) assert.ok(settings.permissions.deny.includes(rule));
@@ -211,7 +213,12 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       }
       assert.equal(args.some(a => a.includes('mcp_servers.research_files.command')), research);
       assert.equal(args.includes('mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}'), research);
-      assert.equal(args.filter(a => a.startsWith('mcp_servers.foreman_git.')).length, report ? 3 : 0);
+      assert.equal(args.filter(a => a.startsWith('mcp_servers.foreman_git.')).length, hasGit ? 3 : 0);
+      if (hasGit) {
+        const prefix = 'mcp_servers.foreman_git.args=';
+        const gitArgs = args.find(a => a.startsWith(prefix))!.slice(prefix.length);
+        assert.deepEqual(JSON.parse(gitArgs).slice(2), [worktree, '{}', gitDir ?? '']);
+      }
       assert.equal(args.includes('--strict-config'), !research);
       assert.ok(args.includes('approval_policy="never"'));
       if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }
@@ -224,6 +231,7 @@ test('Also read gives both providers extra files and Git in report, plan and cod
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { runAgent } = await import('../src/worker/runner.ts');
+  const { git } = await import('../src/core/repositories.ts');
   const dir = await mkdtemp(join(tmpdir(), 'also-read-runner-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const cwd = join(dir, 'task'), cli = join(dir, 'cli.mjs'), repo = join(dir, 'other');
@@ -235,9 +243,14 @@ test('Also read gives both providers extra files and Git in report, plan and cod
     console.log(JSON.stringify(claude ? {type:'result',result:text} : {type:'item.completed',item:{type:'agent_message',text}}));
   `);
   const withheld = ['own-private.txt'], otherWithheld = ['other-private.txt'];
-  const project = { repo: join(dir, 'owner'), subdir: 'app' } as Project;
+  const project = { repo: join(dir, 'owner'), subdir: 'app', share_agents: { [withheld[0]]: false } } as Project;
   const ownerFolder = join(project.repo, project.subdir);
   await mkdir(ownerFolder, { recursive: true });
+  await git(project.repo, 'init', '-q');
+  await mkdir(join(cwd, project.subdir));
+  await git(cwd, 'init', '-q');
+  await writeFile(join(cwd, project.subdir, withheld[0]), 'withheld fixture\n');
+  await git(cwd, 'add', '-f', '--', join(project.subdir, withheld[0]));
   const scopedPaths = [join(await realpath(cwd), withheld[0]), join(await realpath(ownerFolder), withheld[0]),
     join(folder, otherWithheld[0])];
   const shellPaths = [...withheld, ...otherWithheld].flatMap(path => [`/**/${path}`, `/**/${path}/**`]);
@@ -271,7 +284,11 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       assert.ok(sandbox.filesystem.denyRead.includes(gitDir));
       assert.ok(sandbox.filesystem.denyWrite.includes(folder));
       assert.ok(!sandbox.filesystem.allowWrite.includes(folder));
-      if (mode === 'code') for (const tool of ['Edit', 'Write']) assert.ok(permissions.deny.includes(`${tool}(/${folder}/**)`));
+      if (mode === 'code') {
+        assert.ok(sandbox.filesystem.allowWrite.includes(join(cwd, '.git')));
+        assert.ok(sandbox.filesystem.denyWrite.includes(join(cwd, '.git', 'objects')));
+        for (const tool of ['Edit', 'Write']) assert.ok(permissions.deny.includes(`${tool}(/${folder}/**)`));
+      }
     } else {
       gitArgs = JSON.parse(config('mcp_servers.foreman_git.args')!);
       assert.equal(args.filter(arg => arg.startsWith('mcp_servers.foreman_git.')).length, 3);
@@ -286,9 +303,10 @@ test('Also read gives both providers extra files and Git in report, plan and cod
         for (const path of shellPaths) assert.ok(filesystem.includes(`${JSON.stringify(path)}="deny"`));
       } else assert.ok(args.includes('shell_tool'));
     }
-    assert.equal(gitArgs[2], mode === 'report' ? cwd : '');
+    assert.equal(gitArgs[2], cwd);
     assert.deepEqual(JSON.parse(gitArgs[1]), withheld);
     assert.deepEqual(JSON.parse(gitArgs[3]), { other: { repo, withheld: otherWithheld } });
+    assert.equal(gitArgs[4], join(cwd, '.git'));
   }
 });
 

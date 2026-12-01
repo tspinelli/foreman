@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -142,7 +142,7 @@ test('the Git MCP server routes selected projects through the same history guard
     const requests = [{ method: 'tools/list' }, ...queries.map(args => ({ method: 'tools/call', params: { name: 'git', arguments: args } }))];
     const input = requests.map((request, id) => JSON.stringify({ jsonrpc: '2.0', id, ...request })).join('\n') + '\n';
     return execFileSync(process.execPath, [fileURLToPath(new URL('../src/worker/research-git.ts', import.meta.url)), '[]', cwd,
-      JSON.stringify({ other: { repo: other, withheld: ['withheld.txt'] } })], { input, encoding: 'utf8' })
+      JSON.stringify({ other: { repo: other, withheld: ['withheld.txt'] } }), join(own, '.git')], { input, encoding: 'utf8' })
       .trim().split('\n').map(line => JSON.parse(line).result);
   };
   const query = (...args: string[]) => ({ project: 'other', args });
@@ -168,4 +168,113 @@ test('the Git MCP server routes selected projects through the same history guard
   assert.equal(selected.content[0].text, 'other initial\n');
   assert.deepEqual(await snapshot(), before);
   assert.equal(await readFile(join(other, 'file.txt'), 'utf8'), 'unstaged edit\n');
+});
+
+async function linkedHistory(t: import('node:test').TestContext) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'pinned-history-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo'), worktree = join(root, 'copy'), other = join(root, 'other');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  }).trim();
+  const commit = async (cwd: string, contents: string) => {
+    await writeFile(join(cwd, 'a.txt'), contents + '\n');
+    git(cwd, 'add', 'a.txt');
+    git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', contents);
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+  git(root, 'init', '-q', '-b', 'main', repo);
+  const base = await commit(repo, 'base text');
+  const head = await commit(repo, 'updated text');
+  git(repo, 'tag', 'v1', base);
+  git(repo, 'branch', 'second', base);
+  git(repo, 'worktree', 'add', '-q', '--detach', worktree, head);
+  git(root, 'init', '-q', '-b', 'main', other);
+  await commit(other, 'other repository text');
+  const common = join(repo, '.git'), gitDir = git(worktree, 'rev-parse', '--absolute-git-dir');
+  const marker = join(root, 'helper-ran'), helper = join(root, 'marker.sh');
+  await writeFile(helper, `#!/bin/sh\nprintf '%s\\n' ran >> '${marker.replaceAll("'", "'\\''")}'\n`, { mode: 0o700 });
+  return { root, repo, worktree, other, git, base, head, common, gitDir, marker, helper,
+    read: (...args: string[]) => researchGit(worktree, args, [], common) };
+}
+
+test('the git tool runs no program from a hostile repository config', async t => {
+  const { root, repo, worktree, other, git, base, head, common, gitDir, marker, helper, read } = await linkedHistory(t);
+  const hooks = join(root, 'hooks'), included = join(root, 'included.config'), trace = join(root, 'trace');
+  const commands = ['log', 'show', 'diff', 'blame', 'grep', 'tag', 'branch', 'rev-list', 'ls-tree', 'cat-file', 'describe', 'merge-base'];
+  await mkdir(hooks);
+  for (const name of ['post-index-change', 'reference-transaction', 'pre-auto-gc', 'fsmonitor-watchman']) await symlink(helper, join(hooks, name));
+  const keys = [
+    'core.fsmonitor', 'core.pager', 'core.sshCommand', 'core.editor', 'core.askPass', 'core.alternateRefsCommand',
+    'diff.external', 'diff.hostile.command', 'diff.hostile.textconv', 'filter.hostile.clean', 'filter.hostile.smudge', 'filter.hostile.process',
+    'gpg.program', 'gpg.ssh.program', 'gpg.x509.program', 'credential.helper', 'uploadpack.packObjectsHook', 'hook.hostile.command',
+    ...['log', 'show', 'diff', 'blame', 'grep', 'tag', 'branch'].map(name => `pager.${name}`),
+  ];
+  const hostile = [
+    ...keys.map(key => [key, helper]), ...commands.map(name => [`alias.${name}`, `!${helper}`]),
+    ['core.hooksPath', hooks], ['core.worktree', other], ['filter.hostile.required', 'true'], ['log.showSignature', 'true'],
+    ['hook.hostile.event', 'post-index-change'], ['trace2.eventTarget', trace], ['protocol.ext.allow', 'always'],
+    ['remote.origin.url', `ext::${helper}`], ['remote.origin.promisor', 'true'],
+  ];
+  for (const [key, value] of hostile) git(root, 'config', '--file', included, key, value);
+  git(repo, 'config', 'extensions.worktreeConfig', 'true');
+  git(repo, 'config', 'include.path', included);
+  git(repo, 'config', `includeIf.gitdir:${gitDir}.path`, included);
+  const config = await readFile(included, 'utf8');
+  await writeFile(join(common, 'config'), config, { flag: 'a' });
+  await writeFile(join(gitDir, 'config.worktree'), config);
+  await writeFile(join(common, 'info', 'attributes'), '* diff=hostile filter=hostile\n');
+  await writeFile(join(worktree, 'a.txt'), 'uncommitted text\n');
+
+  assert.match(await read('log', '-p'), /\+updated text/);
+  assert.match(await read('show', 'HEAD'), /\+updated text/);
+  assert.equal(await read('show', 'HEAD:a.txt'), 'updated text\n');
+  assert.match(await read('diff', base, head), /-base text\n\+updated text/);
+  assert.match(await read('blame', 'a.txt'), /updated text/);
+  assert.match(await read('grep', 'updated'), /a\.txt:updated text/);
+  assert.equal(await read('tag', '-l'), 'v1\n');
+  assert.match(await read('branch', '-a'), /second/);
+  assert.equal(await read('rev-list', '--count'), '2\n');
+  assert.match(await read('ls-tree', '-r'), /blob .*a\.txt/);
+  assert.equal(await read('cat-file', '-p', 'HEAD:a.txt'), 'updated text\n');
+  assert.match(await read('describe', '--tags', 'HEAD'), /^v1-1-g/);
+  assert.equal(await read('merge-base', 'HEAD', 'second'), base + '\n');
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
+  await assert.rejects(stat(trace), { code: 'ENOENT' });
+});
+
+test("the git tool stays on the task's own repository", async t => {
+  const { repo, worktree, other, git, common, gitDir, marker, helper, read } = await linkedHistory(t);
+  const dotGit = join(worktree, '.git'), otherGit = join(other, '.git');
+  git(other, 'config', 'core.fsmonitor', helper);
+  const gitfile = await readFile(dotGit, 'utf8');
+  await writeFile(dotGit, `gitdir: ${otherGit}\n`);
+  await assert.rejects(read('log'), /Git folder points somewhere else/);
+  const nestedGitfile = join(common, 'worktrees', 'redirect');
+  await writeFile(nestedGitfile, `gitdir: ${otherGit}\n`);
+  await writeFile(dotGit, `gitdir: ${nestedGitfile}\n`);
+  await assert.rejects(read('log'), /Git folder points somewhere else/);
+  await rm(nestedGitfile);
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
+  await writeFile(dotGit, gitfile);
+
+  await writeFile(join(gitDir, 'commondir'), otherGit + '\n');
+  const log = await read('log', '--format=oneline');
+  assert.match(log, /updated text[\s\S]*base text/);
+  assert.doesNotMatch(log, /other repository text/);
+  git(repo, 'config', 'core.worktree', other);
+  assert.equal(await read('log', '--format=oneline'), log);
+  assert.equal(await read('show', 'HEAD:a.txt'), 'updated text\n');
+
+  for (const name of ['alternates', 'http-alternates']) {
+    const alternate = join(common, 'objects', 'info', name);
+    await writeFile(alternate, join(otherGit, 'objects') + '\n');
+    await assert.rejects(read('log'), /uses alternate Git objects/);
+    await rm(alternate);
+  }
+  const pack = join(common, 'objects', 'pack');
+  await rm(pack, { recursive: true });
+  await symlink(join(otherGit, 'objects', 'pack'), pack);
+  await assert.rejects(read('log'), /Git folder points somewhere else/);
 });

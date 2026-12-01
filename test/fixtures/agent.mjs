@@ -185,7 +185,9 @@ if (step === 'research') {
   }
   if (request.includes('plan-wrong')) { done({ plan_wrong: { reason: 'The report folder is cleared.', corrected_plan: 'Return the report in the result.' } }); process.exit(0); }
   if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {
-    emit({ type: 'system', subtype: 'init', session_id: 'review-session' });
+    const mcp = claude && JSON.parse(args[args.indexOf('--mcp-config') + 1] ?? '{}');
+    const tools = mcp?.mcpServers?.foreman_git ? ['mcp__foreman_git__git'] : [];
+    emit({ type: 'system', subtype: 'init', session_id: 'review-session', tools });
     writeFileSync('.fake-review-started', '1');
     setInterval(() => {}, 1000);
   } else {
