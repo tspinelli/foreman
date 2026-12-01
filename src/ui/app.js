@@ -111,7 +111,10 @@ function statusSentence(t) {
   }
   if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
   if (t.worker?.pause?.reason && t.worker.pause.until > Date.now()) return t.worker.pause.reason;
-  if (["inbox", "queued"].includes(t.state) && t.after?.length) return `Waiting for ${t.after.join(", ")} to land${!t.kind && (!hasPlan(t) || t.replan) ? "; it will be planned then" : ""}.`;
+  if (["inbox", "queued"].includes(t.state) && t.after?.length) {
+    const reasons = t.after.map(id => knownTasks.get(id)?.kind === "research" ? `the report in ${id} to be ready` : `${id} to land`);
+    return `Waiting for ${reasons.join(" and ")}${!t.kind && (!hasPlan(t) || t.replan) ? "; it will be planned then" : ""}.`;
+  }
   const waiting = store.activity.get(t.id);
   if (["inbox", "queued", ...LIVE].includes(t.state) && store.waiting.has(t.id)) return waiting;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
@@ -963,7 +966,7 @@ async function rememberDependencies(tasks, loaded) {
   const ids = new Set(tasks.filter(t => ["inbox", "plan-ready", "queued"].includes(t.state)).flatMap(t => t.after || []));
   await Promise.all([...ids].filter(id => !present.has(id)).map(async id => {
     try {
-      const { task } = await api(`/api/tasks/${encodeURIComponent(id)}?summary=1`);
+      const { task } = await api(`/api/tasks/${encodeURIComponent(id)}?summary=related`);
       remember([{ ...knownTasks.get(id), ...task }]);
     } catch { knownTasks.delete(id); }
   }));

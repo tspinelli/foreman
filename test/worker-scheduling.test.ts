@@ -115,6 +115,40 @@ test('scenario: planning waits for landing and a cancelled dependency needs the 
   assert.equal((await f.state('ready')).after, undefined);
 });
 
+for (const [kind, initial, satisfied] of [
+  ['research', 'ready', 'ready'],
+  ['research', 'running', 'ready'],
+  [undefined, 'ready', 'done'],
+] as const) test(`scenario: waits for ${kind ?? 'code'} dependency from ${initial} until ${satisfied}`, async t => {
+  const f = await fixture(t, 'Fix answer.js approval-needed');
+  const dependency = await f.store.createTask('trial', { title: 'First', request: '' },
+    task => ({ ...task, kind, state: initial }));
+  const reportReady = Promise.withResolvers<void>();
+  if (initial === 'running') {
+    // Hold the report in running until the dependent has had a chance to start.
+    const transition = f.store.transition.bind(f.store);
+    t.mock.method(f.store, 'transition', async (...args: Parameters<typeof transition>) => {
+      if (args[0] === dependency.id && args[1] === 'report-ready') await reportReady.promise;
+      return transition(...args);
+    });
+  }
+  await f.store.editTask(f.task.id, { after: [dependency.id] });
+  try {
+    await f.start();
+    if (initial !== satisfied) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const waiting = await f.store.getTask(f.task.id);
+      assert.equal(waiting.state, 'inbox');
+      assert.deepEqual(waiting.after, [dependency.id]);
+      assert.deepEqual(await f.store.readRuns(waiting.id), []);
+      if (initial === 'ready') await f.store.updateTask(dependency.id, task => ({ ...task, state: satisfied }));
+    }
+  } finally {
+    reportReady.resolve();
+  }
+  assert.equal((await f.state('plan-ready', 10000)).after, undefined);
+});
+
 for (const changed of [false, true]) test(`scenario: replan after landing with changed files=${changed}`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const dependency = await f.store.createTask('trial', { title: 'First', request: '' }, task => ({ ...task, state: 'done' }));
@@ -157,6 +191,20 @@ for (const landed of [false, true]) test(`scenario: planner reports a dependency
   if (!landed) { assert.deepEqual(task.after, [dependency.id]); assert.equal(task.plan, ''); }
   await until(async () => (await f.store.readRuns(task.id)).some(run => run.ended));
   assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'plan').length, landed ? 2 : 1);
+});
+
+test('scenario: planner names a ready report and continues without parking', async t => {
+  const f = await fixture(t);
+  const report = await f.store.createTask('trial', { title: 'First', request: '' },
+    task => ({ ...task, kind: 'research', state: 'ready' }));
+  await f.store.editTask(f.task.id, { request: 'approval-needed report-dependency ' + report.id });
+  await f.start();
+  const tree = await until(async () => (await f.store.readRuns(f.task.id)).length && (await f.store.getTask(f.task.id)).worktree, 10000);
+  await writeFile(join(tree, '.fake-dependency-ready'), '');
+  const task = await f.state('plan-ready', 10000);
+  assert.equal(task.after, undefined);
+  assert.equal((await f.store.readEvents(task.id)).some(event => event.type === 'dependency-found'), false);
+  assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'plan').length, 1);
 });
 
 test('a mentioned dependency holds a small plan for an explicit choice', async t => {
