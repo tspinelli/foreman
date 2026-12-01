@@ -215,6 +215,11 @@ if (step === 'research') {
     }
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
+  if (request.includes('merge-sandbox-blocked')) {
+    appendFileSync('answer.js', '// Partial resolver edit\n');
+    done({ sandbox_blocked: { what: 'read the inputs for the merge', why: 'permission was denied' } });
+    process.exit(0);
+  }
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
     const failure = request.includes('merge-check-fails') ? '// duplicate event\n' : '';
     writeFileSync('answer.js', 'export const answer = 42;\n' + failure);

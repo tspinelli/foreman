@@ -1129,7 +1129,7 @@ export class Worker {
     };
   }
   async #ship(ctx: Context, project: Project, task: Task) { return ship(this.#shipHost(), ctx, project, task); }
-  async #resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>): Promise<boolean> { return resolveConflict(this.#shipHost(), ctx, project, task, base, files, beforeCommit); }
+  async #resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>, options?: Parameters<typeof resolveConflict>[7]): Promise<boolean> { return resolveConflict(this.#shipHost(), ctx, project, task, base, files, beforeCommit, options); }
   #checkHost() {
     return { store: this.store, task: this.#task.bind(this), save: this.#save.bind(this), event: this.#event.bind(this), closed: () => this.#closed };
   }

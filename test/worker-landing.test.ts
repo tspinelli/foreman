@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, rm, chmod, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, readdir, rm, chmod, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate } from '../src/core/types.ts';
-import { stuckReason } from '../src/core/stuck-reasons.ts';
+import { normaliseReason, stuckReason } from '../src/core/stuck-reasons.ts';
 import { landingNetworkRecovered, networkErrorLine, taskStop, waitingForLandingNetwork } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
@@ -253,13 +253,14 @@ test('scenario: retrying an unchanged merge stop warns once and then stays quiet
   await f.store.transition(f.task.id, 'retry');
   const quiet = await f.state('stuck');
   assert.equal(quiet.circling_warning, circle.circling_warning);
-  assert.equal(quiet.needs_you_reason, circle.needs_you_reason);
+  assert.equal(normaliseReason(quiet.needs_you_reason), normaliseReason(circle.needs_you_reason));
   assert.equal(quiet.needs_you, false);
   const stops = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'stuck');
   assert.equal(stops.filter(event => event.data.ask?.circling).length, 1);
   assert.equal(stops.at(-1)?.data.ask?.quiet, true);
   // The warning lives beside the stop, so reason counts and retry escalation still see the real reason.
-  assert.ok(stops.every(event => event.text === circle.needs_you_reason && stuckReason(event.text).key !== 'other:foreman is going in circles on this task'));
+  assert.ok(stops.every(event => normaliseReason(event.text) === normaliseReason(circle.needs_you_reason) &&
+    stuckReason(event.text).key !== 'other:foreman is going in circles on this task'));
 });
 
 test('scenario: a confirmed landing regression gets one automatic fix and a failed fix waits for Try again', async t => {
@@ -270,10 +271,12 @@ test('scenario: a confirmed landing regression gets one automatic fix and a fail
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\nexport const latest = true;\n'); f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
   const upstream = f.git('rev-parse', 'main');
   await f.store.transition(f.task.id, 'accept'); const stuck = await f.state('stuck');
-  assert.equal(stuck.needs_you, true); assert.equal(stuck.needs_you_reason, "Couldn't merge: the latest main changed the same lines in answer.js, and the agent could not resolve it: conflict markers remain in answer.js.");
+  assert.equal(stuck.needs_you, true);
+  assert.match(stuck.needs_you_reason, /^Couldn't merge: the latest main changed the same lines in answer\.js, and the agent could not resolve it: conflict markers remain in answer\.js\. Foreman undid the unfinished merge and saved the agent's edits in .+\.patch\. Try again starts the merge again\.$/);
   const runs = (await f.store.readRuns(f.task.id)).length;
+  f.git('-C', ready.worktree, 'fetch', 'origin', 'main');
+  assert.throws(() => f.git('-C', ready.worktree, 'merge', 'FETCH_HEAD'));
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
-  execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
   const project = await f.store.getProject('trial');
   const allow = join(f.root, 'allow-repair');
   const check = `echo 'An existing problem on main.'; grep -q 'answer = 7' answer.js || { grep -q 'export const latest = true' answer.js && test -f "${allow}"; } || echo 'src/ui/app.js has 1930 lines (limit 1926).'; exit 1`;
@@ -477,6 +480,105 @@ async function sensitiveMerge(t: Parameters<typeof fixture>[0], request: string)
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
   return f;
 }
+
+test('scenario: a sandbox-blocked merge saves partial edits and shows the sandbox stop', async t => {
+  const f = await sensitiveMerge(t, 'Fix answer.js merge-sandbox-blocked');
+  f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /^The agent's sandbox stopped it: .*permission was denied/);
+  const mergeHead = f.git('-C', stuck.worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD');
+  assert.equal(existsSync(mergeHead), false);
+  const folder = dirname(await f.store.taskFile(f.task.id));
+  const patch = (await readdir(folder)).find(name => /^merge-attempt-.*\.patch$/.test(name));
+  assert.ok(patch);
+  assert.match(await readFile(join(folder, patch), 'utf8'), /\+\/\/ Partial resolver edit/);
+  assert.ok((await f.store.readEvents(f.task.id)).some(event => event.type === 'landing-merge' && event.text.includes(patch)));
+});
+
+async function preparedSensitiveMerge(t: Parameters<typeof fixture>[0]) {
+  const f = await sensitiveMerge(t, 'Fix answer.js');
+  await writeFile(join(f.repo, 'events.js'), 'export const event = "open";\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work and an event'); f.git('push', '-q');
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const first = await f.state('stuck');
+  assert.ok(first.merge_review);
+  await f.store.updateTask(f.task.id, task => ({ ...task, merge_review: undefined,
+    landing: { ...task.landing, checks_pending: true, review_head: first.merge_review.head } }));
+  await writeFile(join(first.worktree, 'events.js'), 'export const event = "resolved";\n');
+  return { ...f, first };
+}
+
+test('scenario: Try again continues a prepared merge still in progress to checks and Merge review', async t => {
+  const f = await preparedSensitiveMerge(t);
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  const events = (await f.store.readEvents(f.task.id)).length;
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  const proposed = await f.state('stuck');
+  assert.deepEqual(proposed.merge_review?.files, ['answer.js', 'events.js']);
+  assert.match(proposed.needs_you_reason, /still in the middle of that merge/);
+  assert.doesNotMatch(proposed.needs_you_reason, /not uptodate/);
+  assert.match((await mergeReviewDiff(f.store, proposed)).diff, /\+export const event = "resolved";/);
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs);
+  assert.ok((await f.store.readEvents(f.task.id)).slice(events).some(event => event.type === 'check-passed'));
+  assert.ok((await f.store.transition(f.task.id, 'use-resolution')).ok);
+  await f.state('done');
+  assert.equal(f.git('show', 'origin/main:events.js'), 'export const event = "resolved";');
+});
+
+test('scenario: Try again after the base moved saves the earlier edits and merges again', async t => {
+  const f = await preparedSensitiveMerge(t);
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  await writeFile(join(f.first.worktree, 'resolver-notes.txt'), 'Keep this untracked work.\n');
+  await f.store.updateTask(f.task.id, task => ({ ...task, merge_review: f.first.merge_review }));
+  await writeFile(join(f.repo, 'newer.txt'), 'The incoming tip moved.\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Move the base'); f.git('push', '-q');
+  const latest = f.git('rev-parse', 'HEAD');
+  assert.ok((await f.store.transition(f.task.id, 'use-resolution')).ok);
+  const proposed = await f.state('stuck');
+  assert.equal(proposed.merge_review?.incoming, latest);
+  assert.equal(proposed.merge_review?.approved, undefined);
+  assert.doesNotMatch(proposed.needs_you_reason, /not uptodate/);
+  assert.equal(f.git('rev-parse', 'origin/main'), latest);
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
+  const folder = dirname(await f.store.taskFile(f.task.id));
+  const [patch] = (await readdir(folder)).filter(name => /^merge-attempt-.*\.patch$/.test(name));
+  assert.ok(patch);
+  assert.match(await readFile(join(folder, patch), 'utf8'), /\+export const event = "resolved";/);
+  const ref = f.git('for-each-ref', '--format=%(refname)', 'refs/foreman/merge-attempt/');
+  assert.ok(ref.startsWith('refs/foreman/merge-attempt/'));
+  assert.equal(f.git('show', ref + ':resolver-notes.txt'), 'Keep this untracked work.');
+  assert.ok((await f.store.readEvents(f.task.id)).some(event =>
+    event.text.includes('The latest main moved since the prepared resolution') && event.text.includes(patch) && event.text.includes(ref)));
+});
+
+test('scenario: Try again finishes a non-sensitive merge left in progress', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start();
+  const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
+  const incoming = f.git('rev-parse', 'HEAD');
+  const run = (...args: string[]) => f.git('-C', ready.worktree, ...args);
+  run('fetch', 'origin', 'main');
+  assert.throws(() => run('merge', 'FETCH_HEAD'));
+  await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
+  await f.store.updateTask(f.task.id, task => ({ ...task, landing: { checks_pending: true } }));
+  assert.ok((await f.store.transition(f.task.id, 'stuck', 'The task copy is still in the middle of a merge.')).ok);
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  const resolved = await f.state('ready');
+  assert.equal(resolved.base, incoming);
+  assert.equal(run('rev-parse', 'HEAD^2'), incoming);
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.state('done');
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs);
+  assert.equal(f.git('show', 'origin/main:answer.js'), 'export const answer = 42;');
+  assert.ok((await f.store.readEvents(f.task.id)).every(event => !/not uptodate/.test(event.text)));
+});
 
 test('a sensitive merge retries failed landing checks with the diagnostics and allowed files', async t => {
   const f = await sensitiveMerge(t, 'Fix answer.js merge-check-fails');

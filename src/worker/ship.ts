@@ -10,6 +10,7 @@ import type { FeatureUpdates } from './feature-updates.ts';
 import { changedFilesFrom, ensureWorktree, git, workdir } from './git.ts';
 import type { Context } from './index.ts';
 import { firstLine, Interrupted, landBatch, landTask, landingKey, revertLandingProblem } from './landing.ts';
+import { abortMergeSafely, conflictMarkers, mergeConflictSnapshot, mergeRetryAdvice } from './merge-state.ts';
 import { recheckQueuedProposals } from './proposal-refresh.ts';
 import { digest, reviewText } from './reviews.ts';
 import { releaseTaskSlotWait } from './task-budget.ts';
@@ -114,7 +115,7 @@ export async function landingSlot(host: ShipHost, ctx: Context, key: string) {
     } catch (error) { resolve(); throw error; }
 }
 
-export async function resolveConflict(host: ShipHost, ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>): Promise<boolean> {
+export async function resolveConflict(host: ShipHost, ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>, { resume = false } = {}): Promise<boolean> {
     const signal = ctx.controller.signal, cwd = task.worktree!;
     const run = (args: string[]) => git(cwd, args, signal);
     const unmerged = () => run(['diff', '--name-only', '--diff-filter=U']);
@@ -128,7 +129,7 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     }
     if (collision !== task.merge_with) await host.save(ctx, current => ({ ...current, merge_with: collision }));
     const source = collision ? `${base} (from ${collision}'s landing)` : base;
-    const stop = async (why: string) => { await host.move(ctx, 'stuck', `Couldn't merge: the latest ${source} changed the same lines in ${files.join(', ')}, and ${why}.`); return false; };
+    const stop = async (why: string, advice: string) => { await host.move(ctx, 'stuck', `Couldn't merge: the latest ${source} changed the same lines in ${files.join(', ')}, and ${why}.${advice ? ' ' + advice : ''}`); return false; };
     const sensitive = files.find(file => sensitivePath(project, file));
     const sensitiveReason = `${sensitive} is marked sensitive for this project, so it was not resolved automatically`;
     const head = await run(['rev-parse', 'HEAD']);
@@ -145,8 +146,11 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     const ownerInstruction = note ? `\nThe owner's instruction for this merge (follow it): ${note}` : '';
     const snapshot = async (file: string, i: number) => {
       const conflict = await safePath(reviewDir, i + '.conflict');
-      await writeFile(conflict, await reviewText(cwd, file));
-      await chmod(conflict, (await lstat(join(cwd, file))).mode & 0o100 ? 0o700 : 0o600);
+      const executable = resume ? await mergeConflictSnapshot(cwd, file, conflict, signal) : await (async () => {
+        await writeFile(conflict, await reviewText(cwd, file));
+        return Boolean((await lstat(join(cwd, file))).mode & 0o100);
+      })();
+      await chmod(conflict, executable ? 0o700 : 0o600);
     };
     const sensitiveChanges = async () => digest(await run(['ls-files', '-s', '-z'])) !== index ||
       await run(['rev-parse', 'MERGE_HEAD']) !== incoming ||
@@ -168,9 +172,9 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     for (let attempt = 0; !why && attempt < (sensitive ? 3 : 1); attempt++) {
       blocked = undefined;
       try {
-        await host.agent(ctx, project, 'fix', cwd, `FOREMAN_MERGE_RESOLVE
+        if (!resume || note || attempt > 0) await host.agent(ctx, project, 'fix', cwd, `FOREMAN_MERGE_RESOLVE
 Conflicted files: ${files.join(', ')}
-The task's intent is in Request, Approved plan and Previous result above.${ownerInstruction}
+The task's intent is in Request, Approved plan and Previous result above.${ownerInstruction}${resume ? '\nContinue from the working files as they are. The listed files may already contain a prepared resolution.' : ''}
 Incoming commit titles:
 ${titles}
 Keep BOTH changes' behaviour. Resolve every conflict marker.${retry || ' Change nothing else.'}
@@ -187,9 +191,9 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       if (!why && sensitive && await sensitiveChanges()) why = 'the agent changed the index, merge target or other files';
       if (!why && !sensitive) {
         for (const file of files) {
-          if (/^(<{7}|={7}|>{7})( |$)/m.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
+          if (conflictMarkers.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
         }
-        if (!why) await run(['add', '--', ...files]).catch(() => {});
+        if (!why) await run(['--literal-pathspecs', 'add', '--', ...files]).catch(() => {});
         if (!why && await unmerged()) why = 'unmerged paths remain';
         if (!why && await run(['diff', '--name-only'])) why = 'unstaged changes remain';
         if (!why && JSON.stringify(entries) !== JSON.stringify(await otherEntries())) why = 'it changed other files';
@@ -201,7 +205,7 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       try {
         for (const [i, file] of editable.entries()) {
           const bytes = await reviewText(cwd, file);
-          if (/^(<{7}|={7}|>{7})( |$)/m.test(bytes.toString())) throw new Error(`conflict markers remain in ${file}`);
+          if (conflictMarkers.test(bytes.toString())) throw new Error(`conflict markers remain in ${file}`);
           const mode = (await lstat(join(reviewDir, i + '.conflict'))).mode & 0o100;
           if (((await lstat(join(cwd, file))).mode & 0o100) !== mode) throw new Error(`the agent changed permissions on ${file}`);
           const proposal = await safePath(reviewDir, i + '.proposed');
@@ -255,15 +259,20 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: undefined },
         merge_review: { head, incoming, index, files: editable, hashes, with: collision, checks } }));
       const status = failed.length ? ` The prepared resolution still fails ${failed.map(check => check.name).join(', ')}.` : '';
-      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy.${status} Open Merge review below to choose what happens next`);
+      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy.${status} Open Merge review below to choose what happens next`, mergeRetryAdvice(base));
     }
     if (why) {
-      if (await run(['rev-parse', 'HEAD']) !== head || !await merging()) {
+      const saved = await abortMergeSafely(host.store, task, signal);
+      if (!saved || saved.head !== head) {
         // A resolver-created commit must never become trusted input on retry.
         await run(['reset', '--hard', head]);
-      } else if (sensitive || !await unmerged()) await run(['merge', '--abort']);
-      if (blocked) throw blocked;
-      return stop(`${sensitive ? sensitiveReason + "; " : ""}the agent could not resolve it: ${why}`);
+      }
+      if (blocked) {
+        if (saved) await host.landingHost().event(ctx.id, 'landing-merge', `Foreman undid the unfinished merge and saved the agent's edits in ${saved.patch} and ${saved.ref}.`);
+        throw blocked;
+      }
+      const advice = saved ? `Foreman undid the unfinished merge and saved the agent's edits in ${saved.patch}. Try again starts the merge again.` : '';
+      return stop(`${sensitive ? sensitiveReason + ". " : ""}the agent could not resolve it: ${why}`, advice);
     }
     await beforeCommit?.();
     await run(['commit', '--no-edit']);

@@ -17,6 +17,8 @@ import { digest } from './reviews.ts';
 import { jobScope } from './job-needs.ts';
 import { landingCommand } from './stage-command.ts';
 import { applyingProposalPaths, prepareProposal } from './proposal-refresh.ts';
+import { abortMergeSafely, mergeHead, mergeRetryAdvice, preparedResolution } from './merge-state.ts';
+import { BudgetStop } from './task-budget.ts';
 
 // Landing several waiting tasks together, moved intact from the Worker class (this. → host.).
 interface LandingHost {
@@ -261,7 +263,7 @@ interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> 
   checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready' | 'landed', note?: string): Promise<Task>;
-  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>): Promise<boolean>;
+  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>, options?: { resume?: boolean }): Promise<boolean>;
   reviewText(root: string, file: string): Promise<Buffer>;
   featureUpdates: FeatureUpdates;
   isControlError(error: unknown): boolean;
@@ -269,11 +271,16 @@ interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> 
 
 export type MergeHost = Pick<TaskLandingHost, 'store' | 'save' | 'move' | 'event' | 'reviewText' | 'resolveConflict'>;
 
-export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, base: string): Promise<Task | undefined> {
+export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, base: string, { keepMerge = false } = {}): Promise<Task | undefined> {
   const signal = ctx.controller.signal, isolate = task.landing?.isolate;
   const run = (args: string[]) => git(task.worktree!, args, signal);
   const stop = (reason: string) => host.move(ctx, 'stuck', reason);
   const review = task.merge_review;
+  if (keepMerge && !review?.approved) {
+    if (!review) return task;
+    return host.save(ctx, current => ({ ...current, merge_review: undefined,
+      landing: { ...current.landing, checks_pending: true, review_head: review.head } }));
+  }
   if (review?.approved) {
     const matches = await (async () => {
       if (await run(['rev-parse', 'HEAD']) !== review.head || await run(['rev-parse', 'MERGE_HEAD']) !== review.incoming || digest(await run(['ls-files', '-s', '-z'])) !== review.index) return false;
@@ -294,7 +301,8 @@ export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, bas
     }
     if (!stagedMatches) {
       await host.save(ctx, current => ({ ...current, merge_review: { ...review, approved: false } }));
-      await stop("The proposed resolution changed after you reviewed it. Press Try again for a new proposal, or choose I'll resolve it myself."); return undefined;
+      const advice = await mergeHead(task.worktree!, signal) ? ' ' + mergeRetryAdvice(base) : '';
+      await stop("The proposed resolution changed after you reviewed it. Press Try again for a new proposal, or choose I'll resolve it myself." + advice); return undefined;
     }
     if (await run(['ls-files', '-u'])) throw new Error('Unmerged files remain after staging the approved resolution');
     task = await host.save(ctx, current => ({ ...current, merge_review: undefined }));
@@ -302,17 +310,17 @@ export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, bas
   } else if (review || task.landing?.review_head) {
     const head = review?.head ?? task.landing!.review_head!;
     if (await run(['rev-parse', 'HEAD']) !== head) throw new Error('The task branch moved during review. Restore the reviewed task commit before retrying');
-    if (await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) await run(['merge', '--abort']);
+    const saved = await abortMergeSafely(host.store, task, signal);
+    if (saved) await host.event(ctx.id, 'landing-merge', `The earlier edits are saved in ${saved.patch} and ${saved.ref}. Starting the merge again.`);
     task = await host.save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true, isolate, resolved_files: current.landing?.resolved_files } }));
   }
-  const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
+  const conflicts = !keepMerge && await run(['diff', '--name-only', '--diff-filter=U']);
   if (conflicts) {
-    await git(task.worktree!, ['merge', '--abort'], signal);
-    await host.event(ctx.id, 'landing-merge', `Starting the merge again from the latest ${base}.`);
+    const saved = await abortMergeSafely(host.store, task, signal);
+    if (!saved) throw new Error('There are unresolved files in the task copy without a merge in progress');
+    await host.event(ctx.id, 'landing-merge', `The earlier edits are saved in ${saved.patch} and ${saved.ref}. Starting the merge again from the latest ${base}.`);
   }
-  let merging = false;
-  try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
-  if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
+  if (await mergeHead(task.worktree!, signal)) await run(['commit', '--no-edit']);
   return task;
 }
 
@@ -333,7 +341,10 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   const syncing = feature?.action === 'sync', finishing = feature?.action === 'finish';
   let base = project.base ?? '';
   const isolate = Boolean(task.landing?.isolate);
-  const stop = async (reason: string) => { await host.move(ctx, 'stuck', reason); };
+  const stop = async (reason: string, statusSignal = signal) => {
+    const inProgress = !landingNetworkLine(reason) && task.worktree && await mergeHead(task.worktree, statusSignal).catch(() => '');
+    await host.move(ctx, 'stuck', inProgress ? reason + ' ' + mergeRetryAdvice(base || 'the base branch') : reason);
+  };
   const checkStopped = async (check: Check, baseCommit: string) => {
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
       const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}\nFix this task's code or the affected tests so that both this task's change and the merged work hold.`;
@@ -364,7 +375,33 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     if (remote) {
       await host.event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
       const run = (args: string[]) => git(task.worktree!, args, signal);
-      const resumed = await resumeMerge(host, ctx, task, base);
+      let fetchedTip: Promise<string> | undefined;
+      const fetchTip = () => fetchedTip ??= feature ? featureHead(project.repo, base, signal) : (async () => {
+        await landingCommand(host.store, ctx.id, 'fetch', () => run(['fetch', '--no-tags', remote, `refs/heads/${base}`]));
+        return run(['rev-parse', 'FETCH_HEAD']);
+      })();
+      const incoming = await mergeHead(task.worktree!, signal);
+      let prepared: string[] | undefined;
+      if (incoming) {
+        const fetched = await fetchTip();
+        prepared = await preparedResolution(task, project, fetched, signal);
+        const approvalChanged = task.merge_review?.approved && fetched === incoming &&
+          (!prepared || prepared.some(file => !task.merge_review!.files.includes(file)));
+        if (!prepared || approvalChanged) {
+          const saved = await abortMergeSafely(host.store, task, signal);
+          if (!saved) throw new Error('The unfinished merge disappeared before Foreman could save it');
+          task = await host.save(ctx, current => ({ ...current, merge_review: undefined,
+            landing: { ...current.landing, checks_pending: true, review_head: undefined } }));
+          const why = fetched !== incoming ? `The latest ${base} moved since the prepared resolution` : 'The unfinished merge could not be trusted';
+          if (approvalChanged) {
+            await stop(`The proposed resolution changed after you reviewed it. The earlier edits are saved in ${saved.patch} and ${saved.ref}. Press Try again for a new proposal.`);
+            return;
+          }
+          await host.event(ctx.id, 'landing-merge', `${why}. The earlier edits are saved in ${saved.patch} and ${saved.ref}. Starting the merge again.`);
+        }
+      }
+      const approved = prepared && task.merge_review?.approved;
+      const resumed = await resumeMerge(host, ctx, task, base, { keepMerge: Boolean(prepared) });
       if (!resumed) return;
       task = resumed;
       const target = syncing ? feature.branch : base;
@@ -380,10 +417,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         }
       }
       merge: {
-        const fetched = feature ? await featureHead(project.repo, base, signal) : await (async () => {
-          await landingCommand(host.store, ctx.id, 'fetch', () => run(['fetch', '--no-tags', remote, `refs/heads/${base}`]));
-          return run(['rev-parse', 'FETCH_HEAD']);
-        })();
+        const fetched = await fetchTip();
         if (finishing) {
           if (task.landed_commit && await run(['merge-base', task.landed_commit, fetched]) === task.landed_commit) break merge;
           if (await featureHead(project.repo, feature.branch, signal) !== feature.tip) {
@@ -405,18 +439,28 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         let changes = false;
         try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
         // Persist before merging: checks must still run after a conflict or a restart.
-        if (changes) task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate, resolved_files: task.landing?.resolved_files } }));
-        try { await landingCommand(host.store, ctx.id, 'merge', () => git(task.worktree!, ['merge', '--no-edit', fetched], signal), { project: project.id, branch: project.repo + ':' + task.branch }); }
-        catch (error) {
-          const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
-          if (!files.length) throw error;
+        if (changes) task = await host.save(ctx, task => ({ ...task, landing: { ...task.landing, checks_pending: true, isolate } }));
+        const continuing = Boolean(prepared?.length && !approved);
+        let files = continuing ? prepared! : [];
+        if (!prepared) {
+          try {
+            await landingCommand(host.store, ctx.id, 'merge', () => run(['merge', '--no-edit', fetched]), { project: project.id, branch: project.repo + ':' + task.branch });
+          } catch (error) {
+            files = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+            if (!files.length) throw error;
+          }
+        } else if (!prepared.length) {
+          // "Mark resolved" may have already staged every resolution.
+          await run(['commit', '--no-edit']);
+        }
+        if (files.length) {
           // Save the review requirement before committing so a restart preserves it.
           const beforeCommit = feature ? undefined : async () => {
             task = await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true,
               resolved_files: [...new Set([...(current.landing?.resolved_files ?? []), ...files])] } }));
           };
-          if (!await host.resolveConflict(ctx, project, task, base, files, beforeCommit)) return;
-          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes. ${feature ? 'Checks are running again.' : 'After checks pass, the task returns to Ready for you to review and accept.'}`);
+          if (!await host.resolveConflict(ctx, project, task, base, files, beforeCommit, { resume: continuing })) return;
+          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). ${continuing ? 'Foreman finished the prepared merge.' : 'An agent merged both changes.'} ${feature ? 'Checks are running again.' : 'After checks pass, the task returns to Ready for you to review and accept.'}`);
         }
         let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
         if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
@@ -497,6 +541,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         if (local.status === 'updated' || local.status === 'skipped') await host.event(ctx.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
       } catch {}
     } else {
+      if (await mergeHead(task.worktree!, signal)) throw new Error('There is no remote to confirm the latest base branch');
       if (fullSuite(project)) {
         const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', []);
         const failed = checks.find(check => check.exit);
@@ -521,8 +566,13 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     host.featureUpdates.landed(task, syncing);
     void prunePrepared(host.store, project.id).catch(error => host.store.changes.emit('warning', firstLine(error)));
   } catch (error) {
+    if (signal.reason instanceof BudgetStop) {
+      await stop(signal.reason.message, AbortSignal.timeout(5000));
+      return;
+    }
     if (signal.aborted) throw signal.reason;
     if (host.isControlError(error) || error instanceof Interrupted) throw error;
-    await stop(`Couldn't merge: ${firstLine(landingNetworkLine(error) ?? error)}.`);
+    const network = landingNetworkLine(error);
+    await stop(network ? `Couldn't merge: ${firstLine(network)}.` : `Couldn't merge: Git stopped while merging with the latest ${base || 'base branch'} (${firstLine(error)}).`);
   }
 }
