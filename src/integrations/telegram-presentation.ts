@@ -156,7 +156,7 @@ export function releaseText(project: string, state: ReleaseState) {
   const tasks = state.carried ?? [];
   const ids = `${tasks.slice(0, 3).join(', ')}${tasks.length > 3 ? ` and ${tasks.length - 3} more` : ''}`;
   return [ids ? taskSubject(ids, name) : name, telegramBuild(state.build),
-    state.feature && `Feature: ${telegramLine(state.feature, 80)}`,
+    state.feature && `Feature build: ${telegramLine(state.feature, 80)}${state.tip ? ` at ${state.tip.slice(0, 8)}` : ''}`,
   ].filter(Boolean).join('\n');
 }
 

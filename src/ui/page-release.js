@@ -11,6 +11,7 @@ export const release = {
   edits: new Map(),
   async load({ p }) {
     this.selectedStage = null; this.releaseRun = null;
+    this.selectedFeature = new URLSearchParams(location.search).get("feature");
     this.storage = null; this.storageRequest = null; this.storageError = null;
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div><div class="stack"><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div></div>`;
@@ -123,6 +124,8 @@ export const release = {
       <p class="hint" role="status">${live ? `Release in progress. ${left > 0 ? `About ${duration(left)} left.` : "Taking longer than usual."}` : `Usually about ${duration(progress.total_ms)} total. Foreman checks again when you cut.`}</p>
       ${list}${live ? "" : `<div class="actions">${cut}</div>`}
       ${!live ? this.checksHtml(failed, warned) : ""}
+      ${!live ? '<p class="hint">The release command must set the app’s build number to the exact value Foreman passes as <code>FOREMAN_BUILD</code> before uploading.</p>' : ""}
+      ${!live && s?.build_note ? `<p class="hint">${esc(s.build_note)}</p>` : ""}
       ${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}</section>`;
     const hasLog = Boolean(live || latest?.ok === false);
     const log = hasLog ? `<details class="adv card" id="release-log"><summary>Build log</summary>
@@ -193,6 +196,10 @@ export const release = {
       if (target.open && !this.storage) void this.loadStorage();
     };
     featuresModule.bindFeatureRelease(el, bind, (branch) => this.act(false, warned, branch));
+    bind(el.querySelector("#feature-release-branch"), "change", event => {
+      this.selectedFeature = event.target.value;
+      this.paint();
+    });
     bindStageRail(el, this, progress.current_stage);
     bind(el.querySelector("[data-release-check]"), "click", () => this.checkRelease());
     el.querySelectorAll("[data-preflight-share]").forEach((button) => bind(button, "click", async () => {
@@ -222,9 +229,10 @@ function releaseClick(target, page) {
     api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : (rv.dataset.file ? { file: rv.dataset.file } : {}) }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
     return true;
   }
-  if (target.closest("[data-release-push]")) {
+  const push = target.closest("[data-release-push]");
+  if (push) {
     const v = page; v.error = null; v.busy = true; v.paint();
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, { method: "POST", body: {} }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, { method: "POST", body: { feature: push.dataset.releasePush || undefined } }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
     return true;
   }
   if (target.closest("[data-release-ask]")) {

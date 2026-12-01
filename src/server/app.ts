@@ -539,7 +539,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         return send(res, { state: await releases.start(project, notes, feature) });
       });
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/push$/)) && method === 'POST') return send(res, { state: await releases.pushNow(match[1]) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/push$/)) && method === 'POST') return send(res, { state: await releases.pushNow(match[1], (await body(req)).feature) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {

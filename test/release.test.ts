@@ -11,6 +11,7 @@ import { ReleaseManager, type ReleaseState } from '../src/worker/release.ts';
 import { appStoreRelease, releaseOutputStage, releaseProgress } from '../src/worker/release-stages.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
 import { Jira, adfMarkdown } from '../src/integrations/jira.ts';
+import { releaseText } from '../src/integrations/telegram-presentation.ts';
 
 process.env.FOREMAN_WORKER = 'off';
 
@@ -172,6 +173,7 @@ test('release freezes its manifest before fetch, checks ancestry and keeps the m
   assert.equal((await f.store.getTask(included.id)).build, '1');
   assert.equal((await retry.view('trial')).state!.ok, true);
   assert.match((await retry.view('trial')).state!.result!, /0 Jira tickets updated/);
+  assert.match((await retry.view('trial')).state!.result!, /recorded build 1, but Foreman passed 2 as FOREMAN_BUILD/);
   assert.match((await f.store.getTask(included.id)).jira_pending!.reason, /Jira refused/);
   assert.equal((await f.store.getTask(absent.id)).build, undefined);
   assert.equal((await f.store.getTask(later.id)).build, undefined);
@@ -342,7 +344,7 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   const f = await fixture(t);
   const project = { ...await f.store.getProject('trial'),
     jira: { project: 'HELP', start_status: 'In Progress', done_status: 'Resolved', done_assignee: 'owner' },
-    release: 'test -f story.txt && printf "%s" "$FOREMAN_BRANCH" && sed "s/= 1;/= $FOREMAN_BUILD;/" app.pbxproj > version.tmp && mv version.tmp app.pbxproj && git commit -qam version' };
+    release: `test -f story.txt && printf '%s|%s|%s|%s\\n' "$FOREMAN_BRANCH" "$FOREMAN_BUILD" "$FOREMAN_RESUME" "$(git rev-parse HEAD)" && cat "$FOREMAN_NOTES" && if [ "$FOREMAN_RESUME" != 1 ]; then ${bump} && exit 1; fi` };
   await f.store.writeProject(project);
   const { branch } = await createFeature(f.store, project, 'Background Assets');
   const base = f.git(f.repo, 'rev-parse', 'HEAD');
@@ -380,15 +382,38 @@ test('feature builds leave the base release alone and Jira resolves only in the 
 
   const releases = new ReleaseManager(f.store, jira);
   t.after(() => releases.close());
-  await releases.start('trial', '', branch);
+  await releases.start('trial', 'Check the background assets.', branch);
+  await until(async () => !releases.alive);
+  const failed = (await releases.view('trial')).feature_state!;
+  const heading = `Feature build: Background Assets (${branch} at ${storyCommit.slice(0, 8)}), not yet in main.`;
+  assert.equal(failed.ok, false);
+  assert.equal(failed.output, `${branch}|2||${storyCommit}\n${heading}\n\nCheck the background assets.\n`);
+  const copy = join(dirname(f.copy), '_feature-release'), version = f.git(copy, 'rev-parse', 'HEAD');
+  const hook = join(f.root, 'remote', 'hooks', 'pre-receive');
+  await writeFile(hook, '#!/bin/sh\necho "remote refuses feature version commit" >&2\nexit 1\n', { mode: 0o755 });
+  await releases.start('trial', 'Check the background assets.', branch);
   await until(async () => !releases.alive);
   const featureBuild = await releases.view('trial');
-  assert.equal(featureBuild.feature_state?.ok, true, featureBuild.feature_state?.result);
-  assert.equal(featureBuild.feature_state?.output, branch);
+  const state = featureBuild.feature_state!;
+  assert.equal(state.ok, true, state.result);
+  assert.equal(state.build, '2');
+  assert.equal(state.output, `${branch}|2|1|${version}\n${heading}\n\nCheck the background assets.\n`);
+  assert.equal(state.tip, storyCommit);
+  assert.deepEqual(state.tickets, ['HELP-1']);
+  assert.match(state.unpushed!, /remote refuses feature version commit/);
+  assert.equal(state.result, `Feature build 2 of Background Assets (${branch} at ${storyCommit.slice(0, 8)}) went out, but its version commit is not on ${branch} yet. Press Push it now before the next build of this feature. Jira was not updated.`);
+  assert.match(releaseText(project.name, state), new RegExp(`Feature build: Background Assets at ${storyCommit.slice(0, 8)}`));
+  assert.deepEqual(featureBuild.features.map(({ ahead, behind }) => ({ ahead, behind })), [{ ahead: 1, behind: 0 }]);
+  await assert.rejects(releases.start('trial', '', branch), /Push it first/);
   assert.equal(featureBuild.state, undefined);
   assert.deepEqual(featureBuild.waiting.map(task => task.id), [baseTask.id]);
   assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), base);
   assert.equal(f.git(f.repo, 'rev-parse', 'origin/' + branch), storyCommit);
+  await rm(hook);
+  const pushed = await releases.pushNow('trial', branch);
+  assert.equal(pushed.unpushed, undefined);
+  assert.equal(pushed.result, `Feature build 2 of Background Assets (${branch} at ${storyCommit.slice(0, 8)}) went out. Version commit pushed to ${branch}. Jira was not updated.`);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/' + branch), version);
   assert.equal((await f.store.getTask(story.id)).build, undefined);
   assert.equal(writes.length, 1);
 
@@ -399,6 +424,7 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   }));
   assert.deepEqual(new Set((await releases.view('trial')).waiting.map(task => task.id)), new Set([story.id, baseTask.id]));
   assert.equal(writes.length, 1);
+  await f.store.writeProject({ ...project, release: 'test -f story.txt && ' + bump });
   await releases.start('trial');
   await until(async () => !releases.alive);
   const shipped = (await releases.view('trial')).state!;
@@ -412,4 +438,33 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   assert.equal(writes[3].body.properties[0].value.internal, true);
   await jira.syncDone(story.id, shipped.build);
   assert.equal(writes.length, 4);
+});
+
+test('the next base release uses a higher build number while a feature release is unmerged', async t => {
+  const f = await fixture(t), project = { ...await f.store.getProject('trial'), release: bump };
+  await f.store.writeProject(project);
+  const { branch } = await createFeature(f.store, project, 'Cloud fixes');
+  const tip = f.git(f.repo, 'rev-parse', 'HEAD');
+  f.git(f.repo, 'commit', '--allow-empty', '-qm', 'New base work'); f.git(f.repo, 'push');
+  const base = f.git(f.repo, 'rev-parse', 'HEAD');
+  const [feature] = (await f.releases.view('trial')).features;
+  assert.deepEqual([feature.behind, feature.ahead], [1, 0]);
+
+  await f.releases.start('trial', '', branch); await f.wait();
+  const featureState = (await f.releases.view('trial')).feature_state!;
+  assert.equal(featureState.ok, true, featureState.result);
+  assert.equal(featureState.unpushed, undefined);
+  assert.equal(featureState.build, '2');
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/' + branch), featureState.commit);
+  assert.equal(f.git(f.repo, 'rev-parse', `origin/${branch}^`), tip);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), base);
+
+  await f.releases.close();
+  const recovered = new ReleaseManager(f.store, {} as Jira); t.after(() => recovered.close());
+  assert.equal(await recovered.nextBuild('trial'), '3');
+  await recovered.start('trial'); await until(async () => !recovered.alive);
+  const baseState = (await recovered.view('trial')).state!;
+  assert.equal(baseState.ok, true, baseState.result);
+  assert.equal(baseState.build, '3');
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/main^'), base);
 });
