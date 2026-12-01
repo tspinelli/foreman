@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
-import { blockedGitRead, runAgent, runProcess, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { blockedGitRead, testRunHandOver, runAgent, runProcess, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
@@ -1338,6 +1338,7 @@ export class Worker {
     const edited = new Set<string>();
     let activityWrites = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
+    let handOver: ReturnType<typeof testRunHandOver>;
     const turnInterrupt = new AbortController(); ctx.turnInterrupt = turnInterrupt; ctx.chatId = continuation?.message.id;
     let before = '', initialSnapshot = '';
     let rerun: boolean | 'approved-decision' = false;
@@ -1409,14 +1410,15 @@ export class Worker {
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
       const limit = explicitLimit || (!answer && !outcome.exit && !outcome.parser.error && outcome.parser.toolDenial);
-      if (limit && !outcome.parser.pause) throw new SandboxBlocked(limit, outcome.parser.final);
+      if (!instructionsOnly && (step === 'code' || step === 'fix')) handOver = testRunHandOver(answer);
+      if (limit && !handOver && !outcome.parser.pause) throw new SandboxBlocked(limit, outcome.parser.final);
       if (!outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined)
           rerun = await this.#dependsOn(ctx, project, task, answer.depends_on, !dependencyRetry);
         if (!rerun && !instructionsOnly && step === 'code' && answer?.decision && !projectMismatch(answer) && await answerApprovedDecision(this.store, await this.#task(ctx), answer.decision)) rerun = 'approved-decision';
       }
       if (!rerun && !instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const value = agentResult(answer, outcome.parser.final);
+        const value = agentResult(handOver ?? answer, outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
         if ((step === 'code' || task.state === 'checking') && value?.decision !== undefined) throw decisionStop(value.decision);
         if (step === 'code' && (task.outcome === 'decision' || task.outcome === 'staged')) {
@@ -1490,7 +1492,8 @@ export class Worker {
       return this.#pause(ctx, rule.agent, { kind: failure?.kind ?? 'limit', until: Date.now() + 1000 }, state[rule.agent].why);
     }
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
-    const value = step === 'code' || step === 'fix' ? agentResult(lastJson(outcome.parser.final), outcome.parser.final) : lastJson(outcome.parser.final);
+    const answer = handOver ?? lastJson(outcome.parser.final);
+    const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final) : answer;
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
     if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent), { independence, step });
     if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });

@@ -254,6 +254,15 @@ export function blockedGitRead(what: string, why: string) {
   return /(?:\.git\/objects|\bgit (?:history|status|log|diff|show)\b|\bGit object directory\b|\bbad object HEAD\b)/i.test(what + ' ' + why);
 }
 
+export function testRunHandOver(answer: { sandbox_blocked?: { what?: unknown; why?: unknown } } | undefined) {
+  const { what, why } = answer?.sandbox_blocked ?? {};
+  if (typeof what !== 'string' || typeof why !== 'string' || !why.trim() || blockedGitRead(what, why)) return;
+  if (/\b(?:creat(?:e|ing)|writ(?:e|ing)|add(?:ing)?|edit(?:ing)?|implement(?:ing)?|generat(?:e|ing))\b(?![./-])/i.test(what)) return;
+  const command = /\b(?:node\s+--test|npm\s+(?:run\s+)?test)(?=$|[\s`'"),;]|\.(?=\s|$))/i;
+  const verification = /\b(?:run(?:ning)?|verif(?:y|ying|ication)|execut(?:e|ing))\b[^\n]*?\b(?:test\/[^\s`'"]+\.test\.(?:ts|js|mjs)(?=$|[\s`'"),;]|\.(?=\s|$))|with (?:[\w-]+ )*tests\b)/i;
+  if (command.test(what) || verification.test(what)) return { summary: `The agent's sandbox refused its own test run (${what.trim()}: ${why.trim()}). Foreman's checks run the tests.`, how_to_test: '', learned: [] };
+}
+
 async function changedFilesPrompt(root: string, withheld: string[], signal: AbortSignal) {
   const status = await promisify(execFile)('git', ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'],
     { cwd: root, signal, timeout: 2000, env: subscriptionEnvironment() }).catch(() => undefined);

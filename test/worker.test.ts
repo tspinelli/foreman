@@ -139,6 +139,20 @@ test('scenario: sandbox errors quoted in structured results do not stop the run'
   assert.match((await report.state('decision')).decision.report, /EPERM in the sandbox: Operation not permitted/);
 });
 
+test('scenario: a sandbox refusal while running tests hands over to checks', async t => {
+  const f = await fixture(t, 'sandbox-test-run', true);
+  await f.start();
+  const task = await f.state('ready');
+  assert.match(task.result, /focused Node 26 worker tests\..*Foreman's checks run the tests\./);
+});
+
+test('scenario: a sandbox refusal creating a test fixture still stops as Stuck', async t => {
+  const f = await fixture(t, 'sandbox-test-fixture', true);
+  await f.start();
+  const task = await f.state('stuck');
+  assert.match(task.needs_you_reason, /^The agent's sandbox stopped it: .*create the signing fixture/);
+});
+
 test('scenario: a completion summary quoting a sandbox error gets normal no-change handling', async t => {
   const code = await fixture(t, 'sandbox-summary', true);
   await code.start();

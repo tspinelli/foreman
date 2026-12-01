@@ -211,6 +211,11 @@ if (step === 'research') {
   done({ summary: 'Merged both changes.', how_to_test: 'node --test', learned: [] });
 } else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
   done({});
+} else if (step === 'code' && ['sandbox-test-run', 'sandbox-test-fixture'].includes(request)) {
+  writeFileSync('answer.js', 'export const answer = 42;\n');
+  done({ sandbox_blocked: request === 'sandbox-test-run'
+    ? { what: 'Verify the existing Second opinion implementation with the focused Node 26 worker tests.', why: 'EPERM: operation not permitted, rename of a prepared-cache directory' }
+    : { what: 'create the signing fixture for test/release.test.ts', why: 'EPERM' } });
 } else {
   if (step === 'fix' && request.includes('arbiter-')) {
     if (prompt.includes('Final round, scope set by the arbiter')) {
