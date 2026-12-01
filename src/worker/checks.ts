@@ -11,6 +11,7 @@ export function problemLines(output: string, roots: string[]): string[] {
   let suite = '';
   clean = clean.replace(/^(?:[ \t]*FAIL[ \t]+([^\n]+)|[ \t]*● (.+))$/gm, (heading, file, title) => {
     if (file) { suite = file.trim(); return heading; }
+    if (title.trim() === 'Console') return '';
     return 'FAIL ' + [suite, title].filter(Boolean).join(' › ');
   });
   const lines = clean.split(/\r?\n/).map(line => line.trim()
@@ -25,6 +26,29 @@ export function problemLines(output: string, roots: string[]): string[] {
   const failures = lines.filter(line => testFailure.test(line));
   // Unknown runners still keep diagnostic continuation lines, including assertion diffs.
   return [...new Set(failures.length ? failures : lines)];
+}
+function failureMessages(clean: string): string[] {
+  const failures: string[] = [];
+  for (const block of clean.split(/(?=^[ \t]*(?:● |(?:not )?ok \d+\b|(?:PASS|FAIL) |(?:Test Suites|Tests):|# tests ))/m)) {
+    const [heading, ...body] = block.trim().split(/\r?\n/);
+    const jest = /^● (.+)$/.exec(heading)?.[1].trim();
+    const node = /^not ok \d+[ \t]+- (.+)$/.exec(heading)?.[1].trim();
+    if (jest && jest !== 'Console') {
+      const error = body.find(line => line.trim())?.trim();
+      if (error) failures.push(`${jest}: ${error}`);
+    } else if (node) {
+      const [, value, continuation] = /^[ \t]*error:[ \t]*([^\r\n]+)(?:\r?\n[ \t]+([^\r\n]+))?/m.exec(body.join('\n')) ?? [];
+      const error = value && (/^[|>][-+]?$/.test(value.trim()) ? continuation : value);
+      if (error?.trim()) failures.push(`${node}: ${error.trim()}`);
+    }
+  }
+  return failures;
+}
+export function failureHeadline(output: string): string | undefined {
+  const clean = stripVTControlCharacters(output);
+  const failures = failureMessages(clean);
+  return failures.length ? failures.slice(0, 3).join('; ') + (failures.length > 3 ? `; and ${failures.length - 3} more` : '')
+    : /^[ \t]*FAIL[ \t]+[^\r\n]+/m.exec(clean)?.[0].trim();
 }
 export function unknownBaseline(count: number, reason: string) {
   return `${count} problem${count === 1 ? '' : 's'}. Foreman could not tell which are new, because the check on the original code couldn't run: ${reason}`;
@@ -52,6 +76,7 @@ export function sortedFix(output: string, failure: string, known: string[], land
     '(c) Unrelated or already failing. Leave these alone:',
     ...(known.length ? known : ['None identified.']),
     'Failure details from the check:',
+    ...(landing ? failureMessages(clean) : []),
     ...clean.split(/\r?\n/).filter(line =>
       /^\s*(?:\d+\) .* › |● |not ok \d+|(?:[\w.]*Error|error|message|expected|actual):)/i.test(line)).slice(0, 400),
     'For each test you update, include test_updates in your result: [{"file":"repo-relative path","test":"test name","reason":"the plan changed X; the test expected the old X"}]. Keep every unaffected assertion.',
@@ -67,8 +92,13 @@ export function retryLegacyCheck(command: string, output: string) {
   return command.replace(/--test\b/, '--test --test-name-pattern=' + "'" + pattern.replaceAll("'", "'\\''") + "'");
 }
 export function cannotRun(output: string): boolean {
+  const clean = stripVTControlCharacters(output);
+  // Test output can contain diagnostics logged by the tests themselves.
+  if (/^[ \t]*(?:(?:Test Suites|Tests):|(?:PASS|FAIL)[ \t]+[^\r\n]+\.[cm]?[jt]sx?(?=\s|$)|[✕✓][ \t]+|# tests [1-9]\d*\b|(?:not )?ok \d+\b)/m.test(clean)) return false;
+  if (/^[ \t]*●[ \t]+(?:Validation Error\b|Multiple configurations found\b)/m.test(clean)) return true;
+  if (/^[ \t]*●[ \t]+(?!Console[ \t]*\r?$)\S/m.test(clean)) return false;
   // Titles of tests that passed are not evidence: a test named after a failure it covers must not look like that failure.
-  return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output).replace(/^\s*(?:✔|ok \d|# Subtest:).*$/gm, ''));
+  return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(clean.replace(/^\s*(?:✔|ok \d|# Subtest:).*$/gm, ''));
 }
 export function fullSuitePassed(result: { exit: number; output: string; load_related?: Gate['load_related'] }) {
   return result.exit === 0 && !result.load_related && !cannotRun(result.output) &&

@@ -255,7 +255,7 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
   if (last) void landedProjectMap(host.store, project, task, batch.tip, batch.members);
 }
 
-export interface Check { gate: string; sorted?: string; command: string; exit: number; output: string }
+export interface Check { gate: string; sorted?: string; headline?: string; command: string; exit: number; output: string }
 
 interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> {
   checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;
@@ -336,13 +336,13 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   const stop = async (reason: string) => { await host.move(ctx, 'stuck', reason); };
   const checkStopped = async (check: Check, baseCommit: string) => {
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
-      const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}`;
+      const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}\nFix this task's code or the affected tests so that both this task's change and the merged work hold.`;
       await host.save(ctx, current => ({ ...current, landing: { checks_pending: true,
         isolate, failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit, command: check.command } } }));
     }
     const name = task.gates?.find(gate => gate.key === check.gate)?.name ??
       requiredGates(project, { ...task, lane: undefined }, []).find(gate => gate.key === check.gate)?.name ?? check.command;
-    await stop(`${landingCheckStop} ${name} failed. ${firstLine(check.output || check.command)}.`);
+    await stop(`${landingCheckStop} ${name} failed. ${(check.headline ?? firstLine(check.output || check.command)).replace(/[.!]+$/, '')}.`);
   };
   try {
     await ensureWorktree(project, task, signal, host.store);

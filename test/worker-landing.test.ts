@@ -326,6 +326,47 @@ test('scenario: a confirmed landing regression gets one automatic fix and a fail
   assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;\nexport const latest = true;');
 });
 
+test('scenario: a Jest failure after a merge gets a landing fix and names the test if the fix fails', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'jest'), `#!/bin/sh
+if grep -q 'answer = 42' answer.js; then
+  cat <<'OUTPUT'
+FAIL answer.test.js
+  ✕ reads the answer
+  ● Console
+    Error: database is locked
+    Failed to read durable configuration
+  ● merged settings › reads the answer
+
+    TypeError: missing export
+Tests: 1 failed, 457 passed
+OUTPUT
+  exit 1
+fi
+echo 'PASS answer.test.js'
+`, { mode: 0o755 });
+  f.git('add', 'jest'); f.git('commit', '-qm', 'Add a newer Jest check'); f.git('push', '-q');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: './jest --findRelatedTests {files}' } });
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const stuck = await f.state('stuck', 15000);
+  assert.match(stuck.needs_you_reason, /still fails after the landing fix\. merged settings › reads the answer: TypeError: missing export\./);
+  assert.doesNotMatch(stuck.needs_you_reason, /The check itself couldn't run/);
+  const retries = (await f.store.readEvents(ready.id)).filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'landing-check-fix');
+  assert.equal(retries.length, 1);
+  const [repair] = (await f.store.readRuns(ready.id)).filter(run => run.fix_gate === 'tests');
+  const { prompt } = await f.store.readRunFiles(ready.id, repair.run);
+  assert.match(prompt, /FAIL answer\.test\.js › merged settings › reads the answer/);
+  assert.match(prompt, /merged settings › reads the answer: TypeError: missing export/);
+  assert.ok(prompt.includes("Fix this task's code or the affected tests so that both this task's change and the merged work hold."));
+  const retry = transition(stuck, 'retry');
+  assert.ok(retry.ok);
+  assert.equal(retry.task.worker?.pending_fix?.gate, 'tests');
+});
+
 test('scenario: the landing fix reads Node ceiling assertions and skips a ceiling already failing on main', async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git');

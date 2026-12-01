@@ -4,7 +4,7 @@ import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
 import { changedFilesFrom, git } from './git.ts';
 import { requiredGates, fullSuite, gateCommand } from './config.ts';
 import { planTests, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, type TestRun } from './related-tests.ts';
-import { cannotRun, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
+import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
 import { busyTestDetail } from './test-isolation.ts';
 import { firstLine, type Check } from './landing.ts';
 import type { Context, CheckOrigin } from './index.ts';
@@ -61,7 +61,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     command = tests?.command ?? command;
     if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(host.store, project, tree, true, task.id);
     // Same rule as the gates: only problems that are not already on the newer base count.
-    let sorted: string | undefined;
+    let sorted: string | undefined, failureOutput: string | undefined;
     let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '';
     if (exit && !task.feature_work && result.load_related?.retried !== false && !cannotRun(output)) {
       const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
@@ -74,6 +74,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       const added = problems.filter(line => !before.problems.includes(line));
       known = problems.length - added.length;
       if (before.unusable) {
+        failureOutput = result.output;
         output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
         sorted = sortedFix(result.output, output, [], true);
       } else if (added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length) {
@@ -83,7 +84,10 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
         if (rerun.learned?.length) retryNote += ' Will run alone: ' + rerun.learned.join(', ') + '.';
         if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
         if (!rerun.confirmed.length) exit = 0;
-        else if (!rerun.cannotRun) sorted = sortedFix(rerun.output ?? result.output, output, problems.filter(line => before.problems.includes(line)), true);
+        else if (!rerun.cannotRun) {
+          failureOutput = rerun.output ?? result.output;
+          sorted = sortedFix(failureOutput, output, problems.filter(line => before.problems.includes(line)), true);
+        }
       }
       else if (problems.length) {
         exit = 0; known = problems.length;
@@ -91,10 +95,11 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       }
     } else if (exit) {
       const unavailable = cannotRun(output);
+      if (!unavailable) failureOutput = output;
       output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
       if (unavailable) output = "The check itself couldn't run: " + output;
     }
-    results.push({ gate: gate.key, sorted, command, ...result, exit, output });
+    results.push({ gate: gate.key, sorted, headline: failureOutput ? failureHeadline(failureOutput) : undefined, command, ...result, exit, output });
     const status = exit ? 'failed' : 'passed';
     const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + (exit ? firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`) + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
     if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });

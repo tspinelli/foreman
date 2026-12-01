@@ -426,6 +426,26 @@ test('a passed test named after a failure does not make a real failure look like
   assert.equal(cannotRun('✔ adds numbers (1ms)\nsh: jest: command not found'), true);
 });
 
+test('test runner output takes precedence over setup errors printed by tests', async () => {
+  const { cannotRun, failureHeadline, problemLines } = await import('../src/worker/checks.ts');
+  const jest = '\x1b[31mFAIL\x1b[0m a.test.tsx\n  ✕ test\n  ● Console\n    Error: database is locked\n    Failed to read durable configuration\n  ● suite › test\n\n    TypeError: missing export\nTests: 3 failed, 457 passed';
+  const tap = 'not ok 1 - broken test\n  ---\n  error: |-\n    An assertion failed\n  ...\n# tests 1';
+  assert.equal(cannotRun(jest), false);
+  assert.equal(cannotRun('PASS a.test.tsx\nError: database is locked\nTest Suites: 1 failed, 1 passed'), false);
+  assert.equal(cannotRun('# tests 4\n# fail 0\nError: database is locked'), false);
+  assert.equal(cannotRun('ok 1 - test\nError: database is locked'), false);
+  for (const output of ['sh: jest: command not found', 'Validation Error: missing preset', 'Error: database is locked',
+    '● Validation Error:\n\n  Preset x not found.', '● Multiple configurations found:\n\n  Select a config file.']) {
+    assert.equal(cannotRun(output), true, output);
+  }
+  assert.deepEqual(problemLines(jest, []), ['FAIL a.test.tsx', 'FAIL a.test.tsx › suite › test']);
+  assert.equal(failureHeadline(jest), 'suite › test: TypeError: missing export');
+  assert.equal(failureHeadline(tap), 'broken test: An assertion failed');
+  assert.equal(failureHeadline('FAIL a.test.tsx'), 'FAIL a.test.tsx');
+  assert.equal(failureHeadline('● one\nError one\n● two\nError two\n● three\nError three\n● four\nError four'),
+    'one: Error one; two: Error two; three: Error three; and 1 more');
+});
+
 test('a test runner that cannot start stops without fixes and permits retry or accept-anyway', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const command = `echo 'Validation Error: missing preset'; exit 1`;

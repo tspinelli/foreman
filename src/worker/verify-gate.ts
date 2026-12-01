@@ -7,7 +7,7 @@ import { nativeFingerprint, nativeBuilds, nativeChange, buildGatePatterns } from
 import { buildProblems } from './build-errors.ts';
 import { gateCommand } from './config.ts';
 import { planTests, failedTestFiles, cleanTree, passedTree, parallelFiles, testDetails, type TestRun } from './related-tests.ts';
-import { cannotRun, fullSuitePassed, problemLines, sortedFix, unknownBaseline } from './checks.ts';
+import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, unknownBaseline } from './checks.ts';
 import { busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { formatFindings } from '../core/review-rounds.ts';
 import { independenceText } from './reviews.ts';
@@ -56,7 +56,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   await host.gateSave(ctx, gate.key, { status: 'running', command });
   await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
   let testFields: Partial<Gate> = {};
-  let detail = ''; let failure = ''; let sorted = ''; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
+  let detail = ''; let failure = ''; let sorted = ''; let headline: string | undefined; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
   let reviewed: ReviewRecord | undefined;
   if (model) {
     await host.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
@@ -134,6 +134,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           detail = unknownBaseline(problems.length, baseline.unusable);
           failure = detail + '\n' + problems.join('\n');
           sorted = sortedFix(output.output, failure, []);
+          headline = failureHeadline(output.output);
         } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
           const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests');
           projectProblem = Boolean(rerun.cannotRun);
@@ -147,6 +148,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           if (failure && !projectProblem) {
             const confirmed = rerun.output ?? output.output;
             sorted = sortedFix(confirmed, failure, [...problems.filter(line => baseline.problems.includes(line)), ...rerun.flaky]);
+            headline = failureHeadline(confirmed);
             if (!task.snapshot_update && files.some(uiFile) && !host.buildCommand(command, project) && rerun.output && !baseline.problems.length) {
               const initial = sortFailures(output.output);
               const matches = sortFailures(confirmed);
@@ -174,5 +176,5 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(host.store, project, tree, true, task.id);
     }
   }
-  return { gate, model, landingFix, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed };
+  return { gate, model, landingFix, command, event, testFields, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed };
 }

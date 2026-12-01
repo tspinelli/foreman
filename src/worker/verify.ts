@@ -197,7 +197,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         if ('error' in result) throw result.error;
         if (!('value' in result) || !result.value) continue;
 
-        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
+        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
         if (screenshotCommit && screenshotCommit !== task.snapshot_update?.commit && !log?.endsWith('-full.log')) {
           await host.gateSave(ctx, gate.key, { status: 'pending' }); continue;
         }
@@ -267,7 +267,9 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           const result = (await host.task(ctx)).worker!.result!;
           const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
           await host.save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
-          await host.move(ctx, 'stuck', landingFix ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${firstLine(detail)}.` : projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
+          await host.move(ctx, 'stuck', landingFix
+            ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${(headline ?? firstLine(detail)).replace(/[.!]+$/, '')}.`
+            : projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
           throw new Interrupted('A required gate still fails.');
         }
         // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
