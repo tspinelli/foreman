@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
+import { agentReferenceAccess, referenceFailure } from './references.ts';
 import type { Project } from '../core/types.ts';
 import { looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
@@ -342,6 +343,10 @@ async function executeAgent(options: {
     await options.onRestrictedPrompt?.(prompt);
   }
   if (restrictHistory) patterns.push('.git/objects', '.git/objects/**');
+  const reference = await agentReferenceAccess(options.project, options.worktree, options.project?.reference?.length && !options.readonly
+    ? [await realpath(options.worktree ?? options.cwd), ...(options.gitDir ? [await realpath(options.gitDir)] : [])] : []);
+  prompt += reference.prompt;
+  if (reference.guard) options.onEvent(parser, { text: `Reference files checked in ${reference.guard.ms} ms.`, meaningful: false });
   const denyRead = [...patterns.map(pattern => `/**/${pattern}`), ...extraGitDirs];
   if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
   const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => [
@@ -361,31 +366,38 @@ async function executeAgent(options: {
       ...(alsoRead.length ? [JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo }) => [id, { repo, withheld }])))] : [])],
   } : undefined;
   const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
-  const mcpConfig = JSON.stringify({ mcpServers: reportGit ? { foreman_git: reportGit } : {} });
-  const allowedTools = reportGit ? claudeTools + ',mcp__foreman_git__git' : claudeTools;
+  const mcp = reportGit || reference.sqlite;
+  const mcpConfig = JSON.stringify({ mcpServers: { foreman_git: reportGit, foreman_sqlite: reference.sqlite } });
+  const allowedTools = claudeTools + (reportGit ? ',mcp__foreman_git__git' : '') + reference.tools;
+  deny.push(...reference.deny);
+  const additionalDirectories = [...readDirectories, ...reference.folders];
+  const permissions = { additionalDirectories, deny, ...(reference.reads.length ? { allow: reference.reads } : {}) };
+  const denyWrite = [...extraFolders, ...extraGitDirs, ...reference.locations];
   const claudeSettings = {
-    forceLoginMethod: 'claudeai', ...(reportGit ? { disableAllHooks: true } : {}),
-    permissions: { additionalDirectories: readDirectories, deny },
+    forceLoginMethod: 'claudeai', ...(mcp ? { disableAllHooks: true } : {}),
+    permissions,
     sandbox: {
       enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
       ...(alsoRead.length ? { failIfUnavailable: true } : {}),
       filesystem: {
         denyRead, allowWrite: options.gitDir ? [options.gitDir] : [],
-        ...(alsoRead.length ? { denyWrite: [...extraFolders, ...extraGitDirs] } : {}),
+        ...(denyWrite.length ? { denyWrite } : {}),
       },
     },
   };
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', ...(reportGit ? [] : ['--safe-mode']),
-    '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly && !reportGit ? 'plan' : 'dontAsk',
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', ...(mcp ? [] : ['--safe-mode']),
+    '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly && !mcp ? 'plan' : 'dontAsk',
     '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(options.readonly ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
+  const researchRoots = [options.worktree ?? options.cwd, ...readDirectories, ...reference.roots];
   if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
     '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)),
-      JSON.stringify([...withheld, ...extraGitDirs.map(dir => dir.slice(1))]), options.worktree ?? options.cwd, ...readDirectories])}`);
+      JSON.stringify([...withheld, ...extraGitDirs.map(dir => dir.slice(1))]), ...researchRoots])}`);
+  if (options.agent === 'codex') args.push(...reference.codex);
   if (reportGit && options.agent === 'codex') args.push(
     '-c', 'mcp_servers.foreman_git.tools={git={approval_mode="approve"}}',
     '-c', `mcp_servers.foreman_git.command=${JSON.stringify(reportGit.command)}`,
@@ -413,6 +425,7 @@ async function executeAgent(options: {
         if ((await lstat(file)).isFile()) filesystem.set(file, 'read');
       }
     }
+    for (const path of reference.locations) filesystem.set(path, 'read');
     const entries = [...filesystem].map(([path, mode]) => `${JSON.stringify(path)}=${JSON.stringify(mode)}`);
     args.push('--strict-config', '-c', 'default_permissions="foreman"', '-c', 'permissions.foreman.extends=":workspace"',
       '-c', `permissions.foreman.filesystem={${entries.join(',')}}`);
@@ -445,7 +458,7 @@ async function executeAgent(options: {
       if (block.type === 'tool_result') toolsInFlight.delete(block.tool_use_id);
     }
     if (options.interrupt?.aborted && parser.sessionId && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
-  let result;
+  let result, referenceError;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
       job: agentJob(options),
@@ -454,7 +467,14 @@ async function executeAgent(options: {
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
-  } finally { clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt); writer.end(); await writerDone; }
+  } finally {
+    clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt);
+    writer.end();
+    referenceError = await referenceFailure(reference.guard);
+    await writerDone;
+    if (referenceError && !result) throw new Error(referenceError);
+  }
+  if (referenceError) { parser.error = referenceError; parser.pause = undefined; return { parser, exit: 1 }; }
   if (reportGitMissing) return { parser, exit: result.exit || 1 };
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
   if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {

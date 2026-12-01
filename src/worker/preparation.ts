@@ -1,3 +1,5 @@
+import { linkReferences } from '../core/shared.ts';
+import { guardReferences } from './references.ts';
 import { stageCommand } from './stage-command.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
@@ -173,6 +175,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   const actual = await realpath(tree), owner = await realpath(project.repo);
   const ownerRelative = relative(owner, actual);
   if (!ownerRelative || ownerRelative !== '..' && !ownerRelative.startsWith('..' + sep) && !ownerRelative.startsWith(sep)) throw new PreparationError('Foreman prepares task copies only, never your own checkout.');
+  await linkReferences(project, actual, store);
   const root = await workdir(actual, project.subdir), info = await inspectPreparation(project, actual);
   const force = options.force ?? (options.acceptPodfileLock ? 'pods' : undefined);
   let key: string | undefined;
@@ -201,8 +204,11 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     await log(`$ cd ${quote(cwd)} && ${command}`);
     let outputWrites = Promise.resolve();
     const output = (text: string) => { outputWrites = outputWrites.then(() => appendFile(logFile, text)); };
-    const result = await stageCommand(store, options.kind === 'try-owner' ? undefined : options.taskId, command, { cwd, signal, job: { store, project: project.id, kind: 'install', rank: options.kind === 'try-owner' ? 0 : 3 }, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
-    await outputWrites;
+    const result = await guardReferences(project, () => stageCommand(store, options.kind === 'try-owner' ? undefined : options.taskId, command, {
+      cwd, signal, job: { store, project: project.id, kind: 'install', rank: options.kind === 'try-owner' ? 0 : 3 },
+      slot: options.slot ?? release, stdout: output, stderr: output,
+      env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' },
+    })).finally(() => outputWrites);
     if (signal.aborted) throw signal.reason;
     if (result.exit) throw new PreparationError(withoutGemNoise(result.output).trim() || `Preparation exited with status ${result.exit}.`);
   };

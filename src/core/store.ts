@@ -15,7 +15,7 @@ import { detectSkillsUsed } from './skill-usage.ts';
 import { isRepeatedCleanupEvent } from './cleanup-events.ts';
 import { openCache } from './cache-storage.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { sharedEntries, taskIdForNumber } from './shared.ts';
+import { checkShares, taskIdForNumber } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess, taskCreationKind, alsoReadError } from './validation.ts';
 import { modelCatalog, type ModelCatalog } from './models.ts';
@@ -356,7 +356,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.auto_tune !== undefined) {
@@ -390,7 +390,7 @@ export class ForemanStore {
         if (typeof candidate.shared_rules !== 'string') throw new ForemanError('Shared rules need an absolute file path, or an empty string to turn them off.');
         await sharedRules(candidate);
       }
-      await sharedEntries(candidate);
+      await checkShares(candidate);
       const projects = await this.listProjects();
       if (!id) {
         if (candidate.gates?.tests && !candidate.gates.tests_full && !candidate.gates.tests.includes('{files}')) {

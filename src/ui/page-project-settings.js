@@ -38,7 +38,12 @@ function projectPanels(project, branches, path) {
       <details class="adv"><summary>Research</summary><div class="form">${fields.research}</div></details>`)
       + '<section class="card form" id="project-model-table"><p class="empty">Loading model overrides…</p></section><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>'),
     panel("preparation", `<div class="card"><details class="adv" id="pf-setup-review"><summary>Check this project’s setup</summary><div class="form" id="project-setup"></div></details></div>
-      <div class="card form"><details class="adv" id="pf-adv"><summary>Prepare a task copy</summary><div class="form">${fields.preparation}${setupModule.retentionField(project)}</div></details>
+      <div class="card form"><details class="adv" id="pf-adv"><summary>Prepare a task copy</summary><div class="form">${fields.preparation}
+        <div><label for="pf-reference">Reference folders and files</label>
+          <textarea id="pf-reference" class="code" rows="3" aria-describedby="pf-reference-hint">${esc((project.reference || []).join("\n"))}</textarea>
+          <p id="pf-reference-hint" class="hint">Large folders or files git ignores that are not code and must not change, such as databases, sounds and images, one per line. Foreman links them read-only into every task copy at the same place and never copies them.
+            Foreman stops a step that changes a file's size or modified time. A task that needs to change them stops and says so. Folders can't contain links or secret files.</p></div>
+        ${setupModule.retentionField(project)}</div></details>
       <details class="adv"><summary>Rules and shared instructions</summary><div class="form">${fields.rules}</div></details>
       <details class="adv"><summary>Project map</summary><div class="form"><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db-manager"].includes(project.id)) ? "checked" : ""}> Keep a project map</label><p class="hint">Let agents use a guide to the project’s structure after you review it.</p><div id="project-map"></div></div></details></div>`),
   ].join("");
@@ -105,7 +110,8 @@ export const projectSettings = {
       };
       const read = () => {
         const fields = readProjectFields(project.prepare);
-        return { ...fields, jira: fields.jira ?? null, share_agents: fields.share_agents ?? {}, project_map: form.querySelector("#pf-map").checked };
+        const reference = form.querySelector("#pf-reference").value.split("\n").map(path => path.trim()).filter(Boolean);
+        return { ...fields, reference, jira: fields.jira ?? null, share_agents: fields.share_agents ?? {}, project_map: form.querySelector("#pf-map").checked };
       };
       let savedJira = project.jira;
       const write = async (body, undo = false) => {

@@ -1,9 +1,11 @@
 import { ownerCheckSteps } from '../core/owner-checks.ts';
-import { access, mkdir, mkdtemp, readFile, rm, rmdir, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { aborted } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { forgetReferenceLinks } from '../core/shared.ts';
+import { guardReferences } from './references.ts';
 import { missing, safePath } from '../core/files.ts';
 import { tryPort } from '../core/repositories.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -117,24 +119,28 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
     const browsers = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/opt/homebrew/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'];
     const browser = (await Promise.all(browsers.map(async path => await access(path, constants.X_OK).then(() => path, () => undefined)))).find(Boolean);
     if (!browser) throw new Error('Google Chrome or Chromium is needed to take screenshots.');
-    const server = await startServer(store, project, tree, command, temp, signal);
-    try {
-      const profile = await mkdtemp(join(temp, 'browser-'));
-      const session = await openBrowser(browser, server.origin, profile,
-        { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
+    await guardReferences(project, async () => {
+      const server = await startServer(store, project, tree, command, temp, signal);
       try {
-        await visit({ tree, capture: session.capture, speed: session.speed, problems: session.problems, press: session.press,
-          async tasks() {
-            const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
-            if (!response.ok) throw new Error('The demo could not list its open tasks.');
-            return (await response.json()).tasks;
-          },
-        });
-      } finally { await session.close(); }
-    } finally { await server.stop(); }
+        const profile = await mkdtemp(join(temp, 'browser-'));
+        const session = await openBrowser(browser, server.origin, profile,
+          { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
+        try {
+          await visit({ tree, capture: session.capture, speed: session.speed, problems: session.problems, press: session.press,
+            async tasks() {
+              const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
+              if (!response.ok) throw new Error('The demo could not list its open tasks.');
+              return (await response.json()).tasks;
+            },
+          });
+        } finally { await session.close(); }
+      } finally { await server.stop(); }
+    });
   } finally {
     // Unregister the disposable checkout even when the check's deadline or task signal expired.
+    const actual = registered ? await realpath(tree) : tree;
     await git(project.repo, ['worktree', 'remove', '--force', tree], AbortSignal.timeout(10000)).catch(error => { if (registered) throw error; });
+    if (registered) await forgetReferenceLinks(store, project.id, actual);
   }
 };
 

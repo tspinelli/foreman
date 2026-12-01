@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { forgetReferenceLinks } from '../core/shared.ts';
 import { atomicWrite, withLock } from '../core/files.ts';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Project, Settings, Task } from '../core/index.ts';
@@ -228,6 +229,7 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
       }
       await add({ path: copy, bytes });
     }
+    await forgetReferenceLinks(store, project.id, actual);
     // Re-read ownership after git removes the copy; missing paths still have to pass every symlink check.
     for (const folder of folders) {
       const workspace = await workspacePath(folder);

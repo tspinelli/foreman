@@ -29,7 +29,7 @@ import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
 import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
-import { mentionedWaits, shareFiles } from '../core/shared.ts';
+import { linkReferences, mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { prepareCopy, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
@@ -524,7 +524,7 @@ export class Worker {
     }
     if (!task && session && !session.prepared) {
       await ensureWorktree(project, session as Task, signal, this.store);
-      await shareFiles(project, session.worktree);
+      await shareFiles(project, session.worktree, undefined, false, this.store);
       await prepareCopy(this.store, project, session.worktree, {
         signal, onWait: (reason, holder) => status(copyWait(project, reason, holder)),
         onSlotWait: waiting => { if (!waiting && !signal.aborted) return status('Getting the code ready.'); },
@@ -538,7 +538,8 @@ export class Worker {
     }
     const root = task?.worktree ?? temporary ?? (readCurrent ? project.repo : session!.worktree);
     // Checks and Try it may still be using shared files in an existing task copy.
-    if (!readCurrent && !task?.worktree) await shareFiles(project, root, undefined, true);
+    if (!readCurrent && !task?.worktree) await shareFiles(project, root, undefined, true, this.store);
+    else if (task?.worktree) await linkReferences(project, root, this.store);
     const cwd = await workdir(root, project.subdir);
     const history = (await this.store.chatConversation(scope, id)).messages.filter(m => m.state === 'answered' || m.id === message.id).map(m => `${m.role}: ${m.text}`).join('\n\n');
     const actionLabel = message.suggest_action === 'change-plan' ? 'Change the plan' : message.suggest_action === 'request-changes' ? 'Request changes' : 'Try again';
@@ -1082,7 +1083,7 @@ export class Worker {
     if (task.state !== 'checking') return;
     const cwd = await workdir(task.worktree!, project.subdir);
     await this.#saveRemainingChanges(ctx, task);
-    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
+    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text), false, this.store);
     if (task.worker!.result && !hasCheckSteps(task.worker!.result)) {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
       task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
@@ -1307,7 +1308,7 @@ export class Worker {
     if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
-    if (task.worktree) await shareFiles(project, task.worktree, undefined, true);
+    if (task.worktree) await shareFiles(project, task.worktree, undefined, true, this.store);
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};
@@ -1519,7 +1520,7 @@ export class Worker {
     return this.#save(ctx, task => { Object.assign(task.gates!.find(g => g.key === key)!, update); return task; });
   }
   async #prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin) {
-    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
+    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text), false, this.store);
     const alreadyWaitingForSlot = ctx.building !== undefined;
     const waitMessage = landingCheckWait(origin, task.landing?.checks_pending);
     await prepareCopy(this.store, project, task.worktree!, {

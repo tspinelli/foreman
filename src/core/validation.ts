@@ -143,6 +143,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.research_budget === undefined || budget(value.research_budget) && value.research_budget.minutes > 0 && value.research_budget.tokens > 0, 'research budget');
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
+  validFile(value.reference === undefined || strings(value.reference), 'reference paths');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   validFile(value.test_isolation === undefined || Array.isArray(value.test_isolation) && value.test_isolation.every((entry: any) =>
     object(entry) && fileList([entry.file]) && count(entry.at) && typeof entry.learned === 'boolean'

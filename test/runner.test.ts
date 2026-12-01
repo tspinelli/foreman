@@ -390,3 +390,79 @@ test('a reported coding model outside the known tiers can raise effort under the
   settings.escalation = { ceiling: { codex: 'gpt-6-astra' } };
   assert.deepEqual(escalationLadder(settings, {} as Project, 'medium', catalog), []);
 });
+
+test('reference folders reach every run read-only with the SQLite query tool', async t => {
+  const { mkdir, mkdtemp, realpath, symlink, rm, writeFile, lstat } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { runAgent } = await import('../src/worker/runner.ts');
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'foreman-reference-runner-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'owner'), worktree = join(dir, 'copy'), target = join(repo, 'assets'), link = join(worktree, 'assets');
+  const gitDir = join(repo, '.git'), file = join(target, 'bird.db'), fileLink = join(link, 'bird.db');
+  const cli = join(dir, 'cli.mjs'), transcript = join(dir, 'transcript'), marker = join(dir, 'started');
+  await mkdir(target, { recursive: true });
+  await mkdir(gitDir);
+  await mkdir(worktree);
+  await writeFile(file, 'reference');
+  await symlink(target, link);
+  const project: Project = { id: 'trial', name: 'Trial', repo, subdir: '', setup: '', checks: [], agent: 'codex', rules: '', reference: ['assets'] };
+  await writeFile(cli, `
+    import { appendFile } from 'node:fs/promises';
+    const [mode, ...args] = process.argv.slice(2);
+    await appendFile(${JSON.stringify(marker)}, 'started\\n');
+    if (mode === 'write') await appendFile(${JSON.stringify(fileLink)}, 'x');
+    let prompt = '';
+    for await (const chunk of process.stdin) prompt += chunk;
+    const data = JSON.stringify({ args, prompt });
+    console.log(JSON.stringify(args.includes('-p') ? { type: 'result', result: data } : { type: 'item.completed', item: { type: 'agent_message', text: data } }));
+  `);
+  const run = (agent: 'claude' | 'codex', readonly: boolean, mode = 'read') => runAgent({
+    agent, readonly, project, model: '', gitDir, worktree, cwd: worktree, prompt: '', transcript, onEvent() {},
+    executable: { command: process.execPath, args: [cli, mode] }, signal: AbortSignal.timeout(5000),
+  });
+  for (const readonly of [true, false]) {
+    const claude = await run('claude', readonly);
+    assert.equal(claude.exit, 0);
+    const { args, prompt } = JSON.parse(claude.parser.final);
+    assert.match(prompt, /read-only|Read-only/);
+    assert.ok(prompt.includes(target));
+    assert.ok(!args.includes('--safe-mode'));
+    assert.equal(args[args.indexOf('--permission-mode') + 1], 'dontAsk');
+    if (readonly) assert.doesNotMatch(args[args.indexOf('--tools') + 1], /Edit|Write|Bash/);
+    assert.match(args[args.indexOf('--allowedTools') + 1], /mcp__foreman_sqlite__query/);
+    assert.ok(JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.foreman_sqlite);
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+    assert.equal(settings.disableAllHooks, true);
+    assert.ok(settings.permissions.additionalDirectories.includes(target));
+    assert.deepEqual(settings.sandbox.filesystem.allowWrite, [gitDir]);
+    for (const path of [target, link]) {
+      assert.ok(settings.sandbox.filesystem.denyWrite.includes(path));
+      for (const tool of ['Edit', 'Write']) {
+        assert.ok(settings.permissions.deny.includes(`${tool}(/${path})`));
+        assert.ok(settings.permissions.deny.includes(`${tool}(/${path}/**)`));
+        assert.ok(!settings.permissions.allow?.some((rule: string) => rule.startsWith(tool)));
+      }
+    }
+
+    const codex = await run('codex', readonly);
+    assert.equal(codex.exit, 0);
+    const config: string[] = JSON.parse(codex.parser.final).args;
+    assert.equal(config.filter(arg => arg.startsWith('mcp_servers.foreman_sqlite.')).length, 3);
+    if (readonly) assert.ok(config.find(arg => arg.startsWith('mcp_servers.research_files.args='))?.includes(target));
+    else {
+      assert.ok(config.includes('--strict-config'));
+      assert.ok(config.includes('permissions.foreman.extends=":workspace"'));
+      const filesystem = config.find(arg => arg.startsWith('permissions.foreman.filesystem='))!;
+      for (const path of [target, link]) assert.ok(filesystem.includes(JSON.stringify(path) + '="read"'));
+      for (const path of [target, repo, dir]) assert.ok(!filesystem.includes(JSON.stringify(path) + '="write"'));
+    }
+  }
+  const result = await run('codex', false, 'write');
+  assert.equal(result.exit, 1);
+  assert.match(result.parser.error, /changed assets\/bird\.db/);
+  const before = (await lstat(marker)).size;
+  await symlink(dir, join(target, 'outside'));
+  await assert.rejects(run('claude', true), /assets\/outside is a link/);
+  assert.equal((await lstat(marker)).size, before);
+});

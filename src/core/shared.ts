@@ -1,11 +1,16 @@
-import { lstat, unlink, mkdir, realpath, copyFile, constants } from 'node:fs/promises';
+import { lstat, unlink, mkdir, realpath, copyFile, constants, readFile, readlink, symlink, rm } from 'node:fs/promises';
 import { resolve, relative, join, dirname, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { git, ignored } from './repositories.ts';
 import { ForemanError } from './types.ts';
 import type { Project, Task } from './types.ts';
 import { agentsMayRead, looksSecret, secretPatterns, withheldPaths } from './secrets.ts';
+import { atomicWrite, withLock } from './files.ts';
+import type { ForemanStore } from './store.ts';
+import { assertReferences, referencePath, referenceRoot, relativeReferencePath, walkReference, within } from '../worker/references.ts';
+
 const run = promisify(execFile);
 const absent = (error: any) => error.code === 'ENOENT';
 export function sharePath(path: string) {
@@ -69,7 +74,179 @@ export async function readableSecretFiles(project: Project) {
   return names;
 }
 
-export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent = false) {
+export async function referenceEntries(project: Project) {
+  if (project.reference === undefined) return [];
+  if (!Array.isArray(project.reference) || project.reference.some(path => typeof path !== 'string')) throw new ForemanError('Reference paths must be a list of paths.');
+  if (!project.reference.length) return [];
+  const root = await referenceRoot(project);
+  const result = [];
+  for (const path of project.reference) {
+    if (!referencePath(path) || resolve(root, path) === root) throw new ForemanError('Reference paths must stay inside the project folder. Use names without permission pattern characters.');
+    const name = relative(root, resolve(root, path));
+    if (project.share?.some(shared => within(resolve(root, shared), resolve(root, name)) || within(resolve(root, name), resolve(root, shared)))) {
+      throw new ForemanError(`${name} is already copied by Local files each task needs.`);
+    }
+    const scan = await walkReference(root, name, project);
+    assertReferences(scan.issues);
+    const folder = scan.entries.get(name)!.directory;
+    // Tracked children such as .gitkeep do not override the folder's ignore rule.
+    if (!await ignored(root, './' + name + (folder ? '/' : ''), folder)) throw new ForemanError(`Only paths that git ignores can be reference files: ${name}.`);
+    result.push({ path: name, folder, entries: scan.entries });
+  }
+  return result;
+}
+
+export async function checkShares(project: Project) {
+  await sharedEntries(project);
+  await referenceEntries(project);
+}
+
+type ReferenceLink = { path: string; target: string };
+type ReferenceStore = Pick<ForemanStore, 'path'>;
+
+function referenceRecord(store: ReferenceStore, project: string, copy: string) {
+  return store.path('projects', project, 'reference-links', createHash('sha256').update(copy).digest('hex') + '.json');
+}
+
+export async function refreshReferenceLinks(project: Project, cwd: string, store: ReferenceStore) {
+  if (!project.reference?.length && !await fileInfo(await store.path('projects', project.id, 'reference-links'))) return;
+  await linkReferences(project, await git(cwd, 'rev-parse', '--show-toplevel'), store);
+}
+
+export async function forgetReferenceLinks(store: ReferenceStore, project: string, copy: string) {
+  await rm(await referenceRecord(store, project, copy), { force: true });
+}
+
+async function recordedLinks(record: string): Promise<ReferenceLink[]> {
+  const raw = await readFile(record, 'utf8').catch(error => { if (!absent(error)) throw error; });
+  if (raw === undefined) return [];
+  try {
+    const entries = JSON.parse(raw);
+    if (Array.isArray(entries) && entries.every(entry => entry && typeof entry.path === 'string' && relativeReferencePath(entry.path) && typeof entry.target === 'string' && isAbsolute(entry.target))) return entries;
+  } catch { /* A damaged record must stop reuse. */ }
+  throw new ForemanError('Foreman could not verify the reference links in this task copy. Remove the task copy before retrying.');
+}
+
+const referenceConflict = (path: string) => new ForemanError(
+  `${path} in the task copy is not the link to your reference files. Remove it from the task copy and try again.`,
+);
+const fileInfo = (path: string) => lstat(path).catch(error => { if (!absent(error)) throw error; });
+
+async function retireLink(copy: string, entry: ReferenceLink) {
+  const link = resolve(copy, entry.path);
+  try {
+    await noLinks(copy, dirname(link));
+    if (!(await fileInfo(link))?.isSymbolicLink()) return;
+    if (await readlink(link) !== entry.target) throw new Error();
+    await unlink(link);
+    if ((await fileInfo(link))?.isSymbolicLink()) throw new Error();
+  } catch {
+    throw new ForemanError(`Foreman could not verify removal of the retired reference link ${entry.path}. Remove it from the task copy and try again.`);
+  }
+}
+
+export async function linkReferences(project: Project, destination: string, store?: ReferenceStore) {
+  if (!store) {
+    if (project.reference?.length) throw new ForemanError('Foreman needs to record the reference links before preparing this copy.');
+    return;
+  }
+  const copy = await realpath(destination);
+  const record = await referenceRecord(store, project.id, copy);
+  await withLock(record, async () => {
+    const previous = await recordedLinks(record);
+    if (!previous.length && !project.reference?.length) return;
+    const owner = await realpath(project.repo);
+    if (within(owner, copy) || within(copy, owner)) throw new ForemanError('Reference files need a separate task copy.');
+    const root = resolve(copy, project.subdir);
+    if (!within(copy, root)) throw new ForemanError('Reference links must stay inside the task copy.');
+    await noLinks(copy, root);
+    const entries = await referenceEntries(project);
+    const paths = entries.map(entry => entry.path);
+    const source = resolve(owner, project.subdir);
+    const retained = [];
+    for (const entry of previous) {
+      const name = relative(root, join(copy, entry.path));
+      if (entry.target === resolve(source, name) && paths.some(path => name === path || name.startsWith(path + '/'))) retained.push(entry);
+      else await retireLink(copy, entry);
+    }
+    const scope = [...new Set([...paths.map(path => relative(copy, join(root, path))), ...previous.map(entry => entry.path)])];
+    const listed = scope.length ? await git(copy, '--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...scope) : '';
+    const trackedFiles = new Set<string>(), trackedFolders = new Set<string>(), trackedLinks = new Set<string>();
+    for (const row of listed.split('\0').filter(Boolean)) {
+      const path = row.slice(row.indexOf('\t') + 1);
+      if (row.startsWith('120000 ')) trackedLinks.add(path);
+      const file = join(copy, path);
+      if (!within(root, file)) continue;
+      trackedFiles.add(relative(root, file));
+      for (let folder = dirname(file); folder !== root && within(root, folder); folder = dirname(folder)) trackedFolders.add(relative(root, folder));
+    }
+    const desired = new Map<string, ReferenceLink>(), folders = new Set<string>();
+    const children = new Map<string, Set<string>>();
+    for (const entry of entries) for (const name of entry.entries.keys()) {
+      const parent = dirname(name);
+      if (!children.has(parent)) children.set(parent, new Set());
+      children.get(parent)!.add(name);
+    }
+    const select = (name: string, container: boolean) => {
+      const path = relative(copy, join(root, name));
+      if (trackedLinks.has(path)) throw new ForemanError(`Couldn't link ${path} without git seeing it as a change.`);
+      if (container) {
+        folders.add(name);
+        for (const child of children.get(name) ?? []) select(child, trackedFolders.has(child));
+      } else if (!trackedFiles.has(name)) desired.set(path, { path, target: join(source, name) });
+    };
+    // The outermost selection determines which entries are real containers.
+    for (const { path, folder } of entries.sort((a, b) => a.path.length - b.path.length)) {
+      if (paths.some(parent => parent !== path && path.startsWith(parent + '/'))) continue;
+      if (trackedFiles.has(path)) throw referenceConflict(path);
+      select(path, folder);
+    }
+
+    for (const entry of retained) if (desired.get(entry.path)?.target !== entry.target) await retireLink(copy, entry);
+    const trackedReference = previous.find(entry => trackedLinks.has(entry.path));
+    if (trackedReference) throw new ForemanError(`Couldn't link ${trackedReference.path} without git seeing it as a change.`);
+    for (const folder of folders) {
+      const target = join(root, folder);
+      await noLinks(copy, dirname(target));
+      const info = await fileInfo(target);
+      if (info && !info.isDirectory()) throw referenceConflict(folder);
+      await mkdir(target, { recursive: true });
+    }
+    const create = [];
+    for (const entry of desired.values()) {
+      const link = join(copy, entry.path);
+      await noLinks(copy, dirname(link));
+      const info = await fileInfo(link);
+      if (!info) create.push(entry);
+      else if (!info.isSymbolicLink() || await readlink(link) !== entry.target) throw referenceConflict(entry.path);
+    }
+    // Record intent before creating links so an interrupted preparation can retire them later.
+    const links = [...desired.values()];
+    if (links.length) {
+      if (JSON.stringify(previous) !== JSON.stringify(links)) await atomicWrite(record, JSON.stringify(links));
+    } else if (previous.length) await rm(record);
+    const made: ReferenceLink[] = [];
+    try {
+      for (const entry of create) {
+        const link = join(copy, entry.path);
+        await mkdir(dirname(link), { recursive: true });
+        await symlink(entry.target, link);
+        made.push(entry);
+      }
+      if (links.length) {
+        const status = await git(copy, '--literal-pathspecs', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', ...scope);
+        const visible = status.split('\0').map(line => line.slice(3)).find(name => desired.has(name));
+        if (visible) throw new ForemanError(`Couldn't link ${visible} without git seeing it as a change.`);
+      }
+    } catch (error) {
+      for (const entry of made) await retireLink(copy, entry);
+      throw error;
+    }
+  });
+}
+
+export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent = false, store?: ReferenceStore) {
+  await linkReferences(project, destination, store);
   if (!project.share?.length) return;
   const sourceRoot = await realpath(resolve(project.repo, project.subdir)); const targetRoot = await realpath(resolve(destination, project.subdir));
   if (sourceRoot === targetRoot) throw new ForemanError('Shared files need a separate task copy.');

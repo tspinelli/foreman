@@ -1,7 +1,8 @@
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
-import { shareFiles } from '../core/shared.ts';
+import { guardReferences, ReferenceError } from './references.ts';
+import { refreshReferenceLinks, shareFiles } from '../core/shared.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
@@ -92,8 +93,9 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       }
       if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
     }
+    if (!copyRoot) await refreshReferenceLinks(project, cwd, host.store);
     const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
-    result = await observeCheck(() => stageCommand(host.store, ctx.id, command, {
+    result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, command, {
       cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }), stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, testsGate),
       env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
       onSpawn: async pid => {
@@ -105,7 +107,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
           return task;
         });
       },
-    }, origin, tests?.command === command && !isolate ? tests : undefined), Boolean(node));
+    }, origin, tests?.command === command && !isolate ? tests : undefined)), Boolean(node));
     await testOutput.settled();
     signal.throwIfAborted();
     if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Date.now() - buildStarted, clean);
@@ -114,6 +116,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
     if (error instanceof MachineStillBusy) throw error;
     const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
+    if (error instanceof ReferenceError) throw error;
     result = { exit: 1, output: outputText, busy: false };
   } finally {
     try {
@@ -196,7 +199,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
   try {
     await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
     const baseCwd = await workdir(path, project.subdir);
-    await shareFiles(project, path, text => host.event(ctx.id, 'share', text));
+    await shareFiles(project, path, text => host.event(ctx.id, 'share', text), false, host.store);
     const taskCwd = await workdir(task.worktree!, project.subdir);
     const taskRoot = await realpath(task.worktree!);
     // Reuse setup's installed state, including workspace-root dependencies in monorepos.

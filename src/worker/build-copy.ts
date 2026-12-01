@@ -68,7 +68,7 @@ export async function syncBuildCopy(store: ForemanStore, project: Project, task:
   await git(copy, ['clean', '-fd'], signal);
   await git(copy, ['read-tree', '--reset', '-u', source.tree], signal);
   await git(copy, ['reset', '-q'], signal);
-  await shareFiles(project, copy, log);
+  await shareFiles(project, copy, log, false, store);
   await verifyBuildTree(copy, source, signal);
   return { copy, created, ...source };
 }

@@ -10,6 +10,7 @@ import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
 import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs } from './try-simulator.ts';
 import { tryPort } from '../core/repositories.ts';
+import { referenceFailure, startReferenceGuard } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
 import { workdir, git, featureHead, ensureWorktree } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
@@ -216,7 +217,7 @@ export class TryManager {
         const expo = preview && 'expo' in preview ? preview.expo : undefined;
         const verification = mode === 'fast' && simulator?.device && simulator.scheme
           ? { device: simulator.device, scheme: simulator.scheme, port: await tryPort(), command: expo } : undefined;
-        await shareFiles(project, tree, text => this.#event(id, text));
+        await shareFiles(project, tree, text => this.#event(id, text), false, this.store);
         for (const ctx of this.#commands.values()) {
           if (ctx.id === id || ctx.value.mode === 'fast') {
             await this.#stop(ctx, ctx.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
@@ -319,6 +320,7 @@ export class TryManager {
         resume();
       }
       signal.throwIfAborted();
+      const references = await startReferenceGuard(project);
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
@@ -353,8 +355,10 @@ export class TryManager {
         ctx.value.duration_ms = Date.now() - started;
         if (ctx.value.verification === 'waiting') ctx.value.verification = ctx.stopping ? undefined : 'failed';
         void written.then(async () => {
+          const failure = await referenceFailure(references);
+          if (failure) { ctx.value.exit = 1; ctx.buffer += '\n' + failure + '\n'; await this.#event(ctx.id, failure); }
           await this.#save(ctx);
-          if (code === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, clean, fingerprint);
+          if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, clean, fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(async () => {

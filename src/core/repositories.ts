@@ -20,8 +20,8 @@ export const expandHome = (path: string) => path === '~' ? homedir() : path.star
 export async function git(repo: string, ...args: string[]) {
   return (await run('git', ['-C', repo, ...args], { timeout: 20000, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 }
-export async function ignored(folder: string, path: string) {
-  try { await git(folder, 'check-ignore', '-q', '--', path); return true; } catch (error: any) { if (error.code === 1) return false; throw error; }
+export async function ignored(folder: string, path: string, ignoreIndex = false) {
+  try { await git(folder, 'check-ignore', '-q', ...(ignoreIndex ? ['--no-index'] : []), '--', path); return true; } catch (error: any) { if (error.code === 1) return false; throw error; }
 }
 /**
  * A browser never tells a page where a dropped folder lives, only its name and what is inside it.

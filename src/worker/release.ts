@@ -14,6 +14,7 @@ import { readFile, statfs, stat, rm, realpath } from 'node:fs/promises';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, safePath } from '../core/files.ts';
+import { referenceFailure, startReferenceGuard } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
 import { git, workdir, buildNumber, nextBuild, ensureWorktree, featureHead } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
@@ -285,13 +286,14 @@ export class ReleaseManager {
     state.build = before === undefined && recorded === undefined ? '' : String(Math.max(before === undefined ? 0 : before + 1, recorded === undefined ? 0 : recorded + 1));
     const notesFile = await this.#file(id, state.feature ? 'feature-release-notes.md' : 'release-notes.md');
     await atomicWrite(notesFile, notes.trim() + '\n');
-    await shareFiles(project, copy);
+    await shareFiles(project, copy, undefined, false, this.store);
     state.output = '';
     this.#checkStopped();
     const cwd = await workdir(copy, project.subdir); this.#checkStopped();
     const available = () => statfs(cwd).then(s => s.bavail * s.bsize).catch(() => undefined);
     const startBytes = await available();
     this.#checkStopped();
+    const references = await startReferenceGuard(project);
     const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
     trackJob(child, { store: this.store, project: id, kind: 'release' });
     this.#pid = child.pid;
@@ -314,6 +316,8 @@ export class ReleaseManager {
     setReleasePhase(this.store, undefined);
     state.command_finished = new Date().toISOString();
     this.#pid = undefined;
+    const referenceChange = await referenceFailure(references);
+    if (referenceChange) throw new Error(referenceChange);
     if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
     state.command_succeeded = true;
     const endBytes = await available();
@@ -381,10 +385,11 @@ export class ReleaseManager {
       await git(copy, ['fetch', 'origin', project.base!], this.#signal());
       if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], this.#signal())) === '0') await git(copy, ['reset', '--hard', 'FETCH_HEAD'], this.#signal());
       const build = await buildNumber(copy, 'HEAD', this.#signal(), project.subdir); state.build = build === undefined ? '' : String(build);
-      await shareFiles(project, copy);
+      await shareFiles(project, copy, undefined, false, this.store);
       state.output = '';
       const cwd = await workdir(copy, project.subdir);
       this.#checkStopped();
+      const references = await startReferenceGuard(project);
       const child = heldCommand(item.command, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_BUILD: state.build });
       trackJob(child, { store: this.store, project: id, kind: 'release' });
       this.#pid = child.pid;
@@ -397,6 +402,8 @@ export class ReleaseManager {
       catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
       const code = await closed;
       this.#pid = undefined; state.running = false;
+      const failure = await referenceFailure(references);
+      if (failure) throw new Error(failure);
       if (code !== 0 || this.#stopped) { state.ok = false; state.result = this.#stopped ? 'You stopped this.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The command failed.'; return; }
       // The file may carry the build number in its name: accept the configured path or the last line the command printed.
       const printed = state.output.split('\n').map(line => line.trim()).filter(Boolean).at(-1) ?? '';

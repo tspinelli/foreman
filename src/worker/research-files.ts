@@ -62,7 +62,7 @@ export async function researchFiles(roots: string[], tool: string, input: { path
   };
   // Agents often name one file to search or list; that is as valid as a folder.
   if (input.path) { const start = await checked(input.path); if ((await stat(start)).isFile()) await file(start); else await walk(start); }
-  else for (const root of allowed) if (!unavailable(root)) await walk(root);
+  else for (const root of allowed) if (!unavailable(root)) { if ((await stat(root)).isFile()) await file(root); else await walk(root); }
   return output.join('\n');
 }
 

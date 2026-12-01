@@ -1,5 +1,6 @@
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, textFile } from '../core/files.ts';
+import { guardReferences } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
 import type { BuildRelease } from './build-queue.ts';
 import { problemLines, cannotRun } from './checks.ts';
@@ -18,12 +19,12 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
   const copy = await temporaryCopy(store, project, 'suite');
   try {
     await jobScope.run({ store, project: project.id, kind: 'prepare' }, () => git(project.repo, ['worktree', 'add', '--detach', copy, commit], signal));
-    await shareFiles(project, copy);
+    await shareFiles(project, copy, undefined, false, store);
     await prepareCopy(store, project, copy, { slotHeld: true, slot, signal });
     const cwd = await workdir(copy, project.subdir);
     const full = await planTests(store, { ...project, gates: { ...project.gates, tests_full_at_landing: true } }, cwd, [], signal, true);
-    const result = await runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
-      env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
+    const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
+      env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } }));
     if (result.exit) {
       const problems = problemLines(result.output, [copy, cwd]).slice(0, 15);
       const locations = [...result.output.matchAll(/^\s*(?:test at |location: ['"]?)(?:file:\/\/)?(.+?):\d+(?::\d+)?['"]?\s*$/gm)]
