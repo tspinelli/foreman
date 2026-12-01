@@ -220,7 +220,7 @@ test('research CLI tool arguments are read-only and web access stays out of codi
 });
 
 test('Also read gives both providers extra files and Git in report, plan and code runs', async t => {
-  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { mkdtemp, mkdir, realpath, writeFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { runAgent } = await import('../src/worker/runner.ts');
@@ -234,11 +234,17 @@ test('Also read gives both providers extra files and Git in report, plan and cod
     if (claude) console.log(JSON.stringify({type:'system',subtype:'init',tools:['mcp__foreman_git__git']}));
     console.log(JSON.stringify(claude ? {type:'result',result:text} : {type:'item.completed',item:{type:'agent_message',text}}));
   `);
-  const withheld = ['own-private.txt', 'other-private.txt'];
+  const withheld = ['own-private.txt'], otherWithheld = ['other-private.txt'];
+  const project = { repo: join(dir, 'owner'), subdir: 'app' } as Project;
+  const ownerFolder = join(project.repo, project.subdir);
+  await mkdir(ownerFolder, { recursive: true });
+  const scopedPaths = [join(await realpath(cwd), withheld[0]), join(await realpath(ownerFolder), withheld[0]),
+    join(folder, otherWithheld[0])];
+  const shellPaths = [...withheld, ...otherWithheld].flatMap(path => [`/**/${path}`, `/**/${path}/**`]);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['report', 'plan', 'code']) {
     const outcome = await runAgent({
-      agent, model: '', readonly: mode !== 'code', research: mode === 'report', worktree: cwd, gitDir: join(cwd, '.git'),
-      alsoRead: [{ id: 'other', name: 'Other', repo, folder, gitDir, branch: 'main', dirty: false }], withheld,
+      agent, model: '', project, readonly: mode !== 'code', research: mode === 'report', worktree: cwd, gitDir: join(cwd, '.git'),
+      alsoRead: [{ id: 'other', name: 'Other', repo, folder, gitDir, branch: 'main', dirty: false, withheld: otherWithheld }], withheld,
       executable: { command: process.execPath, args: [cli] }, cwd, prompt: '', transcript: join(dir, 'transcript'),
       signal: AbortSignal.timeout(5000), onEvent() {},
     });
@@ -259,7 +265,9 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       const { disableAllHooks, permissions, sandbox } = JSON.parse(flag('--settings'));
       assert.equal(disableAllHooks, true);
       assert.ok(permissions.additionalDirectories.includes(folder));
-      assert.ok(permissions.deny.includes('Read(//**/other-private.txt)'));
+      for (const name of [...withheld, ...otherWithheld]) assert.ok(!permissions.deny.includes(`Read(//**/${name})`));
+      for (const path of scopedPaths.flatMap(path => [path, path + '/**'])) assert.ok(permissions.deny.includes(`Read(/${path})`));
+      for (const path of shellPaths) assert.ok(sandbox.filesystem.denyRead.includes(path));
       assert.ok(sandbox.filesystem.denyRead.includes(gitDir));
       assert.ok(sandbox.filesystem.denyWrite.includes(folder));
       assert.ok(!sandbox.filesystem.allowWrite.includes(folder));
@@ -269,16 +277,18 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       assert.equal(args.filter(arg => arg.startsWith('mcp_servers.foreman_git.')).length, 3);
       const fileArgs = JSON.parse(config('mcp_servers.research_files.args')!);
       assert.ok(fileArgs.slice(3).includes(folder));
-      assert.ok(JSON.parse(fileArgs[1]).includes('other-private.txt'));
+      assert.deepEqual(JSON.parse(fileArgs[1]), [...scopedPaths, gitDir].map(path => path.slice(1)));
       if (mode === 'code') {
         const filesystem = config('permissions.foreman.filesystem')!;
         assert.ok(filesystem.includes(`${JSON.stringify(gitDir)}="deny"`));
         assert.ok(filesystem.includes(`${JSON.stringify(folder)}="read"`));
         assert.ok(!filesystem.includes(`${JSON.stringify(folder)}="write"`));
+        for (const path of shellPaths) assert.ok(filesystem.includes(`${JSON.stringify(path)}="deny"`));
       } else assert.ok(args.includes('shell_tool'));
     }
     assert.equal(gitArgs[2], mode === 'report' ? cwd : '');
-    assert.deepEqual(JSON.parse(gitArgs[3]), { other: { repo, withheld } });
+    assert.deepEqual(JSON.parse(gitArgs[1]), withheld);
+    assert.deepEqual(JSON.parse(gitArgs[3]), { other: { repo, withheld: otherWithheld } });
   }
 });
 

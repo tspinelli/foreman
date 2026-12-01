@@ -16,7 +16,7 @@ import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
-import { basename, relative, resolve, isAbsolute } from 'node:path';
+import { basename, join, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
 import { gitHistoryRetryPrompt, restrictedHistoryPrompt } from './prompts.ts';
 import { isManaged } from './managed-paths.ts';
@@ -338,7 +338,17 @@ async function executeAgent(options: {
   const extraGitDirs = [...new Set(alsoRead.map(entry => entry.gitDir))];
   const readDirectories = alsoRead.length ? [...new Set([...(options.readDirectories ?? []), ...extraFolders])] : options.readDirectories ?? [];
   const withheld = options.withheld ?? [];
-  const patterns = [...privatePaths, ...withheld.flatMap(path => [path, path + '/**'])];
+  const ownerFolder = alsoRead.length && withheld.length && options.project
+    ? await realpath(join(options.project.repo, options.project.subdir)).catch(() => undefined) : undefined;
+  const ownFolders = ownerFolder ? new Set([await realpath(options.cwd), ownerFolder]) : [];
+  // Keep the task project's global denials if its owner checkout cannot be resolved.
+  const unscopedWithheld = ownerFolder ? [] : withheld;
+  const scopedWithheld = alsoRead.length ? [
+    ...[...ownFolders].flatMap(folder => withheld.map(path => join(folder, path))),
+    ...alsoRead.flatMap(entry => entry.withheld.map(path => join(entry.folder, path))),
+  ] : [];
+  const scopedPatterns = scopedWithheld.flatMap(path => [path, path + '/**']);
+  const patterns = [...privatePaths];
   const restrictHistory = !options.readonly && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
   if (restrictHistory) {
@@ -356,10 +366,19 @@ async function executeAgent(options: {
     ? [await realpath(options.worktree ?? options.cwd), ...(options.gitDir ? [await realpath(options.gitDir)] : [])] : []);
   prompt += reference.prompt;
   if (reference.guard) options.onEvent(parser, { text: `Reference files checked in ${reference.guard.ms} ms.`, meaningful: false });
-  const denyRead = [...patterns.map(pattern => `/**/${pattern}`), ...extraGitDirs];
+  // Shells can reach sibling task, Try it and build copies outside the file-tool roots.
+  const shellWithheld = new Set([...withheld, ...alsoRead.flatMap(entry => entry.withheld)]);
+  const denyRead = [
+    ...patterns.map(pattern => `/**/${pattern}`),
+    ...[...shellWithheld].flatMap(path => [`/**/${path}`, `/**/${path}/**`]),
+    ...extraGitDirs,
+  ];
   if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
   const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => [
-    ...patterns.map(pattern => `${tool}(//**/${pattern})`), ...extraGitDirs.map(dir => `${tool}(/${dir}/**)`),
+    ...patterns.map(pattern => `${tool}(//**/${pattern})`),
+    ...unscopedWithheld.flatMap(path => [`${tool}(//**/${path})`, `${tool}(//**/${path}/**)`]),
+    ...scopedPatterns.map(path => `${tool}(/${path})`),
+    ...extraGitDirs.map(dir => `${tool}(/${dir}/**)`),
   ]);
   if (restrictHistory && options.gitDir) {
     for (const tool of ['Read', 'Glob', 'Grep']) deny.push(`${tool}(/${resolve(options.gitDir, 'objects')}/**)`);
@@ -372,7 +391,7 @@ async function executeAgent(options: {
   const reportGit = reportWorktree || alsoRead.length ? {
     command: process.execPath,
     args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(withheld), reportWorktree ?? '',
-      ...(alsoRead.length ? [JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo }) => [id, { repo, withheld }])))] : [])],
+      ...(alsoRead.length ? [JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo, withheld }) => [id, { repo, withheld }])))] : [])],
   } : undefined;
   const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcp = reportGit || reference.sqlite;
@@ -405,7 +424,8 @@ async function executeAgent(options: {
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
     '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)),
-      JSON.stringify([...withheld, ...extraGitDirs.map(dir => dir.slice(1))]), ...researchRoots])}`);
+      JSON.stringify([...unscopedWithheld, ...[...scopedWithheld, ...extraGitDirs].map(path => path.slice(1))]),
+      ...researchRoots])}`);
   if (options.agent === 'codex') args.push(...reference.codex);
   if (reportGit && options.agent === 'codex') args.push(
     '-c', 'mcp_servers.foreman_git.tools={git={approval_mode="approve"}}',

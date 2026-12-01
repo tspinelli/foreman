@@ -7,6 +7,7 @@ import type { ForemanStore, Project, Task } from '../core/index.ts';
 
 export interface AlsoRead {
   id: string; name: string; repo: string; folder: string; gitDir: string; branch: string; dirty: boolean | 'unknown';
+  withheld: string[];
 }
 interface AlsoReadResult {
   ok: AlsoRead[];
@@ -23,7 +24,7 @@ export async function alsoReadFor(store: ForemanStore, project: Project, task: T
   writable: { cwd: string; worktree?: string; gitDir?: string }, signal: AbortSignal): Promise<AlsoReadResult> {
   const result: AlsoReadResult = { ok: [], skipped: [] };
   if (!task.also_read?.length) return result;
-  const withheld = new Set(withheldPaths(project));
+  result.withheld = withheldPaths(project);
   const ownRepo = await realpath(project.repo).catch(() => resolve(project.repo));
   const canonical = (path: string) => realpath(path).catch(() => undefined);
   const ownGitDir = writable.gitDir && await canonical(writable.gitDir);
@@ -40,7 +41,6 @@ export async function alsoReadFor(store: ForemanStore, project: Project, task: T
     catch (error) { if ((error as { code?: string }).code !== 'NOT_FOUND') throw error; }
     const skip = (reason: string) => result.skipped.push({ id, reason });
     if (!other) { skip('The project is no longer on the board.'); continue; }
-    withheldPaths(other).forEach(path => withheld.add(path));
     const repo = await realpath(other.repo).catch(() => undefined);
     const folder = repo && await realpath(join(repo, other.subdir)).catch(() => undefined);
     if (!repo || !folder) { skip('The checkout folder could not be resolved.'); continue; }
@@ -66,15 +66,18 @@ export async function alsoReadFor(store: ForemanStore, project: Project, task: T
     let dirty: AlsoRead['dirty'] = 'unknown';
     try {
       // Status may run a configured clean filter while comparing tracked files.
-      const keys = await git(['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|required)$'])
+      const keys = await git(['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.'])
         .catch(error => { if (error.code === 1) return ''; throw error; });
-      const filters = keys ? keys.split('\n').flatMap(key => ['-c', key + (key.endsWith('.required') ? '=false' : '=')]) : [];
+      // Git splits -c overrides at the first '=', so these filters cannot be disabled by name.
+      if (keys.includes('=')) throw new Error('Cannot disable filters with an equals sign in the name.');
+      const filters = keys.split('\0').filter(key => /\.(clean|process|required)$/.test(key))
+        .flatMap(key => ['-c', key + (key.endsWith('.required') ? '=false' : '=')]);
       dirty = Boolean(await git([...filters, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all']));
     } catch { /* Metadata is unavailable. The checkout is still readable. */ }
-    result.ok.push({ id, name: other.name, repo, folder, gitDir, branch, dirty });
+    result.ok.push({ id, name: other.name, repo, folder, gitDir, branch, dirty, withheld: withheldPaths(other) });
   }
   signal.throwIfAborted();
-  return { ...result, withheld: [...withheld] };
+  return result;
 }
 
 export function alsoReadPrompt({ ok, skipped }: AlsoReadResult): string {

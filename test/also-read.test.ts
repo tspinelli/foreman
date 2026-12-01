@@ -54,12 +54,30 @@ test('Also read describes the checkout without running clean filters or changing
   const signal = AbortSignal.timeout(15000);
   assert.deepEqual(await alsoReadFor(store, project, { ...task, also_read: undefined }, writable, signal), { ok: [], skipped: [] });
   const result = await alsoReadFor(store, project, task, writable, signal);
-  assert.deepEqual(result.ok, [{ id: 'other', name: 'Other', repo: other, folder: other, gitDir, branch: 'main', dirty: true }]);
-  assert.deepEqual(result.withheld, ['own-private.txt', 'other-private.txt']);
+  assert.deepEqual(result.ok, [{ id: 'other', name: 'Other', repo: other, folder: other, gitDir, branch: 'main', dirty: true, withheld: ['other-private.txt'] }]);
+  assert.deepEqual(result.withheld, ['own-private.txt']);
   assert.match(alsoReadPrompt(result), /Other \(other\).*branch main, uncommitted changes: yes/);
   assert.match(alsoReadPrompt(result), /"project":"other","args":\["grep"/);
   assert.deepEqual(await snapshot(), before);
   assert.equal(await readFile(src, 'utf8'), 'working edit\n');
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
+});
+
+test('Also read reports unknown changes when a filter name contains an equals sign', async t => {
+  const { root, repo, store } = await fixture(t);
+  const project = await store.getProject('trial');
+  const other = join(await realpath(root), 'other');
+  const marker = join(other, 'helper-ran');
+  git(root, 'clone', '-q', '-b', 'main', repo, other);
+  await writeFile(join(other, 'base.txt'), 'working edit\n');
+  await writeFile(join(other, '.gitattributes'), 'base.txt filter=a=b\n');
+  git(other, 'config', 'filter.a=b.clean', `touch "${marker}"; cat`);
+  await store.writeProject({ ...project, id: 'other', name: 'Other', repo: other });
+  const task = await store.createTask(project.id, { title: 'Read both', request: '', also_read: ['other'] });
+  const result = await alsoReadFor(store, project, task,
+    { cwd: repo, worktree: repo, gitDir: join(repo, '.git') }, AbortSignal.timeout(15000));
+  assert.equal(result.ok[0]?.dirty, 'unknown');
+  assert.match(alsoReadPrompt(result), /Other \(other\).*uncommitted changes: unknown/);
   await assert.rejects(stat(marker), { code: 'ENOENT' });
 });
 
