@@ -181,9 +181,10 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       const tools = args[args.indexOf('--tools') + 1];
       if (report) assert.doesNotMatch(tools, /\b(?:Edit|Write|Bash)\b/);
       assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
-      assert.equal(args[args.indexOf('--allowedTools') + 1], hasGit ? tools + ',mcp__foreman_git__git' : tools);
+      const fileTools = hasGit && research ? ',mcp__foreman_files__read_file,mcp__foreman_files__list_files,mcp__foreman_files__search_files' : '';
+      assert.equal(args[args.indexOf('--allowedTools') + 1], tools + (hasGit ? ',mcp__foreman_git__git' : '') + fileTools);
       const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
-      assert.deepEqual(Object.keys(mcpServers), hasGit ? ['foreman_git'] : []);
+      assert.deepEqual(Object.keys(mcpServers), hasGit ? (research ? ['foreman_git', 'foreman_files'] : ['foreman_git']) : []);
       if (hasGit) assert.deepEqual(mcpServers.foreman_git.args.slice(2), [worktree, '{}', gitDir ?? '']);
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
       assert.equal(settings.disableAllHooks, hasGit ? true : undefined);
@@ -192,7 +193,12 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       assert.ok(settings.sandbox.filesystem.denyRead.includes('/**/.env*'));
       if (research) {
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(//**/secrets.json)'));
-        assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(**/.env)'));
+        const disallowed = args[args.indexOf('--disallowedTools') + 1];
+        assert.ok(disallowed.includes('Read(**/.env)'));
+        for (const folder of ['node_modules', 'Pods']) {
+          for (const tool of ['Glob', 'Grep']) assert.ok(disallowed.includes(`${tool}(**/${folder}/**)`));
+          assert.ok(!disallowed.split(',').some(rule => rule.startsWith('Read(') && rule.includes(folder)));
+        }
       } else {
         assert.deepEqual(settings.sandbox.filesystem.allowWrite, [gitDir]);
         assert.ok(!settings.sandbox.filesystem.denyWrite?.includes(join(dir, '.git', 'objects')));
@@ -272,7 +278,11 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       assert.equal(flag('--permission-mode'), 'dontAsk');
       if (mode !== 'code') assert.equal(flag('--tools'), 'Read,Glob,Grep');
       const { mcpServers } = JSON.parse(flag('--mcp-config'));
-      assert.deepEqual(Object.keys(mcpServers), ['foreman_git']);
+      assert.deepEqual(Object.keys(mcpServers), mode === 'code' ? ['foreman_git'] : ['foreman_git', 'foreman_files']);
+      if (mode !== 'code') {
+        assert.ok(mcpServers.foreman_files.args.slice(3).includes(folder));
+        assert.deepEqual(JSON.parse(mcpServers.foreman_files.args[1]), [...scopedPaths, gitDir].map(path => path.slice(1)));
+      }
       gitArgs = mcpServers.foreman_git.args;
       assert.match(flag('--allowedTools'), /mcp__foreman_git__git/);
       const { disableAllHooks, permissions, sandbox } = JSON.parse(flag('--settings'));

@@ -395,8 +395,13 @@ async function executeAgent(options: {
   } : undefined;
   const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcp = reportGit || reference.sqlite;
-  const mcpConfig = JSON.stringify({ mcpServers: { foreman_git: reportGit, foreman_sqlite: reference.sqlite } });
-  const allowedTools = claudeTools + (reportGit ? ',mcp__foreman_git__git' : '') + reference.tools;
+  const researchRoots = [options.worktree ?? options.cwd, ...readDirectories, ...reference.roots];
+  const fileArgs = [fileURLToPath(new URL('./research-files.ts', import.meta.url)),
+    JSON.stringify([...unscopedWithheld, ...[...scopedWithheld, ...extraGitDirs].map(path => path.slice(1))]),
+    JSON.stringify(reference.links), ...researchRoots];
+  const claudeFiles = options.readonly && mcp ? { command: process.execPath, args: fileArgs } : undefined;
+  const mcpConfig = JSON.stringify({ mcpServers: { foreman_git: reportGit, foreman_files: claudeFiles, foreman_sqlite: reference.sqlite } });
+  const allowedTools = claudeTools + (reportGit ? ',mcp__foreman_git__git' : '') + (claudeFiles ? ',mcp__foreman_files__read_file,mcp__foreman_files__list_files,mcp__foreman_files__search_files' : '') + reference.tools;
   deny.push(...reference.deny);
   const additionalDirectories = [...readDirectories, ...reference.folders];
   const permissions = { additionalDirectories, deny, ...(reference.reads.length ? { allow: reference.reads } : {}) };
@@ -420,19 +425,16 @@ async function executeAgent(options: {
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(options.readonly ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
-  const researchRoots = [options.worktree ?? options.cwd, ...readDirectories, ...reference.roots];
   if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
-    '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)),
-      JSON.stringify([...unscopedWithheld, ...[...scopedWithheld, ...extraGitDirs].map(path => path.slice(1))]),
-      JSON.stringify(reference.links), ...researchRoots])}`);
+    '-c', `mcp_servers.research_files.args=${JSON.stringify(fileArgs)}`);
   if (options.agent === 'codex') args.push(...reference.codex);
   if (reportGit && options.agent === 'codex') args.push(
     '-c', 'mcp_servers.foreman_git.tools={git={approval_mode="approve"}}',
     '-c', `mcp_servers.foreman_git.command=${JSON.stringify(reportGit.command)}`,
     '-c', `mcp_servers.foreman_git.args=${JSON.stringify(reportGit.args)}`);
-  if (research && options.agent === 'claude') args.push('--disallowedTools', ['Read', 'Glob', 'Grep'].flatMap(tool => ['//**/secrets.json', '**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'].map(path => `${tool}(${path})`)).join(','));
+  if (research && options.agent === 'claude') args.push('--disallowedTools', ['Read', 'Glob', 'Grep'].flatMap(tool => ['//**/secrets.json', '**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'].map(path => `${tool}(${path})`)).concat(['Glob(**/node_modules/**)', 'Grep(**/node_modules/**)', 'Glob(**/Pods/**)', 'Grep(**/Pods/**)']).join(','));
   if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   // Claude --help lists --effort <level>. Codex accepts model_reasoning_effort via -c.
   if (options.requestedEffort) {
