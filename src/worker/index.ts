@@ -28,6 +28,7 @@ import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseT
 import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
+import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
@@ -1363,12 +1364,15 @@ export class Worker {
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
+      const also = await alsoReadFor(this.store, project, task, { cwd, worktree: task.worktree, gitDir }, ctx.controller.signal);
+      if (task.also_read?.length) { prompt += alsoReadPrompt(also); await this.store.writeRun(ctx.id, receipt, { prompt }); }
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: timeProcess(ctx, task),
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
-        ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
+        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;

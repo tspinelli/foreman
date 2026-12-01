@@ -256,10 +256,19 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const withheld: string[] = JSON.parse(process.argv[2]);
   const cwd = process.argv[3];
+  const projects: Record<string, { repo: string; withheld: string[] }> = JSON.parse(process.argv[4] ?? '{}');
+  const ids = Object.keys(projects);
   const tool = {
     name: 'git',
-    description: 'Read committed Git history in the report worktree. Supply Git arguments as separate strings, starting with the subcommand.',
-    inputSchema: { type: 'object', properties: { args: { type: 'array', items: { type: 'string' } } }, required: ['args'], additionalProperties: false },
+    description: (cwd ? 'Read committed Git history in the report worktree. ' : 'Read committed Git history. ') +
+      (ids.length ? `Use project to read one of these other repositories: ${ids.join(', ')}. ` : '') +
+      'Supply Git arguments as separate strings, starting with the subcommand.',
+    inputSchema: {
+      type: 'object', properties: {
+        args: { type: 'array', items: { type: 'string' } },
+        ...(ids.length ? { project: { type: 'string', enum: ids } } : {}),
+      }, required: ['args'], additionalProperties: false,
+    },
   };
   for await (const line of createInterface({ input: process.stdin })) {
     let request: any;
@@ -272,7 +281,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (request.method === 'tools/list') result = { tools: [tool] };
       if (request.method === 'tools/call' && request.params?.name === 'git') {
         try {
-          result = { content: [{ type: 'text', text: await researchGit(cwd, request.params.arguments?.args, withheld) }] };
+          const { args, project } = request.params.arguments ?? {};
+          if (project !== undefined && (typeof project !== 'string' || !Object.hasOwn(projects, project))) {
+            throw new Error(ids.length ? `You can read only these other projects: ${ids.join(', ')}.` : 'This run has no other projects to read.');
+          }
+          if (project === undefined && !cwd) throw new Error(`Name one of these projects: ${ids.join(', ')}.`);
+          const entry = project === undefined ? { repo: cwd, withheld } : projects[project];
+          result = { content: [{ type: 'text', text: await researchGit(entry.repo, args, entry.withheld) }] };
         } catch (error) {
           result = { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Git history could not be read.' }] };
         }

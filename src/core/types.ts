@@ -150,6 +150,7 @@ export function storyProject(project: Project, task: Pick<Task, 'feature'>): Pro
 }
 
 export interface Task {
+  also_read?: string[];
   arbitration?: Partial<Record<ReviewGate, Arbitration>>;
   lane?: 'fast' | 'full';
   lane_source?: 'owner' | 'auto';
@@ -238,6 +239,7 @@ export interface Task {
   worker?: WorkerCheckpoint;
 }
 export interface TaskInput {
+  also_read?: string[];
   title: string; request: string; lane?: Task['lane']; feature?: string; from_branch?: string;
   category?: Task['category']; kind?: Task['kind']; deep_review?: boolean; second_opinion?: boolean; backlog?: boolean;
   after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira';

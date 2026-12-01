@@ -18,6 +18,7 @@ export function researchPage(page, {
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>
       <span>Research</span><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}
       ${t.deep_review ? `<span>${esc(deepReviewLabel(t))}</span>` : ""}
+      ${t.also_read?.length ? `<span>Can also read: ${esc(t.also_read.map(projectName).join(", "))}</span>` : ""}
     </div></header>
     ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}
     ${report ? reportAnswer(report, esc) : ""}

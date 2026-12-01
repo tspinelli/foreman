@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { researchGit } from '../src/worker/research-git.ts';
 
@@ -107,4 +108,64 @@ test('report Git reads shared committed history without private file contents or
     ['cat-file', '-p', 'HEAD^{tree}'], ['diff', 'HEAD'],
   ]) await assert.rejects(read(...args), /private|committed/);
   await assert.rejects(stat(marker), { code: 'ENOENT' });
+});
+
+test('the Git MCP server routes selected projects through the same history guard', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'other-project-git-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const own = join(root, 'own'), other = join(root, 'other');
+  const git = (cwd: string, args: string[], input?: string) => execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  }).trim();
+  for (const [repo, contents] of [[own, 'own initial'], [other, 'other initial']]) {
+    git(root, ['init', '-q', '-b', 'main', repo]);
+    await writeFile(join(repo, 'file.txt'), contents + '\n');
+    git(repo, ['add', 'file.txt']);
+    if (repo === other) for (const path of ['.env', 'withheld.txt', 'data/secrets.json']) {
+      const hash = git(repo, ['hash-object', '-w', '--stdin'], 'private canary\n');
+      git(repo, ['update-index', '--add', '--cacheinfo', '100644', hash, path]);
+    }
+    git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'Base']);
+  }
+  await writeFile(join(other, 'file.txt'), 'staged edit\n');
+  git(other, ['add', 'file.txt']);
+  await writeFile(join(other, 'file.txt'), 'unstaged edit\n');
+  const gitDir = join(other, '.git');
+  const snapshot = async () => ({
+    status: git(other, ['status', '--porcelain=v2']), head: git(other, ['rev-parse', 'HEAD']), refs: git(other, ['for-each-ref']),
+    index: await readFile(join(gitDir, 'index')), mtime: (await stat(join(gitDir, 'index'))).mtimeMs,
+    files: (await readdir(gitDir, { recursive: true })).sort(),
+  });
+  const before = await snapshot();
+  const run = (cwd: string, ...queries: { project?: string; args: string[] }[]) => {
+    const requests = [{ method: 'tools/list' }, ...queries.map(args => ({ method: 'tools/call', params: { name: 'git', arguments: args } }))];
+    const input = requests.map((request, id) => JSON.stringify({ jsonrpc: '2.0', id, ...request })).join('\n') + '\n';
+    return execFileSync(process.execPath, [fileURLToPath(new URL('../src/worker/research-git.ts', import.meta.url)), '[]', cwd,
+      JSON.stringify({ other: { repo: other, withheld: ['withheld.txt'] } })], { input, encoding: 'utf8' })
+      .trim().split('\n').map(line => JSON.parse(line).result);
+  };
+  const query = (...args: string[]) => ({ project: 'other', args });
+  const [list, ownFile, otherFile, grep, log, tree, tag, branch, ...refused] = run(own,
+    { args: ['show', 'HEAD:file.txt'] }, query('show', 'HEAD:file.txt'), query('grep', '-n', '-e', 'other'),
+    query('log', '-p'), query('ls-tree', '-r'), query('tag', 'x'), query('branch', 'new', 'HEAD'),
+    query('show', 'HEAD:.env'), query('cat-file', '-p', 'HEAD:.env'), query('show', 'HEAD:withheld.txt'), query('show', 'HEAD:data/secrets.json'),
+    query('tag', '-d', 'x'), query('update-ref'), query('checkout'), query('-c', 'core.hooksPath=helper'),
+    query('--git-dir=other'), { project: 'constructor', args: ['log'] });
+  assert.deepEqual(list.tools[0].inputSchema.properties.project, { type: 'string', enum: ['other'] });
+  assert.equal(ownFile.content[0].text, 'own initial\n');
+  assert.equal(otherFile.content[0].text, 'other initial\n');
+  assert.match(grep.content[0].text, /file\.txt:1:other initial/);
+  assert.match(log.content[0].text, /\+other initial/);
+  assert.match(tree.content[0].text, /file\.txt/);
+  for (const result of [tag, branch]) assert.equal(result.content[0].text, '');
+  for (const result of [grep, log, tree]) assert.doesNotMatch(result.content[0].text, /private canary|\.env|withheld\.txt|secrets\.json/);
+  for (const result of refused) assert.equal(result.isError, true, JSON.stringify(result));
+  assert.match(refused.at(-1).content[0].text, /You can read only these other projects: other/);
+  const [, noProject, selected] = run('', { args: ['log'] }, query('show', 'HEAD:file.txt'));
+  assert.equal(noProject.isError, true);
+  assert.match(noProject.content[0].text, /Name one of these projects: other/);
+  assert.equal(selected.content[0].text, 'other initial\n');
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await readFile(join(other, 'file.txt'), 'utf8'), 'unstaged edit\n');
 });

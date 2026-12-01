@@ -233,7 +233,8 @@ export const task = {
         const order = b.approved || this.batchOrder || b.order || b.items;
         const child = id => this.children.find(c => c.id === id);
         const title = id => child(id)?.title || id;
-        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1>${categoryControls}${trialBadge}</div>${taskBar}
+        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1>${categoryControls}${trialBadge}
+          ${t.also_read?.length ? `<p class="soft">Can also read: ${esc(t.also_read.map(projectName).join(", "))}</p>` : ""}</div>${taskBar}
           ${stopRail}
           <section class="card stack">${stopRail ? "<h2>Batch items</h2>" : `<h2>${esc(stateWord(t))}</h2><p class="hint">${ready ? "Untick items to leave them in the backlog. Move kept items into your preferred order, then approve once." : esc(statusSentence(t))}</p>`}
           <ol class="stack">${order.map((id, i) => {
@@ -323,7 +324,7 @@ export const task = {
       patch(root, `
         ${finish}
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
-        ${taskTop(this, { esc, clock, md, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
+        ${taskTop(this, { esc, clock, md, projectName, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc),
           latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}

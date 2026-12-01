@@ -54,11 +54,12 @@ export function stageStatePill(state) {
     : `<span class="state good">${stageWords.done}</span>`;
 }
 
-function taskHeading(task, breadcrumb, { esc, clock, featureName }) {
+function taskHeading(task, breadcrumb, { esc, clock, featureName, projectName }) {
   const { id, title, lane, started_at, stage_time } = task;
   return `<header class="page-head task-heading">${breadcrumb}<h1>${esc(title)}</h1>
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(id)}" aria-label="Copy task number ${esc(id)}" aria-live="polite">${esc(id)}</button>
       ${featureName ? `<span>${esc(featureName)}</span>` : ""}
+      ${task.also_read?.length ? `<span>Can also read: ${esc(task.also_read.map(projectName).join(", "))}</span>` : ""}
       <span>${lane === "fast" ? "Quick change" : "Full process"}</span>
       ${task.state === "done" ? '<span class="state good">Finished</span>' : ""}
       ${started_at ? `<span>Started <time datetime="${esc(started_at)}">${esc(clock(started_at))}</time></span>` : "<span>Work has not started</span>"}
@@ -216,7 +217,7 @@ export function bindStageRail(root, page, currentStage = page.data.task?.current
 }
 
 export function taskTop(page, {
-  esc, clock, md, breadcrumb, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
+  esc, clock, md, breadcrumb, projectName, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
   updateHint, live, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
   taskLinks, taskEditor, imagePreview, tnum, mergeReview = "",
 }) {
@@ -252,7 +253,7 @@ export function taskTop(page, {
     </details>`;
   const request = `<div class="prose">${md(t.request) || '<p class="empty">No details were given.</p>'}</div>`;
   return `
-    ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data) })}
+    ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data), projectName })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
     ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, controls: approving ? "" : stageControls, side: approving ? "" : stageSide, compact: approving })}
     ${mergeReview}

@@ -132,16 +132,16 @@ test('task durations use minutes, hours and days', () => {
 
 test('the task top card places the feature picker beside the other side actions', () => {
   const empty = () => '';
-  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string }, state = 'plan-ready') => {
+  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string }, state = 'plan-ready', also_read?: string[]) => {
     const data = {
       task: {
-        id: 'trial-0001', state, current_stage: 'Plan', feature,
+        id: 'trial-0001', state, current_stage: 'Plan', feature, also_read,
         stages: [{ name: 'Plan', state: 'waiting on you', label: 'Waiting for plan approval', waiting_ms: 5370 * 60000 }],
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
     };
     return taskTop({ data, featureMove }, {
-      esc: String, clock: String, md: empty, breadcrumb: '', categoryControls: '', trialBadge: '',
+      esc: String, clock: String, md: empty, breadcrumb: '', projectName: () => 'Other project', categoryControls: '', trialBadge: '',
       featureControls: taskFeatureControls(data, String), latestRetry: null, reviewGate: null, activeRounds: [],
       updateHint: '', live: false, statusSentence: empty, folderPath: empty, reviewFindings: empty, agentNote: empty,
       actionsHtml: empty, backlogControls: () => '<button>Move to backlog</button>',
@@ -159,7 +159,9 @@ test('the task top card places the feature picker beside the other side actions'
   assert.match(moved, /role="status">Moved to Offline reading<\/p>/);
   assert.match(moved, /<summary>Move to another feature<\/summary>/);
   assert.doesNotMatch(html, /class="state good">Finished<\/span>/);
+  assert.doesNotMatch(html, /Can also read/);
   assert.match(render(undefined, undefined, 'done'), /<header class="page-head task-heading">[\s\S]*?class="state good">Finished<\/span>[\s\S]*?<\/header>/);
+  assert.match(render(undefined, undefined, 'done', ['other']), /<span>Can also read: Other project<\/span>/);
 });
 
 test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
@@ -815,26 +817,34 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   const composerEvents = new Map<string, () => void>();
   let expanded = '';
   let focused = '';
+  const also = { value: 'other', checked: false };
+  const requestBodies: string[] = [];
+  let submit: (event: { preventDefault(): void }) => Promise<void>;
   const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options',
-    'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review', 'c-second-field', 'c-second-opinion'].map(id => [id, {
+    'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review', 'c-second-field', 'c-second-opinion',
+    'c-also-field', 'c-backlog', 'c-after-sum', 'c-links'].map(id => [id, {
     value: '', textContent: '', placeholder: '', checked: false, hidden: ['c-extra', 'c-deep-field', 'c-second-field'].includes(id),
+    querySelectorAll: () => id === 'c-also-field' && also.checked ? [also] : [],
     addEventListener(event: string, callback: () => void) { composerEvents.set(id + '-' + event, callback); },
     setAttribute(_name: string, value: string) { expanded = value; },
     focus() { focused = id; },
   }]));
   assert.match(source, /id="c-go" aria-controls="c-extra" aria-expanded="false"/);
   assert.match(source, /id="c-extra" class="stack" hidden/);
+  assert.match(source, /<details class="adv" id="c-also-field">\s*<summary>Also read other projects<\/summary>/);
   let draft: string | null = null;
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
     querySelector: (selector: string) => selector.includes(':checked') ? { value: kind } : selector.includes('[value=') ? { click() { kind = selector.includes('research') ? 'research' : 'change'; } } : titleLabel,
     querySelectorAll: () => ['change', 'research'].map(value => ({ addEventListener: (_event: string, callback: () => void) => listeners.set(value, callback) })),
-    addEventListener() {},
+    addEventListener(event: string, callback: typeof submit) { if (event === 'submit') submit = callback; },
   };
   const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh(', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
     document: { getElementById: (id: string) => id === 'composer' ? form : fields[id] },
     sessionStorage: { getItem: () => draft, removeItem() {} },
+    featuresModule: { taskBranchFields: () => ({}), resetTaskBranches() {} },
+    api: (_url: string, { body }: { body: object }) => requestBodies.push(JSON.stringify(body)),
   });
   wire.call({ files: [] });
   assert.equal(fields['c-extra'].hidden, true);
@@ -848,7 +858,7 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(focused, 'c-go');
   assert.equal(fields['c-title'].value, 'Keep this draft');
   draft = JSON.stringify({ title: 'From chat', request: 'Investigate this', kind: 'research' });
-  const page = { files: [], data: { second_opinion_available: false } };
+  const page = { files: [], refresh() {}, data: { second_opinion_available: false } };
   wire.call(page);
   assert.equal(fields['c-extra'].hidden, false);
   assert.equal(fields['c-title'].value, 'From chat');
@@ -883,6 +893,15 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(secondField.hidden, true);
   assert.equal(secondOpinion.checked, false);
   assert.equal(fields['c-title'].value, 'Which library version should we use?');
+  for (kind of ['change', 'research']) {
+    fields['c-title'].value = 'Read another project';
+    also.checked = true;
+    listeners.get(kind)!();
+    assert.equal(fields['c-also-field'].hidden, false);
+    await submit!({ preventDefault() {} });
+    assert.deepEqual(JSON.parse(requestBodies.at(-1)!).also_read, ['other']);
+    assert.equal(also.checked, false);
+  }
 });
 
 test('opened research reports remain reachable on the project page until finished', async () => {
@@ -1208,7 +1227,7 @@ test('research page uses task styling, live history and usage without note metad
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
-    trail: ([href, name]: string[]) => `<nav><a href="${href}">${name}</a></nav>`, projectName: () => 'Trial',
+    trail: ([href, name]: string[]) => `<nav><a href="${href}">${name}</a></nav>`, projectName: (id: string) => id === 'other' ? 'Other project' : 'Trial',
     stateClass: () => 'tone-info', stateWord: (t: { state: string }) => t.state === 'ready' ? 'Report ready' : 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '', backlogControls: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
   });
@@ -1227,8 +1246,10 @@ test('research page uses task styling, live history and usage without note metad
   assert.doesNotMatch(elements.task.innerHTML, /private metadata|Duplicate URL|Other duplicate/);
   assert.match(elements.task.innerHTML, /More answer/);
   assert.match(elements['task-rest'].innerHTML, /What happened.*Started/);
+  Object.assign(page.data.task, { also_read: ['other'] });
   page.data.task.state = 'running';
   paint.call(page);
+  assert.match(elements.task.innerHTML, /<span>Can also read: Other project<\/span>/);
   assert.match(elements['task-rest'].innerHTML, /Reading official docs/);
   assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
 });

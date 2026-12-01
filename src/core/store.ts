@@ -17,7 +17,7 @@ import { openCache } from './cache-storage.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { sharedEntries, taskIdForNumber } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
-import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess, taskCreationKind } from './validation.ts';
+import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess, taskCreationKind, alsoReadError } from './validation.ts';
 import { modelCatalog, type ModelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { lstatSync, watch } from 'node:fs';
@@ -507,6 +507,13 @@ export class ForemanStore {
     const attachments = this.#attachments(input.attachments ?? []);
     const create = () => withLock(join(this.root, 'task-ids'), async () => {
       const p = await this.getProject(project); const settings = await this.readSettings();
+      const also = [...new Set(input.also_read)].filter(id => id !== project);
+      const others = also.length ? await this.listProjects() : [];
+      for (const id of also) {
+        const other = others.find(item => item.id === id);
+        if (!other) throw new ForemanError(alsoReadError);
+        if (other.repo === p.repo) throw new ForemanError(`${other.name} uses the same Git repository as this project, so its files are already in the task's copy. Leave it unticked.`);
+      }
       const short = p.task_prefix || project.split('-')[0];
       const all = await this.listTasks();
       const counter = Math.max(0, ...all.filter(task => task.project === project || task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
@@ -516,6 +523,7 @@ export class ForemanStore {
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
       if (input.category) { task.category = input.category; task.category_source = 'owner'; }
+      if (also.length) task.also_read = also;
       if (input.feature !== undefined) {
         if (input.from_branch || input.reverts || input.kind === 'batch') throw new ForemanError('Choose a feature without copying another branch.');
         task.feature = await this.openFeature(project, input.feature);

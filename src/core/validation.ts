@@ -15,9 +15,11 @@ export function string(value: unknown, label: string): asserts value is string {
 export function taskCreationInput(input: Record<string, any>, title: string): TaskInput {
   const { request, attachments, lane, jira_key, kind, deep_review, second_opinion, backlog, links, after, from_branch, feature } = input;
   if (deep_review !== undefined && typeof deep_review !== 'boolean') throw new ForemanError('Choose whether to use Deep review.');
-  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, second_opinion, backlog: backlog === true, links, after, from_branch, feature };
+  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, second_opinion, backlog: backlog === true, links, after, from_branch, feature, also_read: input.also_read };
 }
+export const alsoReadError = 'Choose projects from the list for Also read.';
 export function taskCreationKind(input: TaskInput, prepared: boolean): void {
+  if (input.also_read !== undefined && (!strings(input.also_read) || input.also_read.length > 10)) throw new ForemanError(alsoReadError);
   if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepared)) throw new ForemanError('Choose a task kind.');
   if (input.deep_review && input.kind !== 'research') throw new ForemanError('Deep review is only for research tasks.');
   if (input.second_opinion !== undefined && typeof input.second_opinion !== 'boolean') throw new ForemanError('Choose whether to use Second opinion.');
@@ -173,6 +175,7 @@ export function fileList(value: unknown): value is string[] {
 }
 export const safeBranch = (name: unknown): name is string => typeof name === 'string' && /^[\w./-]+$/.test(name) && !name.includes('..') && !name.startsWith('-');
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.also_read === undefined || strings(value.also_read), 'Also read projects');
   validFile(value.lane === undefined || ['fast', 'full'].includes(value.lane), 'task lane');
   validFile(value.lane_source === undefined || ['owner', 'auto'].includes(value.lane_source), 'task lane choice');
   validFile(value.lane_exit === undefined || typeof value.lane_exit === 'string', 'task lane reason');

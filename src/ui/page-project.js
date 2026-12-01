@@ -3,7 +3,7 @@ import { compactStageRail } from "./stage-rail.js";
 import { imagePreview } from "./ui-helpers.js";
 import { esc, api, section, deepReviewLabel, tokens } from "./view-helpers.js";
 
-function projectComposer(branchOptions) {
+function projectComposer(branchOptions, otherProjects) {
   return `<form class="composer" id="composer" autocomplete="off">
     <div class="project-compose-row">
       <label for="c-title">New task</label>
@@ -19,6 +19,12 @@ function projectComposer(branchOptions) {
         <p class="hint" id="c-second-hint">A model from another provider checks the first report against the code. This gets one extra Deep review allowance.</p></div>
       <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div>
       <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
+      <details class="adv" id="c-also-field">
+        <summary>Also read other projects</summary>
+        <p class="hint">Agents on this task can read each ticked project's folder as it is now, plus its Git history. They cannot change anything there, and secret files stay hidden. Off by default.</p>
+        <div class="stack">${otherProjects.map(({ id, name }) =>
+          `<label class="pick"><input type="checkbox" value="${esc(id)}"> ${esc(name)}</label>`).join("") || '<p class="empty">No other projects on this board.</p>'}</div>
+      </details>
         <div><label for="c-feature">Add to a feature</label>
           <select id="c-feature" aria-describedby="c-feature-hint"><option value="">Project base</option></select>
           <p class="hint" id="c-feature-hint">Choose a feature to start and land this task on its branch.</p></div>
@@ -80,7 +86,7 @@ export const project = {
       this.p = p; this.data = null; this.releaseData = null; this.releaseError = false; this.files = [];
       view.innerHTML = `
         <div class="page-head project-head"><h1 class="pc-title">${pdot(p)}<span id="p-name">${esc(projectName(p))}</span></h1><nav id="p-tools" class="actions project-tabs" aria-label="Project pages"></nav></div>
-        ${projectComposer(featuresModule.taskBranchOptions())}
+        ${projectComposer(featuresModule.taskBranchOptions(), store.overview.projects.filter(project => project.id !== p))}
         <div class="grid project-summaries"><div id="p-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="p-release" hidden></div><div id="feature-list"></div></div>
         <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
         ${featuresModule.featureSection()}`;
@@ -126,6 +132,8 @@ export const project = {
         finally { branchesLoading = false; }
       });
       const selectedAfter = () => [...afterList.querySelectorAll("input:checked")];
+      const alsoField = document.getElementById("c-also-field");
+      const selectedAlso = () => [...alsoField.querySelectorAll("input:checked")];
       const updateAfter = () => {
         const selected = selectedAfter();
         document.getElementById("c-after-sum").textContent = selected.map(input => input.value).join(", ") || "None";
@@ -214,9 +222,12 @@ export const project = {
             ...(research ? { kind: "research", deep_review: deepReview.checked, second_opinion: !secondField.hidden && secondOpinion.checked }
               : { lane: form.querySelector("#c-lane").value || undefined }),
             attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog",
+            also_read: selectedAlso().map(input => input.value),
             after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"),
           } });
           selectedAfter().forEach(input => { input.checked = false; });
+          selectedAlso().forEach(input => { input.checked = false; });
+          alsoField.open = false;
           updateAfter(); after.open = false;
           featuresModule.resetTaskBranches(feature); title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles();
           deepReview.checked = false;

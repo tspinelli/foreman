@@ -19,6 +19,7 @@ import { basename, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
 import { gitHistoryRetryPrompt, restrictedHistoryPrompt } from './prompts.ts';
 import { isManaged } from './managed-paths.ts';
+import type { AlsoRead } from './also-read.ts';
 import type { Agent, Effort, AgentUsage, RunReceipt } from '../core/index.ts';
 
 type Tokens = RunReceipt['tokens'];
@@ -307,6 +308,7 @@ async function executeAgent(options: {
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
+  alsoRead?: AlsoRead[];
 }): Promise<{ parser: EventParser; exit: number }> {
   const research = options.research || options.readonly;
   // Ephemeral Codex runs stay out of desktop history and cannot be resumed. Replay the full prompt instead.
@@ -321,7 +323,12 @@ async function executeAgent(options: {
   // Config values: https://developers.openai.com/codex/config-reference/
   // 0.169.0 exec/resume help documents --disable FEATURE; features list marks plugins stable.
   // Exclude plugin-provided build/simulator MCP tools from Foreman's Codex runs.
-  const patterns = [...privatePaths, ...(options.withheld ?? []).flatMap(path => [path, path + '/**'])];
+  const alsoRead = options.alsoRead ?? [];
+  const extraFolders = alsoRead.map(entry => entry.folder);
+  const extraGitDirs = [...new Set(alsoRead.map(entry => entry.gitDir))];
+  const readDirectories = alsoRead.length ? [...new Set([...(options.readDirectories ?? []), ...extraFolders])] : options.readDirectories ?? [];
+  const withheld = options.withheld ?? [];
+  const patterns = [...privatePaths, ...withheld.flatMap(path => [path, path + '/**'])];
   const restrictHistory = !options.readonly && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
   if (restrictHistory) {
@@ -335,28 +342,50 @@ async function executeAgent(options: {
     await options.onRestrictedPrompt?.(prompt);
   }
   if (restrictHistory) patterns.push('.git/objects', '.git/objects/**');
-  const denyRead = patterns.map(pattern => `/**/${pattern}`);
+  const denyRead = [...patterns.map(pattern => `/**/${pattern}`), ...extraGitDirs];
   if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
-  const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => patterns.map(pattern => `${tool}(//**/${pattern})`));
+  const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => [
+    ...patterns.map(pattern => `${tool}(//**/${pattern})`), ...extraGitDirs.map(dir => `${tool}(/${dir}/**)`),
+  ]);
   if (restrictHistory && options.gitDir) {
     for (const tool of ['Read', 'Glob', 'Grep']) deny.push(`${tool}(/${resolve(options.gitDir, 'objects')}/**)`);
   }
   if (!options.readonly) {
-    for (const dir of options.readDirectories ?? []) deny.push(`Edit(/${dir}/**)`, `Write(/${dir}/**)`);
+    for (const dir of readDirectories) deny.push(`Edit(/${dir}/**)`, `Write(/${dir}/**)`);
   }
   // Other read-only workflows use the research flag for file tools, without a report worktree.
-  const reportGit = options.research === true && options.readonly && options.worktree ? {
-    command: process.execPath, args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(options.withheld ?? []), options.worktree],
+  const reportWorktree = options.research === true && options.readonly ? options.worktree : undefined;
+  const reportGit = reportWorktree || alsoRead.length ? {
+    command: process.execPath,
+    args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(withheld), reportWorktree ?? '',
+      ...(alsoRead.length ? [JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo }) => [id, { repo, withheld }])))] : [])],
   } : undefined;
   const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcpConfig = JSON.stringify({ mcpServers: reportGit ? { foreman_git: reportGit } : {} });
   const allowedTools = reportGit ? claudeTools + ',mcp__foreman_git__git' : claudeTools;
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', ...(reportGit ? [] : ['--safe-mode']), '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly && !reportGit ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig, '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], deny }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { denyRead, allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', claudeTools, '--allowedTools', allowedTools] :
+  const claudeSettings = {
+    forceLoginMethod: 'claudeai', ...(reportGit ? { disableAllHooks: true } : {}),
+    permissions: { additionalDirectories: readDirectories, deny },
+    sandbox: {
+      enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      ...(alsoRead.length ? { failIfUnavailable: true } : {}),
+      filesystem: {
+        denyRead, allowWrite: options.gitDir ? [options.gitDir] : [],
+        ...(alsoRead.length ? { denyWrite: [...extraFolders, ...extraGitDirs] } : {}),
+      },
+    },
+  };
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', ...(reportGit ? [] : ['--safe-mode']),
+    '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly && !reportGit ? 'plan' : 'dontAsk',
+    '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
+    '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(options.readonly ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
-  if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec',
+  if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
+  if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
-    '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)), JSON.stringify(options.withheld ?? []), options.worktree ?? options.cwd, ...options.readDirectories ?? []])}`);
+    '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)),
+      JSON.stringify([...withheld, ...extraGitDirs.map(dir => dir.slice(1))]), options.worktree ?? options.cwd, ...readDirectories])}`);
   if (reportGit && options.agent === 'codex') args.push(
     '-c', 'mcp_servers.foreman_git.tools={git={approval_mode="approve"}}',
     '-c', `mcp_servers.foreman_git.command=${JSON.stringify(reportGit.command)}`,
@@ -373,9 +402,11 @@ async function executeAgent(options: {
     // codex 0.171 sandbox --help supports named profiles. Extending :workspace keeps
     // its write and network limits while adding filesystem read denials.
     const filesystem = new Map(denyRead.map(path => [path, 'deny']));
+    for (const folder of extraFolders) if (!filesystem.has(folder)) filesystem.set(folder, 'read');
     if (options.gitDir) filesystem.set(options.gitDir, 'write');
     if (options.project?.share_agents && options.worktree) {
       for (const path of await readableSecretFiles(options.project)) {
+        if (alsoRead.length && withheld.some(name => ('/' + path + '/').includes('/' + name + '/'))) continue;
         const file = resolve(options.worktree, options.project.subdir, path);
         // Reopen only a literal file in the copy. A folder or glob would grant access to other files.
         if (/[*?{}[\]\\]/.test(file) || await realpath(file).catch(() => '') !== file) continue;
