@@ -117,9 +117,12 @@ async function finishedAt(store: ForemanStore, task: Task) {
   return Date.parse(event?.t ?? task.updated);
 }
 const gitRead = (repo: string, args: string[]) => git(repo, args, AbortSignal.timeout(20000));
-async function registered(repo: string, copy: string) {
+async function listedWorktree(repo: string, actual: string) {
   const listing = await gitRead(repo, ['worktree', 'list', '--porcelain', '-z']);
-  return listing.split('\0').includes('worktree ' + await realpath(copy));
+  return listing.split('\0\0').map(entry => entry.split('\0')).find(([path]) => path === 'worktree ' + actual);
+}
+async function registered(repo: string, copy: string) {
+  return !!await listedWorktree(repo, await realpath(copy));
 }
 async function unsafeGitDir(copy: string) {
   return lstat(join(copy, '.git')).then(info => !info.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; });
@@ -174,7 +177,8 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
   return withLock(resolve(options.worktree) + ':cleanup', async () => {
     const settings = await store.readSettings(), root = worktreeRoot(settings), copy = resolve(options.worktree), dd = derivedDataRoot(settings);
     if (dirname(copy) !== join(root, project.id) || !await insideRoot(root, copy) || await protectedOwner(store, copy)) throw new Error('The copy is outside the allowed cleanup location or is a symbolic link');
-    if (await lstat(join(copy, '.git')).then(info => info.isDirectory() || info.isSymbolicLink(), () => false)) throw new Error('Not a disposable git worktree');
+    const gitFile = join(copy, '.git');
+    if (await lstat(gitFile).then(info => info.isDirectory() || info.isSymbolicLink(), () => false)) throw new Error('Not a disposable git worktree');
     if (options.taskId && basename(copy) !== options.taskId && !(options.branch?.startsWith('foreman/chat-') && basename(copy) === options.branch.slice('foreman/'.length) + '-task')) throw new Error('The folder does not belong to this task.');
     if (options.taskId && options.expiredBefore !== undefined) {
       const task = await store.getTask(options.taskId);
@@ -183,7 +187,9 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
       if (task.state === 'done' && isCodeTask(task) && task.branch && !task.reverts) {
         const signal = AbortSignal.timeout(20000);
         const base = task.landed_commit ?? await baseHead(project.repo, signal, (await store.getProject(project.id)).base);
-        if (await unlandedFiles(project.repo, base, task, signal)) return { removed: [], branchRemoved: false };
+        // Without .git there is no working tree status to inspect. Still check the recorded branch.
+        const work = await exists(gitFile) ? task : { ...task, worktree: undefined };
+        if (await unlandedFiles(project.repo, base, work, signal)) return { removed: [], branchRemoved: false };
       }
     }
     // A removed project still has a git common directory recorded in its surviving copy.
@@ -212,20 +218,28 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
       await stopBuilds(folder);
     }
     const add = async (entry: Removal) => { removed.push(entry); await options.onRemoved?.(entry); };
-    if (await exists(copy)) {
+    const copyExists = await exists(copy);
+    let usedFallback = false;
+    if (copyExists) {
       const bytes = await folderBytes(copy);
       if (!await insideRoot(root, copy) || await protectedOwner(store, copy)) throw new Error('Cleanup path changed');
-      try { if (!project.repo) throw new Error('Project removed'); await git(project.repo, ['worktree', 'remove', ...(options.force ? ['--force'] : []), copy], AbortSignal.timeout(20000)); }
+      try { if (!project.repo) throw new Error('Project removed'); await git(project.repo, ['worktree', 'remove', ...(options.force ? ['--force'] : []), copy], AbortSignal.timeout(300000), 300000); }
       catch (error) {
         const task = options.taskId ? await store.getTask(options.taskId) : undefined;
         if (task ? !finished(task) || task.worktree !== copy : !await ownsTemporary(store, copy)) throw error;
-        if (!project.repo ? !!task : await registered(project.repo, copy)) throw error;
+        if (!project.repo && task) throw error;
+        const listing = project.repo ? await listedWorktree(project.repo, actual) : undefined;
+        if (listing && (!task || await exists(gitFile) || !listing.some(line => line === 'prunable' || line.startsWith('prunable ')))) throw error;
         if (await protectedOwner(store, copy) || await unsafeGitDir(copy)) throw error;
         const bare = await exists(join(copy, 'HEAD')) && await exists(join(copy, 'objects'));
-        if (bare || await exists(join(copy, '.git')) && await gitRead(copy, ['rev-parse', '--absolute-git-dir']).catch(() => '')) throw error;
+        if (bare || await exists(gitFile) && await gitRead(copy, ['rev-parse', '--absolute-git-dir']).catch(() => '')) throw error;
         await stopBuilds(copy);
-        if (project.repo) await gitRead(project.repo, ['worktree', 'prune']);
         await erase(root, copy);
+        if (project.repo) {
+          await gitRead(project.repo, ['worktree', 'prune', '--expire', 'now']);
+          if (await listedWorktree(project.repo, actual)) throw new Error('Git still lists the removed task folder.');
+        }
+        usedFallback = true;
       }
       await add({ path: copy, bytes });
     }
@@ -241,14 +255,21 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
     for (const ext of ['json', 'log']) {
       const entry = await erase(store.cacheRoot, await store.path('cache', 'copies', project.id, `${hash}.${ext}`)); if (entry) await add(entry);
     }
-    let branchRemoved = false;
+    let branchRemoved = false, branchKept: string | undefined;
     if (!options.keepBranch && branch && project.repo && await git(project.repo, ['branch', '--list', branch], AbortSignal.timeout(20000))) {
       if (!options.keepBranchUnlessPushed || await git(project.repo, ['branch', '-r', '--contains', branch], AbortSignal.timeout(20000))) {
-        await git(project.repo, ['branch', '-D', branch], AbortSignal.timeout(20000)); branchRemoved = true;
+        // A later cleanup can run after the fallback has already removed the task folder.
+        const missingTaskCopy = !copyExists && options.taskId && (await store.getTask(options.taskId)).worktree === copy;
+        if (usedFallback || missingTaskCopy) {
+          const base = await store.getProject(project.id).then(p => baseHead(project.repo, AbortSignal.timeout(20000), p.base)).catch(() => '');
+          const count = base && await gitRead(project.repo, ['rev-list', '--count', `${base}..refs/heads/${branch}`]).catch(() => '');
+          if (count !== '0') branchKept = `Kept branch ${branch} because it has commits that are not on the base.`;
+        }
+        if (!branchKept) { await gitRead(project.repo, ['branch', '-D', branch]); branchRemoved = true; }
       }
     }
     activeTemporary.delete(copy);
-    return { removed, branchRemoved };
+    return { removed, branchRemoved, branchKept };
   });
 }
 async function record(store: ForemanStore, project: string, entry: Removal, reason: string) {
@@ -463,15 +484,25 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
           item.name += ' · finished ' + Math.floor((Date.now() - at) / day) + ' days ago';
           item.why = expired ? 'Retention period has ended' : 'Kept ' + Math.max(1, Math.ceil((at - cutoff) / day)) + ' more day(s)';
           const event = (await store.readEvents(task.id)).findLast(e => ['worktree-removed', 'cleanup-failed'].includes(e.type));
-          if (event?.type === 'cleanup-failed') item.error = event.text;
-          if (expired && (await findBuilds(copy)).length) item.why = 'A running command is using the copy';
-          else if (expired) item.clean = async () => {
-            const output = await removeBuildOutput(store, root, task);
-            const result = await removeCopy(store, project!, { worktree: copy, branch: task.branch, taskId: task.id, force: true, expiredBefore: cutoff, keepBranchUnlessPushed: task.state === 'done' });
-            if (result.removed.some(entry => entry.path === copy)) {
-              await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'worktree-removed', text: 'Removed the finished working copy after its retention period.', data: {} });
+          const retry = event?.type === 'cleanup-failed' && (task.state === 'cancelled' || !await exists(join(copy, '.git')));
+          if (retry) {
+            item.why = 'An earlier cleanup did not finish';
+            item.error = 'Foreman could not finish removing this folder earlier. Use Clean up to remove the leftover files.';
+          } else if (event?.type === 'cleanup-failed') item.error = event.text;
+          if ((expired || retry) && (await findBuilds(copy)).length) item.why = 'A running command is using the copy';
+          else if (expired || retry) item.clean = async () => {
+            try {
+              const output = await removeBuildOutput(store, root, task);
+              const result = await removeCopy(store, project!, { worktree: copy, branch: task.branch, taskId: task.id, force: true, expiredBefore: retry ? Date.now() : cutoff, keepBranchUnlessPushed: task.state === 'done' });
+              if (result.removed.some(entry => entry.path === copy)) {
+                const text = retry ? 'Removed the leftover working folder.' : 'Removed the finished working copy after its retention period.';
+                await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'worktree-removed', text: result.branchKept ? `${text} ${result.branchKept}` : text, data: {} });
+              }
+              return [...output, ...result.removed];
+            } catch (error) {
+              if (retry) throw new Error('Could not remove the leftover folder. Close any app or terminal using it, then choose Clean up again.');
+              throw error;
             }
-            return [...output, ...result.removed];
           };
           else {
             const paths = await buildOutputPaths(store, root, task);
@@ -618,7 +649,8 @@ export async function buildStorage(store: ForemanStore, project: Project, backgr
   const settings = await store.readSettings(), root = worktreeRoot(settings);
   const folders = new Set<string>();
   const sizes = new Map<string, number>();
-  const warnings = new Set(Object.values(last.failures?.[project.id] ?? {}));
+  const savedFailures = last.failures?.[project.id] ?? {};
+  const warnings = new Set(Object.entries(savedFailures).filter(([key]) => !items.some(item => item.item === key && item.error)).map(([, error]) => error));
   for (const path of new Set(items.flatMap(i => i.paths))) {
     if (await directoryInside(root, path) || await directoryInside(project.repo, path)) folders.add(path);
     try { sizes.set(path, await measuredBytes(path, background)); }
@@ -633,7 +665,7 @@ export async function buildStorage(store: ForemanStore, project: Project, backgr
         for (const path of other.paths) if (item.paths.some(parent => beneath(parent, path))) displayed -= sizes.get(path)!;
       }
     }
-    const error = item.error ?? last.failures?.[project.id]?.[item.item];
+    const error = item.error ?? savedFailures[item.item];
     if (error) warnings.add(error);
     return { item: item.item, name: item.name, path: item.paths[0], paths: item.paths.map(path => ({ path, terminal: folders.has(path) })), bytes: Math.max(0, displayed), build_bytes: 0, removable: !!item.clean, removable_bytes: item.clean ? bytes : 0, manual: item.manual, why: error ? 'Could not be removed: ' + error : item.why };
   });

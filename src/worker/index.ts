@@ -375,7 +375,7 @@ export class Worker {
             countRemoved(task, result.removed);
             folderRemoved = Boolean(result?.removed.some(entry => entry.path === folder));
             const removed = folderRemoved || result?.branchRemoved;
-            if (removed) await this.#event(task.id, 'worktree-removed', "Removed the task's working folder and its unaccepted code. History and usage are kept.");
+            if (removed) await this.#event(task.id, 'worktree-removed', result.branchKept ? `Removed the task's working folder. ${result.branchKept} History and usage are kept.` : "Removed the task's working folder and its unaccepted code. History and usage are kept.");
           } catch (error) {
             await this.#event(task.id, 'cleanup-failed', `Could not finish cleaning up the ${part}. ${folderRemoved ? `Folder ${task.worktree} was removed. ` : task.worktree ? `Kept folder ${task.worktree}. ` : ''}${task.branch ? `Kept branch ${task.branch}. ` : ''} History and usage are kept. ${firstLine(error)}.`);
           }

@@ -222,6 +222,48 @@ test('a finished copy left behind after git prunes its registration can be remov
   assert.equal(await present(task.worktree!), false);
 });
 
+test('storage retries a fresh prunable copy and preserves its unmerged branch', async t => {
+  const f = await fixture(t), task = await f.copy('cancelled', 0);
+  const copy = task.worktree!, branch = task.branch!, item = 'copy/' + task.id;
+  f.git('-C', copy, 'commit', '--allow-empty', '-qm', 'Task commit');
+  await writeFile(join(copy, 'leftover'), Buffer.alloc(8192));
+  await rm(join(copy, '.git'));
+  assert.match(f.git('worktree', 'list', '--porcelain'), /prunable/);
+  const raw = 'fatal: validation failed, cannot remove working tree';
+  await f.store.appendEvent(task.id, { type: 'cleanup-failed', text: raw, t: new Date().toISOString(), data: {} });
+  await writeFile(await f.store.path('cleanup.json'), JSON.stringify({ freed: 0, failures: { [f.project.id]: { [item]: raw } } }));
+
+  const before = await buildStorage(f.store, f.project);
+  const row = before.copies.find(row => row.item === item)!;
+  assert.ok(row.removable && row.removable_bytes === row.bytes && row.bytes > 0);
+  assert.equal(before.total_removable, row.bytes);
+  assert.deepEqual(before.warnings, ['Foreman could not finish removing this folder earlier. Use Clean up to remove the leftover files.']);
+
+  const result = await sweep(f.store, f.project.id, item);
+  assert.equal(result.freed, row.bytes);
+  assert.equal(await present(copy), false);
+  assert.ok(!f.git('worktree', 'list', '--porcelain').includes(copy));
+  const event = (await f.store.readEvents(task.id)).at(-1);
+  assert.equal(event?.type, 'worktree-removed');
+  assert.ok(event.text.includes(`Kept branch ${branch} because it has commits that are not on the base.`));
+  await removeCopy(f.store, f.project, { worktree: copy, branch, taskId: task.id, force: true });
+  assert.ok(f.git('branch', '--list', branch));
+  assert.deepEqual((await buildStorage(f.store, f.project)).warnings, []);
+});
+
+test('a failed cleanup of an intact Done copy keeps its retention period and warning', async t => {
+  const f = await fixture(t), task = await f.copy('done', 0);
+  await writeFile(join(task.worktree!, 'new-file'), 'unlanded');
+  const text = 'Kept the worktree: contains modified or untracked files.';
+  await f.store.appendEvent(task.id, { type: 'cleanup-failed', text, t: new Date().toISOString(), data: {} });
+
+  const storage = await buildStorage(f.store, f.project);
+  const row = storage.copies.find(row => row.item === 'copy/' + task.id)!;
+  assert.equal(row.removable, false);
+  assert.equal(storage.total_removable, 0);
+  assert.deepEqual(storage.warnings, [text]);
+});
+
 test('finished build output can be removed while the working copy is retained', async t => {
   const f = await fixture(t), task = await f.copy('done', 0);
   const output = join(task.worktree!, 'ios/build');
