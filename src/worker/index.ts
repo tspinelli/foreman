@@ -45,6 +45,7 @@ import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, testRunHandOver, runAgent, runProcess, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
+import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
 import { type Confirmation } from './test-isolation.ts';
@@ -914,6 +915,7 @@ export class Worker {
       if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
       validatePlan(value);
       let findings: NonNullable<Task['plan_findings']> = [];
+      const attempts = await planAttempts(this.store, task, ctx.controller.signal);
       let sameScope = false;
       if (project.plan_critic !== false) {
         let count = 0;
@@ -922,7 +924,7 @@ export class Worker {
           const open = (await this.store.listTasks()).filter(other => other.id !== task.id && !['done', 'cancelled'].includes(other.state));
           const check = await this.#agentTurn(ctx, project, 'critic', cwd, `Proposed plan: ${JSON.stringify(value)}${task.replan ? `\nApproved plan: ${task.replan.plan}\nInclude same_scope (boolean): does the new plan deliver the same behaviour and deliverables as the approved plan?` : ''}\nConfigured checks: ${JSON.stringify({ checks: project.checks, gates: project.gates })}\nOpen tasks: ${JSON.stringify(open.map(({ id, title }) => ({ id, title })))}`, undefined, false, true);
           if (!planFindings(check?.findings)) throw new Error('The plan check returned invalid findings.');
-          findings = check.findings;
+          findings = [...check.findings, ...rootCauseFindings(value, attempts)];
           count = findings.length;
           sameScope = !count && check.same_scope === true;
           if (count) {
@@ -938,6 +940,7 @@ export class Worker {
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
       }
+      if (await fixAgainStop(this.#landingHost(), ctx, value, attempts)) return;
       const beforeApproval = findings.length ? '## Before you approve\n\n' + findings.map(f => `- ${f.problem} — Suggested fix: ${f.suggestion}`).join('\n') + '\n\n' : '';
       const outcome = value.outcome;
       const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
@@ -1320,7 +1323,7 @@ export class Worker {
       if (step === 'review' || step === 'security') extra += await arbiterScope(this.#reviewHost(), task, step);
       if (step === 'review' && !task.decision) extra += reviewUpdates(task);
     }
-    let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence);
+    let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence, ctx.controller.signal);
     if (continuation && independence !== 'fresh-session') {
       prompt += `\nConversation history:\n${(await this.store.chatConversation('task', ctx.id)).messages.map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');

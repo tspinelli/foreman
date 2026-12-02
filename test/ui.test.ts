@@ -11,7 +11,7 @@ import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
@@ -1775,4 +1775,12 @@ test('plan approval shows steps, expected files, testing notes and separate foll
   assert.doesNotMatch(noNotes, /Affects testing|Create follow-up task/);
   const oldPlan = planApproval({ plan: 'Update the legend with the existing controls.' }, {}, services);
   assert.match(oldPlan, /Read the saved plan[\s\S]*?Update the legend with the existing controls/);
+});
+
+test('Ready shows an amber note when device verification is missing', () => {
+  const label = 'Not verified on a device or simulator';
+  const note = (state: string, result: string) => unverifiedNote({ state, result }, String);
+  assert.match(note('ready', label + '\nUpdated the menu.'), /class="state tone-wait">Not verified on a device or simulator<.*Use Try it/);
+  assert.equal(note('running', label), '');
+  assert.equal(note('ready', 'Updated the menu.\n' + label), '');
 });

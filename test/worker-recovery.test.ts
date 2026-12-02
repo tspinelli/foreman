@@ -42,6 +42,10 @@ for (const scenario of ['preparation retry', 'requested changes retry', 'process
     assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
   }
   await f.start();
+  if (scenario === 'requested changes retry') {
+    const plan = await f.state('plan-ready');
+    assert.ok((await f.store.transition(plan.id, 'approve')).ok);
+  }
   const ready = await f.state('ready'), events = await f.store.readEvents(ready.id);
   if (scenario === 'preparation retry') {
     assert.equal((await f.store.readRuns(ready.id)).length, 0);
@@ -212,7 +216,10 @@ test('a no-op request-changes cannot reuse the previous diff as evidence of new 
   const f = await fixture(t, 'Fix answer.js', true); await f.start(); const ready = await f.state('ready');
   const previousHead = f.git('rev-parse', ready.branch);
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 43;\n');
-  await f.store.transition(f.task.id, 'request-changes', 'no-op'); const stuck = await f.state('stuck');
+  await f.store.transition(f.task.id, 'request-changes', 'no-op');
+  const plan = await f.state('plan-ready');
+  assert.ok((await f.store.transition(plan.id, 'approve')).ok);
+  const stuck = await f.state('stuck');
   assert.equal(stuck.worktree, ready.worktree); assert.match(stuck.needs_you_reason, /without changing anything/);
   assert.equal(f.git('rev-parse', ready.branch), previousHead);
   assert.equal((await f.store.transition(stuck.id, 'accept')).ok, true);

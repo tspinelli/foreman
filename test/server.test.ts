@@ -146,6 +146,7 @@ test('reporting a finished task as broken creates a linked fix task without chan
   const fix = created.data.task;
   assert.notEqual(fix.id, original.id);
   assert.equal(fix.state, 'inbox');
+  assert.equal(fix.lane, 'full');
   assert.equal(fix.project, original.project);
   assert.equal(fix.jira_key, 'HELP-32');
   assert.equal(fix.title, 'Fix again: Fix headings');

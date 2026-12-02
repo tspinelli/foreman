@@ -3,7 +3,7 @@ import { machinePage } from './machine-page.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { taskTry, baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
-import { recentStopRecommendation } from './rework.ts';
+import { recentStopRecommendation, reopenedRequest } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
 import { taskActivity, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
@@ -822,8 +822,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (task.state !== 'done' || task.kind) throw new ForemanError('Only a finished task can be reported as broken.', 409);
       const note = typeof input.note === 'string' ? input.note.trim() : '';
       if (!note) throw new ForemanError('Describe what is wrong now.');
-      const request = `${note}\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;
-      return send(res, { task: await store.createTask(task.project, { title: `Fix again: ${task.title}`, feature: task.feature, request, jira_key: task.jira_key, attachments: input.attachments }) }, 201);
+      return send(res, { task: await store.createTask(task.project, { title: `Fix again: ${task.title}`, feature: task.feature, request: reopenedRequest(task, note), jira_key: task.jira_key, attachments: input.attachments },
+        fix => ({ ...fix, lane: 'full', lane_source: 'owner' })) }, 201);
     }
     if (method === 'POST' && path === '/api/terminal') {
       const { path: folder } = await body(req);

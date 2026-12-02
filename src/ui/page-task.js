@@ -2,7 +2,7 @@ import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, vi
 import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
-import { taskTop, stageRail, bindStageRail } from "./stage-rail.js";
+import { taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
 import { changeActionLabel, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
@@ -448,7 +448,7 @@ export const task = {
       diffHost.hidden = !showingChanges;
       const changesActions = document.getElementById("change-actions");
       const controls = showingChanges
-        ? (actionsBelow ? actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel, move: this.featureMove }) : "") + tryHtml(t, this.project)
+        ? (actionsBelow ? unverifiedNote(t, esc) + actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel, move: this.featureMove }) : "") + tryHtml(t, this.project)
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);

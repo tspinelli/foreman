@@ -15,6 +15,15 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ? args[args.indexOf('resume') + 1] : `codex-${Date.now()}` });
 const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };
 const done = value => {
+  if (step === 'plan' && value.outcome === 'code') {
+    const attempts = [...prompt.matchAll(/^Attempt: (.+)$/gm)];
+    const quickUI = request === 'Quick fixture ui';
+    if (attempts.length && (!quickUI || prompt.includes('Check the missing comment.'))) {
+      const file = quickUI ? 'page-example.js' : request === 'Quick fixture full' ? 'page.css' : 'answer.js';
+      value.plan_markdown += '\n\n## Root cause\n' + file + ':1 ' + (request.startsWith('Quick fixture') ? 'The requested comment is missing.' : 'The exported answer is incorrect.')
+        + '\n\n## Earlier attempts\n' + attempts.map(([, label]) => label + ' left the reported line unchanged.').join('\n');
+    }
+  }
   if (step === 'code' || step === 'fix') {
     if (value.summary === 'Corrected the answer.') value.change_report = {
       plain_words: 'The answer screen now shows 42. The other answers are unchanged.',

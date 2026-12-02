@@ -131,7 +131,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const resumeArbitration = action === 'choose' && Object.values(task.arbitration ?? {}).some(entry => entry.phase === 'decision') && arbitrationChoice(choice) >= 0;
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     ...(resolvedFiles?.length ? { landing: undefined, result: [`An agent merged newer work into ${resolvedFiles.join(', ')}. Review the change in Changes, then Accept.`, task.result].filter(Boolean).join('\n\n') } : {}),
-    ...(action === 'start-planning' && task.lane === 'fast' ? { lane: 'full' as const, size: 'medium' as const, steps: ['plan', 'code', 'check'] as Task['steps'] } : {}),
+    ...(action === 'request-changes' ? { replan: { outcome: task.outcome, size: task.size, files: task.files, plan: task.plan } } : {}),
+    ...(['request-changes', 'start-planning'].includes(action) && task.lane === 'fast' ? { lane: 'full' as const, size: 'medium' as const, steps: ['plan', 'code', 'check'] as Task['steps'] } : {}),
     ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
     ...(action === 'plan-ready' ? { replan: undefined } : {}),
     ...(action === 'plan-stale' ? { plan_stale: true } : {}),

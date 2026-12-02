@@ -5,6 +5,10 @@ import { stuckReason } from '../core/stuck-reasons.ts';
 import { hiccups, operatorHiccup, retryKind, stopHiccup } from '../core/task-stop.ts';
 import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 
+export function reopenedRequest(task: Task, note: string) {
+  return `${note}\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;
+}
+
 type History = { task: Task; events: TaskEvent[]; runs?: RunReceipt[] };
 type Reason = { key: string; label: string; count: number; previous: number | null; example: string };
 type Evidence = { id: string; count: number; total: number };

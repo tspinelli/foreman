@@ -93,6 +93,29 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
         const reopened = await store.transition(task.id, 'request-changes', 'Keep the update and add a comment.');
         assert.ok(reopened.ok);
         task = reopened.task;
+        assert.equal(task.lane, 'full');
+        await waitForOwner();
+        if (scenario === 'ui') {
+          assert.equal(task.state, 'stuck', task.needs_you_reason);
+          assert.match(task.needs_you_reason, /^Fix again plan has no root cause/);
+          assert.equal(task.plan, '');
+          assert.equal((await store.transition(task.id, 'approve')).ok, false);
+          const attempts = await store.readRuns(task.id);
+          assert.deepEqual(attempts.map(r => r.step), ['code', 'plan']);
+          const { prompt } = await store.readRunFiles(task.id, attempts[1].run);
+          assert.ok(prompt.includes('Attempt: ' + task.id + ' attempt 1'));
+          assert.match(prompt, /page-example.js/);
+          assert.match(prompt, /Owner feedback: Keep the update and add a comment/);
+          const retry = await store.transition(task.id, 'retry', 'Check the missing comment.');
+          assert.ok(retry.ok);
+          task = retry.task;
+          await waitForOwner();
+        }
+        assert.equal(task.state, 'plan-ready', task.needs_you_reason);
+        assert.match(task.plan, /## Root cause/);
+        const approved = await store.transition(task.id, 'approve');
+        assert.ok(approved.ok);
+        task = approved.task;
         await waitForOwner();
         assert.equal(task.state, 'ready', task.needs_you_reason);
         const file = scenario === 'ui' ? `${subdir}/page-example.js` : 'page.css';
