@@ -956,14 +956,15 @@ function backlogWaits(t) {
     return dep?.backlog && ["inbox", "queued"].includes(dep.state);
   }) : [];
 }
-function backlogAction(t, hint = false) {
+function backlogAction(t, hint = false, { card } = {}) {
   if (t.backlog || t.kind === "batch" || t.trying?.running) return "";
   const stop = ["planning", "running"].includes(t.state);
   if (!stop && !["inbox", "questions", "plan-ready", "queued"].includes(t.state)) return "";
-  return `<button class="quiet" data-to-backlog="${esc(t.id)}" ${stop ? "data-stop" : ""}>${stop ? "Stop and move to backlog" : "Move to backlog"}</button>${hint ? `<p class="hint">${["queued", "running"].includes(t.state) ? "Keeps the plan and any work on its branch." : "Planning starts again when you start this task."} Start it later from the backlog.</p>` : ""}`;
+  const tip = (["queued", "running"].includes(t.state) ? "Keeps the plan and any work on its branch." : "Planning starts again when you start this task.") + " Start it later from the backlog.";
+  return `<button class="quiet" data-to-backlog="${esc(t.id)}" ${stop ? "data-stop" : ""}${card ? ` data-card title="${tip}"` : ""}>${stop && !card ? "Stop and move to backlog" : "Move to backlog"}</button>${hint && !card ? `<p class="hint">${tip}</p>` : ""}`;
 }
-function backlogControls(t) {
-  const action = t.backlog && ["inbox", "queued"].includes(t.state) ? '<button class="primary" data-start-backlog>Start now</button>' : backlogAction(t, true);
+function backlogControls(t, options) {
+  const action = t.backlog && ["inbox", "queued"].includes(t.state) ? '<button class="primary" data-start-backlog>Start now</button>' : backlogAction(t, true, options);
   return action + backlogWaits(t).map(id => `<div class="actions"><span>${esc(id)}</span><button class="quiet" data-start-dependency="${esc(id)}" data-task="${esc(t.id)}">Start it</button><button class="quiet" data-drop-dependency="${esc(id)}" data-task="${esc(t.id)}">Stop waiting for it</button></div>`).join("");
 }
 
@@ -1044,7 +1045,7 @@ document.addEventListener("click", async (e) => {
   const backlog = e.target.closest("[data-to-backlog], [data-start-dependency], [data-drop-dependency]");
   if (backlog) {
     const { toBacklog, startDependency, dropDependency, task } = backlog.dataset;
-    if (backlog.hasAttribute("data-stop") && !confirm("Stop this run and move the task to the backlog? Any work on its branch is kept.")) return;
+    if (backlog.hasAttribute("data-stop") && !confirm(backlog.hasAttribute("data-card") ? `Move this task to the backlog? Foreman stops this run. ${backlog.title}` : "Stop this run and move the task to the backlog? Any work on its branch is kept.")) return;
     const id = toBacklog || task;
     const body = dropDependency ? { after: knownTasks.get(id).after.filter(dep => dep !== dropDependency) } : toBacklog ? { backlog: true, stop_running: backlog.hasAttribute("data-stop") } : { backlog: false };
     backlog.disabled = true;
@@ -1876,10 +1877,10 @@ function connect() {
   });
   es.addEventListener("activity", (e) => {
     try {
-      const { id, text, wait_kind } = JSON.parse(e.data); if (wait_kind) store.waiting.add(id); else store.waiting.delete(id); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line); // a tile shows one short sentence, never a command's whole output
+      const { id, text, wait_kind } = JSON.parse(e.data); if (wait_kind) store.waiting.add(id); else store.waiting.delete(id); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line);
       queuePaint("activity:" + id, () => {
         const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
-        if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id))));
+        if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id) || node.dataset.fallback || "")));
         else if (current === views.home && store.overview.running.some(task => task.id === id) || current === views.task && current.id === id && store.activity.get(id)) current.paint();
       });
     } catch {}

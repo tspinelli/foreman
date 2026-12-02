@@ -94,7 +94,26 @@ function checkTime(check) {
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
 
-export function stageRail(task, selected, { esc, reason, controls = "", side = "", stop = task.kind === "research" && taskStop(task, undefined, reason || ""), subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
+function runningHeader(task, stage, activity, live, esc) {
+  const reviewing = stage.checks?.some(check => ["review", "security"].includes(check.key) && check.status === "running");
+  const heading = { Plan: "Planning", Build: "Building", Verify: reviewing ? "Reviewing" : "Checking", Ship: "Landing", Research: "Researching" }[stage.name];
+  const agent = stage.holder?.agent;
+  const who = agent ? agent[0].toUpperCase() + agent.slice(1) + (stage.holder.model ? ` (${stage.holder.model})` : "")
+    : stage.holder === "you" ? "You" : "Foreman";
+  const work = stage.working_ms || 0;
+  const elapsed = duration(work), usual = duration(stage.expected_ms);
+  const timing = stage.expected_ms > 0
+    ? `<span class="stage-bar ins-track" aria-hidden="true"><span style="width:${Math.min(100, work / stage.expected_ms * 100)}%"></span></span>
+       ${/^\d+ min$/.test(usual) ? elapsed.replace(/^(\d+) min$/, "$1") : elapsed} of about ${usual}`
+    : `${elapsed} so far`;
+  const fallback = stage.waiting_reason || "Getting started.";
+  return `<div class="head-row"><h2>${heading}</h2>${live ? '<button type="button" class="primary" data-task-open="console-detail">Watch the agent</button>' : ""}</div>
+    <p class="stage-live"><span data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}">${esc(activity || fallback)}</span></p>
+    <div class="stage-timing sec-head hint" data-key="stage-timing-${esc(task.id)}">${timing}</div>
+    <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
+}
+
+export function stageRail(task, selected, { esc, reason, controls = "", side = "", activity, live, runningActions, stop = task.kind === "research" && taskStop(task, undefined, reason || ""), subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
   const stages = task.stages || [];
   if (!stages.length) return "";
   const current = task.current_stage;
@@ -103,6 +122,8 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   const present = stage => stage.name === current;
   const failed = stage => stage.state === "failed" || stuck && present(stage);
   const id = stage => subject.toLowerCase() + "-stage-" + stage.name.toLowerCase().replaceAll(" ", "-");
+  const running = live && stages.find(stage => subject === "Task" && present(stage) && stage.state === "in progress" && !failed(stage) && !stop);
+  const showActions = live && running?.name === active && runningActions;
   return `<section class="task-stages stack" aria-label="${esc(subject)} progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
     <div class="stage-track" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
@@ -119,7 +140,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         </button>`;
       }).join("")}
     </div>
-    <div class="card stage-detail"${active ? "" : " hidden"}>
+    <div class="card stage-detail${running && running.name === active ? " running-card" : ""}"${active ? "" : " hidden"}>
       <div>${stages.map(stage => {
         const selected = stage.name === active;
         const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
@@ -140,19 +161,20 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           checks.push({ ...step, name: "Choose what happens next", duration_ms: stage.waiting_ms });
         }
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
-          <h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
+          ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
           ${showHolder && !activeStop ? `<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}
           ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
-          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}
-          <ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
+          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}`}
+          ${stage === running && !stage.checks?.length ? "" : `<ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
             <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
             <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
             <span class="hint">${esc(checkTime(check))}</span>
-          </li>`).join("")}</ul>
+          </li>`).join("")}</ul>`}
           ${present(stage) ? controls : ""}
+          ${stage === running ? (showActions ? runningActions() : "") + "</div>" : ""}
         </section>`;
       }).join("")}</div>
-      ${side ? `<div class="stage-side">${side}</div>` : ""}
+      ${side && !showActions ? `<div class="stage-side">${side}</div>` : ""}
     </div>
   </section>`;
 }
@@ -216,9 +238,15 @@ export function bindStageRail(root, page, currentStage = page.data.task?.current
   });
 }
 
+export function runningActionRow(t, backlogControls, sideActions, featureControls = "") {
+  const cancel = sideActions.replace('data-act="cancel"', 'data-act="cancel" title="Stops all work and deletes the working folder and branch. History and usage are kept."');
+  return `<div class="stage-side"><button type="button" class="quiet" data-task-open="conversation">Add a note</button>
+    ${backlogControls(t, { card: true })}${cancel}${featureControls}</div>`;
+}
+
 export function taskTop(page, {
   esc, clock, md, breadcrumb, projectName, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
-  updateHint, live, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
+  updateHint, live, activity = page.data.latest_activity, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
   taskLinks, taskEditor, imagePreview, tnum, mergeReview = "",
 }) {
   const { data, buildDetails, jira, jiraError } = page;
@@ -236,7 +264,8 @@ export function taskTop(page, {
   const stageControls = `
       ${t.state === "stuck" && t.worktree && !manualMerge ? folderPath(t.worktree) : ""}
       ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${t.state === "decision" && t.decision?.report ? `<details class="adv"><summary>Read about the decision</summary>${agentNote(t, data.reviews)}</details>` : agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
-  const stageSide = `${backlogControls(t)}${approving ? "" : actionsHtml(t, { stagePart: "side", stop })}
+  const sideActions = approving ? "" : actionsHtml(t, { stagePart: "side", stop });
+  const stageSide = `${backlogControls(t)}${sideActions}
     ${["done", "cancelled"].includes(t.state) ? "" : '<button type="button" class="quiet" data-task-open="conversation">Add a note</button>'}
     ${featureControls}
     ${live ? '<button type="button" class="quiet" data-task-open="console-detail">Watch the agent</button>' : ""}`;
@@ -255,7 +284,8 @@ export function taskTop(page, {
   return `
     ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data), projectName })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
-    ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, controls: approving ? "" : stageControls, side: approving ? "" : stageSide, compact: approving })}
+    ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
+      controls: approving ? "" : stageControls, side: approving ? "" : stageSide, compact: approving })}
     ${mergeReview}
     ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: actionsHtml(t), controls: stageControls + `<div class="stage-side">${stageSide}</div>` }) : ""}
     ${taskBrief(approving ? `<details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>` : t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,

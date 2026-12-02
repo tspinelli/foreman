@@ -266,16 +266,36 @@ export const task = {
         });
         return;
       }
+      const consoleDetail = LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Agent commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : "";
+      const bindConversation = (showingChanges) => {
+        const conversation = document.getElementById("conversation");
+        conversation.querySelector("summary").textContent = showingChanges ? "Ask about this change" : "Conversation with the agent";
+        conversation.hidden = ["done", "cancelled"].includes(t.state);
+        const mountConversation = () => {
+          if (conversation.hidden || !conversation.open || this.chatView) return;
+          const now = () => this.data.task.state;
+          this.chatView = openChat(conversation.querySelector("#chat-host"), { scope: "task", id: t.id, project: t.project, api, md,
+            title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
+            hint: () => (LIVE.has(now()) ? "It gets your message at its next step and keeps working." : ["inbox", "queued"].includes(now()) ? "Your message is saved as a note for when work starts." : "Ask about this plan or result. Nothing changes until you use a button above."),
+            onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });
+        };
+        conversation.ontoggle = () => { mountConversation(); if (conversation.open) seenOpenChats(); };
+        if (location.hash === "#conversation" && !this.chatView) conversation.open = true;
+        mountConversation();
+        if (conversation.open) this.chatView?.repaint();
+      };
       if (t.kind === "research") {
+        const running = !stop && LIVE.has(t.state) && t.stages?.some(stage => stage.name === t.current_stage && stage.state === "in progress");
         patch(root, researchModule.researchPage(this, {
           esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
           agentNote, actionsHtml: stop ? (task, options) => actionsHtml(task, { ...options, stop }) : actionsHtml,
-          backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord,
-        }), undefined, immediate);
+          backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord, activity: live, live: running,
+        }) + (running ? consoleDetail : ""), undefined, immediate);
         bindStageRail(root, this);
         wireTaskControls();
         patch(document.getElementById("task-rest"), history);
-        document.getElementById("conversation").hidden = true;
+        if (running) bindConversation(false);
+        else document.getElementById("conversation").hidden = true;
         document.getElementById("diff-host").hidden = true;
         wireTaskEditor(t, () => this.refresh());
         return;
@@ -327,11 +347,11 @@ export const task = {
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
         ${taskTop(this, { esc, clock, md, projectName, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
-          latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint, live: LIVE.has(t.state), statusSentence, folderPath,
+          latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
-        ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Agent commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
+        ${consoleDetail}
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
@@ -370,22 +390,7 @@ export const task = {
         } catch (error) { document.getElementById("wait-error").textContent = error.message; waitButton.disabled = false; }
       };
       updatePinHeight();
-      // Conversation with the agent: steer it while it works, or ask about a plan or result.
-      const conversation = document.getElementById("conversation");
-      conversation.querySelector("summary").textContent = showingChanges ? "Ask about this change" : "Conversation with the agent";
-      conversation.hidden = ["done", "cancelled"].includes(t.state);
-      const mountConversation = () => {
-        if (conversation.hidden || !conversation.open || this.chatView) return;
-        const now = () => this.data.task.state;
-        this.chatView = openChat(conversation.querySelector("#chat-host"), { scope: "task", id: t.id, project: t.project, api, md,
-          title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
-          hint: () => (LIVE.has(now()) ? "It gets your message at its next step and keeps working." : ["inbox", "queued"].includes(now()) ? "Your message is saved as a note for when work starts." : "Ask about this plan or result. Nothing changes until you use a button above."),
-          onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });
-      };
-      conversation.ontoggle = () => { mountConversation(); if (conversation.open) seenOpenChats(); };
-      if (location.hash === "#conversation" && !this.chatView) conversation.open = true;
-      mountConversation();
-      if (conversation.open) this.chatView?.repaint();
+      bindConversation(showingChanges);
       const reviews = this.data.reviews ?? [];
       const earlierFindings = reviews.filter(record => {
         if (record.reused_from || !record.findings.length) return false;

@@ -1,18 +1,19 @@
 import { taskFeatureControls, taskFeatureName, taskFeatureStatus } from "./features.js";
-import { stageRail } from "./stage-rail.js";
+import { runningActionRow, stageRail } from "./stage-rail.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { deepReviewLabel } from "./view-helpers.js";
 
 export function researchPage(page, {
   esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
-  agentNote, actionsHtml, backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord,
+  agentNote, actionsHtml, backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord, activity = page.data.latest_activity, live,
 }) {
   const { task: t } = page.data;
   const report = t.research?.report;
   const featureName = taskFeatureName(page.data);
+  const sideActions = actionsHtml(t, { stagePart: "side" });
   const progress = stageRail(t, page.selectedStage, {
-    esc, reason: statusSentence(t), controls: `${agentNote(t)}${actionsHtml(t, { stagePart: "main", move: page.featureMove })}`,
-    side: `${backlogControls(t)}${actionsHtml(t, { stagePart: "side" })}`,
+    esc, activity, live, runningActions: () => runningActionRow(t, backlogControls, sideActions), reason: statusSentence(t), controls: `${agentNote(t)}${actionsHtml(t, { stagePart: "main", move: page.featureMove })}`,
+    side: `${backlogControls(t)}${sideActions}`,
   });
   return `<header class="page-head task-heading">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>

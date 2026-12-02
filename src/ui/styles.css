@@ -925,40 +925,41 @@ html { overflow-anchor: none; }
 .stage-button[aria-pressed="true"] strong { text-decoration: underline; text-underline-offset: var(--s1); }
 .stage-label { color: var(--soft); font-size: 0.8125rem; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
-.stage-detail section > p, .task-brief .prose { max-width: 52rem; }
-.stage-detail section[hidden] { display: none; }
+.running-card, .stage-checks, .stage-detail section > p, .task-brief .prose { max-width: 52rem; }
+.stage-detail[hidden], .stage-detail section[hidden] { display: none; }
 .stage-side, .stage-side .actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s1) var(--s2); }
 .stage-side .actions { margin-top: 0; }
 .stage-side button { text-align: start; }
 .stage-side > #task-feature, .stage-side > .hint { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 #task-feature select { max-width: 100%; }
-.stage-side button[data-act="cancel"] { color: var(--bad-ink); }
+.stage-running button[data-to-backlog]:enabled { color: var(--soft); }
+.stage-bar { width: min(10rem, 100%); height: var(--s1); }
+.stage-bar > span { background: var(--soft); }
 @media (min-width: 48rem) {
-  .stage-detail:has(.stage-side) { grid-template-columns: minmax(0, 1fr) minmax(0, 13rem); }
+  .stage-detail:has(> .stage-side) { grid-template-columns: minmax(0, 1fr) minmax(0, 13rem); }
 }
-.stage-checks { border: 0; border-radius: 0; padding: 0; max-width: 52rem; }
+.stage-checks, .task-brief .log { border: 0; border-radius: 0; padding: 0; }
 .stage-checks li { grid-template-columns: minmax(0, 6rem) minmax(0, 1fr) auto; gap: var(--s2); padding-block: var(--s2); }
 .stage-checks .stage-check-status { justify-self: start; white-space: normal; }
 @media (max-width: 30rem) {
   .stage-checks li { grid-template-columns: minmax(0, 1fr); }
 }
-.stage-check-status[data-check-status="passed"], .stage-check-status[data-check-status="running"] { color: var(--accent); }
-.stage-check-status[data-check-status="yours"] { background: var(--wait); color: var(--wait-ink); }
-.stage-check-status[data-check-status="failed"] { background: var(--bad); color: var(--bad-ink); }
+.stage-check-status {
+  &:is([data-check-status="passed"], [data-check-status="running"]) { color: var(--accent); }
+  &[data-check-status="yours"] { background: var(--wait); color: var(--wait-ink); }
+  &[data-check-status="failed"] { background: var(--bad); color: var(--bad-ink); }
+}
 .stage-failure { color: var(--bad-ink); white-space: pre-line; }
 #rel { overflow-wrap: anywhere; }
-#rel .stage-label { white-space: normal; }
+#rel .stage-label, [data-plan-rail] .stage-label, .stage-button[data-stage-stop] .stage-label { white-space: normal; }
 #rel button[data-release-stop] { color: var(--bad-ink); }
 .task-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); }
-.task-brief .log { border: 0; border-radius: 0; padding: 0; }
 
-.stage-detail[hidden] { display: none; }
-[data-plan-rail] .stage-label { white-space: normal; }
 .plan-approval { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); align-items: start; }
 .plan-approval > .card { min-width: 0; }
 .plan-approval ol, .plan-approval ul:not(.rows) { padding-inline-start: var(--s5); }
 .plan-call { border-color: var(--wait-line); }
-.plan-call button[data-act="cancel"] { color: var(--bad-ink); }
+:is(.stage-side, .plan-call) button[data-act="cancel"] { color: var(--bad-ink); }
 
 /* Settings */
 .settings-layout { display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); gap: var(--s5); }
@@ -1086,7 +1087,6 @@ html { overflow-anchor: none; }
 .stuck-segment::before { content: ""; display: inline-block; width: var(--s4); height: var(--r-sm); margin-inline-end: var(--s1); border-radius: var(--r-sm); background: var(--bad-line); vertical-align: middle; }
 .stage-button[data-stage-state="failed"] :is(strong, .stage-label) { color: var(--bad-ink); }
 .stage-decision, .stage-button[data-stage-state="wait"][data-stage-stop] :is(strong, .stage-label) { color: var(--wait-ink); }
-.stage-button[data-stage-stop] .stage-label { white-space: normal; }
 .stage-stop-detail { white-space: pre-line; }
 .stage-button[data-stage-stop] .stage-label, .stage-stop-detail, .stage-detail section > p { overflow-wrap: anywhere; }
 

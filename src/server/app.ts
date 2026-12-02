@@ -5,7 +5,7 @@ import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
 import { recentStopRecommendation } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
-import { isStageTelemetry, TaskStages } from './task-stages.ts';
+import { taskActivity, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { summarizeUsage } from './usage-summary.ts';
@@ -934,8 +934,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       };
       const test_review_notes = ['review', 'security'].flatMap(key => rounds[key]?.at(-1)?.notes ?? [])
         .filter(note => note.text.startsWith('About a test file:')).map(note => note.text);
-      const activity = events.filter(event => !isStageTelemetry(event));
-      const visibleEvents = history ? activity : activity.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
       const recommendation = ['stuck', 'decision'].includes(task.state) ? await recentStopRecommendation(store, task, events) : undefined;
@@ -964,7 +962,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           }
         }
       }
-      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

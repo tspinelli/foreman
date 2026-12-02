@@ -130,6 +130,49 @@ test('task durations use minutes, hours and days', () => {
     ['0 min', '4 min', '59 min', '1 h', '3 h 20 min', '1 day', '3 days 17 h']);
 });
 
+test('the running stage card shows one headline, a live line, one timing and quiet actions in order', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const backlogControls = runInNewContext(source.slice(source.indexOf('function backlogWaits'), source.indexOf('let knownTasks')) + '; backlogControls', { esc: String });
+  const empty = () => '';
+  const stage = { name: 'Build', label: 'Build in progress', state: 'in progress', working_ms: 60000,
+    expected_ms: 180000, waiting_ms: 180000, holder: { agent: 'codex', model: 'gpt-6.2-sol' } };
+  const task = { id: 'trial-0001', current_stage: 'Build', state: 'running', stages: [stage] };
+  const panel = (activity?: string, live = true, latest_activity?: string) => taskTop({ data: { task, latest_activity } }, {
+    esc: String, md: empty, clock: empty, projectName: empty, breadcrumb: '', featureControls: '', updateHint: '',
+    activity, live, agentNote: empty, backlogControls, taskLinks: empty, taskEditor: empty,
+    actionsHtml: (_: unknown, { stagePart }: { stagePart: string }) => stagePart === 'side'
+      ? '<button class="quiet" data-act="cancel">Cancel and clean up</button>' : '',
+  }).split('id="task-stage-build-panel"')[1].split('</section>')[0];
+
+  const saved = 'Reading the existing screen and its scroll helpers.';
+  assert.match(panel(undefined, true, saved), /data-activity="trial-0001"[^>]*>Reading the existing screen and its scroll helpers\.<\/span>/);
+  const html = panel('Editing src/worker/ship.ts', true, saved);
+  assert.deepEqual(html.match(/<h2>.*?<\/h2>/g), ['<h2>Building</h2>']);
+  assert.match(html, /data-activity="trial-0001"[^>]*>Editing src\/worker\/ship.ts<\/span>/);
+  assert.match(html, /data-key="stage-timing-trial-0001">[\s\S]*?class="stage-bar[^"]*"[\s\S]*?1 of about 3 min/);
+  assert.match(html, /Codex \(gpt-6\.2-sol\)\. Waited 3 min for a free slot before starting\./);
+  assert.doesNotMatch(html, /Held by|usually|left|so far|stage-checks/);
+  assert.deepEqual([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]),
+    ['Watch the agent', 'Add a note', 'Move to backlog', 'Cancel and clean up']);
+  assert.match(html, /class="primary" data-task-open="console-detail"/);
+  assert.match(html, /class="quiet" data-to-backlog="trial-0001" data-stop data-card title="Keeps the plan and any work on its branch\. Start it later from the backlog\."/);
+  assert.match(html, /data-act="cancel" title="Stops all work and deletes/);
+  delete (stage as Partial<typeof stage>).expected_ms;
+  stage.waiting_ms = 29999;
+  const elapsed = panel('');
+  assert.match(elapsed, />Getting started\.<\/span>/);
+  assert.match(elapsed, />1 min so far<\/div>/);
+  assert.doesNotMatch(elapsed, /stage-bar|Waited|of about/);
+  task.state = 'queued';
+  const queued = panel('', false);
+  assert.match(queued, /<h2>Build<\/h2>/);
+  assert.doesNotMatch(queued, /stage-running|data-activity|stage-timing/);
+  assert.match(backlogControls({ ...task, state: 'planning' }, { card: true }), /data-card title="Planning starts again when you start this task\. Start it later from the backlog\."/);
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.stage-running button\[data-to-backlog\]:enabled \{ color: var\(--soft\)/);
+  assert.match(css, /button:is\(\[data-act="cancel"\][^{]+:enabled \{ color: var\(--bad-ink\)/);
+});
+
 test('the task top card places the feature picker beside the other side actions', () => {
   const empty = () => '';
   const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[]) => {
@@ -1443,7 +1486,7 @@ test('stuck research shows the reason and recommendation alongside the original 
   };
   let rendered = '';
   const render = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n(function (immediate = false) {\n' + source.slice(start, end) + '\n}})', {
-    t: task, stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
+    t: task, live: null, stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
     tnum: (id: string) => id + ' ',
     categoryControls: '', trialBadge: '', stateClass: () => 'tone-bad', wireTaskControls() {}, bindStageRail() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial',

@@ -404,6 +404,15 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
 
 export const isStageTelemetry = (event: TaskEvent) => event.type.startsWith('stage-');
 
+export function taskActivity(events: TaskEvent[], history: boolean) {
+  const activity = events.filter(event => !isStageTelemetry(event));
+  return {
+    events: history ? activity : activity.filter(event => event.type === 'escalated' || event.type === 'jira-updated'),
+    latest_activity: activity.findLast(event => event.type === 'activity')?.text,
+    latest_events: activity.slice(-4),
+  };
+}
+
 export class TaskStages {
   #events = new Map<string, Promise<TaskEvent[]>>();
   #runs = new Map<string, Promise<RunReceipt[]>>();
