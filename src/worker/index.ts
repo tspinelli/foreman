@@ -16,7 +16,8 @@ import { answerApprovedDecision } from './approved-decision.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
 import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, usableChoices } from '../core/decision.ts';
-import { parseChangeReport } from './change-report.ts';
+import { codeResult, hasCheckSteps } from './change-report.ts';
+import { runScreenProof } from './screen-proof.ts';
 import { storyProject } from '../core/types.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
 import { dependencyState } from '../core/suggested-tasks.ts';
@@ -164,7 +165,6 @@ export interface Context {
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
-const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
 async function planPodSection(project: Project, tree: string, cwd: string, files: string[]) {
   if (!files.some(path => ['Podfile', 'package.json', 'package-lock.json'].includes(basename(path)))) return '';
   const info = await inspectPreparation(project, tree);
@@ -181,14 +181,6 @@ async function planPodSection(project: Project, tree: string, cwd: string, files
   }
   return sections.length ? '\n\n## Native dependencies\n\nThese are provisional. Actual old and new versions appear in the result and diff after Foreman prepares the copy.\n\n' + sections.join('\n\n') : '';
 }
-const codeResult = (value: any, requireSteps = true): CodeResult => {
-  if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
-  if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
-  const updates = Array.isArray(value.test_updates) ? value.test_updates.filter((u: any) =>
-    u && [u.file, u.test, u.reason].every(field => typeof field === 'string')) : undefined;
-  const change_report = parseChangeReport(value.change_report);
-  return { ...(change_report ? { change_report } : {}), ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}), ...(updates?.length ? { test_updates: updates } : {}), summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
-};
 /** The server owns this worker and store. No HTTP request waits on its work. */
 export class Worker {
   async #troubleshootDirectories(project: Project): Promise<string[]> {
@@ -1105,6 +1097,8 @@ export class Worker {
     task = await this.#task(ctx);
     const check = await runPageCheck(this.store, project, task, ctx.controller.signal, this.#capturePage);
     if (check || task.page_check) await this.#save(ctx, t => savePageCheck(t, check));
+    const screen_proof = await runScreenProof(this.store, project, task, ctx.controller.signal);
+    if (screen_proof || task.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     if (check) await this.#event(ctx.id, 'page-check', check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
     await this.#move(ctx, 'ready');

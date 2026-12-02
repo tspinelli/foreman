@@ -6,10 +6,10 @@ import test from 'node:test';
 const byteLimits: Record<string, number> = {
   'src/core/store.ts': 89768,
   'src/server/app.ts': 92061,
-  'src/ui/app.js': 141291, // 139791 bytes plus 1500 for the layout-only reformat.
+  'src/ui/app.js': 141095,
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 85298,
-  'src/worker/index.ts': 140645, // 138234 bytes plus 2411 for the layout-only reformat.
+  'src/worker/index.ts': 139522,
 };
 
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.

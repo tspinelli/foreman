@@ -1,5 +1,5 @@
 import { isCodeTask } from '../core/decision.ts';
-import { earlierAttempts, fixAgainCodePrompt, fixAgainCriticPrompt, fixAgainPlanPrompt, isFixAgain, nativeBuildCheck } from './fix-again.ts';
+import { earlierAttempts, fixAgainCodePrompt, fixAgainCriticPrompt, fixAgainPlanPrompt, isFixAgain, nativeBuildCheck, screenProofPrompt } from './fix-again.ts';
 import { approvedDecisionReply } from './approved-decision.ts';
 import { dirname, join } from 'node:path';
 import { repositoryRules, repositoryRulesPrompt } from '../core/rules.ts';
@@ -40,7 +40,7 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
   if (['plan', 'critic', 'code', 'fix'].includes(step)) {
     const events = await store.readEvents(task.id);
     if (isFixAgain(task, events)) {
-      if (step === 'code' || step === 'fix') extra += '\n' + fixAgainCodePrompt;
+      if (step === 'code' || step === 'fix') extra += '\n' + fixAgainCodePrompt + (project.screen_proof?.enabled ? '\n' + screenProofPrompt : '');
       else {
         const attempts = await earlierAttempts(store, task, events, signal);
         extra += '\n' + (step === 'critic' ? fixAgainCriticPrompt(attempts) : fixAgainPlanPrompt(attempts));

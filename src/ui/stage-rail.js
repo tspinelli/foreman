@@ -9,7 +9,16 @@ export const mergeReady = task => task?.state === "stuck" && Boolean(task.merge_
 export function unverifiedNote(t, esc) {
   const label = "Not verified on a device or simulator";
   if (t.state !== "ready" || !t.result?.startsWith(label)) return "";
-  return `<span class="state tone-wait">${esc(label)}</span><p class="hint">Foreman has no before-and-after proof that this is fixed on a device or simulator. Use Try it and check it yourself before you accept.</p>`;
+  const proof = t.screen_proof;
+  if (proof?.before && proof.after && !proof.reason) {
+    const attachment = file => `/api/tasks/${encodeURIComponent(t.id)}/attachments/${encodeURIComponent(file)}?at=${encodeURIComponent(proof.at)}`;
+    return `<section class="stack"><h3>Simulator screens before and after this change</h3>
+      <div class="snapshot-pair">${[["Before", proof.before], ["After", proof.after]].map(([caption, file]) =>
+        `<figure><img loading="lazy" src="${esc(attachment(file))}" alt="Simulator screen ${caption.toLowerCase()} the change"><figcaption>${caption}</figcaption></figure>`).join("")}</div>
+      <p class="hint">Captured on ${esc(proof.device || proof.target)}. Compare the two screens before accepting.</p></section>`;
+  }
+  const reason = proof?.reason ? `<p class="hint">Foreman could not take simulator screenshots: ${esc(proof.reason)}</p>` : "";
+  return `<span class="state tone-wait">${esc(label)}</span>${reason}<p class="hint">Foreman has no before-and-after proof that this is fixed on a device or simulator. Use Try it and check it yourself before you accept.</p>`;
 }
 
 // The stage names and states come from the server, including the shorter research rail.

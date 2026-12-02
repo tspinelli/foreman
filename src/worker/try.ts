@@ -8,7 +8,7 @@ import { finished } from 'node:stream/promises';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
-import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs } from './try-simulator.ts';
+import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
 import { TryDevices, deviceScript, deviceProgress, finishDevices } from './try-devices.ts';
 import { tryPort } from '../core/repositories.ts';
 import { referenceFailure, startReferenceGuard } from './references.ts';
@@ -181,7 +181,9 @@ export class TryManager {
   async start(id: string, input: any, owner = true): Promise<Task> {
     let releaseStart = owner ? reserveTryStart(id) : undefined;
     this.#starting++;
+    const simulatorStart = reserveSimulatorTry();
     return this.#serial(async () => {
+      await simulatorStart.ready;
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
       let task = await this.store.getTask(id);
       const project = await this.store.getProject(task.project);
@@ -262,7 +264,7 @@ export class TryManager {
         if (devices) waiting.resolve();
         return { response: Promise.race([waiting.promise, ctx.launching]) };
       } finally { await preparedTree.dispose?.(); }
-    }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { releaseStart?.(); this.#starting--; });
+    }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { simulatorStart.release(); releaseStart?.(); this.#starting--; });
   }
   async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void, prepareDevice?: () => Promise<{ task: Task; cwd: string }>) {
     const reason = ctx.value.reason, signal = ctx.controller.signal;

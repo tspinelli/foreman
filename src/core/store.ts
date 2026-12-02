@@ -363,6 +363,7 @@ export class ForemanStore {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
         candidate.auto_tune = input.auto_tune;
       }
+      if (input.screen_proof !== undefined) candidate.screen_proof = input.screen_proof;
       validateProjectInput(candidate);
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
       if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');

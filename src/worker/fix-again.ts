@@ -76,6 +76,7 @@ export function fixAgainCriticPrompt(attempts: Attempt[]) {
 }
 
 export const fixAgainCodePrompt = 'If the owner reported a visible problem on a phone, tablet or simulator, the first line of the result summary must be exactly "Not verified on a device or simulator". Give the owner the Try it check for that symptom.';
+export const screenProofPrompt = 'For a visible problem on a device or simulator, return screen_proof_flow as inline Maestro YAML or a project-relative .maestro/ flow present on both copies. Start with the app already open, navigate with taps, waits or scrolling, and end with takeScreenshot: screen-proof. Do not launch the app, clear state, change settings or use scripts or external subflows.';
 export const nativeBuildCheck = 'For mobile changes relying on a native-backed component, prop or module, confirm its native code is in the iOS or Android build (pod, target membership or build flag). State how you confirmed it, or return a blocking finding.';
 
 type Plan = { outcome: string; plan_markdown: string };

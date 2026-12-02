@@ -89,6 +89,7 @@ export interface Project {
   test_isolation?: IsolationRecord[];
   reference?: string[];
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
+  screen_proof?: { enabled: boolean; command: string };
   prepare?: { generated_from?: Record<string, string[]>; packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
   build_gate?: { command: string; enabled: boolean };
   last_full_build_ms?: number;
@@ -112,7 +113,7 @@ export interface Project {
 export interface TestUpdate { file: string; test: string; reason: string }
 export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }
 export interface ChangeReport { plain_words: string; file_reasons: { file: string; reason: string }[]; tests_added?: number; outside_request?: string }
-export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
+export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   landing_fix?: NonNullable<NonNullable<Task['landing']>['failed_check']>;
@@ -158,6 +159,7 @@ export interface Task {
   lane_exit?: string;
   change_size?: { lines: number; files: number };
   started_at?: string;
+  screen_proof?: { at: string; device?: string; target?: string; before?: string; after?: string; reason?: string };
   screenshots_missing?: string; // Legacy decision created before page checks.
   page_check?: { at: string; duration_ms?: number; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string; width?: number; theme?: 'light' | 'dark' }[];
     speed?: (import('../worker/page-speed.ts').Timing & { side: 'before' | 'after'; page: string; idle_frames: number; data?: string })[];

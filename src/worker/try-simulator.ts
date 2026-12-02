@@ -88,14 +88,14 @@ export async function simulatorTarget(target: TryTarget, cwd: string, listDevice
         const schemes: string[] = (info.CFBundleURLTypes ?? []).flatMap((type: { CFBundleURLSchemes?: string[] }) => type.CFBundleURLSchemes ?? []);
         const scheme = schemes.find(value => /^exp\+[\w.-]+$/.test(value))
           ?? (files.includes('EXDevLauncher.bundle') ? schemes.find(value => /^[a-z][\w+.-]*$/i.test(value)) : undefined);
-        return { installed: embedded || !scheme ? 'release' as const : 'development' as const, scheme, device };
+        return { installed: embedded || !scheme ? 'release' as const : 'development' as const, scheme, device, bundle };
       }
     }
     return { installed: 'missing' as const };
   } catch { return { installed: 'unknown' as const }; }
 }
 
-async function openTaskBundle(device: { udid: string; state: string }, scheme: string, port: number, signal: AbortSignal, opening: () => void) {
+export async function openTaskBundle(device: { udid: string; state: string }, scheme: string, port: number, signal: AbortSignal, opening: () => void) {
   if (device.state !== 'Booted') {
     await simctl('boot', device.udid);
     await exec('/usr/bin/xcrun', ['simctl', 'bootstatus', device.udid, '-b'], { timeout: 120000, signal });
@@ -131,4 +131,25 @@ export async function confirmTaskBundle(target: { device: { udid: string; state:
     if (output().split(/[\r\n]/).slice(0, -1).some(line => bundleServed(line, true))) return new Date().toISOString();
     await services.delay(250, undefined, { signal });
   }
+}
+
+// Screen proof must give the simulator back before Try it opens another bundle.
+let proof: { controller: AbortController; done: Promise<void> } | undefined;
+let tryStarts = 0;
+export const simulatorInUse = 'Try it is using a simulator. Stop Try it before taking simulator screenshots.';
+
+export function reserveSimulatorTry() {
+  tryStarts++;
+  proof?.controller.abort(new Error(simulatorInUse));
+  return { ready: proof?.done, release: () => { tryStarts--; } };
+}
+
+export async function withSimulatorProof<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>) {
+  if (tryStarts) throw new Error(simulatorInUse);
+  if (proof) throw new Error('Another screen proof run is using a simulator.');
+  const controller = new AbortController();
+  const done = Promise.withResolvers<void>();
+  proof = { controller, done: done.promise };
+  try { return await run(AbortSignal.any([signal, controller.signal])); }
+  finally { proof = undefined; done.resolve(); }
 }

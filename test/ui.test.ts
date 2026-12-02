@@ -1829,3 +1829,14 @@ test('Ready shows an amber note when device verification is missing', () => {
   assert.equal(note('running', label), '');
   assert.equal(note('ready', 'Updated the menu.\n' + label), '');
 });
+
+test('Ready shows the simulator screenshot pair or the capture failure reason', () => {
+  const task = { id: 'trial-0001', state: 'ready', result: 'Not verified on a device or simulator' };
+  const proof = { at: '2026-12-02', device: 'iPhone Simulator', before: 'screen-proof-before.png', after: 'screen-proof-after.png' };
+  const rendered = unverifiedNote({ ...task, screen_proof: proof }, String);
+  assert.match(rendered, /Simulator screens before and after this change.*snapshot-pair.*screen-proof-before\.png.*screen-proof-after\.png.*iPhone Simulator/s);
+  assert.doesNotMatch(rendered, /tone-wait/);
+  const failed = unverifiedNote({ ...task, screen_proof: { ...proof, reason: 'Update Maestro to 2.12 or later.' } }, String);
+  assert.match(failed, /tone-wait.*Foreman could not take simulator screenshots: Update Maestro to 2\.12 or later\./s);
+  assert.doesNotMatch(failed, /snapshot-pair/);
+});

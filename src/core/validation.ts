@@ -124,7 +124,18 @@ export const fastLanePolicy = (v: unknown) => object(v) && Object.keys(v).every(
 
 const taskPrefix = (value: unknown) => typeof value === 'string' && /^[a-z0-9]+$/.test(value);
 
+export const screenProofDeviceRequired = 'The command must name the simulator with {device} so Maestro never picks a real device.';
+const screenProofPolicy = (value: unknown) => object(value) && typeof value.enabled === 'boolean' && typeof value.command === 'string';
+
 export function validateProjectInput(candidate: Project) {
+  const proof = candidate.screen_proof;
+  if (proof !== undefined) {
+    if (!screenProofPolicy(proof)) throw new ForemanError('Choose whether to take simulator screenshots and enter the command as text.');
+    if (proof.enabled || proof.command.trim()) {
+      if (!proof.command.includes('{device}')) throw new ForemanError(screenProofDeviceRequired);
+      if (!proof.command.includes('{flow}') || !proof.command.includes('{out}')) throw new ForemanError('Include {flow} for the steps file and {out} for the screenshots folder.');
+    }
+  }
   if (candidate.fast_lane !== undefined && !fastLanePolicy(candidate.fast_lane)) throw new ForemanError('Choose positive whole numbers for the quick change limits.');
   if (candidate.keep_finished_days !== undefined && (!Number.isInteger(candidate.keep_finished_days) || candidate.keep_finished_days < 0 || candidate.keep_finished_days > 30)) throw new ForemanError('Keep finished copies must be a whole number from 0 to 30 days.');
   required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
@@ -150,6 +161,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.test_isolation === undefined || Array.isArray(value.test_isolation) && value.test_isolation.every((entry: any) =>
     object(entry) && fileList([entry.file]) && count(entry.at) && typeof entry.learned === 'boolean'
     && ['task', 'test', 'failure'].every(key => typeof entry[key] === 'string')), 'learned test isolation');
+  validFile(value.screen_proof === undefined || screenProofPolicy(value.screen_proof), 'screen proof settings');
   validFile(value.prepare === undefined || preparationPolicy(value.prepare), 'project preparation');
   validFile(value.build_gate === undefined || buildGatePolicy(value.build_gate), 'project build gate');
   validFile(value.last_full_build_ms === undefined || count(value.last_full_build_ms), 'project build duration');

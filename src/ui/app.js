@@ -1,6 +1,7 @@
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { readTryFields } from "./project-fields.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
@@ -1530,7 +1531,7 @@ function readProjectFields(prepare) {
     release_style: v("pf-release-style"),
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
     exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),
-    try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast, native]) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native: native.split(",").map(x => x.trim()).filter(Boolean) } : {}) })),
+    ...readTryFields(v),
     gates: { ...(v("pf-test-files-at-once") ? { test_files_at_once: Number(v("pf-test-files-at-once")) } : {}), ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), ...(v("pf-g-tests_full") ? { tests_full: v("pf-g-tests_full") } : {}), ...(document.getElementById("pf-g-tests-full-at-landing").checked ? { tests_full_at_landing: true } : {}), tests_always: v("pf-g-tests_always").split("\n").map(x => x.trim()).filter(Boolean), tests_alone: v("pf-g-tests_alone").split("\n").map(x => x.trim()).filter(Boolean), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }
 
