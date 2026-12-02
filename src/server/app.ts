@@ -520,7 +520,10 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/skills/fetch' && method === 'POST') return send(res, await fetchSkill(await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/setup-draft$/)) && method === 'POST') return send(res, await draftSetup(store, await body(req), match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/notes$/)) && method === 'POST') return send(res, await draftReleaseNotes(store, match[1], (await body(req)).fresh === true || url.searchParams.get('fresh') === '1'));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/notes$/)) && method === 'POST') {
+      const { fresh, feature } = await body(req);
+      return send(res, await draftReleaseNotes(store, match[1], fresh === true || url.searchParams.get('fresh') === '1', typeof feature === 'string' && feature.trim() ? feature : undefined));
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/checks$/)) && method === 'GET') return send(res, await releaseChecks(store, releases, match[1], { trying }));

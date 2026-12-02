@@ -227,14 +227,14 @@ export function bindTaskFeature(root, bind, api, id, setMove, move) {
   });
 }
 
-export function featureReleaseSection(data, { busy, checking, checks, selectedFeature }, failed, warned, esc) {
+export function featureReleaseSection(data, { busy, checking, checks, selectedFeature, featureNotes }, failed, warned, esc) {
   const fs = data.feature_state, features = data.features || [], s = data.state;
   const chosen = features.find(f => f.branch === selectedFeature);
   const base = data.base || "the base branch";
   const comparison = !chosen ? "Choose which feature to send to testers." : chosen.behind === undefined
     ? `Foreman could not compare ${chosen.branch} with ${base}. You can still release it.`
     : `${chosen.branch} is ${chosen.behind} ${chosen.behind === 1 ? "commit" : "commits"} behind ${base} and ${chosen.ahead} ahead.${chosen.behind ? ` This build will not include the newer ${base} work. You can still release it.` : ""}`;
-  return features.length || fs ? `<section class="card"><details class="adv" id="feature-builds" ${chosen ? "open" : ""} ${busy || checking || !checks || fs?.running ? "data-loading" : ""}><summary>Feature builds</summary>
+  return features.length || fs ? `<section class="card"><details class="adv" id="feature-builds" data-live ${chosen ? "open" : ""} ${busy || checking || !checks || fs?.running ? "data-loading" : ""}><summary>Feature builds</summary>
     ${fs ? `<p class="prose" role="status">${esc(fs.result || "Cutting a build from " + fs.feature + " (" + fs.branch + ").")}</p>
       ${fs.running ? '<button type="button" data-release-stop>Stop feature build</button>' : ""}
       ${fs.unpushed ? `<div class="actions"><button type="button" data-release-push="${esc(fs.branch)}" ${busy || fs.running || s?.running || data.made?.running ? "disabled" : ""}>Push it now</button></div><details class="adv"><summary>Push output</summary><pre class="log">${esc(fs.unpushed)}</pre></details>` : ""}
@@ -243,9 +243,47 @@ export function featureReleaseSection(data, { busy, checking, checks, selectedFe
     ${features.length ? `<form id="feature-release" class="stack">
       <div><label for="feature-release-branch">Feature branch</label><select id="feature-release-branch" name="branch" aria-describedby="feature-release-comparison" required><option value="">Choose a feature</option>${features.map(f => `<option value="${esc(f.branch)}" ${f === chosen ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>
       <p class="hint prose" id="feature-release-comparison" role="status">${esc(comparison)}</p></div>
-      <label>Notes for testers <textarea id="feature-release-notes" data-keep="feature-release-notes" rows="3"></textarea></label>
+      <label>Notes for testers <textarea id="feature-release-notes" data-keep="feature-release-notes" rows="3">${esc(featureNotes.text)}</textarea></label>
+      <div><button type="button" class="quiet" id="feature-notes-refill" aria-describedby="feature-notes-hint" ${!chosen || featureNotes.loading ? "disabled" : ""}>Refill from stories</button>
+      <p class="hint" id="feature-notes-hint">Replaces the text in the box with notes from the chosen feature’s done stories.</p>
+      <p class="hint" role="status">${featureNotes.loading ? "Writing notes for testers from this feature’s done stories… You can type meanwhile. Your text is kept."
+        : featureNotes.error ? `${esc(featureNotes.error)} Type your notes or press Refill from stories to try again.`
+        : chosen && featureNotes.prefill === "" ? "No stories to list. You can type notes for testers here." : ""}</p></div>
       <p class="hint">Runs the release command on the chosen branch. The base release list and Jira tickets stay as they are.</p>
       <div><button type="submit" ${busy || checking || !checks || failed || fs?.running || fs?.unpushed || s?.running || data.made?.running ? "disabled" : ""}>${warned ? "Cut feature build anyway" : "Cut feature build"}</button></div></form>` : '<p class="empty">Create a feature on the project page to cut another feature build.</p>'}</details></section>` : "";
+}
+
+export async function loadFeatureNotes(page, api, refill = false) {
+  const branch = page.selectedFeature, previous = page.featureNotes;
+  if (!branch || (previous.branch === branch && previous.loading)) return;
+  const state = page.featureNotes = { ...previous, branch, loading: true, error: "" };
+  if (branch !== previous.branch && state.text === state.prefill) state.text = "";
+  const original = state.text;
+  page.paint();
+  try {
+    const { notes } = await api(`/api/projects/${encodeURIComponent(page.p)}/release/notes`, { method: "POST", body: { feature: branch } });
+    if (page.featureNotes !== state || page.selectedFeature !== branch) return;
+    if (!state.text || (state.text === original && (refill || original === state.prefill))) state.text = notes;
+    state.prefill = notes;
+  } catch (error) {
+    state.error = error.message;
+  } finally {
+    state.loading = false;
+    if (page.featureNotes === state && page.selectedFeature === branch) page.paint();
+  }
+}
+
+export function bindFeatureNotes(el, page, api) {
+  const section = el.querySelector("#feature-builds"), box = el.querySelector("#feature-release-notes");
+  if (!box) return;
+  if (box.value !== page.featureNotes.text) box.value = page.featureNotes.text;
+  box.oninput = () => { page.featureNotes.text = box.value; };
+  const load = () => {
+    if (section.open && el.querySelector("#feature-release-branch").value) void loadFeatureNotes(page, api);
+  };
+  section.ontoggle = load;
+  el.querySelector("#feature-notes-refill").onclick = () => loadFeatureNotes(page, api, true);
+  if (page.featureNotes.branch !== page.selectedFeature) load();
 }
 
 export function bindFeatureRelease(el, bind, cut) {

@@ -6,7 +6,7 @@ import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
-import { acceptMoveNote, taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
+import { acceptMoveNote, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
@@ -34,6 +34,30 @@ test('release rail shows the App Store and command stages with selectable status
   assert.deepEqual(names(deploy), ['Checks', 'Run the release command', 'Out']);
   assert.match(deploy, /data-task-stage="Run the release command"\s+data-stage-state="idle" aria-pressed="true"/);
   assert.match(deploy, /Run the command from Project settings/);
+});
+
+test('feature notes refill empty and unedited drafts and preserve edits across branch changes', async () => {
+  const page = { p: 'trial', selectedFeature: 'A', paint() {},
+    featureNotes: { branch: null, text: '', prefill: null, loading: false, error: '' } };
+  const api = async (_path: string, { body }: { body: { feature: string } }) => ({ notes: 'Notes for ' + body.feature });
+  await loadFeatureNotes(page, api);
+  assert.equal(page.featureNotes.text, 'Notes for A');
+  page.selectedFeature = 'B';
+  await loadFeatureNotes(page, api);
+  assert.equal(page.featureNotes.text, 'Notes for B');
+
+  page.selectedFeature = 'A';
+  const pending = Promise.withResolvers<{ notes: string }>();
+  const first = loadFeatureNotes(page, () => pending.promise);
+  page.featureNotes.text = 'Check the filter twice.';
+  page.selectedFeature = 'B';
+  await loadFeatureNotes(page, api);
+  pending.resolve({ notes: 'Late notes for A' });
+  await first;
+  assert.equal(page.featureNotes.text, 'Check the filter twice.');
+  assert.equal(page.featureNotes.prefill, 'Notes for B');
+  await loadFeatureNotes(page, api, true);
+  assert.equal(page.featureNotes.text, 'Notes for B');
 });
 
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {

@@ -12,6 +12,7 @@ export const release = {
   async load({ p }) {
     this.selectedStage = null; this.releaseRun = null;
     this.selectedFeature = new URLSearchParams(location.search).get("feature");
+    this.featureNotes = { branch: null, prefill: null, text: "", loading: false, error: "" };
     this.storage = null; this.storageRequest = null; this.storageError = null;
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div><div class="stack"><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div></div>`;
@@ -196,8 +197,10 @@ export const release = {
       if (target.open && !this.storage) void this.loadStorage();
     };
     featuresModule.bindFeatureRelease(el, bind, (branch) => this.act(false, warned, branch));
+    featuresModule.bindFeatureNotes(el, this, api);
     bind(el.querySelector("#feature-release-branch"), "change", event => {
       this.selectedFeature = event.target.value;
+      if (!this.selectedFeature) this.featureNotes = { ...this.featureNotes, branch: null, loading: false, error: "" };
       this.paint();
     });
     bindStageRail(el, this, progress.current_stage);

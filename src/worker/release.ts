@@ -47,7 +47,7 @@ export interface ReleaseState {
   ok?: boolean;
   unpushed?: string;
   finished?: string;
-  history?: { build: string; at: string }[];
+  history?: { build: string; at: string; branch?: string; tip?: string }[];
   result?: string;
   commit?: string;
   name?: string;
@@ -302,7 +302,7 @@ export class ReleaseManager {
       setReleasePhase(this.store, undefined);
       state.finished = new Date().toISOString();
       this.#pid = undefined;
-      if (state.ok) state.history = [...history, { build: state.build, at: state.finished }].slice(-50);
+      if (state.ok) state.history = [...history, { build: state.build, at: state.finished, ...(state.feature && { branch: state.branch, tip: state.tip }) }].slice(-50);
       try { await this.#record(id, state); } catch { return; }
       if (state.ok) this.store.changes.emit('release', id, state);
     }));

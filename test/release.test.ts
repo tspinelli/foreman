@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, stat } from
 import { join, dirname, relative } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { ForemanStore } from '../src/core/index.ts';
+import { ForemanStore, type Task } from '../src/core/index.ts';
 import { ReleaseManager, type ReleaseState } from '../src/worker/release.ts';
 import { appStoreRelease, releaseOutputStage, releaseProgress } from '../src/worker/release-stages.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
@@ -321,6 +321,41 @@ test('tester notes use result, check steps and project style, account for tasks 
   assert.equal((await json(path, 'POST', { fresh: true })).status, 502);
 });
 
+test('feature tester notes cover new visible stories since the last build of that branch', async t => {
+  const { dir, store, json } = await serverFixture(t);
+  const repo = join(dir, 'repo'), branch = 'feature/search', fake = join(dir, 'feature-notes.mjs');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  const commit = (title: string) => {
+    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', title]);
+    return execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  };
+  const earlier = commit('Earlier story'), tip = commit('First build'), latest = commit('New story');
+  await store.writeProject({ id: 'trial', name: 'Trial', repo, base: 'main', subdir: '', setup: '', checks: [], agent: 'codex', rules: '', model_rules_small: { plan: { agent: 'codex', model: '' } } });
+  await writeFile(await store.path('projects', 'trial', 'feature-release.json'), JSON.stringify({
+    ok: true, branch: 'feature/settings', tip: latest, history: [{ build: '1', at: '2026-12-01', branch, tip }],
+  }));
+  const story = (title: string, extra: Partial<Task> = {}) =>
+    store.createTask('trial', { title, request: '' }, task => ({ ...task, feature: branch, state: 'done', landed_commit: latest, ...extra }));
+  await story('Earlier story', { landed_commit: earlier });
+  const visible = await story('Remember search filters', { jira_key: 'TEST-1' }), internal = await story('Update build tools');
+  await story('Research search filters', { kind: 'research' });
+  await story('Cancelled story', { state: 'cancelled' });
+  const line = 'Reopen Search and check that your filter is still selected.';
+  const answer = { areas: [{ area: 'Search', lines: [{ text: `[${visible.id}] ${line} [TEST-1]`, tasks: [visible.id] }] }],
+    left_out: [{ task: internal.id, why: 'Only build tools changed.' }] };
+  await writeFile(fake, `let prompt = ''; for await (const c of process.stdin) prompt += c;
+    const evidence = JSON.parse(prompt.split('Tasks: ').at(-1));
+    if (!prompt.includes('app-area headings') || !prompt.includes('Never include task IDs, ticket keys') || prompt.includes('jira_key')) process.exit(2);
+    if (JSON.stringify(evidence.map(t => t.id).sort()) !== '${JSON.stringify([visible.id, internal.id].sort())}') process.exit(2);
+    console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:${JSON.stringify(JSON.stringify(answer))}}}));`);
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
+  const draft = await json('/api/projects/trial/release/notes', 'POST', { feature: branch });
+  assert.equal(draft.status, 200, JSON.stringify(draft.data));
+  assert.equal(draft.data.notes, `Search\n- ${line}\n\nStill in this build from earlier feature builds\n\nAlso includes internal fixes with nothing to test`);
+  assert.deepEqual(draft.data.left_out, [{ id: internal.id, title: internal.title, why: answer.left_out[0].why }]);
+});
+
 for (const succeeds of [true, false]) test('release output cleanup after a ' + (succeeds ? 'successful' : 'failed') + ' release', async t => {
   const f = await fixture(t);
   const release = [
@@ -399,6 +434,8 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   assert.equal(state.build, '2');
   assert.equal(state.output, `${branch}|2|1|${version}\n${heading}\n\nCheck the background assets.\n`);
   assert.equal(state.tip, storyCommit);
+  const recorded = JSON.parse(await readFile(await f.store.path('projects', 'trial', 'feature-release.json'), 'utf8'));
+  assert.deepEqual(recorded.history.at(-1), { build: '2', at: state.finished, branch, tip: storyCommit });
   assert.deepEqual(state.tickets, ['HELP-1']);
   assert.match(state.unpushed!, /remote refuses feature version commit/);
   assert.equal(state.result, `Feature build 2 of Background Assets (${branch} at ${storyCommit.slice(0, 8)}) went out, but its version commit is not on ${branch} yet. Press Push it now before the next build of this feature. Jira was not updated.`);
