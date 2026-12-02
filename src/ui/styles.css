@@ -1034,8 +1034,8 @@ html { overflow-anchor: none; }
 .board-next > h2 { color: var(--wait-ink); }
 .board-next > h3 { font-size: 1.5rem; }
 .board-next > p { max-width: 52rem; }
-.board-next .board-primary { display: inline-flex; align-items: center; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.board-next .board-primary:hover { background: var(--accent-hover); }
+.btn.board-primary { display: inline-flex; align-items: center; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn.board-primary:hover { background: var(--accent-hover); }
 .board-next [data-act="cancel"], .board-failed { color: var(--bad-ink); }
 .board-rows { padding: 0; border: 0; }
 .board-rows > li { display: block; padding: 0; }

@@ -30,7 +30,7 @@ import { conflictMarkers, resolveTarget, terminalFolderAllowed } from './folders
 import { git, resolveBase } from '../worker/git.ts';
 import { safeBranch, taskCreationInput } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
-import { clearBuildArtifacts } from './builds.ts';
+import { clearBuildArtifacts, taskBuildSettings } from './builds.ts';
 import { buildSpeed } from '../worker/build-copy.ts';
 import { speedHints } from './speed-hints.ts';
 import { StuckOperator } from './operator.ts';
@@ -643,7 +643,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           url.searchParams.get('try') === '1' ? buildSpeed(store, project) : undefined,
           url.searchParams.get('release') === '1' ? releases.nextBuild(id) : undefined,
         ]);
-        return send(res, { project: { try: project.try?.map(t => /{dev/.test(t.full) ? t : { name: t.name }), release: Boolean(project.release), last_build: project.last_build }, build_speed, next_build });
+        return send(res, { project: taskBuildSettings(project), build_speed, next_build });
       }
       const view = url.searchParams.get('view');
       const branchesFor = () => {

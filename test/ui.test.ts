@@ -11,7 +11,7 @@ import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
+import { bindStageRail, compactStageRail, duration, mergeReady, mergeReadyHeadline, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
@@ -175,13 +175,14 @@ test('the running stage card shows one headline, a live line, one timing and qui
 
 test('the task top card places the feature picker beside the other side actions', () => {
   const empty = () => '';
-  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[]) => {
+  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[], merge_review?: object) => {
     const data = {
       task: {
-        id: 'trial-0001', state, current_stage: 'Plan', feature, also_read,
+        id: 'trial-0001', state, current_stage: 'Plan', feature, also_read, merge_review,
         stages: [{ name: 'Plan', state: 'waiting on you', label: 'Waiting for plan approval', waiting_ms: 5370 * 60000 }],
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
+      latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : [],
     };
     return taskTop({ data, featureMove }, {
       esc: String, clock: String, md: empty, breadcrumb: '', projectName: () => 'Other project', categoryControls: '', trialBadge: '',
@@ -205,6 +206,9 @@ test('the task top card places the feature picker beside the other side actions'
   assert.doesNotMatch(html, /Can also read/);
   assert.match(render(undefined, undefined, 'done'), /<header class="page-head task-heading">[\s\S]*?class="state good">Finished<\/span>[\s\S]*?<\/header>/);
   assert.match(render(undefined, undefined, 'done', ['other']), /<span>Can also read: Other project<\/span>/);
+  const merge = render(undefined, undefined, 'stuck', undefined, { checks: { passed: ['Tests'] } });
+  assert.match(merge, /data-stage-state="wait"[\s\S]*Merge ready for your review[\s\S]*href="#merge-review">Merge review/);
+  assert.doesNotMatch(merge, /This may be fixed now/);
 });
 
 test('a refused feature move keeps its destination, offers the exact fix and leaves Accept enabled', async () => {
@@ -764,7 +768,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail, deepReviewLabel });
+  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail, deepReviewLabel, mergeReady, mergeReadyHeadline });
 }
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
@@ -810,6 +814,12 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
 
   const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);
   assert.match(stuck, /No stages are complete yet\.[\s\S]*class="board-failed">Stuck\. Read the reason<\/summary><p class="board-failed">The check stopped\./);
+  const merge = { ...owner('merge', 40), state: 'stuck', merge_review: { checks: { passed: ['Tests'] } } };
+  const checked = boardSections({ needs_you: [merge, { ...merge, id: 'other-merge' }], running: [] }, deps, now);
+  assert.equal((checked.match(/Merge ready for your review/g) || []).length, 2);
+  assert.match(checked, /data-state="waiting on you"/);
+  assert.match(checked, /href="\/t\/merge#merge-review">Merge review/);
+  assert.doesNotMatch(checked, /board-failed|Stuck/);
 
   const empty = boardSections({ needs_you: [], running: [] }, deps, now);
   assert.match(empty, /Nothing is waiting for you\.[\s\S]*Now[\s\S]*Nothing is in motion[\s\S]*No other items are waiting/);

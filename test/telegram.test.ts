@@ -5,6 +5,7 @@ import { fakeHTTP } from './integration-fixture.ts';
 import { Telegram, html } from '../src/integrations/telegram.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { readFile, writeFile } from 'node:fs/promises';
+import { ForemanError } from '../src/core/index.ts';
 import { readSecrets } from '../src/core/settings.ts';
 import { makeAsk } from '../src/core/owner-asks.ts';
 
@@ -734,6 +735,10 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   const photo = [{ file_id: 'fixture-photo' }];
   const task = await f.store.createTask(project, { title: 'Waiting to retry', request: 'Fix it', jira_key: 'HELP-57' });
   const reason = 'Ran out of its time budget.';
+  // Another task's folder can be listed before task.md is available.
+  t.mock.method(f.store, 'listTaskSummaries', async () => {
+    throw new ForemanError('That file could not be found.', 404, 'NOT_FOUND');
+  }, { times: 1 });
   await f.store.transition(task.id, 'stuck', reason);
   const landing = await f.store.createTask(project, { title: 'Waiting to land', request: 'Fix it' });
   await f.store.updateTask(landing.id, t => ({ ...t, state: 'landing', landing: { checks_pending: true } }));

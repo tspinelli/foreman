@@ -3,6 +3,9 @@ import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
 import { api } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
 
+export const mergeReadyHeadline = "Merge ready for your review";
+export const mergeReady = task => task?.state === "stuck" && Boolean(task.merge_review?.checks?.passed) && !task.merge_review.checks.failed?.length;
+
 export function unverifiedNote(t, esc) {
   const label = "Not verified on a device or simulator";
   if (t.state !== "ready" || !t.result?.startsWith(label)) return "";
@@ -124,9 +127,11 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   if (!stages.length) return "";
   const current = task.current_stage;
   const active = stages.some(stage => stage.name === selected) ? selected : compact ? null : current || stages[0].name;
-  const stuck = task.state === "stuck";
+  const reviewingMerge = mergeReady(task);
+  const stuck = task.state === "stuck" && !reviewingMerge;
   const present = stage => stage.name === current;
-  const failed = stage => stage.state === "failed" || stuck && present(stage);
+  const mergeWait = stage => reviewingMerge && present(stage);
+  const failed = stage => !mergeWait(stage) && (stage.state === "failed" || stuck && present(stage));
   const id = stage => subject.toLowerCase() + "-stage-" + stage.name.toLowerCase().replaceAll(" ", "-");
   const running = live && stages.find(stage => subject === "Task" && present(stage) && stage.state === "in progress" && !failed(stage) && !stop);
   const showActions = live && running?.name === active && runningActions;
@@ -134,11 +139,11 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
     <div class="stage-track" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
         const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
-        const line = present(stage) && stop ? `${status}. ${stop.reason}`
+        const line = mergeWait(stage) ? mergeReadyHeadline : present(stage) && stop ? `${status}. ${stop.reason}`
           : labelFor ? labelFor(stage, status) : compact && present(stage) ? "Waiting for your approval"
           : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);
         return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
-          data-stage-state="${failed(stage) ? "failed" : present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
+          data-stage-state="${failed(stage) ? "failed" : mergeWait(stage) || present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
           aria-controls="${id(stage)}-panel"${present(stage) && stop ? " data-stage-stop" : ""}${present(stage) ? ' aria-current="step"' : ""}
           title="${esc(labelFor ? line : `${line.replace(/\.$/, "")}. ${/\bleft\b/.test(line) ? measured(stage) + "." : stageTime(stage)}`)}">
           <strong>${esc(stage.name)}</strong>
@@ -155,7 +160,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         const explanation = activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took ");
         const step = {
           key: "step", name: stage.name === "You" ? "Review the result" : stage.name,
-          status: failed(stage) ? "failed" : ({
+          status: mergeWait(stage) ? "yours" : failed(stage) ? "failed" : ({
             done: "passed", "in progress": "running", "waiting on you": "yours", skipped: "not needed", "not started": "next",
           })[stage.state],
           duration_ms: (stage.state === "waiting on you" ? stage.waiting_ms : stage.working_ms) || undefined,
@@ -262,10 +267,15 @@ export function taskTop(page, {
   page.railState = t.state;
   const approving = t.state === "plan-ready";
   const manualMerge = t.state === "stuck" && t.resolve_files?.length;
-  const stageReason = t.state === "stuck" ? (buildDetails?.may_be_fixed?.reason || (manualMerge ? statusSentence(t) : t.needs_you_reason) || statusSentence(t)).replace("Review it below, then choose Use this resolution or I'll resolve it myself", "Open Merge review below to choose what happens next")
+  const reviewingMerge = mergeReady(t);
+  const stageReason = t.state === "stuck" ? ((!reviewingMerge && buildDetails?.may_be_fixed?.reason) || (manualMerge ? statusSentence(t) : t.needs_you_reason) || statusSentence(t)).replace("Review it below, then choose Use this resolution or I'll resolve it myself", "Open Merge review below to choose what happens next")
     : t.state === "decision" ? statusSentence(t) : "";
-  const stop = taskStop(t, data.recommendation, stageReason);
-  if (t.merge_review && data.recommendation?.key === "use-resolution") delete stop.hint;
+  const stop = taskStop(t, data.recommendation, reviewingMerge ? mergeReadyHeadline : stageReason);
+  if (reviewingMerge || t.merge_review && data.recommendation?.key === "use-resolution") delete stop.hint;
+  if (reviewingMerge) {
+    stop.explanation = stageReason;
+    stop.recommendation = undefined;
+  }
   const acts = approving ? "" : actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop });
   const stageControls = `
       ${t.state === "stuck" && t.worktree && !manualMerge ? folderPath(t.worktree) : ""}
@@ -292,11 +302,11 @@ export function taskTop(page, {
     ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data), projectName })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
     ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
-      controls: approving ? "" : stageControls, side: approving ? "" : stageSide, compact: approving })}
+      controls: approving ? "" : (reviewingMerge ? '<div class="actions"><a class="btn board-primary" href="#merge-review">Merge review</a></div>' : "") + stageControls, side: approving ? "" : stageSide, compact: approving })}
     ${mergeReview}
     ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: actionsHtml(t), controls: stageControls + `<div class="stage-side">${stageSide}</div>` }) : ""}
     ${taskBrief(approving ? `<details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>` : t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
-      data.latest_events || [], t.id, { esc, clock })}
+      (data.latest_events || []).filter(event => !reviewingMerge || event.type !== "operator-repair" || event.data?.action !== "may-be-fixed"), t.id, { esc, clock })}
     ${details}`;
 }
 

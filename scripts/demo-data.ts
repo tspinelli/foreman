@@ -214,7 +214,7 @@ else {
     await atomicWrite(join(worktree, 'download.js'), conflict);
     await store.updateTask(review.id, task => ({ ...task, state: 'landing',
       worktree, landing: { checks_pending: true }, merge_review: {
-        files: ['download.js'], with: newer.id, head: '0'.repeat(40), incoming: '1'.repeat(40), index: '2'.repeat(64),
+        files: ['download.js'], checks: { passed: ['Related tests'] }, with: newer.id, head: '0'.repeat(40), incoming: '1'.repeat(40), index: '2'.repeat(64),
         hashes: [createHash('sha256').update(proposed).digest('hex')],
       },
     }));

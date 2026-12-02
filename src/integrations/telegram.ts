@@ -399,7 +399,10 @@ export class Telegram {
     const id = randomBytes(5).toString('hex');
     const [runs, recommendation] = await Promise.all([
       task.state === 'ready' ? this.store.readRuns(task.id) : [],
-      ['decision', 'stuck'].includes(task.state) ? recentStopRecommendation(this.store, task, events) : undefined,
+      ['decision', 'stuck'].includes(task.state) ? recentStopRecommendation(this.store, task, events).catch(error => {
+        // A new task folder can exist before its task record is written.
+        if (!(error instanceof ForemanError) || error.code !== 'NOT_FOUND') throw error;
+      }) : undefined,
     ]);
     const staged = taskStages(task, project, stageHistory(task, events, runs));
     const recommended = recommendation?.key;

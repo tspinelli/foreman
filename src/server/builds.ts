@@ -21,7 +21,15 @@ import { deviceBuildFailure } from '../worker/try-devices.ts';
 const diagnosing = new Set<string>();
 const read = async (file: string) => readFile(file, 'utf8').catch((error: any) => { if (error.code === 'ENOENT') return ''; throw error; });
 export const oldAgentBuild = (task: Task) => task.state === 'stuck' && /^Build blocked at /i.test(task.needs_you_reason) && /### Build blocked:/.test(task.result) && !task.gates?.some(gate => gate.status === 'failed');
+export function taskBuildSettings(project: Project) {
+  return {
+    try: project.try?.map(t => /{dev/.test(t.full) ? t : { name: t.name }),
+    release: Boolean(project.release),
+    last_build: project.last_build,
+  };
+}
 export async function stuckRecheck(store: ForemanStore, task: Task, project: Project, events: TaskEvent[]) {
+  if (task.merge_review?.checks?.passed && !task.merge_review.checks.failed?.length) return;
   const stop = events.findLast(event => event.type === 'stuck');
   if (!task.worktree || typeof stop?.data.head !== 'string') return;
   const signal = AbortSignal.timeout(5000);
