@@ -155,12 +155,12 @@ export async function tryCopyState(project: Project, task: Task) {
   return { branch, commit: task.base, latest, behind: Boolean(task.base && latest && latest !== task.base) };
 }
 
-export async function taskTry(store: ForemanStore, trying: TryManager, id: string, action?: string, input?: any) {
+export async function taskTry(store: ForemanStore, trying: TryManager, id: string, action?: string, input?: any, recheck = false) {
   if (action === 'stop') return { task: await trying.stop(id) };
   if (input !== undefined && action !== 'refresh') return { task: await trying.start(id, input) };
   const task = await store.getTask(id), project = await store.getProject(task.project);
   if (action === 'refresh') return refreshTryCopy(store, project, task);
-  const [targets, copy] = await Promise.all([trying.targets(id), tryCopyState(project, task)]);
+  const [targets, copy] = await Promise.all([trying.targets(id, recheck), tryCopyState(project, task)]);
   return { targets, copy };
 }
 

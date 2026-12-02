@@ -164,12 +164,12 @@ export class TryManager {
       !target.fast ? 'This target has no fast command.' : undefined;
     return { ...simulatorStatus(simulator.installed, reason || unavailable), simulator, expo };
   }
-  async targets(id: string) {
+  async targets(id: string, recheck = false) {
     const task = await this.store.getTask(id);
     const project = await this.store.getProject(task.project);
     const cwd = task.worktree && await workdir(task.worktree, project.subdir).catch(() => undefined);
     const configured = project.try ?? [];
-    const devices = configured.some(t => t.full.includes('{device}')) ? this.#devices.list().catch(error => [{ deviceError: error.message }]) : [];
+    const devices = configured.some(t => t.full.includes('{device}')) ? this.#devices.list(recheck).catch(error => [{ deviceError: error.message }]) : [];
     const targets = await Promise.all(configured.filter(t => !t.full.includes('{device}')).map(async target => {
       const result = cwd
         ? await this.#targetStatus(project, task, cwd, target).catch(() => simulatorStatus('unknown', 'Check the task copy or try a full build.'))

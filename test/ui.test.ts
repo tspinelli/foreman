@@ -1061,8 +1061,13 @@ test('live edits retain keyed rows, open details, focused inputs and selected lo
     getAttribute(name: string) { return this.attrs[name] ?? null; }
     setAttribute(name: string, value: string) { this.attrs[name] = value; }
     removeAttribute(name: string) { delete this.attrs[name]; }
-    matches(selector: string) { return selector.split(", ").includes(this.localName) || selector.includes(".ticket") && this.hasAttribute("data-ticket"); }
-    closest() { return null; }
+    matches(selector: string) {
+      const selectors = selector.split(", ");
+      return selectors.includes(this.localName)
+        || this.localName === "input" && selectors.includes("input:not([data-try-device])") && !this.hasAttribute("data-try-device")
+        || selectors.includes(".ticket") && this.hasAttribute("data-ticket");
+    }
+    closest(_selector?: string): Element | null { return null; }
     getClientRects() { return [this.getBoundingClientRect()]; }
     getBoundingClientRect() { return { top: 280, bottom: 400 }; }
     querySelectorAll(): Element[] { return []; }
@@ -1119,6 +1124,12 @@ test('live edits retain keyed rows, open details, focused inputs and selected lo
   const withNewCard = new Element('section', '', new Element('article', 'current'), incomingCard, new Element('article', 'next'));
   assert.equal(morph(spacedList, withNewCard, [], false, [], waitForCards(80, 410)), false, 'a card in a visible gap waits even when the next card is below the viewport');
   assert.deepEqual(spacedList.childNodes, [currentCard, nextCard]);
+
+  const tryPanel = new Element('details', 'feature-try-panel');
+  tryPanel.attrs['data-ticket'] = '';
+  tryPanel.closest = (selector?: string) => selector?.includes('#feature-try-panel') ? tryPanel : null;
+  assert.equal(visibleInsertions(list, [tryPanel, currentCard], new Set([currentCard]), 80, 650), 0,
+    'a new Try it panel is shown immediately');
 
   const checkbox = Object.assign(new Element('input'), { defaultChecked: false, checked: true });
   const textarea = Object.assign(new Element('textarea'), { defaultValue: '', value: 'Edited' });

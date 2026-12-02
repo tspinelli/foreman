@@ -449,19 +449,17 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = [], de
 function visibleInsertions(parent, order, used, top, bottom, alreadyWaiting = false) {
   const cards = ".card, .ticket, .proj:not(.add), li[data-key]";
   const insertions = order.flatMap((node, i) => {
-    if (used.has(node) || node.nodeType !== 1) return [];
-    const count = node.matches(cards) ? 1 : node.querySelectorAll(cards).length;
+    if (used.has(node) || node.nodeType !== 1 || node.closest("#try-it,#feature-try-panel")) return [];
+    const count = node.matches(cards) ? 1 : [...node.querySelectorAll(cards)].filter(card => !card.closest("#try-it,#feature-try-panel")).length;
     return count ? [{ i, count }] : [];
   });
   if (!insertions.length || !parent.getClientRects().length || parent.closest("details:not([open]), [data-loading], #try-it")) return 0;
   const existing = node => used.has(node) && node.nodeType === 1 && node.getClientRects().length;
-  // Use surviving siblings as markers for where the next paint would put each card.
   const visible = alreadyWaiting || insertions.some(({ i }) => {
     const next = order.slice(i + 1).find(existing);
     const previous = order.slice(0, i).findLast(existing);
     const start = previous?.getBoundingClientRect().bottom ?? parent.getBoundingClientRect().top;
     const end = next?.getBoundingClientRect().top ?? start;
-    // A card can land in the visible gap even if its next sibling is below the viewport.
     return Math.max(start, end) >= top && Math.min(start, end) < bottom;
   });
   return visible ? insertions.reduce((total, { count }) => total + count, 0) : 0;
@@ -476,7 +474,7 @@ function patch(el, html, repaint, immediate = false) {
   const selection = window.getSelection();
   const protectedNodes = [...el.querySelectorAll("#task-edit[open], #c-after[open], [role=menu]:hover")];
   if (el.closest("#c-after[open]")) protectedNodes.push(el);
-  if (el.contains(document.activeElement) && document.activeElement.matches("input, select, textarea, [contenteditable]")) protectedNodes.push(document.activeElement);
+  if (el.contains(document.activeElement) && document.activeElement.matches("input:not([data-try-device]), select, textarea, [contenteditable]")) protectedNodes.push(document.activeElement);
   if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(el)) {
     const common = selection.getRangeAt(0).commonAncestorContainer;
     const selected = common.parentElement?.closest("pre[data-log]") || (common.nodeType === 1 ? common : common.parentElement);

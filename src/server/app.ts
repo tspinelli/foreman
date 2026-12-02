@@ -874,7 +874,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (method === 'GET' && !match[2] || method === 'POST') {
         const input = method === 'POST' ? await body(req) : undefined;
         if (input && changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
-        return send(res, await taskTry(store, trying, match[1], match[2], input));
+        return send(res, await taskTry(store, trying, match[1], match[2], input, url.searchParams.get('recheck') === '1'));
       }
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/build(?:\/(diagnose|repair|finish))?$/))) {
