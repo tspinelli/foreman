@@ -453,7 +453,7 @@ function visibleInsertions(parent, order, used, top, bottom, alreadyWaiting = fa
     const count = node.matches(cards) ? 1 : node.querySelectorAll(cards).length;
     return count ? [{ i, count }] : [];
   });
-  if (!insertions.length || !parent.getClientRects().length || parent.closest("details:not([open]), [data-loading]")) return 0;
+  if (!insertions.length || !parent.getClientRects().length || parent.closest("details:not([open]), [data-loading], #try-it")) return 0;
   const existing = node => used.has(node) && node.nodeType === 1 && node.getClientRects().length;
   // Use surviving siblings as markers for where the next paint would put each card.
   const visible = alreadyWaiting || insertions.some(({ i }) => {
