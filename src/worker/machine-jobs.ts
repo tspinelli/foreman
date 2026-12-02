@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { wantAwake } from './keep-awake.ts';
 
 type Action = 'wait' | 'start' | 'finish' | 'withdraw';
 type Entry = {
@@ -21,11 +22,15 @@ export function watchAdmission(store: object, label: string, project: string | n
   const entries = jobs.get(store) ?? new Map<string, Entry>();
   jobs.set(store, entries);
   return Object.assign((action: Action, reason: string) => {
-    if (action === 'finish' || action === 'withdraw') { entries.delete(id); return false; }
-    const before = entries.get(id);
-    const front = action === 'wait' && before?.front === true;
-    entries.set(id, { id, label, project, kind, task: project && taskFromLabel(label), reason,
-      at: before?.waiting === (action === 'wait') ? before.at : Date.now(), waiting: action === 'wait', front, replay });
+    let front = false;
+    if (action === 'finish' || action === 'withdraw') entries.delete(id);
+    else {
+      const before = entries.get(id);
+      front = action === 'wait' && before?.front === true;
+      entries.set(id, { id, label, project, kind, task: project && taskFromLabel(label), reason,
+        at: before?.waiting === (action === 'wait') ? before.at : Date.now(), waiting: action === 'wait', front, replay });
+    }
+    wantAwake('jobs', [...entries.values()].some(entry => !entry.waiting));
     return front;
   }, { id });
 }

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { macCacheRoot } from '../core/cache-storage.ts';
 import { createServer } from './app.ts';
 import { readMachineReading } from '../worker/machine-readings.ts';
+import { enableKeepAwake, setKeepAwakeSpawner, wantAwake } from '../worker/keep-awake.ts';
 import { schedulerReadingRecovered } from '../worker/scheduler-admission.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
@@ -46,10 +47,19 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     const server = createServer(store, { jira, telegram, trying, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let readingsTimer: ReturnType<typeof setInterval> | undefined;
     let stopping: Promise<void> | undefined;
-    const stop = () => stopping ??= (async () => { clearInterval(readingsTimer); selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
+    const stop = () => stopping ??= (async () => {
+      try {
+        clearInterval(readingsTimer); selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close();
+      } finally {
+        setKeepAwakeSpawner();
+        wantAwake('jobs', false);
+        wantAwake('live', false);
+      }
+    })();
     shutdown = stop;
     server.on('error', () => { console.error('Foreman could not listen on its local port.'); void stop(); process.exitCode = 1; });
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
+    enableKeepAwake();
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
     if (!stopping) { jira.start(); telegram.start(); }
     if (!stopping) await selfUpdate.start();
@@ -58,6 +68,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
       const sample = () => {
         const live = worker!.live();
         const running = Boolean(live.active.length || live.chats.length || live.improvements || trying?.alive || worker!.releasing?.());
+        wantAwake('live', running);
         void readMachineReading(store!, running).then(() => schedulerReadingRecovered(store!)).catch(() => {});
       };
       readingsTimer = setInterval(sample, 1000).unref();
