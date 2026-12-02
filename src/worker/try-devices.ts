@@ -126,6 +126,7 @@ for id in ${others.join(' ')}; do
   elif [ -z "$app" ] || [ -z "$bundle" ]; then echo FOREMAN_APP_MISSING; code=1
   else
     ${shellQuote(xcrun)} devicectl device install app --device "$id" "$app" &&
+      echo 'Launching' &&
       ${shellQuote(xcrun)} devicectl device process launch --device "$id" "$bundle"
     code=$?
   fi
@@ -146,20 +147,35 @@ function failure(name: string, output: string) {
   return `Installing on ${name} failed. Open Watch the build for details.`;
 }
 
-export function deviceProgress(devices: DeviceResults) {
+export function deviceProgress(devices: DeviceResults, step?: (text: string) => void) {
   let partial = '', recent = '';
+  let active: DeviceResults[number] | undefined;
+  const first = devices.find(d => d.status === 'waiting');
   return (chunk: string) => {
     const lines = (partial + chunk).split(/[\r\n]/);
     partial = lines.pop()!.slice(-8192);
     for (const raw of lines) {
       const line = stripVTControlCharacters(raw);
       const marker = /^FOREMAN_DEVICE ([\w-]+) (start|end)\s*(\d*)$/.exec(line);
-      if (!marker) { recent = (recent + '\n' + line).slice(-8192); continue; }
+      if (!marker) {
+        recent = (recent + '\n' + line).slice(-8192);
+        if (active && /\*\* BUILD SUCCEEDED \*\*|\binstalling(?:\s|…|\.|$)|devicectl device install app/i.test(line)) {
+          active.status = 'installing'; step?.('Installing on ' + active.name);
+        }
+        if (active && /\blaunching\b|devicectl device process launch/i.test(line)) {
+          active.status = 'installing'; step?.('Launching');
+        }
+        continue;
+      }
       const device = devices.find(d => d.id === marker[1]);
       if (!device) continue;
-      if (marker[2] === 'start') { device.status = 'installing'; recent = ''; }
+      if (marker[2] === 'start') {
+        active = device; recent = '';
+        if (device !== first) { device.status = 'installing'; step?.('Installing on ' + device.name); }
+      }
       else if (marker[3] === '0') device.status = 'installed';
       else { device.status = 'failed'; device.message = failure(device.name, recent); }
+      if (marker[2] === 'end') active = undefined;
     }
   };
 }

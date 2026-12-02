@@ -13,15 +13,16 @@ function session(id) {
 }
 
 export function loadTryTargets(task, project, { api, paint }, reload) {
-  if (!visible(task) || !project?.try?.length || task.trying?.running) return;
+  if (!visible(task) || !project?.try?.length || (task.trying?.running && task.feature_work?.action !== "try")) return;
   const local = session(task.id);
   const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try]);
   if (local.loading === key || (!reload && local.key === key)) return;
   clearTimeout(local.deviceRefresh);
   local.key = local.loading = key;
-  void api(`/api/tasks/${encodeURIComponent(task.id)}/try`).then(({ targets }) => {
+  void api(`/api/tasks/${encodeURIComponent(task.id)}/try`).then(({ targets, copy }) => {
     if (local.key === key) {
       local.targets = targets;
+      local.copy = copy;
       delete local.statusError;
       for (const id of local.devices) if (!targets.some(d => d.device && d.pickable && d.id === id)) local.devices.delete(id);
     }
@@ -30,7 +31,7 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
   }).finally(() => {
     if (local.loading !== key) return;
     delete local.loading;
-    if (project.try.some(t => t.full?.includes("{device}"))) {
+    if (task.feature_work?.action === "try" || project.try.some(t => t.full?.includes("{device}"))) {
       local.deviceRefresh = setTimeout(() => {
         delete local.key;
         if (document.getElementById("try-it")?.dataset.tryTask === task.id) paint();
@@ -41,6 +42,38 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
 }
 
 const duration = ms => ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
+
+let elapsedTimer;
+function elapsed(since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function elapsedSpan(since, esc) {
+  if (!since) return "";
+  if (!elapsedTimer && typeof document !== "undefined") {
+    elapsedTimer = setInterval(() => {
+      const span = document.querySelector("#try-it [data-elapsed]");
+      if (span) span.textContent = elapsed(span.dataset.elapsed);
+      else { clearInterval(elapsedTimer); elapsedTimer = undefined; }
+    }, 1000);
+  }
+  return `<span aria-live="off" data-elapsed="${esc(since)}">${elapsed(since)}</span> elapsed.`;
+}
+
+function buildLog(local, run, id, esc, webLinks) {
+  if (!run?.running && !run?.log && !run?.output) return "";
+  const output = run.output || "Waiting for output…";
+  if (local.logText !== output) {
+    const lines = output.split("\n");
+    local.logText = output;
+    local.logLimited = lines.length > 120;
+    local.logHtml = webLinks(esc(lines.slice(-120).join("\n")));
+  }
+  return `<details class="adv" id="try-build-log" data-live><summary>Watch the build</summary>
+    <p class="hint">${local.logLimited ? "Showing the last 120 lines. The full output is in the run's log file." : "Shows output from the current or last run."}
+    ${run.log ? `<code>${esc(run.log)}</code>` : ""}</p><pre class="log" data-log="try-${id}"><code>${local.logHtml}</code></pre></details>`;
+}
 
 export function sendBackNote(note, steps, checked) {
   const remaining = steps.filter(step => !checked.has(step));
@@ -88,7 +121,11 @@ function connectedDevices(local, run, project, esc, disabled) {
       <div class="actions"><button class="primary" data-try-install ${!count || run?.running ? "disabled" : disabled}>${count ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button></div>`;
   }
   return `<section class="stack"><h3>Connected devices</h3>${picker}
-    ${run?.devices ? `<div class="card" role="status"><h4>${run.running ? "Installation progress" : "Installation results"}</h4><ul class="rows">${run.devices.map(d =>
+    ${run?.devices ? `<div class="card" role="status"><h4>${run.running ? "Installation progress" : "Installation results"}</h4>
+      <p><strong>${esc(run.step || (run.exit === 0 ? "Done" : run.reason))}</strong>
+      ${run.running ? elapsedSpan(run.since, esc) : ""}</p>
+      ${project?.build_speed?.last ? `<p class="hint">A full build usually takes about ${duration(project.build_speed.last.ms)}.</p>` : ""}
+      ${run.commit ? `<p class="hint">Building commit <code>${esc(run.commit.slice(0, 8))}</code></p>` : ""}<ul class="rows">${run.devices.map(d =>
       `<li><strong>${esc(d.name)}</strong> <span class="state tone-${d.status === "failed" ? "bad" : d.status === "installed" ? "good" : "quiet"}">${esc(d.status)}</span>${d.message ? `<p class="hint">${esc(d.message)}</p>` : ""}</li>`).join("")}</ul></div>` : ""}
   </section>`;
 }
@@ -96,7 +133,7 @@ function connectedDevices(local, run, project, esc, disabled) {
 export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   if (!visible(task)) return "";
   const local = session(task.id);
-  const id = esc(task.id), run = task.trying;
+  const id = esc(task.id), run = local.install && task.trying?.since === local.install.previous ? local.install : task.trying;
   const targets = (project?.try || []).filter(t => !t.full?.includes("{device}"));
   const selected = run?.running && run.devices ? undefined : targets.find(t => t.name === (run?.running ? run.target : local.target || run?.target)) || targets[0];
   const statuses = new Map((local.targets || []).filter(t => !t.device).map(target => [target.name, target]));
@@ -110,6 +147,8 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   return `<section id="try-it" data-try-task="${id}" class="stack">
     <h2>Try it</h2>
     ${task.feature_work?.action === "try" && task.base ? `<p class="hint">Branch commit <code>${esc(task.base.slice(0, 8))}</code></p>` : ""}
+    ${local.copy?.behind ? `<div class="card"><strong>${esc(local.copy.branch)} has newer commits (${esc(local.copy.latest.slice(0, 8))}) than this Try it copy (${esc(local.copy.commit.slice(0, 8))}).</strong>
+      <p class="hint">Refresh to open a Try it copy at the latest commit.</p><button class="quiet" data-try-refresh ${disabled}>Refresh the copy</button></div>` : ""}
     ${targets.length ? `<div class="try-targets">${targets.map(({ name }) => {
       const target = statuses.get(name);
       const [label, tone] = active?.running && active.target === name
@@ -131,9 +170,9 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
         : !info && !local.statusError ? "" : info && ["ready", "test"].includes(info.status) && active?.verification !== "failed"
           ? button(selected.name, "Try it now", "", "primary") + (web && !selected.fast ? "" : button(selected.name, "Full build", "full"))
           : button(selected.name, "Build and try", "full", "primary")}</div>
-    </div>` : run?.running ? `<p class="hint">${esc(run.reason)}</p><button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
+    </div>` : run?.running ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
     ${connectedDevices(local, run, project, esc, disabled)}
-    ${run?.log || run?.output ? `<details class="adv" id="try-build-log"><summary>Watch the build</summary><p class="hint">Shows output from the current or last run.</p><pre class="log" data-log="try-${id}"><code>${webLinks(esc(run.output || "Waiting for output…"))}</code></pre></details>` : ""}
+    ${buildLog(local, run, id, esc, webLinks)}
     ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
     ${steps.length || task.watch_for?.length ? `<div class="card"><h3>What to check</h3><p class="hint">Tick each item after checking it on the target.</p>
       ${steps.map((step, i) => `<p><label class="pick"><input type="checkbox" data-try-check="${i}" data-keep="try-check-${id}-${i}" ${local.checked.has(step) ? "checked" : ""}> ${esc(step)}</label></p>`).join("")}
@@ -146,8 +185,8 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   </section>`;
 }
 
-export function handleTryClick(event, { api, current, refreshAll, act }) {
-  const button = event.target.closest("[data-try-device], [data-try-install], [data-try-select], [data-try-check], [data-try-start], [data-try-stop], [data-try-run], [data-try-send]");
+export function handleTryClick(event, { api, current, refreshAll, act, go }) {
+  const button = event.target.closest("[data-try-device], [data-try-install], [data-try-refresh], [data-try-select], [data-try-check], [data-try-start], [data-try-stop], [data-try-run], [data-try-send]");
   if (!button) return false;
   const id = button.closest("[data-try-task]").dataset.tryTask;
   const local = session(id), task = current.data.task;
@@ -174,12 +213,21 @@ export function handleTryClick(event, { api, current, refreshAll, act }) {
     const command = custom && document.getElementById("try-cmd-" + id).value.trim();
     if (custom && !command) { local.error = "Enter a command to run in this task’s copy."; current.paint(); return true; }
     const body = button.hasAttribute("data-try-install") ? { devices: [...local.devices] } : stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    if (body.devices) local.install = {
+      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Waiting to start", commit: task.base,
+      devices: body.devices.map(id => ({ name: local.targets.find(d => d.id === id)?.name || id, status: "waiting" })),
+    };
+    const refresh = button.hasAttribute("data-try-refresh");
     local.busy = true;
     delete local.error;
     current.paint();
-    void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body })
+    void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body })
+      .then(({ task: updated }) => {
+        if (refresh) go("/t/" + encodeURIComponent(updated.id));
+        else if (body.devices && current.data?.task === task) task.trying = updated.trying;
+      })
       .catch(error => { local.error = error.message; })
-      .finally(() => { local.busy = false; void refreshAll(); });
+      .finally(() => { local.busy = false; delete local.install; current.paint(); void refreshAll(); });
   }
   return true;
 }

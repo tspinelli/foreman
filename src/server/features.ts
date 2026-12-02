@@ -1,3 +1,4 @@
+import type { TryManager } from '../worker/try.ts';
 import { join } from 'node:path';
 import { atomicWrite, withLock } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -140,21 +141,48 @@ function trackedTip(project: Project, branch: string, signal: AbortSignal) {
   return git(project.repo, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], signal);
 }
 
+async function latestTryCommit(project: Project, branch: string) {
+  const ref = 'refs/heads/' + branch;
+  const refs = await git(project.repo, ['ls-remote', '--refs', 'origin', ref], AbortSignal.timeout(5000)).catch(() => '');
+  const remote = refs.split('\n').map(line => line.split('\t')).find(([, name]) => name === ref)?.[0];
+  return { remote: Boolean(remote), commit: remote || await trackedTip(project, branch, AbortSignal.timeout(5000)).catch(() => undefined) };
+}
+
+export async function tryCopyState(project: Project, task: Task) {
+  if (task.feature_work?.action !== 'try') return;
+  const { branch } = task.feature_work;
+  const { commit: latest } = await latestTryCommit(project, branch);
+  return { branch, commit: task.base, latest, behind: Boolean(task.base && latest && latest !== task.base) };
+}
+
+export async function taskTry(store: ForemanStore, trying: TryManager, id: string, action?: string, input?: any) {
+  if (action === 'stop') return { task: await trying.stop(id) };
+  if (input !== undefined && action !== 'refresh') return { task: await trying.start(id, input) };
+  const task = await store.getTask(id), project = await store.getProject(task.project);
+  if (action === 'refresh') return refreshTryCopy(store, project, task);
+  const [targets, copy] = await Promise.all([trying.targets(id), tryCopyState(project, task)]);
+  return { targets, copy };
+}
+
+export async function refreshTryCopy(store: ForemanStore, project: Project, task: Task) {
+  if (task.feature_work?.action !== 'try') throw new ForemanError('Open a branch Try it copy to refresh it.', 409);
+  const { branch } = task.feature_work;
+  if (branch !== await baseTryBranch(project, AbortSignal.timeout(5000))) return featureAction(store, project, branch, 'try');
+  const { commit } = await baseTry(store, project, 'fetch');
+  const result = await baseTry(store, project, 'prepare', commit);
+  if (!result.task) throw new ForemanError('The branch moved again. Refresh the copy again.', 409);
+  return result;
+}
+
 export async function baseTryState(store: ForemanStore, project: Project) {
   const targets = project.try?.map(target => target.name) ?? [];
   if (!targets.length) return { targets };
   const branch = await baseTryBranch(project, AbortSignal.timeout(5000));
-  const ref = 'refs/heads/' + branch;
-  const [refs, tasks] = await Promise.all([
-    git(project.repo, ['ls-remote', '--refs', 'origin', ref], AbortSignal.timeout(5000)).catch(() => ''),
-    store.listTasks(project.id),
-  ]);
-  const remoteTip = refs.split('\n').map(line => line.split('\t')).find(([, name]) => name === ref)?.[0];
-  const commit = remoteTip || await trackedTip(project, branch, AbortSignal.timeout(5000)).catch(() => undefined);
+  const [{ commit, remote }, tasks] = await Promise.all([latestTryCommit(project, branch), store.listTasks(project.id)]);
   const copy = baseTryCopies(tasks, branch).sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id))[0];
-  return { targets, branch, commit, short: commit?.slice(0, 8), remote: Boolean(remoteTip),
+  return { targets, branch, commit, short: commit?.slice(0, 8), remote,
     copy: copy && { id: copy.id, commit: copy.base, running: Boolean(copy.trying?.running && !copy.trying.queued),
-      moved: Boolean(remoteTip && copy.base !== remoteTip) } };
+      moved: Boolean(remote && copy.base !== commit) } };
 }
 
 export async function baseTry(store: ForemanStore, project: Project, step: unknown, commit?: unknown) {

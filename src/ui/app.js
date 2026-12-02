@@ -383,9 +383,9 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = [], de
         continue;
       }
       if ((match.hasAttribute("data-diff-host") && child.hasAttribute("data-diff-host")) || match.localName === "foreman-suggestions") continue;
-      // An open section on screen stays as it is until the owner closes it. One still showing
-      // its first "Loading…" placeholder (data-loading) may fill in once.
-      const frozen = !userAction && reading.includes(match) && !match.hasAttribute("data-loading"), mark = edits.length;
+      // Keep open sections steady while reading. Loading sections may fill in once,
+      // and live sections keep updating while open.
+      const frozen = !userAction && reading.includes(match) && !match.hasAttribute("data-loading") && !match.hasAttribute("data-live"), mark = edits.length;
       for (const name of new Set([...match.getAttributeNames(), ...child.getAttributeNames()])) {
         if (name === "open" && match.localName === "details") continue;
         if (name === "data-wired" || name === "style" && match.matches("textarea[data-draft], .chat-form textarea")) continue;
@@ -1055,7 +1055,7 @@ document.addEventListener("click", async (e) => {
     finally { backlog.disabled = false; await refreshAll(); }
     return;
   }
-  if (tryPage?.handleTryClick(e, { api, current, refreshAll, act })) return;
+  if (tryPage?.handleTryClick(e, { api, current, refreshAll, act, go })) return;
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");

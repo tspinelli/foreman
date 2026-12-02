@@ -453,11 +453,36 @@ async function installOnDevices(t: test.TestContext, ids: string[], failInstall 
 test('two devices install in turn with per-device progress', async t => {
   const { result, calls } = await installOnDevices(t, ['b', 'a']);
   assert.equal(result.exit, 0, result.output);
+  assert.equal(result.step, 'Done');
   assert.deepEqual(result.devices?.map(d => [d.id, d.status]), [['b', 'installed'], ['a', 'installed']]);
   assert.deepEqual(calls[0], ['template', 'b']);
   assert.deepEqual(calls[1].slice(0, -1), ['devicectl', 'device', 'install', 'app', '--device', 'a']);
   assert.match(calls[1].at(-1)!, /Debug-iphoneos\/Demo App\.app$/);
   assert.deepEqual(calls.slice(2), [['devicectl', 'device', 'process', 'launch', '--device', 'a', 'test.demo']]);
+});
+
+test('device start returns before preparation finishes and saves the preparation failure', async t => {
+  const f = await repoFixture(t);
+  const fake = await fakeDevices(t, [physical('a', 'Phone')], { a: false });
+  const { store, beforeClose } = await fixture(t);
+  const manager = new TryManager(store, fake.detector);
+  beforeClose(() => manager.close());
+  const marker = join(f.root, 'continue');
+  // Bound the wait so a regression in start() fails the test instead of hanging.
+  const setup = `touch '${marker}.entered'; i=0; while [ ! -f '${marker}' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; echo 'Device setup failed'; exit 1`;
+  await store.writeProject({ ...f.project, setup, try: [fake.template] });
+  const task = await store.createTask(f.project.id, { title: 'Device preparation', request: '' });
+  await store.updateTask(task.id, t => ({ ...t, base: f.base, worktree: f.tree, state: 'ready' }));
+  const started = await manager.start(task.id, { devices: ['a'] });
+  assert.equal(started.trying?.step, 'Waiting to start');
+  assert.equal(started.trying?.running, true);
+  for (let i = 0; i < 1200 && !await lstat(marker + '.entered').catch(() => false); i++) await new Promise(r => setTimeout(r, 25));
+  assert.equal((await store.getTask(task.id)).trying?.step, 'Preparing the copy');
+  await writeFile(marker, '');
+  for (let i = 0; i < 1200 && (await store.getTask(task.id)).trying?.running; i++) await new Promise(r => setTimeout(r, 25));
+  const result = (await store.getTask(task.id)).trying!;
+  assert.equal(result.running, false);
+  assert.match(result.step!, /^Failed: .*Device setup failed/s);
 });
 
 test('a failing device reports plainly while the other installs', async t => {

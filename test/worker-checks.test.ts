@@ -63,10 +63,13 @@ for (const remark of [false, true]) test('scenario: ' + (remark ? 'a reviewer fi
   await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
   await f.start();
   const task = await f.state('ready');
-  const [review] = await f.store.readReviews(task.id);
+  const review = (await f.store.readReviews(task.id)).findLast(record => record.gate === 'review')!;
   assert.equal(review.result, 'passed');
   assert.ok(review.notes.includes('Test updated: answer in answer.test.js — no reason given'));
-  assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'review').length, 1);
+  const runs = await f.store.readRuns(task.id);
+  const fix = runs.find(run => run.fix_gate === 'check-0');
+  assert.ok(fix);
+  assert.equal(runs.filter(run => run.step === 'review' && run.run > fix.run).length, 1);
   if (remark) assert.ok(review.notes.some(n => n.startsWith('About a test file: Add another example.')));
 });
 

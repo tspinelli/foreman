@@ -2,7 +2,7 @@ import { savePageCheckVerdict } from './page-check.ts';
 import { machinePage } from './machine-page.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
-import { baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
+import { taskTry, baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
 import { recentStopRecommendation } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
 import { taskActivity, TaskStages } from './task-stages.ts';
@@ -870,13 +870,12 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       }
       return send(res, { command });
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try$/)) && method === 'GET') {
-      return send(res, { targets: await trying.targets(match[1]) });
-    }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
-      const input = await body(req);
-      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
-      return send(res, { task: match[2] ? await trying.stop(match[1]) : await trying.start(match[1], input) });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(?:\/(stop|refresh))?$/))) {
+      if (method === 'GET' && !match[2] || method === 'POST') {
+        const input = method === 'POST' ? await body(req) : undefined;
+        if (input && changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
+        return send(res, await taskTry(store, trying, match[1], match[2], input));
+      }
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/build(?:\/(diagnose|repair|finish))?$/))) {
       if (!match[2] && method === 'GET') return send(res, await buildDetails(store, match[1]));
