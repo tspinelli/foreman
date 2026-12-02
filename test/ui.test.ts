@@ -799,6 +799,11 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(moving, /Verify<\/strong>: Tests, less than a minute left<\/span>/);
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
   assert.match(needed, /Other project[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*btn quiet[\s\S]*Review later/);
+  assert.equal((needed.match(/class="card board-wait-group"/g) || []).length, 2);
+  assert.deepEqual(needed.match(/<h3>[^<]+<\/h3><p class="hint">1 waiting<\/p>/g), [
+    '<h3>Other project</h3><p class="hint">1 waiting</p>',
+    '<h3>Demo</h3><p class="hint">1 waiting</p>',
+  ]);
   assert.doesNotMatch(needed, /Review first/);
   assert.match(html, /Stage rail: Plan, Build, Verify, You, Ship/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');

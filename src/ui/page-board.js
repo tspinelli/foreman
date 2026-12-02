@@ -164,7 +164,7 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
   const project = id => pdot(id) + esc(projectName(id));
   const id = t => t.href ? "" : `<span class="tnum">${esc(t.id)}</span>`;
   const rail = t => compactStageRail(t.stages, esc, t.state === "stuck");
-  const review = t => t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : "";
+  const review = (t, tag = "span") => t.deep_review ? `<${tag} class="sub hint">${esc(deepReviewLabel(t))}</${tag}>` : "";
   const link = (t, label, classes) => `<a class="${classes}" href="${href(t)}">${esc(label)}</a>`;
   const since = t => t.since || t.stage_since || t.updated || t.created;
   const age = t => Number.isFinite(Date.parse(since(t))) ? duration(now - Date.parse(since(t))) : "an unknown time";
@@ -191,9 +191,10 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
     if (!groups.has(task.project)) groups.set(task.project, []);
     groups.get(task.project).push(task);
   }
-  const needed = [...groups].map(([key, tasks]) => `<div class="board-wait-group"><h3>${project(key)}</h3><ul class="rows board-rows">${tasks.map(t =>
-    `<li class="board-row" data-key="${esc(t.id)}">${id(t) || '<span aria-hidden="true"></span>'}${link(t, t.title, "board-title")}<span>${rail(t)}</span><span class="${t.state === "stuck" ? "board-failed" : "hint"}">${t.state === "stuck" ? '<span class="stuck-segment">Stuck, needs you</span>. ' : ""}Waiting ${age(t)}</span>${link(t, t.href ? "Open for review" : actionLabel(t), "btn quiet")}
-      ${review(t)}${t.state === "stuck" && t.needs_you_reason ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(t.needs_you_reason)}</p></details>` : ""}</li>`).join("")}</ul></div>`).join("");
+  const needed = [...groups].map(([key, tasks]) => `<div class="card board-wait-group"><div class="sec-head"><h3>${project(key)}</h3><p class="hint">${tasks.length} waiting</p></div><ul class="rows board-rows">${tasks.map(t =>
+    `<li class="board-row" data-key="${esc(t.id)}">${id(t) || '<span aria-hidden="true"></span>'}<div>${link(t, t.title, "board-title")}${review(t, "div")}</div>
+      <span>${rail(t)}</span><span class="${t.state === "stuck" ? "board-failed" : "hint"}">${t.state === "stuck" ? '<span class="stuck-segment">Stuck, needs you</span>. ' : ""}Waiting ${age(t)}</span>${link(t, t.href ? "Open for review" : actionLabel(t), "btn quiet")}
+      ${t.state === "stuck" && t.needs_you_reason ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(t.needs_you_reason)}</p></details>` : ""}</li>`).join("")}</ul></div>`).join("");
   const moving = running.map(t => {
     const stage = active(t);
     const label = stage?.waiting_reason || (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
@@ -210,7 +211,7 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>
-    <section class="card" data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
+    <section class="board-needs" data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
       ${needed || '<p class="empty">No other items are waiting for you.</p>'}</section>
     <p class="hint board-legend">Stage rail: Plan, Build, Verify, You, Ship. Solid means done, a line means in progress, a dot means waiting for you, dashed means skipped, outline means not started, and a cross marks a stuck stage. Research uses Research, You, Done.</p>`;
 }

@@ -1046,8 +1046,7 @@ html { overflow-anchor: none; }
 .board-rows a.board-row:hover strong:first-child { text-decoration: underline; }
 .board-rows a.board-row .board-activity { color: var(--ink); font-size: 0.8125rem; }
 .board-project { display: block; }
-.board-wait-group { margin-top: var(--s4); }
-.board-wait-group h3 { padding-inline: var(--s3); }
+.board-needs > .board-wait-group + .board-wait-group { margin-top: var(--s4); }
 .board-wait-group .board-row { grid-template-columns: minmax(0, 0.75fr) minmax(0, 2fr) minmax(0, 0.85fr) minmax(0, 1fr) minmax(0, 1fr); }
 .board-row > .btn { display: inline-flex; align-items: center; justify-self: start; }
 .board-stuck { grid-column: 2 / -1; color: var(--bad-ink); max-width: 52rem; }
