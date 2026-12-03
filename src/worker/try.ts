@@ -9,7 +9,7 @@ import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
 import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
-import { TryDevices, deviceScript, deviceProgress, finishDevices } from './try-devices.ts';
+import { TryDevices, deviceScript, deviceProgress, finishDevices, buildFailureLine } from './try-devices.ts';
 import { tryPort } from '../core/repositories.ts';
 import { referenceFailure, startReferenceGuard } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
@@ -20,13 +20,14 @@ import { jobScope, trackJob, tryJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
-import { nativeChange, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
+import { nativeChange, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
 export { nativeDefaults } from './build-copy.ts';
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
   controller: AbortController; own?: boolean;
   dispose?: () => Promise<void>;
   release?: BuildRelease; untrack?: () => void;
+  build?: { project: Project; tree: string; commit?: string; recorded?: boolean };
   timer?: ReturnType<typeof setTimeout>; launching?: Promise<void>; done: Promise<void>; pending: Promise<void>;
 }
 /** Interactive sessions replace the previous fast command. Full builds share the machine queue. */
@@ -78,6 +79,7 @@ export class TryManager {
         const ctx: Trying = { id: task.id, pid: value.pid, value, buffer: value.output, controller: new AbortController(), stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
         if (value.mode === 'full') {
           const project = await this.store.getProject(task.project);
+          if (value.clean !== undefined && task.worktree) ctx.build = { project, tree: task.worktree, commit: value.commit };
           ctx.release = await queueBuild(task.id, ctx.controller.signal, value.pid, {
             shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, resource: await buildDirectory(this.store, project),
           }).ready;
@@ -121,6 +123,15 @@ export class TryManager {
     const result = this.#queue.then(fn); this.#queue = result.catch(() => {}); return result;
   }
   async #event(id: string, text: string) { await this.store.appendEvent(id, { t: new Date().toISOString(), type: 'try', text, data: {} }); }
+  async #recordBuild(ctx: Trying, outcome: Parameters<typeof recordBuildTime>[3]['outcome']) {
+    const build = ctx.build;
+    if (!build || build.recorded) return;
+    build.recorded = true;
+    const ms = ctx.value.duration_ms ?? Math.max(0, Date.now() - Date.parse(ctx.value.since));
+    const commit = build.commit ?? await git(build.tree, ['rev-parse', 'HEAD'], AbortSignal.timeout(5000)).catch(() => ctx.value.commit ?? null);
+    await recordBuildTime(this.store, build.project, ctx.value.target, { ms, clean: Boolean(ctx.value.clean), commit, outcome })
+      .catch(() => this.#event(ctx.id, 'Foreman could not record the build time.').catch(() => {}));
+  }
   #save(ctx: Trying, event?: string) {
     const output = stripVTControlCharacters(ctx.buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '').split('\n').slice(-300).join('\n');
     ctx.value.output = output;
@@ -195,6 +206,9 @@ export class TryManager {
       if (deviceRun && (!owner || own || input.target)) throw new ForemanError('Only the owner can start a device install by picking connected devices in Try it.', 409);
       const configured = deviceRun ? project.try!.find(t => t.full.includes('{device}')) : project.try?.find(t => t.name === input.target && !t.full.includes('{device}'));
       if (deviceRun && !configured) throw new ForemanError('Add a Try it command with {device} in Project settings first.', 409);
+      const clean = input.clean === true, cleanFlag = configured?.clean_flag?.trim();
+      if (clean && !deviceRun) throw new ForemanError('Clean builds are available when installing on connected devices.', 409);
+      if (clean && !cleanFlag) throw new ForemanError('Set a clean build flag for the device target in Project settings first.', 409);
       // Typed commands run in the owner’s login shell.
       const target = own ? { name: 'your command', full: `exec /bin/zsh -lic '${own.replaceAll("'", `'\\''`)}'` } : configured;
       if (!target) throw new ForemanError('Choose a Try-it target from Project settings.', 409);
@@ -248,10 +262,16 @@ export class TryManager {
         }
         let command = mode === 'fast' ? target.fast ?? target.full : target.full;
         if (verification?.command) command = verification.command + ' --port ' + verification.port;
+        if (!own && command.includes('{clean}')) command = command.replaceAll('{clean}', () => clean ? cleanFlag! : '');
+        else if (clean) command += ' ' + cleanFlag;
         if (command.includes('{port}')) command = command.replaceAll('{port}', String(verification?.port ?? await tryPort()));
         const log = join(dirname(await this.store.taskFile(id)), 'try.log');
         const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, devices, testCopy, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
         ctx.value.commit = task.base;
+        if (mode === 'full' && !own) {
+          ctx.build = { project, tree: task.worktree! };
+          ctx.value.clean = clean;
+        }
         ctx.value.step = 'Waiting to start';
         if (devices) await this.#save(ctx);
         ctx.dispose = preparedTree.dispose; delete preparedTree.dispose;
@@ -280,7 +300,10 @@ export class TryManager {
       ctx.value.reason = reason;
     };
     try {
-      if (prepareDevice) ({ task, cwd } = await prepareDevice());
+      if (prepareDevice) {
+        ({ task, cwd } = await prepareDevice());
+        ctx.build!.tree = task.worktree!;
+      }
       const folder = await buildDirectory(this.store, project);
       if (ctx.value.mode === 'full') {
         ctx.release = await queueBuild(ctx.id, signal, undefined, {
@@ -308,11 +331,15 @@ export class TryManager {
           throw new Error(`A leftover build is using this project's build folder. Stop it before building again.\n${unknown.map(build => `${build.pid}: ${build.command}`).join('\n')}`);
         }
       }
-      let copy = task.worktree!, clean = false;
+      let copy = task.worktree!;
+      const requestedClean = ctx.value.clean === true;
       let snapshot: Awaited<ReturnType<typeof syncBuildCopy>> | undefined;
-      if (ctx.value.mode === 'full' && !ctx.own) {
-        clean = (await buildSpeed(this.store, project)).next.clean;
-        snapshot = await syncBuildCopy(this.store, project, task, signal); copy = snapshot.copy; ctx.value.commit = snapshot.commit;
+      if (ctx.build) {
+        // Device commands can keep their native build products inside the retained copy.
+        ctx.value.clean = requestedClean || (!ctx.value.devices && (await buildSpeed(this.store, project)).next.clean);
+        snapshot = await syncBuildCopy(this.store, project, task, signal); copy = snapshot.copy;
+        ctx.value.commit = ctx.build.commit = snapshot.commit;
+        ctx.value.clean ||= snapshot.created;
         cwd = await workdir(copy, project.subdir); ctx.value.cwd = cwd;
       }
       const prepared = await prepareCopy(this.store, project, copy, {
@@ -332,8 +359,8 @@ export class TryManager {
       resume();
       if (snapshot) await verifyBuildTree(copy, snapshot, signal);
       if (ctx.value.mode === 'full' && !ctx.own) {
-        let summary = prepared.redone?.length ? `Redid: ${prepared.redone.join(', ')}.\n` : 'Reused packages and pods. Compiling only what changed.\n';
-        if (clean) summary += 'Clean build: no retained build copy or build products.\n';
+        let summary = prepared.redone?.length ? `Redid: ${prepared.redone.join(', ')}.\n` : 'Reused packages and pods.\n';
+        summary += requestedClean ? 'Clean build requested.\n' : ctx.value.clean ? 'Clean build: no retained build copy or build products.\n' : 'Compiling only what changed.\n';
         ctx.buffer += summary;
         await appendFile(ctx.value.log!, summary);
       }
@@ -405,13 +432,18 @@ export class TryManager {
         void written.then(async () => {
           const failure = await referenceFailure(references);
           if (failure) { ctx.value.exit = 1; ctx.buffer += '\n' + failure + '\n'; await this.#event(ctx.id, failure); }
+          const installed = ctx.value.devices?.filter(d => d.status === 'installed').length ?? 0;
+          if (!ctx.stopping) {
+            const ok = ctx.value.exit === 0 || installed > 0;
+            if (!ok && ctx.value.devices) ctx.value.build_failure = buildFailureLine(ctx.buffer);
+            await this.#recordBuild(ctx, ok ? 'ok' : 'failed');
+          }
           const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
           ctx.value.step = ctx.value.exit === 0 ? 'Done' : 'Failed: ' + reason;
           await this.#save(ctx);
-          if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, clean, fingerprint);
+          if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, Boolean(ctx.value.clean), fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping && ctx.value.devices) {
-            const installed = ctx.value.devices.filter(d => d.status === 'installed').length;
             await this.#event(ctx.id, `Try it installed the app on ${installed} of ${ctx.value.devices.length} selected devices.`);
           } else if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(async () => {
@@ -455,6 +487,7 @@ export class TryManager {
           ctx.value.running = false; ctx.value.exit = 1;
           finishDevices(ctx.value.devices, 'Open Watch the build for details.');
           if (ctx.value.verification === 'waiting') ctx.value.verification = 'failed';
+          if (!ctx.stopping) await this.#recordBuild(ctx, 'failed');
           await this.#save(ctx);
           await appendFile(ctx.value.log!, message + '\n');
         }
@@ -471,6 +504,7 @@ export class TryManager {
     ctx.value.running = false; ctx.value.queued = false; delete ctx.value.waiting_for;
     ctx.value.reason = text; ctx.value.step = text;
     finishDevices(ctx.value.devices, text);
+    await this.#recordBuild(ctx, 'stopped');
     await this.#save(ctx, text);
     this.#commands.delete(ctx.id);
   }

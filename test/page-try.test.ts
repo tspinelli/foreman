@@ -36,7 +36,7 @@ test('a device run shows its step, elapsed time, device states and bounded live 
   const html = render();
   assert.match(html, /role="status"[\s\S]*Installing on Phone/);
   assert.match(html, /<span aria-live="off" data-elapsed="[^"]+">0:\d\d<\/span> elapsed/);
-  assert.match(html, /A full build usually takes about 2 min/);
+  assert.match(html, /This usually takes about 2 min/);
   assert.match(html, /Building commit <code>12345678/);
   assert.match(html, /Phone<\/strong>[^\n]*>installing</);
   assert.match(html, /Tablet<\/strong>[^\n]*>waiting</);
@@ -123,7 +123,7 @@ test('locked devices stay pickable, recheck faster on screen and explain install
   assert.match(render(), /data-try-install>Install on 1 device/);
   click('data-try-install');
   await settle();
-  assert.match(render(), /data-try-install>Install on 1 device<\/button><\/div>\s*<p class="inline-error" role="alert">Reconnect Phone and try again/);
+  assert.match(render(), /data-try-install>Install on 1 device<\/button>\s*<\/div>\s*<p class="hint">To offer a clean build,[^\n]*<\/p>\s*<p class="inline-error" role="alert">Reconnect Phone and try again/);
 
   overlap = true;
   t.mock.timers.tick(5000);

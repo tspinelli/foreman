@@ -152,7 +152,7 @@ export const task = {
             if (flags.size === 1) return;
             try {
               const d = await api(`/api/projects/${encodeURIComponent(t.project)}?${key}`);
-              this.project = { ...d.project, build_speed: d.build_speed };
+              this.project = { ...d.project, build_speed: d.build_speed, build_times: d.build_times };
               this.projectKey = key;
               this.nextBuild = d.next_build;
             } catch {}

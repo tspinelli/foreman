@@ -12,11 +12,11 @@ function session(id) {
   return state.get(id);
 }
 
-const hasDevices = project => project?.try?.some(t => t.full?.includes("{device}"));
+const deviceTarget = project => project?.try?.find(t => t.full?.includes("{device}"));
 const retryStatuses = new Set(["locked", "not reachable", "not trusted", "could not check"]);
 
 export function loadTryTargets(task, project, { api, paint }, reload) {
-  if (!visible(task) || !project?.try?.length || (task.trying?.running && task.feature_work?.action !== "try" && !hasDevices(project))) return;
+  if (!visible(task) || !project?.try?.length || (task.trying?.running && task.feature_work?.action !== "try" && !deviceTarget(project))) return;
   const local = session(task.id);
   const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try]);
   if (!reload && local.key === key) return;
@@ -37,7 +37,7 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
   }).finally(() => {
     if (local.loading !== request) return;
     delete local.loading;
-    const devices = hasDevices(project);
+    const devices = deviceTarget(project);
     if (devices || task.feature_work?.action === "try") {
       const retry = devices && (local.statusError || local.targets?.some(t => t.deviceError || t.device && retryStatuses.has(t.status)));
       const delay = retry ? 5000 : 15000;
@@ -118,8 +118,14 @@ function trySteps(target, run) {
   ];
 }
 
-function connectedDevices(local, run, project, esc, disabled) {
-  const configured = hasDevices(project);
+function connectedDevices(local, run, project, projectId, esc, disabled) {
+  const configured = deviceTarget(project);
+  const canClean = Boolean(configured?.clean_flag?.trim());
+  const buildFailure = !run?.running && run?.devices && !run.clean && run.build_failure;
+  const retryClean = buildFailure && canClean;
+  const times = configured && project.build_times?.[configured.name];
+  const last = times?.last;
+  const estimate = times?.[run?.clean ? "clean" : "incremental"] ?? project?.build_speed?.last;
   const targets = local.targets?.filter(t => t.device) || [];
   const failed = local.statusError || local.targets?.find(t => t.deviceError)?.deviceError;
   const count = local.devices.size;
@@ -142,13 +148,17 @@ function connectedDevices(local, run, project, esc, disabled) {
   return `<section id="try-devices" class="stack"><h3>Connected devices</h3>
     ${configured ? `<div class="actions"><button class="quiet" data-try-recheck${checking ? " disabled" : ""}>Check again</button> <span class="hint" role="status">${checking ? "Checking…" : ""}</span></div>` : ""}
     ${picker}
-    ${configured ? `<div class="actions"><button class="primary" data-keep="try-install" data-try-install>${count
-      ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button></div>` : ""}
+    ${configured ? `<div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install>${count
+      ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
+      ${canClean ? `<button class="${retryClean ? "primary" : "quiet"}" data-keep="try-install-clean" data-try-install="clean">Clean build and install</button>` : ""}</div>
+      ${canClean ? "" : `<p class="hint">To offer a clean build, set the device target’s clean build flag in <a href="/p/${esc(encodeURIComponent(projectId))}/settings?section=release">Project settings</a>.</p>`}
+      ${last ? `<p class="hint">Last install ${duration(last.ms)} (${last.clean ? "clean build" : "incremental"})${!last.clean && times.clean ? `, last clean build ${duration(times.clean.ms)}` : ""}.</p>` : ""}` : ""}
     ${local.installError ? `<p class="inline-error" role="alert">${esc(local.installError)}</p>` : ""}
+    ${buildFailure ? `<p class="inline-error prose" role="alert">${esc(buildFailure)}</p>` : ""}
     ${run?.devices ? `<div class="card" role="status"><h4>${run.running ? "Installation progress" : "Installation results"}</h4>
       <p><strong>${esc(run.step || (run.exit === 0 ? "Done" : run.reason))}</strong>
       ${run.running ? elapsedSpan(run.since, esc) : ""}</p>
-      ${project?.build_speed?.last ? `<p class="hint">A full build usually takes about ${duration(project.build_speed.last.ms)}.</p>` : ""}
+      ${run.running && estimate ? `<p class="hint">This usually takes about ${duration(estimate.ms)}.</p>` : ""}
       ${run.commit ? `<p class="hint">Building commit <code>${esc(run.commit.slice(0, 8))}</code></p>` : ""}<ul class="rows">${run.devices.map(d =>
       `<li><strong>${esc(d.name)}</strong> <span class="state tone-${d.status === "failed" ? "bad" : d.status === "installed" ? "good" : "quiet"}">${esc(d.status)}</span>${d.message ? `<p class="hint">${esc(d.message)}</p>` : ""}</li>`).join("")}</ul></div>` : ""}
   </section>`;
@@ -195,7 +205,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
           ? button(selected.name, "Try it now", "", "primary") + (web && !selected.fast ? "" : button(selected.name, "Full build", "full"))
           : button(selected.name, "Build and try", "full", "primary")}</div>
     </div>` : run?.running ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
-    ${connectedDevices(local, run, project, esc, disabled)}
+    ${connectedDevices(local, run, project, task.project, esc, disabled)}
     ${buildLog(local, run, id, esc, webLinks)}
     ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
     ${steps.length || task.watch_for?.length ? `<div class="card"><h3>What to check</h3><p class="hint">Tick each item after checking it on the target.</p>
@@ -245,9 +255,10 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
         : !local.devices.size ? "Pick at least one connected device before installing." : "";
       if (local.installError) { current.paint(); return true; }
     }
-    const body = install ? { devices: [...local.devices] } : stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    const clean = button.dataset.tryInstall === "clean";
+    const body = install ? { devices: [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     if (body.devices) local.install = {
-      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Waiting to start", commit: task.base,
+      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Waiting to start", commit: task.base, clean,
       devices: body.devices.map(id => ({ name: local.targets?.find(d => d.id === id)?.name || id, status: "waiting" })),
     };
     const refresh = button.hasAttribute("data-try-refresh");

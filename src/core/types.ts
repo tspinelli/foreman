@@ -73,7 +73,7 @@ export interface ReviewRecord {
   result: 'passed' | 'failed' | 'plan-problem'; findings: Finding[]; notes: string[];
   generated_paths?: string[]; reused_from?: string; previous_id?: string; resolved?: number[]; withdrawn?: number[];
 }
-export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
+export interface TryTarget { name: string; full: string; fast?: string; native?: string[]; clean_flag?: string }
 export const mapOn = (project: Project) => project.project_map ?? ['ibird-react', 'db-manager'].includes(project.id);
 export interface Project {
   fast_lane?: { off?: boolean; lines?: number; files?: number };
@@ -221,7 +221,7 @@ export interface Task {
   report_finding?: string;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
   check_steps?: string[]; watch_for?: string[]; change_report?: ChangeReport;
-  trying?: { step?: string; commit?: string; devices?: { id: string; name: string; status: 'waiting' | 'installing' | 'installed' | 'failed'; message?: string }[];
+  trying?: { step?: string; commit?: string; clean?: boolean; build_failure?: string; devices?: { id: string; name: string; status: 'waiting' | 'installing' | 'installed' | 'failed'; message?: string }[];
     pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; testCopy?: boolean; verification?: 'waiting' | 'confirmed' | 'failed'; confirmed_at?: string; launch_requested_at?: string; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;

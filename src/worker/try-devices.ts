@@ -138,6 +138,12 @@ exit "$failed"`;
 
 export const deviceBuildFailure = (name: string) => `${name} was not attempted because the build failed.`;
 
+export function buildFailureLine(output: string) {
+  const lines = stripVTControlCharacters(output).split(/[\r\n]/).map(line => line.trim());
+  const failure = lines.find(line => /^\*\* BUILD FAILED \*\*$|Failed to build iOS project|\bxcodebuild\b.*exited with error code/i.test(line));
+  if (failure) return lines.find(line => /\berror:/i.test(line)) || failure;
+}
+
 function failure(name: string, output: string) {
   if (output.includes('FOREMAN_BUILD_FAILED') || /^\s*\*\* BUILD FAILED \*\*\s*$/m.test(output)) return deviceBuildFailure(name);
   if (output.includes('FOREMAN_APP_MISSING')) return `Foreman could not find the built app to install on ${name}. Check the device command’s build folder.`;

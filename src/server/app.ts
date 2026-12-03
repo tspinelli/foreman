@@ -31,7 +31,7 @@ import { git, resolveBase } from '../worker/git.ts';
 import { safeBranch, taskCreationInput } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts, taskBuildSettings } from './builds.ts';
-import { buildSpeed } from '../worker/build-copy.ts';
+import { buildSpeed, buildTimes } from '../worker/build-copy.ts';
 import { speedHints } from './speed-hints.ts';
 import { StuckOperator } from './operator.ts';
 import { buildStorage, CleanupSweep, preparedPruneReport, sweep } from '../worker/cleanup.ts';
@@ -642,11 +642,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (url.searchParams.get('tasks_only') === '1') return send(res, { tasks: await tasks() });
       const project = await store.getProject(id);
       if (url.searchParams.get('view') === 'task') {
-        const [build_speed, next_build] = await Promise.all([
-          url.searchParams.get('try') === '1' ? buildSpeed(store, project) : undefined,
+        const showTry = url.searchParams.get('try') === '1';
+        const [build_speed, build_times, next_build] = await Promise.all([
+          showTry ? buildSpeed(store, project) : undefined,
+          showTry ? buildTimes(store, project) : undefined,
           url.searchParams.get('release') === '1' ? releases.nextBuild(id) : undefined,
         ]);
-        return send(res, { project: taskBuildSettings(project), build_speed, next_build });
+        return send(res, { project: taskBuildSettings(project), build_speed, build_times, next_build });
       }
       const view = url.searchParams.get('view');
       const branchesFor = () => {

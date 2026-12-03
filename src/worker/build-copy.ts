@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm, readFile, readlink, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { join, resolve, dirname, relative, sep, basename, matchesGlob } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { atomicWrite } from '../core/index.ts';
+import { atomicWrite, withLock } from '../core/index.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { looksSecret } from '../core/secrets.ts';
 import { shareFiles } from '../core/shared.ts';
@@ -113,4 +113,28 @@ export async function buildSpeed(store: ForemanStore, project: Project) {
   const present = Boolean(await lstat(copy).catch(() => undefined)), populated = (await readdir(folder).catch(() => [])).length > 0;
   let last; try { last = JSON.parse(await readFile(await store.path('projects', project.id, 'build-speed.json'), 'utf8')); } catch {}
   return { last, next: { clean: !present || !populated, why: !present ? 'nothing built yet' : !populated ? 'the build folder was cleared or has no build products' : 'the build copy and its build folder are kept; an Xcode upgrade may require a clean build' } };
+}
+
+interface BuildTime { ms: number; clean: boolean; commit: string | null; at: string; outcome: 'ok' | 'failed' | 'stopped' }
+
+async function readBuildTimes(path: string): Promise<Record<string, BuildTime[]>> {
+  try { return JSON.parse(await readFile(path, 'utf8')); } catch (error: any) { if (error.code === 'ENOENT') return {}; throw error; }
+}
+
+export async function recordBuildTime(store: ForemanStore, project: Project, target: string, entry: Omit<BuildTime, 'at'>) {
+  const path = await store.path('projects', project.id, 'build-times.json');
+  await withLock(path, async () => {
+    const times = await readBuildTimes(path);
+    const previous = Object.hasOwn(times, target) ? times[target] : [];
+    const recent = [...previous.slice(-19), { ...entry, at: new Date().toISOString() }];
+    await atomicWrite(path, JSON.stringify({ ...times, [target]: recent }));
+  });
+}
+
+export async function buildTimes(store: ForemanStore, project: Project) {
+  const times = await readBuildTimes(await store.path('projects', project.id, 'build-times.json'));
+  return Object.fromEntries(Object.entries(times).map(([target, entries]) => {
+    const ok = entries.filter(entry => entry.outcome === 'ok');
+    return [target, { last: ok.at(-1), clean: ok.findLast(entry => entry.clean), incremental: ok.findLast(entry => !entry.clean) }];
+  }));
 }

@@ -413,6 +413,7 @@ test('connected devices are listed with plain states', async t => {
   assert.ok(tryTargets([template]));
   assert.ok(!tryTargets([template, { ...template, name: 'Other devices' }]));
   assert.ok(!tryTargets([{ ...template, fast: 'true' }]));
+  assert.ok(!tryTargets([{ ...template, clean_flag: true }]));
 });
 
 test('unavailable and simulator devices are not offered', async t => {
@@ -459,6 +460,36 @@ test('two devices install in turn with per-device progress', async t => {
   assert.deepEqual(calls[1].slice(0, -1), ['devicectl', 'device', 'install', 'app', '--device', 'a']);
   assert.match(calls[1].at(-1)!, /Debug-iphoneos\/Demo App\.app$/);
   assert.deepEqual(calls.slice(2), [['devicectl', 'device', 'process', 'launch', '--device', 'a', 'test.demo']]);
+});
+
+test('only a clean device install adds the flag and full runs record their build times', async t => {
+  const f = await repoFixture(t);
+  const fake = await fakeDevices(t, [physical('a', 'Phone')], { a: false });
+  const { store, json, beforeClose } = await fixture(t);
+  const manager = new TryManager(store, fake.detector);
+  beforeClose(() => manager.close());
+  const target = { ...fake.template, full: 'FOREMAN_BUILD_DIR=ios/build ' + fake.template.full, clean_flag: '--clean' };
+  await store.writeProject({ ...f.project, try: [target] });
+  const task = await store.createTask(f.project.id, { title: 'Time device builds', request: '' });
+  await store.updateTask(task.id, task => ({ ...task, state: 'ready', base: f.base, worktree: f.tree }));
+  for (const body of [{ devices: ['a'] }, { devices: ['a'] }, { devices: ['a'], clean: true }]) {
+    await manager.start(task.id, body);
+    for (let i = 0; i < 1200 && manager.alive; i++) await new Promise(r => setTimeout(r, 25));
+    const result = (await store.getTask(task.id)).trying!;
+    assert.equal(result.running, false, result.output);
+    assert.equal(result.exit, 0, result.output);
+  }
+  assert.deepEqual((await fake.calls()).filter(args => args[0] === 'template'), [['template', 'a'], ['template', 'a'], ['template', 'a', '--clean']]);
+  const times = JSON.parse(await readFile(await store.path('projects', f.project.id, 'build-times.json'), 'utf8'))[fake.template.name];
+  assert.equal(times.length, 3);
+  for (const [i, clean] of [true, false, true].entries()) {
+    const { ms, at, ...entry } = times[i];
+    assert.ok(Number.isInteger(ms) && ms >= 0);
+    assert.ok(Number.isFinite(Date.parse(at)));
+    assert.deepEqual(entry, { clean, commit: f.base, outcome: 'ok' });
+  }
+  const { data } = await json('/api/projects/trial?view=task&try=1');
+  assert.deepEqual(data.build_times[fake.template.name], { last: times[2], clean: times[2], incremental: times[1] });
 });
 
 test('device start returns before preparation finishes and saves the preparation failure', async t => {
