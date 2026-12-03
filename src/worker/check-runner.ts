@@ -2,7 +2,7 @@ import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePattern
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
 import { guardReferences, ReferenceError } from './references.ts';
-import { refreshReferenceLinks, shareFiles } from '../core/shared.ts';
+import { oncePerRun, refreshReferenceLinks, shareFiles } from '../core/shared.ts';
 import { prepareCopy, buildDirectory, inspectPreparation } from './preparation.ts';
 import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
@@ -207,7 +207,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
   try {
     await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
     const baseCwd = await workdir(path, project.subdir);
-    await shareFiles(project, path, text => host.event(ctx.id, 'share', text), false, host.store);
+    await shareFiles(project, path, oncePerRun(ctx.parallelParent ?? ctx, text => host.event(ctx.id, 'share', text)), false, host.store);
     const taskCwd = await workdir(task.worktree!, project.subdir);
     const taskRoot = await realpath(task.worktree!);
     // Reuse setup's installed state, including workspace-root dependencies in monorepos.

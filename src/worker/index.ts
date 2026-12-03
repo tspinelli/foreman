@@ -32,7 +32,7 @@ import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
 import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
-import { linkReferences, mentionedWaits, shareFiles } from '../core/shared.ts';
+import { linkReferences, mentionedWaits, oncePerRun, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { prepareCopy, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
@@ -526,7 +526,7 @@ export class Worker {
       await git(project.repo, ['worktree', 'add', '--detach', temporary, task.base ?? await taskBase(project, task, signal)], signal);
     }
     const root = task?.worktree ?? temporary ?? (readCurrent ? project.repo : session!.worktree);
-    // Checks and Try it may still be using shared files in an existing task copy.
+    // Keep check and Try inputs.
     if (!readCurrent && !task?.worktree) await shareFiles(project, root, undefined, true, this.store);
     else if (task?.worktree) await linkReferences(project, root, this.store);
     const cwd = await workdir(root, project.subdir);
@@ -1074,7 +1074,7 @@ export class Worker {
     if (task.state !== 'checking') return;
     const cwd = await workdir(task.worktree!, project.subdir);
     await this.#saveRemainingChanges(ctx, task);
-    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text), false, this.store);
+    await shareFiles(project, task.worktree!, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), false, this.store);
     if (task.worker!.result && !hasCheckSteps(task.worker!.result)) {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
       task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
@@ -1521,7 +1521,7 @@ export class Worker {
     const alreadyWaitingForSlot = ctx.building !== undefined;
     const waitMessage = landingCheckWait(origin, task.landing?.checks_pending);
     await prepareCopy(this.store, project, task.worktree!, {
-      shareLog: text => this.#event(ctx.id, 'share', text),
+      shareLog: oncePerRun(ctx.parallelParent ?? ctx, this.#event.bind(this, ctx.id, 'share')),
       kind: origin, base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id,
       log: text => this.#event(ctx.id, 'setup-started', text),
       onWait: waitMessage ? (reason, _holder, kind) => this.store.activity(ctx.id, kind === 'queue' ? waitMessage : reason, true, kind) : undefined,

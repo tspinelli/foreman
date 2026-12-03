@@ -15,9 +15,9 @@ import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
 import { TryManager } from '../src/worker/try.ts';
 import { tryTargets } from '../src/core/validation.ts';
-import { shareFiles } from '../src/core/shared.ts';
+import { oncePerRun, shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
 
-async function repoFixture(t: any) {
+async function repoFixture(t: any, withEnv = true) {
   const root = await mkdtemp(join(tmpdir(), 'foreman-try-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, 'repo'), tree = join(root, 'tree');
@@ -29,7 +29,8 @@ async function repoFixture(t: any) {
   await writeFile(join(repo, 'app.json'), '{}');
   git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Base');
   const base = git('rev-parse', 'HEAD'); git('worktree', 'add', '-qb', 'task', tree);
-  await writeFile(join(repo, '.env'), 'local'); await writeFile(join(repo, 'assets/db/birds.db'), 'database');
+  if (withEnv) await writeFile(join(repo, '.env'), 'local');
+  await writeFile(join(repo, 'assets/db/birds.db'), 'database');
   return { root, repo, tree, base, git, project: { id: 'trial', name: 'Trial', repo, subdir: '', setup: '', checks: [], agent: 'codex' as const, rules: '', share: ['.env', 'assets/db'] } };
 }
 
@@ -39,7 +40,11 @@ test('shared inputs fill mixed tracked folders without links, overwrites, or sou
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
   assert.equal(await readFile(join(f.tree, 'assets/db/birds.db'), 'utf8'), 'database');
   assert.equal((await lstat(join(f.tree, '.env'))).isSymbolicLink(), false);
-  await shareFiles(f.project, f.tree, undefined, true);
+  const example = 'assets/db/.env.example';
+  await writeFile(join(f.tree, example), 'fixture');
+  f.git('-C', f.tree, 'add', '-f', example);
+  f.git('-C', f.tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Add example');
+  await assert.doesNotReject(shareFiles(f.project, f.tree, undefined, true));
   await assert.rejects(lstat(join(f.tree, '.env')), { code: 'ENOENT' });
   await shareFiles(f.project, f.tree);
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
@@ -54,6 +59,54 @@ test('shared inputs fill mixed tracked folders without links, overwrites, or sou
   assert.ok(events.includes("Couldn't find .env.missing in your checkout to share."));
   await rm(join(f.tree, 'assets'), { recursive: true }); await symlink(join(f.repo, 'assets'), join(f.tree, 'assets'));
   await assert.rejects(shareFiles(f.project, f.tree), /symbolic link/);
+});
+
+test('agent sharing removes withheld leftovers when shared inputs disappear', async t => {
+  const f = await repoFixture(t, false);
+  const hidden = 'assets/db/nested/hidden.txt', readable = 'assets/db/readable.txt', tracked = 'assets/db/tracked.txt';
+  const project = { ...f.project, share_agents: { [hidden]: false } };
+  const folder = { ...project, share: ['assets/db'] };
+  await writeFile(join(f.repo, '.gitignore'), '.env*\nassets/db\n');
+  await mkdir(join(f.repo, 'assets/db/nested'), { recursive: true });
+  for (const file of [hidden, readable]) await writeFile(join(f.repo, file), 'fixture');
+  await shareFiles(folder, f.tree);
+  await rm(join(f.repo, hidden));
+  await writeFile(join(f.tree, '.gitignore'), '.env*\n');
+
+  await shareFiles({ ...folder, share_agents: { ...folder.share_agents, [tracked]: false } }, f.tree, undefined, true);
+  await assert.rejects(lstat(join(f.tree, hidden)), { code: 'ENOENT' });
+  assert.equal(await readFile(join(f.tree, tracked), 'utf8'), 'tracked');
+  assert.ok((await lstat(join(f.tree, readable))).isFile());
+  assert.equal(await withholdsSharedFiles(folder), true);
+
+  await writeFile(join(f.repo, hidden), 'fixture');
+  await writeFile(join(f.repo, '.env'), 'local');
+  await shareFiles(project, f.tree);
+  for (const file of ['.env', hidden, readable]) assert.ok((await lstat(join(f.tree, file))).isFile());
+  await rm(join(f.repo, '.env'));
+  await rm(join(f.repo, 'assets/db'), { recursive: true });
+
+  await shareFiles(project, f.tree, undefined, true);
+  for (const file of ['.env', hidden]) await assert.rejects(lstat(join(f.tree, file)), { code: 'ENOENT' });
+  assert.ok((await lstat(join(f.tree, readable))).isFile());
+  for (const path of project.share) assert.equal(await withholdsSharedFiles({ ...project, share: [path] }), true);
+});
+
+test('agent sharing rejects a tracked leftover from a missing shared input', async t => {
+  const f = await repoFixture(t, false), file = 'assets/db/birds.db';
+  const project = { ...f.project, share: [file], share_agents: { [file]: false } };
+  await shareFiles(project, f.tree);
+  await rm(join(f.repo, file));
+  execFileSync('git', ['-C', f.tree, 'add', '-f', file]);
+  await assert.rejects(shareFiles(project, f.tree, undefined, true), /A withheld shared file is tracked in the task copy: assets\/db\/birds\.db/);
+});
+
+test('missing shared input events are recorded once across callbacks for the same run', async t => {
+  const f = await repoFixture(t, false), project = { ...f.project, share: ['.env'] };
+  const run = {}, events: string[] = [];
+  await shareFiles(project, f.tree, oncePerRun(run, async text => { events.push(text); }));
+  await shareFiles(project, f.tree, oncePerRun(run, async text => { events.push(text); }));
+  assert.deepEqual(events, ["Couldn't find .env in your checkout to share."]);
 });
 
 test('Try-it API chooses modes, streams bounded output, replaces and stops process groups', async t => {

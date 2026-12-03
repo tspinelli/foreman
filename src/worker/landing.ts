@@ -10,7 +10,7 @@ import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
 import { landedProjectMap } from './map-refresh.ts';
 import { appendLesson } from '../core/context.ts';
-import { shareFiles } from '../core/shared.ts';
+import { oncePerRun, shareFiles } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
 import { fullSuite, requiredGates } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
@@ -422,7 +422,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   };
   try {
     await ensureWorktree(project, task, signal, host.store);
-    await shareFiles(project, task.worktree!, text => host.event(ctx.id, 'share', text), false, host.store);
+    await shareFiles(project, task.worktree!, oncePerRun(ctx, text => host.event(ctx.id, 'share', text)), false, host.store);
     if (!base) {
       try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
       if (!base) for (const name of ['main', 'master']) {
