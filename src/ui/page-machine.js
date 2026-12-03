@@ -22,9 +22,12 @@ const kinds = {
 };
 const limits = { test_files_at_once: "Test files at once" };
 
-function nowPanel(reading, cpuPercent, loadOne) {
+function nowPanel(reading, cpuPercent, loadOne, sleptToday) {
+  const minutes = Math.floor(sleptToday / 60000);
+  const sleep = sleptToday ? `Slept ${minutes >= 60 ? Math.floor(minutes / 60) + " h " : ""}${minutes % 60} min today` : "Has not slept today";
   const current = `<div><dt>CPU in use</dt><dd>${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}</dd></div>
-    <div><dt>One-minute load average</dt><dd>${number(loadOne)}</dd></div>`;
+    <div><dt>One-minute load average</dt><dd>${number(loadOne)}</dd></div>
+    <div><dt>Sleep</dt><dd>${sleep}</dd></div>`;
   if (!reading) return `<dl class="machine-grid">${current}</dl>` + empty("Keep this page open for the breakdown by job.");
   const usage = [["Foreman’s jobs", "jobs"], ["Foreman itself", "server"], ["Everything else", "other"], ["Total", "total"]];
   return `<dl class="machine-grid">${current}${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
@@ -101,14 +104,14 @@ function warningsPanel(alerts) {
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0 }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
     ? `<a href="/t/${encodeURIComponent(job.task)}">${esc(job.task)}</a> <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
-  return `${card("Now", nowPanel(reading, cpu_percent, load_one) +
+  return `${card("Now", nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     ${card("Warnings and limits", warningsPanel(alerts))}

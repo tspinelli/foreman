@@ -286,7 +286,7 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--font-mono); }
 .state.live { --tone: var(--tone-info); }
 .state.live::before { content: ""; display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--progress); margin-right: 0.4em; animation: pulse 1.6s ease-in-out infinite; }
 .state:is(.good, .tone-good, .live, .tone-info) { color: var(--accent); }
-.state:is(.wait, .tone-wait) { background: var(--wait); color: var(--wait-ink); border-color: var(--wait-line); }
+.state:is(.wait, .tone-wait), .card.notice.tone-wait { background: var(--wait); color: var(--wait-ink); border-color: var(--wait-line); }
 .state:is(.bad, .tone-bad) { background: var(--bad); color: var(--bad-ink); border-color: var(--bad-line); }
 .ticket.tone-wait > .why { color: var(--wait-ink); }
 .ticket.stuck > .why, .status-panel.tone-bad > p:first-of-type, .tone-card.tone-bad > h2 { color: var(--bad-ink); }

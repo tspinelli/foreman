@@ -1,12 +1,17 @@
 import { testsBudgetMinutes, testsBudgetStop } from '../core/stuck-reasons.ts';
 import type { Task } from '../core/index.ts';
 import type { Context } from './index.ts';
+import { catchUp, sleptDuring } from './power-watch.ts';
 
 export class BudgetStop extends Error {}
 
 type Running = NonNullable<Context['running']>;
 const concurrent = new WeakMap<Context, Set<Running>>();
-const elapsed = (run: Running) => Math.round(performance.now() - run.since);
+function awakeTime(since: number) {
+  const now = performance.now();
+  return now - since - sleptDuring(since, now);
+}
+const elapsed = (run: Running) => Math.round(awakeTime(run.since));
 const running = (ctx: Context) => ctx.running ? [ctx.running] : [...concurrent.get(ctx) ?? []];
 const activeTime = (runs: Running[]) => runs.reduce((ms, run) => ms + elapsed(run), 0);
 
@@ -43,7 +48,7 @@ export function budgetReason(ctx: Context, task: Task): string | undefined {
 export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boolean, tests = false) {
   return () => {
     const parent = ctx.parallelParent ?? ctx;
-    const run = { since: performance.now(), check: discardCheck !== undefined, tests };
+    const run = { since: catchUp(), check: discardCheck !== undefined, tests };
     const jobs = ctx.parallelParent ? concurrent.get(parent) ?? new Set<Running>() : undefined;
     if (jobs) { jobs.add(run); concurrent.set(parent, jobs); }
     else ctx.running = run;
@@ -63,12 +68,18 @@ export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boole
 export function timeChat(turn: AbortController, minutes: number) {
   let remaining = minutes * 60000;
   return () => {
-    const started = performance.now();
+    const started = catchUp();
     const error = new Error('The chat turn ran out of its time budget.');
-    const timer = setTimeout(() => turn.abort(error), remaining);
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const left = remaining - awakeTime(started);
+      if (left <= 0) turn.abort(error);
+      else timer = setTimeout(check, left);
+    };
+    timer = setTimeout(check, remaining);
     return () => {
       clearTimeout(timer);
-      remaining -= performance.now() - started;
+      remaining -= awakeTime(started);
       if (remaining <= 0) turn.abort(error);
     };
   };

@@ -8,9 +8,11 @@ import { createServer as netServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { macCacheRoot } from '../core/cache-storage.ts';
+import { providerNoticeDestinations } from '../core/settings.ts';
 import { createServer } from './app.ts';
 import { readMachineReading } from '../worker/machine-readings.ts';
 import { enableKeepAwake, setKeepAwakeSpawner, wantAwake } from '../worker/keep-awake.ts';
+import { powerSampleMs, powerTick } from '../worker/power-watch.ts';
 import { schedulerReadingRecovered } from '../worker/scheduler-admission.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
@@ -69,9 +71,15 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
         const live = worker!.live();
         const running = Boolean(live.active.length || live.chats.length || live.improvements || trying?.alive || worker!.releasing?.());
         wantAwake('live', running);
+        const activeTasks = [...live.active, ...live.chats.filter(id => id.startsWith('task:')).map(id => id.slice(5))];
+        void powerTick(store!, { running, activeTasks }, { send: async text => {
+          if (process.env.NODE_TEST_CONTEXT) return;
+          const destinations = await providerNoticeDestinations(store!);
+          await Promise.all([...destinations.values()].map(project => telegram!.sendForemanNotice(project, text)));
+        } }).catch(error => store!.changes.emit('warning', String(error)));
         void readMachineReading(store!, running).then(() => schedulerReadingRecovered(store!)).catch(() => {});
       };
-      readingsTimer = setInterval(sample, 1000).unref();
+      readingsTimer = setInterval(sample, powerSampleMs).unref();
       sample();
     }
     if (!stopping) console.log(`Foreman is ready at http://127.0.0.1:${port}`);

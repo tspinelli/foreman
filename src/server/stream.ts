@@ -1,4 +1,5 @@
 import { machineMeter } from './machine-page.ts';
+import { onPowerChange } from '../worker/power-watch.ts';
 import type { ServerResponse } from 'node:http';
 import { relative } from 'node:path';
 import type { ForemanStore, Change, TaskEvent, ActivityLine } from '../core/index.ts';
@@ -13,12 +14,14 @@ export class LiveStream {
   #meter = JSON.stringify({ cores: null, capacity: null, running: 0, waiting: 0 });
   #meterTimer: ReturnType<typeof setInterval>;
   #heartbeat: ReturnType<typeof setInterval>;
+  #stopPowerNotices: () => void;
   #closed = false;
   ready: Promise<void>;
   constructor(store: ForemanStore) {
     this.#store = store;
     this.ready = this.#restoreActivity();
     store.changes.on('change', this.#change);
+    this.#stopPowerNotices = onPowerChange(store, () => this.refreshOverview());
     this.#heartbeat = setInterval(() => { for (const client of this.#clients) this.#write(client, ': heartbeat\n\n'); }, 20000);
     this.#heartbeat.unref();
     this.#meterTimer = setInterval(() => {
@@ -110,6 +113,7 @@ export class LiveStream {
   }
   close(): void {
     this.#closed = true; this.#store.changes.off('change', this.#change); clearInterval(this.#heartbeat); clearInterval(this.#meterTimer);
+    this.#stopPowerNotices();
     for (const client of this.#clients) client.end(); this.#clients.clear();
   }
 }

@@ -4,6 +4,7 @@ import { machineJobs } from '../worker/machine-jobs.ts';
 import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerLevels } from '../worker/provider-levels.ts';
+import { sleptToday } from '../worker/power-watch.ts';
 
 function currentJobs(store: ForemanStore) {
   const jobs = machineJobs(store);
@@ -89,7 +90,7 @@ export async function machinePage(store: ForemanStore) {
   ]);
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
-  return { now, scheduler_notice: schedulerNotice(store),
+  return { now, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
     reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     projects: projects.map(({ id, name }) => ({ id, name })) };
