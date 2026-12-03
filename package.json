@@ -10,7 +10,7 @@
     "test": "node --test test/*.test.ts",
     "types": "test -x node_modules/.bin/tsc || { echo 'typescript is not installed; run npm ci' >&2; exit 127; }; tsc --noEmit"
   },
-  "dependencies": { "yaml": "2.6.0" },
+  "dependencies": { "yaml": "2.8.3" },
   "devDependencies": {
     "typescript": "7.0.2",
     "@types/node": "26.6.6"
