@@ -406,8 +406,9 @@ export const isStageTelemetry = (event: TaskEvent) => event.type.startsWith('sta
 
 export function taskActivity(events: TaskEvent[], history: boolean) {
   const activity = events.filter(event => !isStageTelemetry(event));
+  const runStart = activity.findLastIndex(event => event.type === 'run-started');
   return {
-    events: history ? activity : activity.filter(event => event.type === 'escalated' || event.type === 'jira-updated'),
+    events: history ? activity : activity.filter((event, i) => event.type === 'escalated' || event.type === 'jira-updated' || i > runStart && event.type === 'share'),
     latest_activity: activity.findLast(event => event.type === 'activity')?.text,
     latest_events: activity.slice(-4),
   };

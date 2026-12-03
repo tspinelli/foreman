@@ -351,6 +351,9 @@ export const task = {
       const behind = this.data.base_behind;
       const baseHint = tab === "overview" && behind
         ? `<p class="hint">Checked against ${esc(behind.name)} as of <time datetime="${esc(behind.at)}">${esc(clock(behind.at))}</time>. ${behind.landings} ${behind.landings === 1 ? "landing" : "landings"} since. Foreman checks the merge when you accept.</p>` : "";
+      const shareEvents = tab === "overview" ? events.slice(events.findLastIndex(e => e.type === "run-started") + 1) : [];
+      const missingShares = new Set(shareEvents.flatMap(e => e.type === "share" ? e.text.match(/^Couldn't find (.+) in your checkout to share\.$/s)?.slice(1) ?? [] : []));
+      const missingShareHint = missingShares.size ? `<p class="hint" role="status">Your checkout is missing shared files (${[...missingShares].map(esc).join(", ")}). Checks may fail until you restore them or remove them from Local files each task needs in Project settings.</p>` : "";
       const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       const mergeActions = (task, options) => actionsHtml(task, { ...options,
         stop: this.data.recommendation?.key === "use-resolution" ? taskStop(task, this.data.recommendation, statusSentence(task)) : {} });
@@ -362,7 +365,7 @@ export const task = {
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
         ${taskTop(this, { esc, clock, md, projectName, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
-          latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
+          latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}

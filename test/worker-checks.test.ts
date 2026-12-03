@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, mkdir, unlink } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, realpath, unlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate, Task } from '../src/core/types.ts';
@@ -154,6 +154,36 @@ test('test update flags exclude unchanged moves and pre-fix edits but include in
     { key: 'U2', file: 'loop.test.js', test: 'loop case', reason: '' },
     { key: 'U3', ...test_updates.at(-1) },
   ]);
+});
+
+test('scenario: review starts after a project check that needs a withheld shared file', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const file = '.fake-shared-input'; // The fixture repo already ignores .fake-*.
+  await writeFile(join(f.repo, file), 'owner input');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: [file], share_agents: { [file]: false }, checks: [`test -f ${file}`] });
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.start();
+  const task = await f.state('ready');
+  const events = await f.store.readEvents(task.id);
+  const check = events.findIndex(e => e.type === 'check-passed' && e.data.gate === 'check-0');
+  const review = events.findIndex(e => e.type === 'gate-started' && e.data.gate === 'review');
+  assert.ok(check >= 0 && review > check, 'The project check must pass before review starts');
+  assert.equal(task.gates!.find(g => g.key === 'check-0')?.status, 'passed');
+});
+
+test('scenario: a withheld shared file is present in the task and baseline checks', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const file = '.fake-shared-input';
+  const record = join(f.root, 'shared-input-checks');
+  await writeFile(join(f.repo, file), 'owner input');
+  const command = `if test -f ${file}; then state=present; else state=missing; fi; printf '%s %s\\n' "$(pwd -P)" "$state" >> '${record}'; echo 'FAIL existing problem'; exit 1`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: [file], share_agents: { [file]: false }, checks: [command] });
+  await f.start();
+  const task = await f.state('ready');
+  const rows = (await readFile(record, 'utf8')).trim().split('\n');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0], `${await realpath(task.worktree!)} present`);
+  assert.match(rows[1], /\/_temporary-baseline-[^/]+ present$/);
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {

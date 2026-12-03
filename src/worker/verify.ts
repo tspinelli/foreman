@@ -5,6 +5,7 @@ import type { Action, CodeResult, Gate, Project, ReviewGate, Task } from '../cor
 import { ownerChecks } from '../core/owner-checks.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
+import { withholdsSharedFiles } from '../core/shared.ts';
 import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
 import { fastLaneExit, requiredGates } from './config.ts';
@@ -204,7 +205,9 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const gateHost = { store: host.store, releasing: host.releasing, gateSave: host.gateSave, event: host.event, runReview: host.runReview, shell: host.shell, runCheck: host.runCheck, stopScreenshots: host.stopScreenshots, baselineProblems: host.baselineProblems, confirmProblems: host.confirmProblems, updateScreenshots: host.updateScreenshots, buildCommand };
       const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
-      const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || g === firstReview) : pending.slice(0, 1);
+      // Starting a review removes shared files that agents may not read.
+      const deferReview = firstReview && pending.some(g => g.key !== 'review' && g.key !== 'security') && await withholdsSharedFiles(project);
+      const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || !deferReview && g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;
       const prepare = (check: Context) => preparation ??= host.prepareTaskCopy(check.parallelParent ?? check, project, task, 'task-check');
       const run = (gate: Gate, check: Context, fail?: () => Promise<void>) => evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail);

@@ -38,6 +38,10 @@ export async function sharedEntries(project: Project): Promise<{ path: string; f
   }
   return result;
 }
+export async function withholdsSharedFiles(project: Project): Promise<boolean> {
+  return (await sharedEntries(project)).some(entry => entry.files.some(file => !agentsMayRead(project, file)));
+}
+
 export async function fileAccess(project: Project) {
   const root = resolve(project.repo, project.subdir);
   const tracked = (await git(root, 'ls-files', '-z')).split('\0').filter(looksSecret);

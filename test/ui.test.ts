@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { taskSummary } from '../src/server/task-summary.ts';
-import type { Task } from '../src/core/types.ts';
+import { taskActivity } from '../src/server/task-stages.ts';
+import type { Task, TaskEvent } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
 import { acceptMoveNote, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
@@ -1491,6 +1492,28 @@ test('making a chat suggestion replaces the button with the linked task and its 
   assert.match(list.innerHTML, /href="\/t\/trial-0001">trial-0001<\/a>.*data-stage-state="idle">Queued/);
   assert.doesNotMatch(list.innerHTML, /Make this a task/);
   assert.equal(status.textContent, 'Task created.');
+});
+
+test('task Overview names the shared file missing in the current run', async () => {
+  const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
+  const start = source.indexOf('      const baseHint ='), end = source.indexOf('      const tabBar =', start);
+  const render = runInNewContext('(events, tab = "overview") => {' + source.slice(start, end)
+    + 'return typeof missingShareHint === "undefined" ? "" : missingShareHint; }', { behind: false, esc: String });
+  const missing = { type: 'share', text: "Couldn't find .env in your checkout to share.", t: 'today', data: {} } as TaskEvent;
+  const missingLocal = { ...missing, text: "Couldn't find .env.local in your checkout to share." };
+  const started = { ...missing, type: 'run-started', text: 'Started' };
+  const oldMissing = { ...missing, text: "Couldn't find old-input in your checkout to share." };
+  const events = [oldMissing, started, missing, missingLocal, missing];
+  for (const history of [false, true]) {
+    const hint = render(taskActivity(events, history).events);
+    assert.match(hint, /<p class="hint" role="status">/);
+    assert.match(hint, /\.env, \.env\.local/);
+    assert.equal(hint.match(/\.env\b/g)?.length, 2);
+    assert.doesNotMatch(hint, /old-input/);
+  }
+  assert.equal(render(taskActivity([missing, started], false).events), '');
+  assert.equal(render(taskActivity([started], false).events), '');
+  assert.equal(render(taskActivity([started, missing], false).events, 'changes'), '');
 });
 
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
