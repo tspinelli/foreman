@@ -1024,23 +1024,14 @@ html { overflow-anchor: none; }
   .setting-row { grid-template-columns: minmax(0, 1fr); }
 }
 
-.try-targets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  grid-auto-rows: 1fr;
-  gap: var(--s3);
-}
-.try-targets > .card, #try-it > .try-targets + .card {
-  display: grid;
-  align-content: start;
-  gap: var(--s3);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.try-targets > .card > button { justify-self: start; }
-.try-targets > .card > p, #try-it > .try-targets + .card > * { margin-block: 0; }
-#try-it > .try-targets + .card > .actions:empty { display: none; }
-.try-targets button[aria-pressed="true"] { border-color: var(--accent); }
+#try-it .card > ul, #try-watch-for { margin: 0; }
+ul.try-checks > li { display: block; padding-block: 0; }
+#try-it label.pick, #try-it .row-actions a { display: flex; align-items: center; gap: var(--s2); min-height: 44px; }
+#try-it .row-actions a { min-width: 44px; justify-content: center; }
+.try-checks label { max-width: 75ch; overflow-wrap: anywhere; }
+.try-checks input { flex: none; width: var(--s5); height: var(--s5); }
+#try-it .rows ol li { display: list-item; padding: 0; border: 0; }
+#try-it .state { white-space: normal; }
 
 /* Board */
 .rail-mac { flex: 0 1 auto; font-size: 0.8125rem; }

@@ -24,7 +24,10 @@ test('the web Try it card shows startup, the wait reason and the test copy link'
   Object.assign(task.trying, { queued: true, reason: 'The Mac is busy (critical memory pressure)' });
   assert.match(render(), /role="status">The Mac is busy \(critical memory pressure\)/);
   Object.assign(task.trying, { queued: false, output: 'Local: http://localhost:4501/' });
-  assert.match(render(), /Open the test copy at <a href="http:\/\/localhost:4501\/"/);
+  const row = render().split('<li data-key="target-Browser">')[1].split('</li>')[0];
+  assert.match(row, />Running<\/span>/);
+  assert.match(row, /Running at http:\/\/localhost:4501\//);
+  assert.match(row, /<a href="http:\/\/localhost:4501\/" target="_blank" rel="noopener">Open<\/a><button[^>]*data-try-stop/);
 });
 
 test('a device run shows its step, elapsed time, device states and bounded live log', () => {
@@ -155,4 +158,72 @@ test('locked devices stay pickable, recheck faster on screen and explain install
   t.mock.timers.tick(1);
   await settle();
   assert.equal(paths.length, 7);
+});
+
+const helpers = { esc: String, webLinks, folderPath: String, pending: false };
+
+test('one target has one row and shared check instructions preserve the original ticks', async () => {
+  const lead = 'On your screen: On a test copy (Try it): ';
+  const task = { id: 'single-row', state: 'ready', check_steps: [lead + 'open it.', lead + 'read it.'] };
+  const project = { try: [{ name: 'start' }], build_speed: { last: { ms: 120000 } } };
+  const painted = Promise.withResolvers<void>();
+  loadTryTargets(task, project, { api: async () => ({ targets: [{ name: 'start', status: 'build', testCopy: true }] }), paint: painted.resolve });
+  await painted.promise;
+  const render = () => tryHtml(task, project, helpers);
+  const html = render();
+  assert.match(html, /<div class="card">\s*<ul class="rows flat cols"><li data-key="target-start">[^]*?tone-quiet">Needs a full build[^]*?Last full build took 2 min[^]*?Build and try/);
+  assert.equal(html.match(/>start</g)?.length, 1);
+  assert.doesNotMatch(html, /data-try-select|Connected devices|On your screen|On a test copy \(Try it\)/);
+  assert.equal(html.match(/On a test copy:/g)?.length, 1);
+  assert.match(html, />Open it\.<\/span>/);
+  const button = { dataset: { tryCheck: '0' }, checked: true, hasAttribute: (attr: string) => attr === 'data-try-check',
+    closest: () => ({ dataset: { tryTask: task.id } }) };
+  handleTryClick({ target: { closest: () => button } }, { current: { data: { task } } } as never);
+  task.check_steps.reverse();
+  task.check_steps[0] = 'On your screen: read it.';
+  assert.match(render(), /data-try-check="1"[^>]+checked> <span>On your screen: On a test copy \(Try it\): open it\./);
+});
+
+test('building and failed targets keep progress and recovery beside the target', async () => {
+  const project = { try: [{ name: 'A' }, { name: 'B' }] };
+  const task = { id: 'build-rows', state: 'ready' };
+  const painted = Promise.withResolvers<void>();
+  loadTryTargets(task, project, { api: async () => ({ targets: [{ name: 'A', status: 'ready' }, { name: 'B', status: 'build' }] }), paint: painted.resolve });
+  await painted.promise;
+  const running = { target: 'A', mode: 'full', running: true, since: new Date().toISOString() };
+  const render = (trying: object) => tryHtml({ ...task, trying }, project, helpers);
+  const html = render(running);
+  const [a, b] = html.split('<li data-key="target-').slice(1);
+  assert.match(a, /Building…[^]*?role="status"[^]*?data-elapsed[^]*?data-try-stop/);
+  assert.match(b, /data-try-start="B"[^>]*disabled/);
+  assert.ok(a.includes("<summary>Steps</summary>"));
+  assert.ok(!b.includes("<summary>Steps</summary>"));
+  const stopped = render({ ...running, running: false, exit: 1, step: 'Stopped trying this task.' }).split('<li data-key="target-B">')[0];
+  assert.match(stopped, /tone-good">Ready[^]*?Try it now[^]*?Full build/);
+  assert.doesNotMatch(stopped, /tone-bad/);
+  const failed = render({ ...running, running: false, exit: 1, step: 'Failed: build error' }).split('<li data-key="target-B">')[0];
+  assert.match(failed, /tone-bad">Failed[^]*?Build and try/);
+  const missed = render({ ...running, running: false, verification: 'failed' }).split('<li data-key="target-B">')[0];
+  assert.match(missed, /tone-bad">Did not load[^]*?Build and try[^]*?role="alert">The app did not load/);
+});
+
+test('the locked device row can install just that device and displays its progress', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const task = { id: 'device-row', state: 'ready' };
+  const project = { try: [{ full: '{device}' }] };
+  const device = { id: 'phone', name: 'Phone', status: 'locked', device: true, pickable: true };
+  const painted = Promise.withResolvers<void>();
+  loadTryTargets(task, project, { api: async () => ({ targets: [device] }), paint: painted.resolve });
+  await painted.promise;
+  const render = () => tryHtml(task, project, helpers);
+  assert.match(render(), /tone-wait">locked[^]*?data-try-one="phone" aria-label="Install on Phone"\s*>Install/);
+  const button = { dataset: { tryOne: 'phone' }, hasAttribute: (attr: string) => attr === 'data-try-install',
+    closest: () => ({ dataset: { tryTask: task.id } }) };
+  const trying = { running: true, step: 'Installing on Phone', devices: [{ ...device, status: 'installing', message: 'Copying app' }] };
+  const api = t.mock.fn(async () => ({ task: { trying } }));
+  const refreshed = Promise.withResolvers<void>();
+  handleTryClick({ target: { closest: () => button } }, { current: { data: { task }, paint() {} }, api, refreshAll: refreshed.resolve } as never);
+  assert.deepEqual(api.mock.calls[0].arguments, ['/api/tasks/device-row/try', { method: 'POST', body: { devices: ['phone'] } }]);
+  await refreshed.promise;
+  assert.match(render(), /data-key="device-phone"[^]*?>installing<[^]*?Copying app[^]*?data-try-one="phone"[^>]*disabled>Install[^]*?<\/ul>\s*<p class="hint" role="status"><strong>Installing on Phone/);
 });
