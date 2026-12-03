@@ -117,7 +117,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
     fork ||= await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
     await attributeToRevert(task, project.subdir, fork, findings, readable, signal);
   }
-  return findings.map(({ removed, ...finding }) => {
+  return findings.map(({ removed, removedLines, ...finding }) => {
     const waived = waivedRisk(finding, task.review_scope?.review?.waived);
     return { ...finding, blocking: blocks(finding) && !waived, ...(waived ? { waived: true } : {}) };
   });

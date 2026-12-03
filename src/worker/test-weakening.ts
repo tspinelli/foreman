@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeReview } from '../core/review-rounds.ts';
 
-export type Finding = { key: string; file: string; kind: string; line: string; lineNumber?: number; test?: string; removed?: string[]; excused?: string; blocking?: boolean; waived?: boolean };
+export type Finding = { key: string; file: string; kind: string; line: string; lineNumber?: number; test?: string; removed?: string[]; removedLines?: number[]; excused?: string; blocking?: boolean; waived?: boolean };
 type Row = { file: string; line: string; lineNumber: number; block: string; hunk: number; added: boolean; fromHeader: boolean };
 export const testFile = /(?:^|\/)(?:tests?|__tests__|\w*Tests)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.swift$/i;
 export const fixtureFile = /(?:^|\/)(?:__fixtures__|fixtures?)\/|(?:-fixture|\.fixture)\.[^/]+$/i;
@@ -190,16 +190,22 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
   }
   for (const rows of blocks.values()) {
     const removed = rows.filter(r => !r.added), added = rows.filter(r => r.added);
+    const evidence = (row: Row, items: Row[]) => ({
+      removed: items.map(r => r.line),
+      removedLines: items.every(r => r.file === row.file)
+        ? items.filter(r => declaration(r.line) || r.line.match(assertions) || strong.test(r.line)).map(r => r.lineNumber)
+        : undefined,
+    });
     // A deleted test already has a finding for its declaration.
     const deleted = removed.find(r => declaration(r.line) && !destinations.has(r));
     if (deleted) {
-      flag(deleted, 'Test removed', { test: deleted.block, removed: removed.map(r => r.line) });
+      flag(deleted, 'Test removed', { test: deleted.block, ...evidence(deleted, removed) });
       if (!added.length) continue;
     }
     const count = (items: Row[]) => items.reduce((n, r) => n + (r.line.match(assertions)?.length ?? 0), 0);
     if (count(removed) > count(added)) {
       const row = removed.find(r => r.line.match(assertions))!;
-      flag(row, 'Fewer assertions', { test: row.block.startsWith('#') ? undefined : row.block, removed: removed.map(r => r.line) });
+      flag(row, 'Fewer assertions', { test: row.block.startsWith('#') ? undefined : row.block, ...evidence(row, removed) });
     }
     const prior = removed.map(r => expected(r.line)).filter(match => match !== undefined);
     for (const row of added) {
@@ -209,7 +215,7 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
     const removedStrong = removed.filter(r => strong.test(r.line));
     if (removedStrong.length > added.filter(r => strong.test(r.line)).length) {
       const replacement = added.find(r => weak.test(r.line) && !strong.test(r.line));
-      if (replacement) flag(replacement, 'Weaker assertion', { removed: removedStrong.map(r => r.line) });
+      if (replacement) flag(replacement, 'Weaker assertion', evidence(replacement, removedStrong));
     }
     for (const next of added.filter(r => /timeout|setTimeout|waitFor|LessThan|GreaterThan|CloseTo|accuracy|within/i.test(r.line))) {
       const before = removed.find(r => r.hunk === next.hunk && r.line.replace(numberLiteral, '#') === next.line.replace(numberLiteral, '#'));

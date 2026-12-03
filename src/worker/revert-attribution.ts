@@ -1,10 +1,17 @@
 import { join } from 'node:path';
 import type { Task } from '../core/types.ts';
 import { git } from './git.ts';
-import { assertions, blocks, declaration, type Finding } from './test-weakening.ts';
+import { blocks, type Finding } from './test-weakening.ts';
 
 export const revertExcuse = 'Removed with the reverted change ';
 type Run = (args: string[]) => Promise<string>;
+
+function hunks(patch: string) {
+  return [...patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[^\n]*\n((?:^[+\\-][^\n]*\n)*)/gm)]
+    .map(([, old, removed = '1', next, added = '1', body]) => ({
+      old: Number(old), removed: Number(removed), next: Number(next), added: Number(added), body,
+    }));
+}
 
 async function revertBase(task: Task, run: Run, subdir: string, fork: string, head: string) {
   const planned = new Set((task.files ?? []).map(file => join(subdir, file)));
@@ -38,18 +45,24 @@ export async function attributeToRevert(task: Task, subdir: string, fork: string
   const { base, sha } = reverted;
   for (const file of new Set(eligible.map(f => f.file))) {
     const path = ':(literal)' + file;
-    const exists = await run(['ls-tree', '-z', base, '--', path]);
-    const source = exists ? await run(['show', '-z', base + ':' + file]) : '';
-    const patch = await run(['diff', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', base, fork, '--', path]);
-    const before = '\n' + source.split('\n').map(line => line.trim()).join('\n') + '\n';
-    const added = patch.split(/^@@.*\n/m).slice(1).flatMap(hunk =>
-      hunk.match(/(?:^\+[^\n]*(?:\n|$))+/gm)?.map(group =>
-        '\n' + group.trimEnd().split('\n').map(line => line.slice(1).trim()).join('\n') + '\n') ?? []);
+    const diff = ['diff', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '-U0'];
+    const expected = hunks(await run([...diff, fork, base, '--', path]));
+    const inverse = sha === fork ? expected : hunks(await run([...diff, sha, base, '--', path]));
+    const parentEdits = hunks(await run([...diff, '--minimal', base, '--', path]));
+    const removedText = (hunk: (typeof expected)[number]) => hunk.body.match(/^-[^\n]*/gm) ?? [];
+    const inverseRemovals = new Set(inverse.flatMap(removedText));
+    const revertedLines = new Set<number>();
+    for (const hunk of expected) {
+      // Restored lines use parent coordinates, even when added tests shift their positions.
+      if (hunk.added && parentEdits.some(edit => edit.removed &&
+          edit.old < hunk.next + hunk.added && hunk.next < edit.old + edit.removed)) continue;
+      removedText(hunk).forEach((line, offset) => {
+        if (inverseRemovals.has(line)) revertedLines.add(hunk.old + offset);
+      });
+    }
     for (const finding of eligible.filter(f => f.file === file)) {
-      const removed = finding.removed ?? [];
-      const lines = finding.kind === 'Weaker assertion' ? removed
-        : [finding.line, ...removed.filter(line => declaration(line) || line.match(assertions))];
-      if (lines.length && lines.every(line => !before.includes('\n' + line + '\n') && added.some(group => group.includes('\n' + line + '\n')))) {
+      const removed = finding.removedLines ?? [];
+      if (removed.length && removed.every(line => revertedLines.has(line))) {
         finding.excused = revertExcuse + sha.slice(0, 12) + '.';
       }
     }

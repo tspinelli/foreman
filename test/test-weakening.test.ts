@@ -50,6 +50,15 @@ for (const [name, input, kinds] of cases) test(name, () => {
   assert.equal(findings.some(blocks), kinds.some(kind => !['Expected value changed', 'Inline rule disabled'].includes(kind)));
 });
 
+test('a weakened test moved across files has no revert line evidence', () => {
+  const findings = weakenedTests(patch(removed + '\n-expect(x).toEqual(42)') + '\n' +
+    patch("+" + removed.slice(1) + '\n+expect(x).toBeTruthy()', 'new.test.ts'), []);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].kind, 'Weaker assertion');
+  assert.equal(findings[0].file, 'new.test.ts');
+  assert.equal(findings[0].removedLines, undefined);
+});
+
 test('a verified revert excuses only tests and assertions added on its base', async t => {
   const f = await fixture(t);
   const project = { ...await f.store.getProject('trial'), base: 'main' };
@@ -57,11 +66,14 @@ test('a verified revert excuses only tests and assertions added on its base', as
   const path = join(f.repo, file);
   const oldAssertion = '  assert.equal(oldValue, 1);\n';
   const weakAssertion = '  assert.ok(answer);\n';
-  const original = "test('old case', () => {\n" + oldAssertion + weakAssertion + '});\n';
+  const strongAssertion = '  assert.strictEqual(answer, 42);\n';
+  const original = "test('old case', () => {\n" + oldAssertion + weakAssertion + '});\n' +
+    "\ntest('another case', () => {\n" + strongAssertion + '});\n\n\n\n\n';
   await writeFile(path, original);
   f.git('add', file); f.git('commit', '-qm', 'Add original test');
-  await writeFile(path, original.replace(weakAssertion, '  assert.strictEqual(answer, 42);\n  assert.equal(newValue, 2);\n') +
-    "\ntest('new case', () => {\n  assert.equal(newValue, 3);\n});\n");
+  const addedCase = "\ntest('new case', () => {\n  assert.equal(newValue, 3);\n" +
+    "  // Shared setup\n  assert.equal(newValue, 4);\n});\n";
+  await writeFile(path, original.replace(weakAssertion, strongAssertion + '  assert.equal(newValue, 2);\n') + addedCase);
   f.git('add', file); f.git('commit', '-qm', 'Add coverage to revert');
   const reverted = f.git('rev-parse', 'HEAD');
   f.git('switch', '-qc', 'task-copy');
@@ -75,6 +87,20 @@ test('a verified revert excuses only tests and assertions added on its base', as
   };
 
   await assertExcused();
+  const splitCase = addedCase.replace('assert.equal(newValue, 3);', 'assert.ok(extra);')
+    .replace('  assert.equal(newValue, 4);\n', '');
+  await writeFile(path, original + splitCase);
+  const headers = (patch: string) => patch.match(/^@@ /gm)?.length;
+  assert.equal(headers(f.git('diff', '-U0', reverted, reverted + '^', '--', file)), 2);
+  assert.equal(headers(f.git('diff', '-U0', reverted, '--', file)), 3);
+  const split = (await scan()).find(finding => finding.line === 'assert.ok(extra);');
+  assert.equal(split?.kind, 'Weaker assertion');
+  assert.equal(split?.blocking, false);
+  const adjacentTest = "  test('adjacent case', () => assert.ok(extra));\n";
+  await writeFile(path, original.replace(weakAssertion, weakAssertion + adjacentTest));
+  await assertExcused();
+  await writeFile(path, original.replace(weakAssertion, '  assert.ok(otherAnswer);\n' + adjacentTest));
+  assert.equal((await scan()).find(finding => finding.kind === 'Weaker assertion')?.blocking, true);
   await writeFile(path, '');
   const removedOld = (await scan()).find(finding => finding.kind === 'Test removed' && finding.test === 'old case');
   assert.equal(removedOld?.blocking, true);
@@ -83,6 +109,8 @@ test('a verified revert excuses only tests and assertions added on its base', as
   const mixed = await scan();
   assert.equal(mixed.find(finding => finding.kind === 'Fewer assertions')?.blocking, true);
   assert.equal(mixed.find(finding => finding.kind === 'Weaker assertion')?.blocking, true);
+  await writeFile(path, original.replace(weakAssertion, '  assert.ok(otherAnswer);\n'));
+  assert.equal((await scan()).find(finding => finding.kind === 'Weaker assertion')?.blocking, true);
   await writeFile(path, original);
 
   f.git('commit', '--amend', '-qm', 'Restore original coverage');
