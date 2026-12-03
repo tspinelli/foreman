@@ -1,3 +1,4 @@
+import { defaultCoresShareWhileActive } from '../core/types.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { cachedMachineHistory, cachedMachineReading } from '../worker/machine-readings.ts';
 import { machineJobs } from '../worker/machine-jobs.ts';
@@ -84,13 +85,13 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
 
 export async function machinePage(store: ForemanStore) {
   const now = Date.now();
-  const [costs, projects, levels] = await Promise.all([
+  const [costs, projects, levels, settings] = await Promise.all([
     machineCosts(store), store.listProjects(),
-    providerLevels(store),
+    providerLevels(store), store.readSettings(),
   ]);
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
-  return { now, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
+  return { now, cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
     reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     projects: projects.map(({ id, name }) => ({ id, name })) };

@@ -35,6 +35,18 @@ function nowPanel(reading, cpuPercent, loadOne, sleptToday) {
     <div><dt>Allowed for jobs</dt><dd>${cores(reading.allowed.cores)}, ${memory(reading.allowed.memoryBytes)}</dd></div></dl>`;
 }
 
+function activeCpuControl(share, reading) {
+  const choices = [[0.5, "Half"], [0.9, "Most of it"]];
+  if (!choices.some(([value]) => value === share)) choices.push([share, percent(share)]);
+  const options = choices.map(([value, label]) => `<option value="${value}" ${value === share ? "selected" : ""}>${label}</option>`).join("");
+  const current = reading
+    ? `Foreman jobs can use about ${number(reading.allowed.cores)} of ${reading.logicalCores} cores right now.`
+    : "Keep this page open to see how many cores Foreman jobs can use.";
+  return `<div><label for="machine-active-share">While I'm using the Mac, Foreman may use</label>
+    <select id="machine-active-share" class="short-field" aria-describedby="machine-share-hint">${options}</select>
+    <p id="machine-share-hint" class="hint">Choose how much CPU Foreman can use while you're active. ${current}</p></div>`;
+}
+
 function chart({ points, from, now }, capacity) {
   if (points.length < 2) return empty("The chart needs readings from two different minutes. Keep this page open for more readings.");
   const width = 720, height = 144;
@@ -104,7 +116,8 @@ function warningsPanel(alerts) {
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0 }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0,
+  cores_share_while_active }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -112,6 +125,7 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
   return `${card("Now", nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
+    (cores_share_while_active === undefined ? "" : activeCpuControl(cores_share_while_active, reading)) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     ${card("Warnings and limits", warningsPanel(alerts))}
@@ -174,6 +188,25 @@ export const machine = {
     };
     this.cleanup = () => { clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
     document.addEventListener("visibilitychange", visible);
+    content.addEventListener("change", async event => {
+      const select = event.target;
+      if (select.id !== "machine-active-share" || moved) return;
+      moved = true;
+      select.disabled = true;
+      delete feedback.dataset.refreshError;
+      try {
+        await api("/api/settings", { method: "PUT", body: { cores_share_while_active: Number(select.value) } });
+        feedback.textContent = "CPU share saved. The core limit updates with the next reading.";
+      } catch {
+        select.value = [...select.options].find(option => option.defaultSelected).value;
+        feedback.textContent = "Could not save the CPU share. Choose it again to retry.";
+      } finally {
+        select.disabled = false;
+        moved = false;
+        if (root.isConnected) { feedback.tabIndex = -1; feedback.focus({ preventScroll: true }); }
+        void refresh();
+      }
+    });
     content.addEventListener("click", async event => {
       const button = event.target.closest("[data-machine-front], [data-alert-action]");
       if (!button || moved) return;

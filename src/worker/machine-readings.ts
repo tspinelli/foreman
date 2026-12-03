@@ -3,6 +3,7 @@ import { appendFile, statfs } from 'node:fs/promises';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
 import { readMachine } from './machine.ts';
 import { machineJobs } from './machine-jobs.ts';
+import { defaultCoresShareWhileActive } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
 
 type Usage = { jobs: number; server: number; other: number; total: number };
@@ -124,8 +125,9 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     // Reserve at least 25% of RAM as a buffer. A snapshot cannot predict future pressure.
     const memoryHeadroom = pressure === 'normal' && availablePercent <= 100
       ? Math.max(0, Math.floor(machine.memory * (availablePercent - 25) / 100)) : 0;
-    const coresForJobs = Math.max(0, logicalCores * (ownerActive ? 0.5 : 0.9) - cores.other - cores.server);
     const settings = await store.readSettings?.().catch(() => undefined);
+    const share = ownerActive ? settings?.cores_share_while_active ?? defaultCoresShareWhileActive : 0.9;
+    const coresForJobs = Math.max(0, logicalCores * share - cores.other - cores.server);
     const reading: Reading = {
       at, logicalCores, cores, memory, pressure, freeDiskBytes, ownerActive,
       waiting: [...new Set(machineJobs(store).filter(job => job.waiting).map(job => job.reason))],

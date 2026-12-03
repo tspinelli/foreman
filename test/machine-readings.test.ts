@@ -3,13 +3,18 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { Settings } from '../src/core/types.ts';
 import type { Reading } from '../src/worker/machine.ts';
 import { readMachineReading } from '../src/worker/machine-readings.ts';
 
 test('machine readings split usage, reserve capacity and retain recent samples at the job cadence', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-machine-readings-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const store = { root, path: async (...parts: string[]) => join(root, ...parts) };
+  let activeShare: number | undefined;
+  const store = {
+    root, path: async (...parts: string[]) => join(root, ...parts),
+    readSettings: async () => ({ cores_share_while_active: activeShare }) as Settings,
+  };
   const file = await store.path('machine-readings.jsonl');
   await writeFile(file, '{"at":1}\n{"at":');
 
@@ -47,13 +52,14 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   assert.equal(active.freeDiskBytes, 123_456);
   assert.equal(active.pressure, 'normal');
   assert.equal(active.ownerActive, true);
-  assert.equal(active.allowed.cores, 2.5);
+  assert.equal(active.allowed.cores, 8 * 0.9 - 1.4 - 0.1);
   assert.equal(active.allowed.memoryBytes, active.memory.jobs + 550_000_000);
   at += 29_999;
   assert.equal(await readMachineReading(store, false, probes), active);
   assert.equal(commands, 3);
 
   at++;
+  activeShare = 0.5;
   hidIdle = 300_000_000_000;
   const away = await readMachineReading(store, false, probes);
   assert.equal(away.ownerActive, false);
@@ -75,7 +81,11 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   assert.deepEqual(rows.map(row => row.pressure), ['normal', 'normal', 'normal', 'warn', 'critical']);
 
   at = active.at + 24 * 60 * 60 * 1000 + 60_000;
+  hidIdle = 0;
+  pressure = 'normal';
   const recent = await readMachineReading(store, true, probes);
+  assert.equal(recent.ownerActive, true);
+  assert.equal(recent.allowed.cores, 2.5);
   assert.equal((await readFile(file, 'utf8')).split('\n')[0], JSON.stringify(active));
   at = active.at + 25 * 60 * 60 * 1000;
   const compacted = await readMachineReading(store, true, probes);

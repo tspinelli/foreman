@@ -8,6 +8,7 @@ export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security
 export type Action = 'quick' | 'wait-for' | 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'finish-unlanded' | 'nothing-to-land' | 'land' | 'stuck' | 'cancel';
 export const ownerActions = ['choose', 'stop-here', 'finish-unlanded', 'land', 'follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
+export const defaultCoresShareWhileActive = 0.9;
 export interface Budget { minutes: number; tokens: number }
 export type Effort = 'low' | 'medium' | 'high';
 export interface ModelRule { agent: Agent; model: string; effort?: 'auto' | Effort }
@@ -34,6 +35,7 @@ export interface Settings {
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   limits?: { max_parallel: number }; // Older settings files.
   test_files_at_once?: number;
+  cores_share_while_active?: number;
   related_tests_migrated?: boolean;
   landing_batch_size?: number;
   budget: Budget;

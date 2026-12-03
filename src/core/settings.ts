@@ -4,11 +4,11 @@ import { createHash, randomBytes, randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import type { Settings } from './types.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
-import { ForemanError, mapStaleDefaults } from './types.ts';
+import { ForemanError, defaultCoresShareWhileActive, mapStaleDefaults } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
-import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules, httpsOrigin, proxyAddress } from './validation.ts';
+import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules, httpsOrigin, proxyAddress, validCoresShare } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -121,6 +121,7 @@ export async function publicSettings(store: ForemanStore) {
     proxy_address: settings.proxy_address ?? '', allowed_sign_in: settings.allowed_sign_in ?? '',
     proxy_secret_set: Boolean(await readProxySecret(store).catch(() => undefined)),
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
+    cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive,
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
@@ -205,6 +206,11 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.landing_batch_size !== undefined) {
       if (!Number.isInteger(input.landing_batch_size) || input.landing_batch_size < 1 || input.landing_batch_size > 10) throw new ForemanError('Choose between 1 and 10 tasks per landing batch.');
       settings.landing_batch_size = input.landing_batch_size;
+    }
+    if (input.cores_share_while_active !== undefined) {
+      const share = input.cores_share_while_active;
+      if (!validCoresShare(share)) throw new ForemanError('Enter a CPU share between 0.3 and 0.9.');
+      settings.cores_share_while_active = share;
     }
     if (input.test_files_at_once !== undefined) {
       if (input.test_files_at_once !== null && !testFileConcurrency(input.test_files_at_once)) throw new ForemanError('Choose Automatic or between 1 and 16 test files at once.');
