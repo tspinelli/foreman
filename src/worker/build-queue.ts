@@ -11,6 +11,7 @@ import { registerJob } from './scheduler-admission.ts';
 import { schedulerWaitMessage } from './machine-jobs.ts';
 import { declaredNeeds, processUsage, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
 import type { HeavyKind } from './machine.ts';
+import type { SchedulerJob } from './scheduler.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
 
@@ -27,7 +28,7 @@ export type BuildRelease = (() => Promise<void>) & { token: string; ownerTryOver
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
-  id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string;
+  id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string; rank?: SchedulerJob['rank'];
   heavy?: string; landingTests?: boolean; ownerTryOverlap?: boolean;
   checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
@@ -46,6 +47,12 @@ export function reserveTryStart(id: string) {
   return () => { ownerStarts.delete(request); };
 }
 const kind = (job: Job) => job.kind ?? 'task-check';
+function rank(job: Job): SchedulerJob['rank'] {
+  if (job.rank !== undefined) return job.rank;
+  const jobKind = kind(job);
+  if (jobKind === 'try-owner' || jobKind === 'release') return 0;
+  return jobKind === 'landing-check' || jobKind === 'landing-batch' ? 1 : 2;
+}
 const label = (job: Job) => job.label ?? `a build for ${job.id}`;
 const byArrival = (a: Job, b: Job) => (a.order ?? 0) - (b.order ?? 0) || a.token.localeCompare(b.token);
 const restartOrder = (a: Job, b: Job) => Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) || (a.queued_at ?? 0) - (b.queued_at ?? 0) || byArrival(a, b);
@@ -292,6 +299,11 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : undefined;
         const request = ownerStarting();
         scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : conflict ?? (holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined));
+        // An earlier job may still be blocked in the scheduler until its next poll.
+        const earlier = !request && !holder && !conflict && !job.build_pid && job.resource && !scheduled.isFront() && state.pending.find(other =>
+          !other.parked && other.resource === job.resource && canLead(other, job)
+          && rank(other) <= rank(job) && byArrival(other, job) < 0);
+        if (earlier) { scheduled.block('Waiting its turn: ' + label(earlier) + ' is ahead for the shared build folder.'); return {}; }
         // A check that was ahead before a restart keeps its turn until it returns or its recovery time ends.
         const parked = !request && !holder && !conflict && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
         if (parked) { scheduled.wait('Waiting its turn: ' + label(parked) + ' was queued before Foreman restarted.'); return {}; }
@@ -356,10 +368,12 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
     pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
   }, () => job.tests?.cores);
   const needs = opts.shadow;
+  const declared = observe.needs();
+  job.rank = kind(job) === 'try-owner' || kind(job) === 'release' ? 0 : declared.rank;
   const scheduled = registerJob(needs.store as ForemanStore, observe.id, label(job),
     { ...needs, parallelFiles: job.tests?.cores ?? needs.parallelFiles }, {
-      ...observe.needs(), ...(job.tests?.isolated && !job.resource && { exclusive: 'tests:' + job.tests.scope }),
-      ...(kind(job) === 'try-owner' || kind(job) === 'release' ? { rank: 0 } : {}),
+      ...declared, ...(job.tests?.isolated && !job.resource && { exclusive: 'tests:' + job.tests.scope }),
+      rank: job.rank,
       pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
       ownerTry: kind(job) === 'try-owner',
     });

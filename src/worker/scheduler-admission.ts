@@ -88,6 +88,7 @@ export class SchedulerAdmission {
     };
     return {
       start,
+      isFront: () => this.isFront(id, entry.task),
       run: <T>(work: () => T) => this.#parent.run(entry, work),
       error: (error: unknown) => this.#reportError('The new scheduler could not read job costs', error),
       updateNeeds: (values: Partial<SchedulerJob>) => { Object.assign(entry.needs, values); },

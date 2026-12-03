@@ -87,7 +87,7 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
     const blocked = Promise.withResolvers<string>();
     const slot = queueBuild(id, signal, undefined, {
       label: id, kind, shadow: kind === 'try-owner' ? { ...shadow, kind: 'build' } : shadow,
-      resource: kind === 'try-owner' ? 'build-folder' : undefined,
+      resource: id === 'check A' ? undefined : 'build-folder',
       onWait: reason => {
         blocked.resolve(reason);
         if (id === 'check A' && reason.includes('free core')) firstCheckWaitingForCore.resolve();
@@ -113,6 +113,68 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
     await done();
   }
   assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+for (const [scenario, name] of [
+  ['arrival', 'Jobs sharing a build folder start in arrival order when the holder releases'],
+  ['rank', 'A landing check can pass an earlier task check on the same build folder'],
+  ['front', 'Moving a job to the front lets it pass an earlier job on the same build folder'],
+  ['restart', 'A restart-held check yields its shared build folder to work that can start'],
+] as const) test(name, async t => {
+  const { store } = await fixture(t);
+  const scheduler = liveScheduler(store, async () => ({ cores: 16, memory: 16 }));
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]);
+  const options = { shadow: { store, project: 'trial', kind: 'build' as const }, resource: 'build-folder',
+    kind: scenario === 'arrival' ? 'try-owner' as const : 'task-check' as const };
+  const holder = await acquireBuildSlot('holder', signal, undefined, options);
+  t.after(holder);
+  const gate = Promise.withResolvers<void>(), atGate = Promise.withResolvers<void>();
+  const aWaiting = Promise.withResolvers<void>(), bWaiting = Promise.withResolvers<void>(), bInTurn = Promise.withResolvers<string>();
+  let armed = false;
+  const a = queueBuild('A', signal, undefined, {
+    ...options, label: 'A', checkScope: scenario === 'restart' ? 'build-folder restart' : undefined,
+    onWait: () => aWaiting.resolve(), refreshTests: async () => {
+      if (armed) { atGate.resolve(); await gate.promise; }
+      return undefined;
+    },
+  });
+  const aEarly = a.ready.then(() => assert.fail('A started before the holder released'));
+  await Promise.race([aWaiting.promise, aEarly]);
+  const b = queueBuild('B', signal, undefined, {
+    ...options, label: 'B trial-0002',
+    ...(scenario === 'rank' && { kind: 'landing-check' as const, shadow: { ...options.shadow, rank: 1 as const } }),
+    onWait: reason => {
+      if (reason.includes('release its shared resources')) bWaiting.resolve();
+      if (reason.startsWith('Waiting its turn: A')) bInTurn.resolve(reason);
+    },
+  });
+  try {
+    const bEarly = b.ready.then(() => assert.fail('B started before A'));
+    await Promise.race([bWaiting.promise, bEarly]);
+    armed = true;
+    await Promise.race([atGate.promise, aEarly, bEarly]);
+    if (scenario === 'front') assert.equal(scheduler.moveToFront('trial-0002'), true);
+    if (scenario === 'restart') checkAdmission.set('build-folder restart', () => true);
+    await holder();
+    if (scenario !== 'arrival') {
+      await Promise.race([b.ready, bInTurn.promise.then(reason => assert.fail(reason))]);
+      assert.deepEqual(heavyLane(), { running: ['B trial-0002'], waiting: ['A'] });
+      return;
+    }
+    assert.match(await Promise.race([bInTurn.promise, bEarly]), /Waiting its turn: A/);
+    gate.resolve();
+    const done = await a.ready;
+    assert.deepEqual(heavyLane(), { running: ['A'], waiting: ['B trial-0002'] });
+    await done();
+    await b.ready;
+    assert.deepEqual(heavyLane(), { running: ['B trial-0002'], waiting: [] });
+  } finally {
+    abort.abort();
+    gate.resolve();
+    await Promise.allSettled([a.ready.then(done => done()), b.ready.then(done => done())]);
+    if (scenario === 'restart') checkAdmission.delete('build-folder restart');
+  }
 });
 
 test('a pending restart holds new checks while the running check finishes', async t => {
