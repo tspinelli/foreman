@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { buildDetails } from '../server/builds.ts';
 import { planApprovalActions } from '../ui/page-plan-approval.js';
+import { stopActions } from '../ui/stop-actions.js';
 import { repairNames } from './build-errors.ts';
 
 export async function taskButtons(store: ForemanStore, task: Task, project: Project) {
@@ -11,7 +12,7 @@ export async function taskButtons(store: ForemanStore, task: Task, project: Proj
   const start = ui.indexOf('function actionsFor(');
   const end = ui.indexOf('// End of task actions (read by worker/chat-context.ts).', start);
   if (start < 0 || end < 0) throw new Error('Could not read the current task actions.');
-  const actions: { key: string; label: string }[] = runInNewContext(ui.slice(start, end) + '\nactionsFor(task)', { task, planApprovalActions, buildBox: () => ({}) });
+  const actions: { key: string; label: string }[] = runInNewContext(ui.slice(start, end) + '\nactionsFor(task)', { task, planApprovalActions, stopActions, buildBox: () => ({}) });
   const buttons = actions.map(({ key, label }) => ({ label, ownerOnly: ['accept', 'accept-anyway', 'approve', 'approve-later', 'use-resolution'].includes(key) || key === 'retry' && label === 'Push again' }));
   if (!['stuck', 'ready'].includes(task.state)) return buttons;
   if (task.worktree && !task.trying?.running) {

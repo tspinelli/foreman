@@ -247,6 +247,11 @@ export function taskFile(value: any): asserts value is Task {
     && (value.overlap.expected_minutes === undefined || Number.isInteger(value.overlap.expected_minutes) && value.overlap.expected_minutes > 0), 'overlap');
   validFile(value.overlap_ok === undefined || typeof value.overlap_ok === 'boolean', 'overlap override');
   validFile(value.merge_with === undefined || typeof value.merge_with === 'string', 'conflicting landing');
+  const secrets = value.secrets;
+  validFile(secrets === undefined || object(secrets) && (secrets.sent_back === undefined || secrets.sent_back === true) && ['found', 'allowed'].every(key =>
+    secrets[key] === undefined || Array.isArray(secrets[key]) && secrets[key].every((entry: unknown) =>
+      object(entry) && typeof entry.rule === 'string' && typeof entry.file === 'string' &&
+      (key === 'allowed' || Number.isSafeInteger(entry.line) && entry.line > 0))), 'landing secrets');
   validFile(value.resolve_files === undefined || fileList(value.resolve_files) && value.resolve_files.length > 0, 'conflicted files');
   const review = value.merge_review;
   validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean')

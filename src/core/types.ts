@@ -173,6 +173,7 @@ export interface Task {
   overlap?: { task: string; files: string[]; why?: string; since?: string; expected_minutes?: number };
   overlap_ok?: boolean;
   merge_with?: string;
+  secrets?: { found?: { rule: string; file: string; line: number }[]; allowed?: { rule: string; file: string }[]; sent_back?: true };
   resolve_files?: string[];
   merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean;
     checks?: { passed: string[]; failed?: { name: string; output: string }[] } };

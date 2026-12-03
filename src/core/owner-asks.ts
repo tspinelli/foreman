@@ -7,6 +7,7 @@ export const defaults = {
   'plan-stale': 'replan', 'plan-wrong': 'circling', stuck: {
     prepare: 'adopt-generated', proposals: 'circling', 'no-change': 'circling', push: 'circling',
     'merge-sensitive': 'circling', merge: 'circling', 'landing-git': 'circling',
+    secrets: 'circling', 'secrets-scan': 'circling',
     'absorbed-work': 'circling', 'fork-point': 'circling', 'arbiter-final': 'circling',
     'root-cause': 'circling', 'fix-no-change': 'circling', 'fix-rounds': 'circling', 'after-merge': 'circling',
     restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'push-moved': 'circling', network: 'circling',

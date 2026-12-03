@@ -1,7 +1,8 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, readdir, rm, chmod, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, readdir, rm, chmod, mkdir, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate } from '../src/core/types.ts';
@@ -14,6 +15,7 @@ import { problemLines } from '../src/worker/index.ts';
 import { buildDetails } from '../src/server/builds.ts';
 import { reworkReport } from '../src/server/rework.ts';
 import { taskSummary } from '../src/server/task-summary.ts';
+import { stopActions } from '../src/ui/stop-actions.js';
 import { fixture, until } from './worker-fixture.ts';
 
 import { frontMatter } from '../src/core/files.ts';
@@ -154,9 +156,103 @@ test('landing merges newer work, checks and pushes to a bare remote without chan
   assert.equal(f.git('rev-parse', 'HEAD'), ownerHead); assert.equal(await readFile(join(f.repo, 'answer.js'), 'utf8'), 'Uncommitted owner work.\n');
   assert.equal((await f.store.getTask(f.task.id)).build, '104'); assert.equal((await f.store.getProject('trial')).last_build, '104');
   const events = await f.store.readEvents(f.task.id);
-  assert.equal(events.filter(e => e.type === 'check-passed').length, 2);
+  assert.equal(events.filter(e => e.type === 'check-passed' && e.data.gate !== 'secrets').length, 2);
   assert.ok(events.some(e => e.text === 'Merging with the latest main.')); assert.ok(events.some(e => e.text === 'Pushed to main.'));
   assert.ok(f.git('branch', '--list', ready.branch));
+});
+
+async function secretsLanding(t: TestContext, request?: string, withRemote = true) {
+  const previousCache = process.env.FOREMAN_CACHE, previousScanner = process.env.FOREMAN_GITLEAKS;
+  const cache = await mkdtemp(join(tmpdir(), 'foreman-landing-cache-'));
+  process.env.FOREMAN_CACHE = cache;
+  t.after(async () => {
+    if (previousCache === undefined) delete process.env.FOREMAN_CACHE;
+    else process.env.FOREMAN_CACHE = previousCache;
+    if (previousScanner === undefined) delete process.env.FOREMAN_GITLEAKS;
+    else process.env.FOREMAN_GITLEAKS = previousScanner;
+    await rm(cache, { recursive: true, force: true }).catch(error => { if (error.code !== 'EPERM') throw error; });
+  });
+  const f = await fixture(t, request);
+  const remote = join(f.root, 'remote.git'), fake = join(f.root, 'fake-gitleaks');
+  if (withRemote) {
+    execFileSync('git', ['init', '-q', '--bare', remote]);
+    f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  }
+  const marker = 'not-a-real-secret';
+  const finding = { rule: 'example-rule', file: 'keys.txt', line: 2 };
+  const report = JSON.stringify([{ RuleID: finding.rule, File: finding.file, StartLine: finding.line, Secret: marker, Match: marker }]);
+  await writeFile(fake, `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --log-opts=*) revisions="\${1#--log-opts=}" ;;
+    --report-path) path="$2"; shift ;;
+  esac
+  shift
+done
+if git log -p $revisions -- keys.txt | grep -q '^+${marker}$'; then
+  printf '%s\\n' '${report}' > "$path"
+else
+  printf '[]\\n' > "$path"
+fi
+`, { mode: 0o700 });
+  process.env.FOREMAN_GITLEAKS = fake;
+  const base = f.git('rev-parse', 'main');
+  await f.start();
+  const ready = await f.state('ready');
+  await writeFile(join(ready.worktree, finding.file), '\n' + marker + '\n');
+  f.git('-C', ready.worktree, 'add', finding.file);
+  f.git('-C', ready.worktree, 'commit', '-qm', 'Add a scanner fixture');
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const stuck = await f.state('stuck');
+  return { f, base, stuck, finding };
+}
+
+test('scenario: a secret found at landing stops the task, allow once lands it and send back queues coding', async t => {
+  const { f, base, stuck, finding } = await secretsLanding(t);
+  assert.match(stuck.needs_you_reason, /^Secrets found before landing: keys\.txt line 2 \(example-rule\)/);
+  assert.deepEqual(stuck.secrets?.found, [finding]);
+  assert.equal(stuck.gates?.find(gate => gate.key === 'secrets')?.status, 'failed');
+  assert.equal(f.git('rev-parse', 'origin/main'), base);
+  const [sendBack, allow] = stopActions(taskSummary(stuck), () => ({}))!;
+  assert.equal(sendBack.label, 'Send back to remove it');
+  assert.equal(sendBack.action, 'retry');
+  assert.ok('answer' in sendBack && typeof sendBack.answer === 'string');
+  const retry = transition(stuck, 'retry', sendBack.answer);
+  assert.ok(retry.ok);
+  assert.equal(retry.task.state, 'queued');
+  assert.equal(retry.task.landing, undefined);
+  assert.equal(retry.task.secrets?.found, undefined);
+  assert.match(retry.task.owner_notes, /Remove the flagged values.*\n\nkeys\.txt line 2 \(example-rule\)/);
+  assert.equal(allow.label, 'Not a secret: allow this once');
+  assert.equal(allow.action, 'accept-anyway');
+  assert.doesNotMatch(await readFile(await f.store.taskFile(stuck.id), 'utf8'), /not-a-real-secret/);
+  assert.ok((await f.store.transition(stuck.id, 'accept-anyway')).ok);
+  const done = await f.state('done');
+  assert.deepEqual(done.secrets, { allowed: [{ rule: finding.rule, file: finding.file }] });
+  const gate = done.gates?.find((g: Gate) => g.key === 'secrets');
+  assert.equal(gate?.status, 'passed');
+  assert.match(gate?.detail ?? '', /^Allowed once by you/);
+  assert.doesNotMatch(JSON.stringify(await f.store.readEvents(stuck.id)), /not-a-real-secret/);
+  assert.notEqual(f.git('rev-parse', 'origin/main'), base);
+});
+
+for (const withRemote of [true, false]) test(`scenario: removing a flagged value after send-back lands without a waiver ${withRemote ? 'with' : 'without'} a remote`, async t => {
+  const { f, base, stuck, finding } = await secretsLanding(t, 'Secrets send-back fixture', withRemote);
+  const flagged = f.git('-C', stuck.worktree, 'rev-parse', 'HEAD');
+  assert.deepEqual(stuck.secrets?.found, [finding]);
+  const [sendBack] = stopActions(taskSummary(stuck), () => ({}))!;
+  assert.ok('answer' in sendBack && typeof sendBack.answer === 'string');
+  assert.ok((await f.store.transition(stuck.id, 'retry', sendBack.answer)).ok);
+  const ready = await f.state('ready');
+  assert.equal(existsSync(join(ready.worktree, finding.file)), false);
+  assert.ok(f.git('-C', ready.worktree, 'rev-list', `${base}..HEAD`).split('\n').includes(flagged));
+  assert.ok((await f.store.transition(stuck.id, 'accept')).ok);
+  const done = await f.state('done');
+  assert.equal(done.secrets?.allowed, undefined);
+  assert.equal(done.gates?.find((gate: Gate) => gate.key === 'secrets')?.status, 'passed');
+  assert.equal(f.git('rev-list', `${base}..${done.landed_commit}`), done.landed_commit);
+  assert.equal(f.git('diff', '--name-only', base, done.landed_commit), 'answer.js');
+  if (withRemote) assert.equal(f.git('rev-parse', 'origin/main'), done.landed_commit);
 });
 
 for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as const) test(`scenario: landing batch ${mode}`, async t => {

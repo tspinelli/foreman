@@ -850,6 +850,7 @@ export class ForemanStore {
         result.task.after = remaining?.length ? remaining : undefined;
       }
       if (action === 'accept-anyway') {
+        if (task.secrets?.found) result.event.text = 'Allowed the flagged lines once as not secrets; landing it now.';
         const reviews = await this.readReviews(id);
         result.event.data.accepted_findings = (task.gates ?? []).filter(g => g.status === 'failed').flatMap(gate => {
           const latest = reviews.findLast(r => r.gate === gate.key);

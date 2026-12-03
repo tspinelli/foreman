@@ -5,6 +5,7 @@ import { readTryFields } from "./project-fields.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
+import { stopActions } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
@@ -545,10 +546,8 @@ function actionsFor(t) {
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
-    if (t.proposal_id && /changed since this proposal/.test(t.needs_you_reason || "")) return [
-      { key: "refresh-proposals", action: "retry", label: "Apply the proposals that still fit and refresh the others", busy: "Checking approved changes…", primary: true },
-      { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
-    ];
+    const special = (t.proposal_id || t.secrets?.found) && stopActions(t, buildBox);
+    if (special) return special;
     const push = t.landing && t.needs_you_reason?.startsWith("The push was rejected:");
     const list = [
       { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, hint: push && "Pushes the accepted work again. Nothing is coded again." },
@@ -886,7 +885,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     const error = stagePart === "main" && store.errors.get(t.id);
     return error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "";
   }
-  if (mayBeFixed && !t.merge_review) {
+  if (mayBeFixed && !t.merge_review && !t.secrets?.found) {
     const retry = list.find(a => a.key === "retry");
     if (retry) {
       for (const action of list) action.primary = action === retry;

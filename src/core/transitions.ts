@@ -1,6 +1,6 @@
 import { hiccup, landingCheckStop, retryLandingCheck } from './task-stop.ts';
 import { featureReviewDefault } from './owner-asks.ts';
-import { stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
+import { secretsStop, stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
 import { isCodeTask } from './decision.ts';
@@ -58,6 +58,8 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string } = {}): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
+  const secretsFound = task.state === 'stuck' && task.needs_you_reason.startsWith(secretsStop) ? task.secrets?.found ?? [] : [];
+  const secretsStopped = secretsFound.length > 0;
   if (task.kind && ['decide', 'choose', 'stop-here', 'finish-unlanded', 'land', 'nothing-to-land', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || !task.kind && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (task.kind === 'batch' && (action === 'follow-up' || action === 'finish' && !task.batch?.approved?.length)) state = undefined;
   if (action === 'quick' && (task.kind || task.lane !== 'fast' || task.after?.length)) state = undefined;
@@ -79,10 +81,12 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length &&
       (task.replan ? task.replan.same_scope : task.auto_plan || task.size === 'small' &&
         !(task.lane === 'full' && task.lane_source === 'owner') && !task.jira_key && !task.from_research && !task.suggested_from)) state = 'queued';
-  if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || (task.landing || task.worker?.landing_fix?.gate === g.key) && task.needs_you_reason.startsWith(landingCheckStop)))) state = undefined;
+  if (action === 'accept-anyway' && !secretsStopped &&
+    !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || (task.landing || task.worker?.landing_fix?.gate === g.key) && task.needs_you_reason.startsWith(landingCheckStop)))) state = undefined;
   if (task.feature_work) {
     const allowed = task.feature_work.action === 'try' ? ['cancel'] :
       ['stuck', 'landed', 'retry', 'more-budget', 'use-resolution', 'resolve-myself', 'cancel',
+        ...(secretsStopped ? ['accept-anyway'] : []),
         ...(task.feature_work.action === 'finish' ? ['accept', 'ready'] : [])];
     if (!allowed.includes(action) || task.state === 'done' || action === 'accept' && task.state !== 'ready') state = undefined;
     if (task.feature_work.action === 'finish' && action === 'ready' && task.state === 'landing') state = 'ready';
@@ -102,6 +106,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     task.worker?.result && (hiccup(task.needs_you_reason) === 'base-moved' ||
       task.needs_you_reason.includes('This happened again after Foreman tried once on its own.') && hiccup(task.needs_you_reason));
   if (resumeCheckMerge) state = 'checking';
+  if (secretsStopped && action === 'retry') state = task.feature_work ? 'landing' : 'queued';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
@@ -185,8 +190,26 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     // A broken project command needs setup and checks again, not another no-op coding run.
     ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
+  if (secretsStopped && action === 'accept-anyway') {
+    const allowed = [...(task.secrets?.allowed ?? [])];
+    for (const { rule, file } of secretsFound) {
+      if (!allowed.some(entry => entry.rule === rule && entry.file === file)) allowed.push({ rule, file });
+    }
+    updated.secrets = task.secrets?.sent_back ? { allowed, sent_back: true } : { allowed };
+    const detail = 'Allowed once by you as not a secret: ' + allowed.map(({ file, rule }) => `${file} (${rule})`).join(', ');
+    updated.gates = updated.gates?.map(g => g.key === 'secrets' ? { ...g, status: 'passed', detail } : g);
+  }
+  if (secretsStopped && action === 'retry') {
+    updated.landing = undefined;
+    const allowed = task.secrets?.allowed;
+    updated.secrets = task.feature_work ? allowed && { allowed } : { allowed, sent_back: true };
+    updated.gates = updated.gates?.filter(g => g.key !== 'secrets');
+  }
+  const accepted = action === 'accept-anyway' && !secretsStopped
+    ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.`
+    : copy['accept-anyway'];
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.')  : retryTests && action === 'more-budget' ? 'Gave the Tests gate 45 more minutes and queued another try.' : copy[action];
+  const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? accepted : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.')  : retryTests && action === 'more-budget' ? 'Gave the Tests gate 45 more minutes and queued another try.' : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text: closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith(landingCheckStop) ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

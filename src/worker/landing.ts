@@ -19,6 +19,7 @@ import { landingCommand } from './stage-command.ts';
 import { applyingProposalPaths, prepareProposal } from './proposal-refresh.ts';
 import { abortMergeSafely, mergeHead, mergeRetryAdvice, preparedResolution } from './merge-state.ts';
 import { BudgetStop } from './task-budget.ts';
+import { SecretScanError, scanCommits, secretsFindingText, secretsGate, secretsPassed, secretsSkipped, secretsStopText, withSecretsGate } from './secret-scan.ts';
 
 // Landing several waiting tasks together, moved intact from the Worker class (this. → host.).
 interface LandingHost {
@@ -88,8 +89,23 @@ export async function revertLandingProblem(store: ForemanStore, reverts: NonNull
 // A batch lands on the project base, so feature stories and feature work land one by one.
 const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.feature_work && !task.proposal_id && !task.merge_review &&
   !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch && !task.landing?.resolved_files &&
-  !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running &&
+  !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running && !task.secrets?.sent_back &&
   Boolean(task.base && task.branch && task.worktree);
+
+async function scanLandingSecrets(store: ForemanStore, task: Task, tip: string, signal: AbortSignal, fetched?: string) {
+  const range = `${task.base}..${tip}` + (fetched ? ` ^${fetched}` : '');
+  return scanCommits(task.worktree!, task.base!, range, task.secrets?.allowed ?? [], signal, await store.path('cache', 'secret-scan'));
+}
+
+function clearedSecretsGate(task: Task, skipped?: true, squashed?: boolean) {
+  if (skipped) return secretsGate('skipped', secretsSkipped);
+  const previous = task.secrets?.allowed?.length && task.gates?.find(g => g.key === 'secrets' && g.status === 'passed');
+  return previous || secretsGate('passed', squashed ? 'Secrets check passed: gitleaks found nothing in the changes ready to land.' : secretsPassed);
+}
+
+async function recordSecretsCheck(host: Pick<LandingHost, 'event'>, id: string, gate: Gate) {
+  await host.event(id, gate.status === 'skipped' ? 'gate-skipped' : 'check-passed', gate.detail, { gate: gate.key });
+}
 
 export async function landBatch(host: LandingHost, ctx: Context, project: Project, first: Task): Promise<boolean> {
   const limit = (await host.store.readSettings()).landing_batch_size ?? 5;
@@ -144,7 +160,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       return landed;
     }
 
-    const members: { task: Task; source: string; commit: string }[] = [];
+    const members: { task: Task; source: string; commit: string; secrets: Gate }[] = [];
     await run(['reset', '--hard', fetched]);
     for (const task of queue.slice(0, limit)) {
       if (!batchEligible(task) || host.recovering.has(task.id) || (task.id !== first.id && host.active.has(task.id)) || host.chats.has(`task:${task.id}`)) break;
@@ -152,6 +168,9 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       const from = (args: string[]) => git(task.worktree!, args, signal);
       if (await from(['status', '--porcelain']) || await from(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) break;
       const source = await from(['rev-parse', 'HEAD']);
+      const scan = await scanLandingSecrets(host.store, task, source, signal, fetched).catch(() => undefined);
+      signal.throwIfAborted();
+      if (!scan || scan.findings?.length) break;
       const parent = await run(['rev-parse', 'HEAD']);
       try {
         await run(['merge', '--squash', '--no-commit', source]);
@@ -167,7 +186,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       if (await run(['diff', '--cached', '--name-only'])) {
         await run(['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`]);
       }
-      members.push({ task, source, commit: await run(['rev-parse', 'HEAD']) });
+      members.push({ task, source, commit: await run(['rev-parse', 'HEAD']), secrets: clearedSecretsGate(task, scan.skipped) });
     }
     if (members.length < 2) return false;
 
@@ -190,11 +209,13 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       }
       return false;
     }
-    for (const { task, commit, source } of members) {
+    for (const { task, commit, source, secrets } of members) {
       await host.store.updateTask(task.id, current => {
         if (current.state !== 'landing' || landingQueuedAt(current) !== landingQueuedAt(task)) throw new Interrupted('The owner changed the task.');
-        return { ...current, landing_queued_at: landingQueuedAt(task), landing: { checks_pending: false, batch: { commit, source, tip, members: members.map(item => item.task.id), test_ms, checked: checks.length > 0 } } };
+        return { ...current, gates: withSecretsGate(current.gates, secrets), landing_queued_at: landingQueuedAt(task),
+          landing: { checks_pending: false, batch: { commit, source, tip, members: members.map(item => item.task.id), test_ms, checked: checks.length > 0 } } };
       });
+      await recordSecretsCheck(host, task.id, secrets);
     }
     // Validate the accepted branches together before publishing their shared tip.
     const lockAndPush = async (index: number): Promise<void> => {
@@ -344,6 +365,48 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   const stop = async (reason: string, statusSignal = signal) => {
     const inProgress = !landingNetworkLine(reason) && task.worktree && await mergeHead(task.worktree, statusSignal).catch(() => '');
     await host.move(ctx, 'stuck', inProgress ? reason + ' ' + mergeRetryAdvice(base || 'the base branch') : reason);
+  };
+  const secretsClear = async (fetched?: string) => {
+    const run = (args: string[]) => git(task.worktree!, args, signal);
+    let squash: { head: string; tree: string; commit: string } | undefined;
+    let scan;
+    try {
+      if (task.secrets?.sent_back && !feature) {
+        // Scan the tree that will land so a deletion can clear a finding from discarded commits.
+        const parent = fetched ?? task.base!;
+        const head = await run(['rev-parse', 'HEAD']);
+        await run(['merge-base', '--is-ancestor', parent, head]);
+        const tree = await run(['rev-parse', head + '^{tree}']);
+        const title = `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`;
+        const commit = await run(['commit-tree', tree, '--no-gpg-sign', '-p', parent, '-m', title, '-m', `Foreman task ${task.id}`]);
+        squash = { head, tree, commit };
+      }
+      scan = await scanLandingSecrets(host.store, task, squash?.commit ?? 'HEAD', signal, fetched);
+    } catch (error) {
+      signal.throwIfAborted();
+      await stop(error instanceof SecretScanError ? error.message : "The secrets scan couldn't run. Try again.");
+      return false;
+    }
+    if (scan.findings?.length) {
+      const found = scan.findings;
+      const gate = secretsGate('failed', secretsFindingText(found));
+      task = await host.save(ctx, current => ({ ...current, secrets: { ...current.secrets, found }, gates: withSecretsGate(current.gates, gate) }));
+      await stop(secretsStopText(found));
+      return false;
+    }
+    if (squash && !fetched) {
+      // A local-only landing keeps the task branch, so point it at the squashed commit.
+      try { await run(['update-ref', 'HEAD', squash.commit, squash.head]); }
+      catch {
+        signal.throwIfAborted();
+        await stop("Couldn't merge: Foreman could not save the scanned commit on the task branch. Try again.");
+        return false;
+      }
+    }
+    const gate = clearedSecretsGate(task, scan.skipped, Boolean(squash));
+    task = await host.save(ctx, current => ({ ...current, gates: withSecretsGate(current.gates, gate) }));
+    await recordSecretsCheck(host, task.id, gate);
+    return { tree: squash?.tree };
   };
   const checkStopped = async (check: Check, baseCommit: string) => {
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
@@ -504,7 +567,14 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             return;
           }
         }
+        const scanned = await secretsClear(fetched);
+        if (!scanned) return;
         if (!syncing) {
+          if (task.gates?.some(g => g.key === 'secrets' && g.status === 'passed') &&
+              await run(['write-tree']) !== (scanned.tree ?? await run(['rev-parse', 'HEAD^{tree}']))) {
+            await stop('The task copy has staged changes outside the secrets scan. Commit them in the working folder, then choose Try again.');
+            return;
+          }
           // One commit per accepted task or feature on the destination branch.
           await run(['reset', '--soft', fetched]);
           let staged = true;
@@ -547,6 +617,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         const failed = checks.find(check => check.exit);
         if (failed) { await checkStopped(failed, task.base!); return; }
       }
+      if (!await secretsClear()) return;
       await host.event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
     }
     if (task.files) try {

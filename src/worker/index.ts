@@ -1679,7 +1679,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
     const task = await store.createTask(id, { attachments, title: title?.trim() || session?.title?.trim() || messages.find(m => m.role === 'you')!.text.slice(0, 100) || 'Chat images', request: session?.request?.trim() || messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
       ...task, state: 'checking', plan_version: PLAN_VERSION, steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
       plan: '## Done when\nThe requested change passes the project gates.',
-      worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run the project gates and review the diff against the request.', learned: [] } },
+      worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run checks. Review the diff.', learned: [], check_steps: [], watch_for: [] } },
     } : task);
     if (changes) await store.clearProjectChat(id);
     return store.getTask(task.id);

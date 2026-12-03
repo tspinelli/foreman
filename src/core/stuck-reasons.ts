@@ -3,6 +3,7 @@ import type { TaskEvent } from './types.ts';
 
 export const testsBudgetStop = 'The Tests gate ran out of its time budget.';
 export const testsBudgetMinutes = 45;
+export const secretsStop = 'Secrets found before landing:';
 
 const reasons: [RegExp, string, string][] = [
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
@@ -11,6 +12,8 @@ const reasons: [RegExp, string, string][] = [
   [/^Fix again plan has no root cause/i, 'root-cause', 'Fix again plan missing root cause'],
   [/^The agent finished without changing anything/i, 'no-change', 'Agent changed nothing'],
   [/^The push was rejected:/i, 'push', 'Push rejected'],
+  [/^Secrets found before landing:/, 'secrets', 'Secrets found before landing'],
+  [/^The secrets scan couldn't run|^The task copy has staged changes outside the secrets scan/, 'secrets-scan', 'Secrets scan could not finish'],
   [/^Couldn't merge:.*is marked sensitive\b/i, 'merge-sensitive', 'Merge touched a sensitive file and needs your review'],
   [/^(Couldn't merge: (the latest .* changed the same lines|it conflicts with newer work)|Could not prepare the copy during the merge:)/i, 'merge', 'Could not merge (merge conflicts)'],
   [/^Couldn't merge:/i, 'landing-git', 'Landing stopped on a Git or remote error'],

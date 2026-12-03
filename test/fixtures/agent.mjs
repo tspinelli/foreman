@@ -1,5 +1,5 @@
 import './provider-status.mjs';
-import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
 if (args.includes('--help')) { console.log('  --model <model>  Model alias (e.g. "sonnet", "opus")'); process.exit(0); }
@@ -335,6 +335,7 @@ if (step === 'research') {
       appendFileSync('optional.test.js', "test('service fallback', () => {});\n");
     }
     if (step === 'code' && request.includes('feature-second-story')) writeFileSync('feature.txt', 'Second story.\n');
+    if (step === 'code' && request === 'Secrets send-back fixture' && prompt.includes('Remove the flagged values')) unlinkSync('keys.txt');
     if (step === 'code' && request.includes('db-0008')) writeFileSync('client/screen.css', '.screen { display: grid; }\n');
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
