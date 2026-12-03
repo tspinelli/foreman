@@ -1,4 +1,4 @@
-import { linkReferences } from '../core/shared.ts';
+import { linkReferences, shareFiles } from '../core/shared.ts';
 import { guardReferences } from './references.ts';
 import { stageCommand } from './stage-command.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
@@ -11,16 +11,18 @@ import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, r
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite, ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project, WaitKind } from '../core/index.ts';
-import { firstLine } from './landing.ts';
+import { firstLine, Interrupted } from './landing.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
 import type { Job } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
+import { Paused } from './verify-jobs.ts';
 
 export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; locks?: string[]; key?: string; log?: string; redone?: string[] }
 export class PreparationError extends ForemanError {
   constructor(message: string) { super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED'); }
 }
+export class MergePreparationError extends PreparationError {}
 export function preparationErrorLine(error: unknown) {
   if (!(error instanceof PreparationError)) return firstLine(error);
   const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
@@ -84,6 +86,10 @@ export async function inspectPreparation(project: Project, tree: string): Promis
 
 export function generatedPairs(project: Project, info: PreparationInfo) {
   return project.prepare?.generated_from ?? defaultGeneratedPairs(info.locks ?? [], info.pods);
+}
+
+export function packageLockSources(project: Project, lock: string) {
+  return [join(dirname(lock), 'package.json'), ...(project.prepare?.generated_from?.[lock] ?? [])];
 }
 
 function generatedFromChanges(pairs: Record<string, string[]>, files: string[]) {
@@ -165,17 +171,32 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
   return missing;
 }
 
-/** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
-export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
+type PrepareOptions = {
   kind?: 'try-owner' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare';
   pageCheckState?: string; podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
-} = {}): Promise<PreparationInfo> {
-  const redone: string[] = [];
+  shareLog?: (text: string) => Promise<void>;
+};
+
+/** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
+export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: PrepareOptions = {}): Promise<PreparationInfo> {
   const signal = options.signal ?? new AbortController().signal;
+  const merging = await git(tree, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], signal).then(() => true, () => false);
+  signal.throwIfAborted();
+  try {
+    return await prepare(store, project, tree, options, signal, merging);
+  } catch (error) {
+    if (!merging || signal.aborted || error instanceof Paused || error instanceof Interrupted || (error instanceof Error && error.name === 'AbortError')) throw error;
+    throw new MergePreparationError(`Could not prepare the copy during the merge: ${firstLine(error)}`);
+  }
+}
+
+async function prepare(store: ForemanStore, project: Project, tree: string, options: PrepareOptions, signal: AbortSignal, merging: boolean): Promise<PreparationInfo> {
+  const redone: string[] = [];
   const actual = await realpath(tree), owner = await realpath(project.repo);
   const ownerRelative = relative(owner, actual);
   if (!ownerRelative || ownerRelative !== '..' && !ownerRelative.startsWith('..' + sep) && !ownerRelative.startsWith(sep)) throw new PreparationError('Foreman prepares task copies only, never your own checkout.');
-  await linkReferences(project, actual, store);
+  if (options.shareLog) await shareFiles(project, actual, options.shareLog, false, store);
+  else await linkReferences(project, actual, store);
   const root = await workdir(actual, project.subdir), info = await inspectPreparation(project, actual);
   const force = options.force ?? (options.acceptPodfileLock ? 'pods' : undefined);
   let key: string | undefined;
@@ -221,6 +242,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       signal.throwIfAborted();
       await mkdir(cacheRoot, { recursive: true });
       const pairs = generatedPairs(project, info);
+      const unmerged = new Set(merging ? (await git(root, ['diff', '--name-only', '--diff-filter=U', '--relative', '-z'], signal)).split('\0').filter(Boolean) : []);
       const changed = options.base ? (await git(root, ['diff', '--name-only', '--relative', '--no-renames', '-z', options.base, '--', '.'], signal)).split('\0').filter(Boolean) : [];
       const affected = generatedFromChanges(pairs, changed);
       const podPackage = (folder: string) => {
@@ -236,18 +258,22 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       }
       const hashesFile = state.replace(/\.json$/, '.lockfiles.json');
       const hashes = JSON.parse(await readFile(hashesFile, 'utf8').catch((error) => { if (error.code === 'ENOENT') return '{}'; throw error; }));
+      let deferred = false;
       for (const lock of info.locks ?? []) {
-        if (!affected.has(lock)) continue;
+        const conflicted = unmerged.has(lock);
+        if (merging && packageLockSources(project, lock).some(source => unmerged.has(source))) { deferred = true; continue; }
+        if (!conflicted && !affected.has(lock)) continue;
+        const sources = pairs[lock] ?? packageLockSources(project, lock);
         const path = await inside(root, lock), folder = dirname(path), name = basename(lock);
         const signature = async () => {
           const hash = createHash('sha256');
-          for (const source of [...pairs[lock], lock]) {
+          for (const source of [...sources, lock]) {
             const bytes = await readFile(await inside(root, source)).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
             hash.update(JSON.stringify([source, bytes?.length])).update(bytes ?? '');
           }
           return hash.digest('hex');
         };
-        if (hashes[lock] === await signature()) continue;
+        if (!conflicted && hashes[lock] === await signature()) continue;
         if (needsSlot()) return 'Updating package lockfiles';
         const legacy = /(?:^|\s)--legacy-peer-deps(?:\s|$)/.test([project.setup, project.prepare?.install_command].join(' '));
         const command = name === 'pnpm-lock.yaml' ? 'pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts' :
@@ -255,7 +281,14 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           'npm install --package-lock-only --ignore-scripts --no-audit --no-fund' + (legacy ? ' --legacy-peer-deps' : '');
         const before = await readFile(path);
         await log(`Updating ${lock}.`);
-        try { await shell(command, folder); }
+        try {
+          if (conflicted) {
+            // Give the package manager a valid starting lockfile while preserving the conflict in the index.
+            const seed = (side: string) => git(root, ['--literal-pathspecs', 'checkout', side, '--', lock], signal);
+            await seed('--ours').catch(() => { signal.throwIfAborted(); return seed('--theirs'); });
+          }
+          await shell(command, folder);
+        }
         catch (error) {
           await writeFile(await inside(root, lock), before);
           if (!(error instanceof PreparationError)) throw error;
@@ -266,12 +299,15 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             code ? 'Foreman could not reach the registry. Check the connection and retry.' : 'The package manager failed. See its output below.';
           throw new PreparationError(`${name === 'yarn.lock' ? 'yarn' : name === 'pnpm-lock.yaml' ? 'pnpm' : 'npm'} could not update ${lock}${code ? ' (' + code + ')' : ''}. ${reason}\n${error.message.split('\n').slice(-20).join('\n')}\nFull output: ${logFile}`);
         }
-        if (await git(root, ['--literal-pathspecs', 'diff', '--name-only', 'HEAD', '--', lock], signal)) {
-          await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${lock} from ${pairs[lock].join(' + ')}`, '-m', `Foreman ran ${command}.`, '--', lock], signal);
+        if (merging) await git(root, ['--literal-pathspecs', 'add', '--', lock], signal);
+        else if (await git(root, ['--literal-pathspecs', 'diff', '--name-only', 'HEAD', '--', lock], signal)) {
+          await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${lock} from ${sources.join(' + ')}`, '-m', `Foreman ran ${command}.`, '--', lock], signal);
         }
         hashes[lock] = await signature();
         await atomicWrite(hashesFile, JSON.stringify(hashes));
       }
+      // Install commands need a valid manifest and lockfile. Resume once the sources are staged.
+      if (deferred) return { ...info, log: logFile, redone };
       key = await keyFor(project, root, info);
       let cache = join(cacheRoot, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
@@ -440,7 +476,8 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
               const changes = podChanges(before.toString(), await readFile(await inside(root, path), 'utf8'));
               return changes.length ? ['-m', podTable(changes.map(change => ({ ...change, path })))] : [];
             }));
-            if (automatic) await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${[...accepted.keys()].join(', ')} from pod install`, '-m', 'Foreman regenerated this file because the task changed its dependencies.', ...tables.flat(), '--', ...accepted.keys()], signal);
+            if (merging) await git(root, ['--literal-pathspecs', 'add', '--', ...accepted.keys()], signal);
+            else if (automatic) await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${[...accepted.keys()].join(', ')} from pod install`, '-m', 'Foreman regenerated this file because the task changed its dependencies.', ...tables.flat(), '--', ...accepted.keys()], signal);
             else await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', `Foreman kept the lockfile pod install wrote during preparation, ${authorization}.`, ...tables.flat(), '--', ...accepted.keys()], signal);
           }
         } catch (error) {
@@ -448,7 +485,8 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           throw error;
         }
         if (accepted.size) {
-          await log(`Committed ${[...accepted.keys()].join(', ')} to this task's branch.`);
+          const paths = [...accepted.keys()].join(', ');
+          await log(merging ? `Staged ${paths} with the merge.` : `Committed ${paths} to this task's branch.`);
           key = await keyFor(project, root, info);
           cache = join(cacheRoot, key);
         }

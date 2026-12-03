@@ -1,12 +1,12 @@
 import './process-fixture.ts';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, symlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { ForemanStore } from '../src/core/index.ts';
-import type { Project } from '../src/core/index.ts';
+import { checkOnlyStop, ForemanStore } from '../src/core/index.ts';
+import type { Project, Task } from '../src/core/index.ts';
 import { repoCheck } from '../src/core/repositories.ts';
 import { prepareCopy, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote, preparationStorage, clearPrepared } from '../src/worker/preparation.ts';
 
@@ -119,6 +119,20 @@ for (const approved of [false, true]) test(approved
   assert.equal(await readFile(calls, 'utf8'), approved ? 'B' : 'BB');
 });
 
+async function fakeNpm(t: TestContext, root: string) {
+  const bin = join(root, 'bin'), calls = join(root, 'args');
+  await mkdir(bin);
+  await writeFile(join(bin, 'npm'), `#!/bin/sh
+echo "$*" >> '${calls}'
+if grep -q '^<<<<<<<' package-lock.json; then exit 1; fi
+echo updated > package-lock.json
+`, { mode: 0o755 });
+  const previousPath = process.env.PATH;
+  process.env.PATH = bin + ':' + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
+  return calls;
+}
+
 test('changed manifest regenerates and commits only its package and pod lockfiles', async t => {
   const f = await fixture(t);
   await mkdir(join(f.repo, 'ios'));
@@ -135,15 +149,7 @@ test('changed manifest regenerates and commits only its package and pod lockfile
   await writeFile(join(tree, 'package.json'), '{"dependencies":{"example":"2"}}');
   git('commit', '-qam', 'Change manifest');
 
-  const bin = join(f.root, 'bin'), calls = join(f.root, 'args');
-  await mkdir(bin);
-  await writeFile(join(bin, 'npm'), `#!/bin/sh
-echo "$*" >> '${calls}'
-echo updated > package-lock.json
-`, { mode: 0o755 });
-  const previousPath = process.env.PATH;
-  process.env.PATH = bin + ':' + previousPath;
-  t.after(() => { process.env.PATH = previousPath; });
+  const calls = await fakeNpm(t, f.root);
   const project = { ...f.project, prepare: { install_command: 'mkdir -p node_modules', pod_command: 'mkdir -p Pods; echo new > Podfile.lock; cp Podfile.lock Pods/Manifest.lock; echo churn > project.pbxproj' } };
   await prepareCopy(f.store, project, tree, { base });
   await prepareCopy(f.store, project, tree, { base });
@@ -153,6 +159,51 @@ echo updated > package-lock.json
   assert.equal(git('show', 'HEAD:package-lock.json'), 'updated');
   assert.equal(git('show', 'HEAD:ios/project.pbxproj'), 'original');
   assert.equal(git('status', '--porcelain'), '');
+});
+
+for (const conflicted of [false, true]) test(conflicted
+  ? 'preparation regenerates and stages a conflicted package lockfile'
+  : 'preparation stages a regenerated package lockfile for the merge commit', async t => {
+  const f = await fixture(t);
+  const subdir = conflicted ? 'client' : '';
+  await mkdir(join(f.repo, subdir), { recursive: true });
+  const lock = join(subdir, 'package-lock.json');
+  const manifest = join(subdir, 'package.json');
+  await writeFile(join(f.repo, manifest), '{}\n');
+  await writeFile(join(f.repo, lock), 'base\n');
+  const tree = await f.tree('copy'), base = f.git('rev-parse', 'HEAD');
+  f.git('config', 'user.name', 'Test');
+  f.git('config', 'user.email', 'test@localhost');
+  f.git('config', 'commit.gpgsign', 'false');
+  const git = (...args: string[]) => f.git('-C', tree, ...args);
+  await writeFile(join(tree, conflicted ? lock : 'task.txt'), 'task\n');
+  git('add', '.'); git('commit', '-qm', 'Task change');
+  const head = git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, conflicted ? lock : manifest), conflicted ? 'incoming\n' : '{"dependencies":{"example":"2"}}\n');
+  f.git('commit', '-qam', 'Incoming change');
+  const incoming = f.git('rev-parse', 'HEAD');
+  if (conflicted) {
+    assert.throws(() => git('merge', '--no-commit', incoming));
+    assert.equal(git('diff', '--name-only', '--diff-filter=U'), lock);
+  } else git('merge', '--no-commit', incoming);
+  const calls = await fakeNpm(t, f.root);
+  const project = { ...f.project, subdir, prepare: { install_command: 'mkdir -p node_modules' } };
+  await prepareCopy(f.store, project, tree, conflicted ? {} : { base });
+  assert.equal(await readFile(calls, 'utf8'), 'install --package-lock-only --ignore-scripts --no-audit --no-fund\n');
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('rev-parse', 'MERGE_HEAD'), incoming);
+  assert.equal(git('diff', '--name-only', '--diff-filter=U'), '');
+  assert.equal(git('show', ':' + lock), 'updated');
+  git('commit', '--no-edit');
+  assert.equal(git('rev-parse', 'HEAD^2'), incoming);
+  assert.equal(git('show', 'HEAD:' + lock), 'updated');
+});
+
+test('Try again retries checks after preparation fails during a merge', () => {
+  assert.equal(checkOnlyStop({ state: 'stuck' } as Task, [{
+    t: new Date().toISOString(), type: 'stuck', data: {},
+    text: 'Could not prepare the copy during the merge: npm could not update package-lock.json.',
+  }]), true);
 });
 
 test('a pod pinned by Podfile.lock that upgraded packages no longer accept is updated by name, not left as a failure', async t => {

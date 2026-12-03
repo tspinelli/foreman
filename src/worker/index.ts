@@ -1120,7 +1120,7 @@ export class Worker {
       task: this.#task.bind(this), save: this.#save.bind(this),
       move: this.#move.bind(this),
       checks: this.#checks.bind(this),
-      agent: this.#agent.bind(this),
+      agent: this.#agent.bind(this), prepareTaskCopy: this.#prepareTaskCopy.bind(this),
       prepareProposal: this.#prepareProposal.bind(this),
       landingHost: () => this.#landingHost(),
     };
@@ -1524,10 +1524,10 @@ export class Worker {
     return this.#save(ctx, task => { Object.assign(task.gates!.find(g => g.key === key)!, update); return task; });
   }
   async #prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin) {
-    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text), false, this.store);
     const alreadyWaitingForSlot = ctx.building !== undefined;
     const waitMessage = landingCheckWait(origin, task.landing?.checks_pending);
     await prepareCopy(this.store, project, task.worktree!, {
+      shareLog: text => this.#event(ctx.id, 'share', text),
       kind: origin, base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id,
       log: text => this.#event(ctx.id, 'setup-started', text),
       onWait: waitMessage ? (reason, _holder, kind) => this.store.activity(ctx.id, kind === 'queue' ? waitMessage : reason, true, kind) : undefined,
