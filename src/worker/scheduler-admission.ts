@@ -96,9 +96,9 @@ export class SchedulerAdmission {
       poll: () => this.#poll(),
       wait: (reason: string) => { entry.reason = reason; },
       block: (reason?: string) => { entry.blocked = reason; if (reason) entry.reason = reason; },
-      claim: () => {
+      claim: (stalled = false) => {
         let result: SchedulerDecision | undefined;
-        try { result = this.#decisions().find(result => result.id === id); }
+        try { result = this.#decisions(stalled ? id : undefined).find(result => result.id === id); }
         catch (error) { this.#reportError('The new scheduler could not choose a job', error); }
         if (result?.start) { start(); return true; }
         if (result && !result.start) entry.reason = result.reason;
@@ -118,7 +118,7 @@ export class SchedulerAdmission {
     };
   }
 
-  #decisions() {
+  #decisions(stalledId?: string) {
     const budget = this.#budget;
     if (!budget) return [];
     const now = this.services.now();
@@ -130,6 +130,7 @@ export class SchedulerAdmission {
     });
     const waiting = jobs.filter(job => !job.running && !job.blocked).map(job => ({
       ...job.needs, front: this.#front === (job.task ?? job.needs.id),
+      stalled: job.needs.id === stalledId,
     }));
     const decisions = scheduleJobs(budget, running, waiting, now, undefined, true);
     const isRelease = (job: SchedulerJob) => job.exclusive?.startsWith('release-and-signing:');

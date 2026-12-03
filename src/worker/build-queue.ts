@@ -41,6 +41,8 @@ const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
 const active = new Map<string, { base: string; job: Job; releasing: boolean }>();
 const ownerStarts = new Set<{ id: string }>();
+let stallMs = 120_000;
+export function setHeavyLaneStallMs(ms = 120_000) { stallMs = ms; }
 export function reserveTryStart(id: string) {
   const request = { id };
   ownerStarts.add(request);
@@ -233,6 +235,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     state.pending.push(job);
   }, signal);
   const ownerTry = kind(job) === 'try-owner';
+  let laneIdleSince: number | undefined;
   const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
   // Remember the overlap even if Try it finishes before the landing check does.
   const markOwnerTryOverlap = (state: State) => {
@@ -246,6 +249,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
       if (checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
       const request = ownerStarting();
       if (request) {
+        laneIdleSince = undefined;
         scheduled.block('Waiting for Try it to start for ' + request.id);
         await notify(request.id, 'Waiting for Try it to start for ' + request.id, 'queue');
         await sleep(100, undefined, { signal });
@@ -267,6 +271,10 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
       const step: Admission = await update(base, state => {
         recover(state, dead);
         state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
+        const now = Date.now();
+        if (!state.holders.length && !state.pending.some(other => !other.parked && byArrival(other, job) < 0)) {
+          laneIdleSince ??= now;
+        } else laneIdleSince = undefined;
         const adopted = job.build_pid && state.holders.find(other => other.build_pid === job.build_pid && dead.matches(other));
         if (adopted) {
           adopted.owner = job.owner;
@@ -307,7 +315,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         // A check that was ahead before a restart keeps its turn until it returns or its recovery time ends.
         const parked = !request && !holder && !conflict && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
         if (parked) { scheduled.wait('Waiting its turn: ' + label(parked) + ' was queued before Foreman restarted.'); return {}; }
-        if (!job.build_pid && !scheduled.claim()) return {};
+        if (!job.build_pid && !scheduled.claim(laneIdleSince !== undefined && now - laneIdleSince >= stallMs)) return {};
         state.pending = state.pending.filter(other => other.token !== job.token);
         job.started = Date.now();
         markOwnerTryOverlap(state);

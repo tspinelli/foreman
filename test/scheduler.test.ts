@@ -171,6 +171,22 @@ test('scheduler applies machine pressure holds according to live job admission',
   ]);
 });
 
+test('a stalled job can exceed the budget with light work running but respects holds and exclusives', () => {
+  const smallBudget = { cores: 2, memory: 16 };
+  const running = [job('light', { exclusive: 'shared' })];
+  const check = job('check', { cores: 4, rank: 2 });
+  assert.deepEqual(scheduleJobs(smallBudget, running, [check], 0), [
+    { id: 'check', start: false, reason: 'needs 4 cores, 1 free' },
+  ]);
+  const stalled = { ...check, stalled: true };
+  assert.deepEqual(scheduleJobs(smallBudget, running, [stalled], 0), [{ id: 'check', start: true }]);
+  const hold = 'The Mac is busy (warn memory pressure).';
+  assert.deepEqual(scheduleJobs({ ...smallBudget, hold }, running, [stalled], 0), [{ id: 'check', start: false, reason: hold }]);
+  assert.deepEqual(scheduleJobs(smallBudget, running, [{ ...stalled, exclusive: 'shared' }], 0), [
+    { id: 'check', start: false, reason: 'shared is in use by light' },
+  ]);
+});
+
 test('warn allows light work only within the budget left by running jobs', () => {
   const hold = 'The Mac is busy (warn memory pressure).';
   const criticalHold = 'The Mac is busy (critical memory pressure).';

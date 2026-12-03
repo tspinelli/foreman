@@ -8,6 +8,7 @@ export type SchedulerJob = Resources & {
   queuedAt: number;
   front?: boolean;
   allowOversize?: boolean;
+  stalled?: boolean;
   pressure?: 'critical-only' | 'ignore';
   ownerTry?: boolean;
 };
@@ -47,7 +48,8 @@ export function scheduleJobs(
     const ownerTry = live && job.ownerTry === true;
     const oversized = job.allowOversize && budget.cores > 0 && budget.memory > 0
       && (job.cores > budget.cores || job.memory > budget.memory);
-    const canExceedBudget = ownerTry || oversized && cores === budget.cores && memory === budget.memory;
+    const canExceedBudget = ownerTry || oversized && cores === budget.cores && memory === budget.memory
+      || job.stalled && budget.cores > 0 && budget.memory > 0;
     let reason: string | undefined;
     if (!canExceedBudget && job.cores > cores) reason = `needs ${job.cores} cores, ${cores} free`;
     else if (!canExceedBudget && job.memory > memory) reason = `needs ${job.memory} GB of memory, ${memory} GB free`;

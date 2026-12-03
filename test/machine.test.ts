@@ -6,7 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './context-fixture.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
-import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, slotUsage } from '../src/worker/build-queue.ts';
+import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, setHeavyLaneStallMs, slotUsage } from '../src/worker/build-queue.ts';
 import { processUsage, trackJob } from '../src/worker/job-needs.ts';
 import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
@@ -113,6 +113,52 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
     await done();
   }
   assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+test('two checks on an idle heavy lane take turns when neither fits the core budget', async t => {
+  const { store } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 0.5, memory: 16 }));
+  setHeavyLaneStallMs(50);
+  t.after(() => setHeavyLaneStallMs());
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(3000)]);
+  const options = { shadow: { store, project: 'trial', kind: 'test' as const }, resource: 'build-folder' };
+  const aWaiting = Promise.withResolvers<void>(), bWaiting = Promise.withResolvers<void>();
+  let aReason = '', bReason = '';
+  const a = queueBuild('A', signal, undefined, {
+    ...options, label: 'A', async onWait(reason) {
+      aReason = reason;
+      assert.doesNotMatch(reason, /^Waiting its turn: B is ahead/);
+      if (reason.includes('free core')) {
+        aWaiting.resolve();
+        await bWaiting.promise;
+      }
+    },
+  });
+  let b: typeof a | undefined;
+  try {
+    await Promise.race([aWaiting.promise, a.ready.then(() => assert.fail('A started before waiting for a core'))]);
+    b = queueBuild('B', signal, undefined, {
+      ...options, label: 'B', onWait(reason) {
+        bReason = reason;
+        if (reason.startsWith('Waiting its turn: A is ahead')) bWaiting.resolve();
+      },
+    });
+    await Promise.race([bWaiting.promise, b.ready.then(() => assert.fail('B started before waiting behind A'))]);
+    const aDone = await a.ready;
+    assert.deepEqual(heavyLane(), { running: ['A'], waiting: ['B'] });
+    assert.match(aReason, /free core/);
+    assert.match(bReason, /^Waiting (its turn: A is ahead|for A to release its shared resources)/);
+    await aDone();
+    const bDone = await b.ready;
+    assert.deepEqual(heavyLane(), { running: ['B'], waiting: [] });
+    await bDone();
+    assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+  } finally {
+    abort.abort();
+    bWaiting.resolve();
+    await Promise.allSettled([a.ready.then(done => done()), b?.ready.then(done => done())]);
+  }
 });
 
 for (const [scenario, name] of [
