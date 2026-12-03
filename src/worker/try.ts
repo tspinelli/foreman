@@ -439,7 +439,7 @@ export class TryManager {
             await this.#recordBuild(ctx, ok ? 'ok' : 'failed');
           }
           const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
-          ctx.value.step = ctx.value.exit === 0 ? 'Done' : 'Failed: ' + reason;
+          if (!ctx.stopping) ctx.value.step = ctx.value.exit === 0 ? 'Done' : 'Failed: ' + reason;
           await this.#save(ctx);
           if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, Boolean(ctx.value.clean), fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });

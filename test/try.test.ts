@@ -78,7 +78,18 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   assert.equal(second.data.task.trying.mode, 'full'); assert.match(second.data.task.trying.reason, /app.json/);
   await until(async () => (await store.getTask(tasks[0].id)).trying?.running === false);
   await until(async () => (await store.readEvents(tasks[0].id)).some(e => e.text === 'Stopped trying this because you started trying another task.'));
-  await json(`/api/tasks/${tasks[1].id}/try/stop`, 'POST', {});
+  await until(async () => (await store.getTask(tasks[1].id)).trying?.output.endsWith('full'));
+  const savedSteps: string[] = [];
+  const updateTask = store.updateTask.bind(store);
+  t.mock.method(store, 'updateTask', async (...args: Parameters<typeof updateTask>) => {
+    const task = await updateTask(...args);
+    if (task.id === tasks[1].id && task.trying?.step) savedSteps.push(task.trying.step);
+    return task;
+  });
+  const stopped = await json(`/api/tasks/${tasks[1].id}/try/stop`, 'POST', {});
+  assert.equal(stopped.data.task.trying.step, 'Stopped trying this task.');
+  assert.ok(savedSteps.includes('Stopped trying this task.'));
+  assert.ok(savedSteps.every(step => !step.startsWith('Failed:')), savedSteps.join('\n'));
   await until(async () => (await store.getTask(tasks[1].id)).trying?.running === false);
   await start(tasks[1].id); await store.transition(tasks[1].id, 'request-changes', 'Change');
   await until(async () => !(await store.getTask(tasks[1].id)).trying?.running);

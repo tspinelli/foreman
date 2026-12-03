@@ -27,7 +27,7 @@ import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass } from './worker-pass.ts';
 import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat, timeProcess } from './task-budget.ts';
-import { PromptTooLarge } from './prompt-budget.ts';
+import { planCheckFallback, PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -59,7 +59,7 @@ import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, deepReviewBudget } from './config.ts';
-import { pairedResearch, pairedResearchChoice, researchFollowUpBase, researchPatch, researchRule, SECOND_OPINION_QUESTION } from './second-opinion.ts';
+import { pairedResearch, pairedResearchChoice, researchFollowUpBase, researchPatch, researchRule, researchWithRetry, SECOND_OPINION_QUESTION } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
@@ -67,7 +67,7 @@ import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles } from './git.ts';
-import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
+import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath, withLock } from '../core/files.ts';
 class MissingProvider extends Error {}
@@ -923,7 +923,7 @@ export class Worker {
           }
         } catch (error) {
           if (ctx.controller.signal.aborted || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
-          failure = ' Using the original plan. ' + (error instanceof Error ? error.message : 'The plan check failed.');
+          failure = planCheckFallback(error);
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
       }
@@ -1180,7 +1180,7 @@ export class Worker {
       return;
     }
     while (!task.second_opinion || !task.research?.report || task.research.follow_up) {
-      const report = researchReport(await this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
+      const report = await researchWithRetry(async () => this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
       if (task.research?.follow_up === SECOND_OPINION_QUESTION && !report.verdicts) throw new ForemanError('The second opinion did not include verdicts.');
       const date = new Date().toISOString().slice(0, 10);
       const runs = await this.store.readRuns(task.id);

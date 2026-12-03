@@ -338,21 +338,60 @@ export function mergeModelRules(previous: any, input: any, catalog: ModelCatalog
   return rules;
 }
 
+export class InvalidResearchReport extends ForemanError {}
+
 /** Reject malformed reports; preserve source gaps as visible warnings. Finding references are one-based. */
 export function researchReport(value: any): import('./types.ts').ResearchReport {
   const text = (v: any) => typeof v === 'string' && Boolean(v.trim());
   const list = (v: any, check: (x: any) => boolean) => Array.isArray(v) && v.every(check);
-  if (!object(value) || !['question', 'short_answer', 'recommendation'].every(k => text(value[k])) ||
-      value.confidence !== undefined && (!object(value.confidence) || !['High', 'Medium', 'Low'].includes(value.confidence.level) || !text(value.confidence.basis)) ||
-      value.method !== undefined && !text(value.method) ||
-      value.looked_at !== undefined && !list(value.looked_at, text) ||
-      value.verdicts !== undefined && !list(value.verdicts, v => object(v) && text(v.item) && ['Confirmed', 'Wrong', 'Unproven'].includes(v.verdict) && text(v.reason)) ||
-      !list(value.findings, f => object(f) && text(f.title) && text(f.detail) && list(f.sources, s => object(s) && text(s.title) && (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed))))) ||
-      !list(value.options, o => object(o) && text(o.name) && text(o.tradeoffs)) || !strings(value.uncertain) || !strings(value.flags) ||
-      value.feature_name !== undefined && (!text(value.feature_name) || value.feature_name.length > 100) ||
-      value.suggestion_note !== undefined && (!text(value.suggestion_note) || value.suggestion_note.length > 250) ||
-      !list(value.proposals, p => object(p) && text(p.title) && text(p.request) && ['small', 'medium', 'large'].includes(p.size) && (p.alternative === undefined || typeof p.alternative === 'boolean') &&
-        (p.order_reason === undefined || text(p.order_reason) && p.order_reason.length <= 250) && Number.isInteger(p.finding) && p.finding >= 1 && p.finding <= value.findings.length)) throw new ForemanError('The research report has missing or invalid fields.');
+  const field = (name: string, valid: boolean) => {
+    if (!valid) throw new InvalidResearchReport(`The research report has missing or invalid fields: ${name}.`);
+  };
+  const rows = (name: string, check: (row: Record<string, any>, path: string) => void) => {
+    const items = value[name];
+    field(name, Array.isArray(items));
+    items.forEach((row: any, i: number) => {
+      const path = `${name}[${i + 1}]`;
+      field(path, object(row));
+      check(row, path);
+    });
+  };
+  field('report', object(value));
+  for (const key of ['question', 'short_answer', 'recommendation']) field(key, text(value[key]));
+  if (value.confidence !== undefined) {
+    field('confidence', object(value.confidence));
+    field('confidence.level', ['High', 'Medium', 'Low'].includes(value.confidence.level));
+    field('confidence.basis', text(value.confidence.basis));
+  }
+  field('method', value.method === undefined || text(value.method));
+  field('looked_at', value.looked_at === undefined || list(value.looked_at, text));
+  if (value.verdicts !== undefined) rows('verdicts', (v, path) => {
+    field(path + '.item', text(v.item));
+    field(path + '.verdict', ['Confirmed', 'Wrong', 'Unproven'].includes(v.verdict));
+    field(path + '.reason', text(v.reason));
+  });
+  rows('findings', (f, path) => {
+    field(path + '.title', text(f.title));
+    field(path + '.detail', text(f.detail));
+    field(path + '.sources', list(f.sources, s => object(s) && text(s.title) &&
+      (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed)))));
+  });
+  rows('options', (o, path) => {
+    field(path + '.name', text(o.name));
+    field(path + '.tradeoffs', text(o.tradeoffs));
+  });
+  field('uncertain', strings(value.uncertain));
+  field('flags', strings(value.flags));
+  field('feature_name', value.feature_name === undefined || text(value.feature_name) && value.feature_name.length <= 100);
+  field('suggestion_note', value.suggestion_note === undefined || text(value.suggestion_note) && value.suggestion_note.length <= 250);
+  rows('proposals', (p, path) => {
+    field(path + '.title', text(p.title));
+    field(path + '.request', text(p.request));
+    field(path + '.size', ['small', 'medium', 'large'].includes(p.size));
+    field(path + '.alternative', p.alternative === undefined || typeof p.alternative === 'boolean');
+    field(path + '.order_reason', p.order_reason === undefined || text(p.order_reason) && p.order_reason.length <= 250);
+    field(path + '.finding', Number.isInteger(p.finding) && p.finding >= 1 && p.finding <= value.findings.length);
+  });
   const report = structuredClone(value);
   report.findings.forEach((f: any, i: number) => { if (!f.sources.length) report.flags.push(`Finding ${i + 1} has no sources`); });
   report.flags = [...new Set(report.flags)];

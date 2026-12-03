@@ -7,7 +7,7 @@ import { stuckReason } from '../src/core/stuck-reasons.ts';
 import type { Project, ReviewRecord, Task } from '../src/core/types.ts';
 import { reviewFingerprint } from '../src/worker/git.ts';
 import type { Context } from '../src/worker/index.ts';
-import { agentError, fitDiff, fitReviewPrompt, PROMPT_LIMIT_CHARS, PromptTooLarge, RESERVE_CHARS } from '../src/worker/prompt-budget.ts';
+import { agentError, fitDiff, fitReviewPrompt, planCheckFallback, PROMPT_LIMIT_CHARS, PromptTooLarge, RESERVE_CHARS } from '../src/worker/prompt-budget.ts';
 import { promptFor } from '../src/worker/prompts.ts';
 import { arbitrate } from '../src/worker/reviews.ts';
 import { EventParser } from '../src/worker/runner.ts';
@@ -138,4 +138,10 @@ test('provider context errors suggest splitting the task and other failures reta
   }
   parser.error = 'Process failed';
   assert.deepEqual(await agentError(outcome, task, project, signal), new Error('Process failed'));
+});
+
+test('an oversized optional plan check explains that the original plan will carry on', () => {
+  assert.equal(planCheckFallback(new PromptTooLarge('Split the task and cancel this one.')),
+    ' The plan check was too long to run. Using the original plan.');
+  assert.equal(planCheckFallback(new Error('Process failed.')), ' Using the original plan. Process failed.');
 });

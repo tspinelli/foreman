@@ -1,9 +1,17 @@
 import type { Budget, ModelRule, ResearchReport, Task } from '../core/types.ts';
+import { InvalidResearchReport, researchReport } from '../core/validation.ts';
 import type { ProviderAvailability } from './providers.ts';
 
 const question = 'Check the first Deep review against the code.';
 // Owner follow-ups are trimmed before storage. Reserve this form for the automatic pass.
 export const SECOND_OPINION_QUESTION = question + '\n';
+
+export async function researchWithRetry(run: () => Promise<unknown>) {
+  const result = await run();
+  try { return researchReport(result); }
+  catch (error) { if (!(error instanceof InvalidResearchReport)) throw error; }
+  return researchReport(await run());
+}
 
 export function researchRule(task: Task) {
   return task.research?.follow_up === SECOND_OPINION_QUESTION ? task.second_opinion ?? task.deep_review : task.deep_review;

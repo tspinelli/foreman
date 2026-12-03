@@ -83,6 +83,19 @@ test('removing a copy removes its plist-matched build folder and preparation sta
   assert.ok((await buildStorage(f.store, f.project)).owner > 0);
 });
 
+test('removing a task copy also removes its left-out files', async t => {
+  const f = await fixture(t, true), task = await f.copy();
+  const leftOut = await f.store.path('cache', 'left-out', task.id);
+  const other = await f.store.path('cache', 'left-out', 'trial-9999', 'run-1');
+  await mkdir(join(leftOut, 'run-1'), { recursive: true });
+  await writeFile(join(leftOut, 'run-1', 'bundle.js.map'), 'map');
+  await mkdir(other, { recursive: true });
+  const result = await removeCopy(f.store, f.project, { worktree: task.worktree!, branch: task.branch, taskId: task.id, force: true });
+  assert.equal(await present(leftOut), false);
+  assert.equal(await present(other), true);
+  assert.ok(result.removed.some(entry => entry.path === leftOut));
+});
+
 test('sweep removes an orphan pointing at a missing copy and records its bytes', async t => {
   const f = await fixture(t), task = await f.copy();
   f.git('worktree', 'remove', '--force', task.worktree!);

@@ -8,6 +8,11 @@ export const RESERVE_CHARS = 20_000;
 
 export class PromptTooLarge extends BudgetStop {}
 
+export function planCheckFallback(error: unknown) {
+  return error instanceof PromptTooLarge ? ' The plan check was too long to run. Using the original plan.'
+    : ' Using the original plan. ' + (error instanceof Error ? error.message : 'The plan check failed.');
+}
+
 export function tooLargeReason(files: number, rounds: number) {
   return `This task has grown too large for one agent: ${files} files, ${rounds} fix rounds. Suggested action: Split this task into smaller tasks, then cancel this one.`;
 }

@@ -4,7 +4,7 @@ import type { Gate } from '../core/index.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { sortFailures } from './snapshots.ts';
 
-function playwrightSummary(output: string, status: 'failed' | 'flaky'): string[] {
+function playwrightSummary(output: string, status: 'failed' | 'flaky' | 'interrupted'): string[] {
   const section = new RegExp(`^[ \\t]*[1-9]\\d* ${status}[ \\t]*\\r?\\n((?:[ \\t]+[^\\r\\n]+:\\d+:\\d+ › [^\\r\\n]+(?:\\r?\\n|$))+)`, 'gm');
   const entries = [...output.matchAll(section)].at(-1)?.[1] ?? '';
   return [...new Set(entries.trim().split(/\r?\n/).filter(Boolean)
@@ -34,7 +34,10 @@ export function problemLines(output: string, roots: string[]): string[] {
   let clean = stripVTControlCharacters(output);
   for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
   const playwright = playwrightSummary(clean, 'failed');
-  if (playwright.length) return playwright;
+  if (playwright.length) {
+    const outsideTests = clean.match(/^[ \t]*[1-9]\d* (?:error was|errors were) not a part of any test\b[^\r\n]*/m);
+    return [...new Set([...playwright, ...playwrightSummary(clean, 'interrupted'), ...(outsideTests ? ['FAIL ' + outsideTests[0].trim()] : [])])];
+  }
   // Jest prints one FAIL heading per suite even when several independent tests in it failed.
   let suite = '';
   clean = clean.replace(/^(?:[ \t]*FAIL[ \t]+([^\n]+)|[ \t]*● (.+))$/gm, (heading, file, title) => {

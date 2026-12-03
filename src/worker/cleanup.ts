@@ -255,6 +255,9 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
     for (const ext of ['json', 'log']) {
       const entry = await erase(store.cacheRoot, await store.path('cache', 'copies', project.id, `${hash}.${ext}`)); if (entry) await add(entry);
     }
+    if (options.taskId) {
+      const entry = await erase(store.cacheRoot, await store.path('cache', 'left-out', options.taskId)); if (entry) await add(entry);
+    }
     let branchRemoved = false, branchKept: string | undefined;
     if (!options.keepBranch && branch && project.repo && await git(project.repo, ['branch', '--list', branch], AbortSignal.timeout(20000))) {
       if (!options.keepBranchUnlessPushed || await git(project.repo, ['branch', '-r', '--contains', branch], AbortSignal.timeout(20000))) {
