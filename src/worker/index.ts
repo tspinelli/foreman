@@ -60,11 +60,11 @@ import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbi
 import { pairedResearch, pairedResearchChoice, researchFollowUpBase, researchPatch, researchRule, SECOND_OPINION_QUESTION } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
-import { arbiterScope, authorRun, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
+import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
-import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, workdir, snapshot, changedFiles } from './git.ts';
+import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath, withLock } from '../core/files.ts';
@@ -1306,9 +1306,7 @@ export class Worker {
     const promptTask = step === 'review' || step === 'security' ? { ...task, base: await taskForkPoint(project, task, ctx.controller.signal) } : task;
     if (independence === 'fresh-session') {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
-      else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, promptTask.base!, ctx.controller.signal);
-      if (step === 'review' || step === 'security') extra += await arbiterScope(this.#reviewHost(), task, step);
-      if (step === 'review' && !task.decision) extra += reviewUpdates(task);
+      else extra = await fittedDiff(this.#reviewHost(), ctx, project, promptTask, step, extraRead);
     }
     let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence, ctx.controller.signal);
     if (continuation && independence !== 'fresh-session') {
@@ -1486,7 +1484,7 @@ export class Worker {
       if (optional) throw new Error(state[rule.agent].why);
       return this.#pause(ctx, rule.agent, { kind: failure?.kind ?? 'limit', until: Date.now() + 1000 }, state[rule.agent].why);
     }
-    if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
+    if (outcome.exit !== 0 || outcome.parser.error) throw await agentError(outcome, task, project, ctx.controller.signal);
     const answer = handOver ?? lastJson(outcome.parser.final);
     const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final, task) : answer;
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');

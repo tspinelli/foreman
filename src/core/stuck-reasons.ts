@@ -25,6 +25,7 @@ const reasons: [RegExp, string, string][] = [
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
   [/^The Tests gate ran out of its time budget/i, 'tests-budget', 'Tests ran out of time'],
   [/^Ran out of its (time|token) budget/i, 'budget', 'Ran out of budget'],
+  [/^This task has grown too large for one agent/, 'too-large', 'Task grew too large for one agent'],
   [/(?:was|were) cancelled, so this task will not start/i, 'waiting', 'A task it waited for was cancelled'],
   [/^Wrong project: this work belongs in /i, 'mismatch', 'Work belongs in another project'],
 ];

@@ -178,6 +178,7 @@ if (step === 'research') {
   }
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
+  if (step === 'review' && claude && request.includes('prompt-too-long')) { emit({ type: 'result', is_error: true, result: 'Prompt is too long' }); process.exit(1); }
   if (step === 'review' && request.includes('bad-owner-check')) {
     writeFileSync('.fake-bad-owner-check', request.includes('bad-owner-check-twice') ? 'twice' : 'once');
     done({ blocking: [], notes: [], owner_checks: ['  '] });

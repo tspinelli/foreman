@@ -19,6 +19,7 @@ import { finished } from 'node:stream/promises';
 import { basename, join, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
 import { gitHistoryRetryPrompt, gitToolPrompt, restrictedHistoryPrompt } from './prompts.ts';
+import { PROMPT_LIMIT_CHARS } from './prompt-budget.ts';
 import { isManaged } from './managed-paths.ts';
 import type { AlsoRead } from './also-read.ts';
 import type { Agent, Effort, AgentUsage, RunReceipt } from '../core/index.ts';
@@ -121,6 +122,7 @@ export class EventParser {
   push(event: any): Activity | undefined {
     if (!event || typeof event !== 'object') return;
     if (this.agent === 'codex' && event.type === 'error' && /^Reconnecting\.\.\. \d+\/\d+/.test(String(event.message ?? ''))) return;
+    if (this.agent === 'claude' && event.type === 'system' && event.subtype === 'api_retry') return;
     if (this.agent === 'claude' ? event.type === 'system' && event.subtype === 'init' : ['thread.started', 'turn.context'].includes(event.type)) {
       const effort = event.effort ?? event.reasoning_effort ?? event.model_reasoning_effort;
       if (typeof effort === 'string' && effort.trim()) this.effort = effort;
@@ -366,6 +368,10 @@ async function executeAgent(options: {
   const reference = await agentReferenceAccess(options.project, options.worktree, options.project?.reference?.length && !options.readonly
     ? [await realpath(options.worktree ?? options.cwd), ...(options.gitDir ? [await realpath(options.gitDir)] : [])] : []);
   prompt += reference.prompt;
+  if (prompt.length > PROMPT_LIMIT_CHARS && /^FOREMAN_STEP: (?:review|security)\n/.test(options.historyPrompt ?? options.prompt)) {
+    parser.error = 'Prompt is too long';
+    return { parser, exit: 1 };
+  }
   if (reference.guard) options.onEvent(parser, { text: `Reference files checked in ${reference.guard.ms} ms.`, meaningful: false });
   // Shells can reach sibling task, Try it and build copies outside the file-tool roots.
   const shellWithheld = new Set([...withheld, ...alsoRead.flatMap(entry => entry.withheld)]);

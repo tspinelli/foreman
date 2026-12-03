@@ -1,6 +1,7 @@
 import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
 import { safePath } from '../core/files.ts';
@@ -14,11 +15,14 @@ import { changedFilesFrom, checkAbsorbedWork, diffBetween, forkPoint, git, revie
 import type { Context } from './index.ts';
 import { gitPodChanges, podReport } from './pods.ts';
 import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparation } from './preparation.ts';
+import { fitReviewPrompt, fixRounds } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
 import { currentTestUpdates, missingTestReason } from './test-updates.ts';
 import { blocks, reviewFinding, waivedRisk, fixtureFile, testFile } from './test-weakening.ts';
 import { revertExcuse } from './revert-attribution.ts';
 import { providerName, providerState } from './providers.ts';
+
+export { agentError } from './prompt-budget.ts';
 
 export async function reviewText(root: string, file: string) {
   const path = await safePath(root, file);
@@ -50,6 +54,31 @@ export function authorRun(runs: RunReceipt[], step: 'plan' | 'code') {
 
 export function reviewUpdates(task: Task) {
   return task.snapshot_update?.commit ? '\nCompare the PNGs at ' + task.snapshot_update.commit + ' with its parent and check for subsequent edits.' : '';
+}
+
+function findingPaths(task: Task, project: Project, previous?: ReviewRecord) {
+  return previous?.classified?.blocking.flatMap((finding, i) => {
+    if (!finding.file || previous.findings[i]?.correction) return [];
+    const file = finding.file.replace(/:\d+(?:[-–:]\d+)?$/, '').replace(/^\.\//, '');
+    if (isAbsolute(file) && task.worktree) return [relative(task.worktree, file)];
+    return [file, join(project.subdir, file)];
+  }) ?? [];
+}
+
+async function noteTrim(host: ReviewHost, ctx: Context, { summarised, total }: { summarised: number; total: number }) {
+  await host.event(ctx.id, 'prompt-trimmed', `The review was too big for one agent, so Foreman sent a short summary for ${summarised} of ${total} changed files instead of their full changes. The reviewer can still open those files.`, { summarised, total });
+}
+
+export async function fittedDiff(host: ReviewHost, ctx: Context, project: Project, task: Task, step: Parameters<typeof promptFor>[3], extraRead: string[]) {
+  const signal = ctx.controller.signal;
+  const diff = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, task.base!, signal);
+  if (step !== 'review' && step !== 'security') return diff;
+  const extra = await arbiterScope(host, task, step) + (step === 'review' && !task.decision ? reviewUpdates(task) : '');
+  const prompt = await promptFor(host.store, project, task, step, extra, extraRead, undefined, 'fresh-session', signal);
+  const previous = (await host.store.readReviews(task.id)).findLast(record => record.gate === step && !record.reused_from);
+  const fitted = fitReviewPrompt({ fixed: prompt.length + (ctx.reask?.text.length ?? 0), whole: diff, round: '', keep: findingPaths(task, project, previous), rounds: fixRounds(task) });
+  if (fitted.summarised && !ctx.reask) await noteTrim(host, ctx, fitted);
+  return fitted.whole + extra;
 }
 
 export function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent) {
@@ -231,7 +260,7 @@ export async function reviewMaterial(host: ReviewHost, ctx: Context, project: Pr
     const scopeChoice = task.review_scope?.[step];
     // Old task-wide choices have no recorded gate. Recheck any verdict made under those choices.
     const legacyScope = 'review_waived' in task || 'review_block_only' in task;
-    return { extra, generated_paths: generatedInScope(pairs, files), hash: scopeChoice || legacyScope ? digest(JSON.stringify([hash, scopeChoice ?? null])) : hash };
+    return { extra, size: prompt.length, generated_paths: generatedInScope(pairs, files), hash: scopeChoice || legacyScope ? digest(JSON.stringify([hash, scopeChoice ?? null])) : hash };
 }
 function reviewFormatFault(review: any, gate: 'report' | ReviewGate, previous?: ReviewRecord): string | undefined {
   if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
@@ -257,9 +286,11 @@ function reviewFormatFault(review: any, gate: 'report' | ReviewGate, previous?: 
 
 export async function runReview(host: ReviewHost, ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     const step = gate === 'security' ? 'security' : 'review';
-    const materialFor = async (current: Task, fork: string) => gate === 'report'
-      ? { extra: '', generated_paths: [], hash: await reviewContextHash(host, current, await promptFor(host.store, project, { ...current, base: fork }, step)) }
-      : reviewMaterial(host, ctx, project, current, step, await changedFilesFrom(current, fork, project.subdir, ctx.controller.signal), fork);
+    const materialFor = async (current: Task, fork: string) => {
+      if (gate !== 'report') return reviewMaterial(host, ctx, project, current, step, await changedFilesFrom(current, fork, project.subdir, ctx.controller.signal), fork);
+      const prompt = await promptFor(host.store, project, { ...current, base: fork }, step);
+      return { extra: '', size: prompt.length, generated_paths: [], hash: await reviewContextHash(host, current, prompt) };
+    };
     await host.saveRemainingChanges(ctx, task);
     const signal = ctx.controller.signal;
     const stamp = await reviewFingerprint(task, project.base, signal);
@@ -291,7 +322,22 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text)) ? match : undefined;
     let receipt: RunReceipt | ReviewRecord | undefined = reused;
     let review;
-    let reviewerContext = '';
+    let reviewerContext = () => ({ text: '', summarised: 0, total: 0 });
+    let notedTrim = false;
+    const ask = async () => {
+      const fitted = reviewerContext();
+      const run = () => host.store.readRuns(task.id).then(runs => runs.findLast(run => run.step === step));
+      if (!fitted.summarised || notedTrim) return host.agent(ctx, project, step, cwd, fitted.text);
+      const before = await run();
+      try { return await host.agent(ctx, project, step, cwd, fitted.text); }
+      finally {
+        const after = await run();
+        if (after?.process_started && after.run !== before?.run && after.independence !== 'fresh-session') {
+          await noteTrim(host, ctx, fitted);
+          notedTrim = true;
+        }
+      }
+    };
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
     const scanId = /^W-[0-9a-f]{6} /;
     const currentRisks = gate === 'review' ? task.test_weakening ?? [] : [];
@@ -306,21 +352,39 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
     else {
       let guidance = '';
+      let roundDiff = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
-      const since = changes?.guidance ?? 'What changed since then:\n' + (prior ? await diffBetween(task, project, prior.commit, signal, stamp.commit) : 'No lines changed.');
-      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => legacy(f.text) || scanId.test(f.text) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
-        (fixReview ? '\n' + fixReviewInstructions + '\n' : '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n') + since;
-      const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
-      reviewerContext = extra + guidance;
+      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) {
+        guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => legacy(f.text) || scanId.test(f.text) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
+          (fixReview ? '\n' + fixReviewInstructions + '\n' : '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n');
+        if (changes) {
+          // The round guidance is one line, optionally followed by a patch.
+          const end = changes.guidance.indexOf('\n') + 1;
+          guidance += end ? changes.guidance.slice(0, end) : changes.guidance;
+          roundDiff = end ? changes.guidance.slice(end) : '';
+        } else {
+          guidance += 'What changed since then:\n';
+          if (prior) roundDiff = await diffBetween(task, project, prior.commit, signal, stamp.commit);
+          else guidance += 'No lines changed.';
+        }
+      }
+      const heading = gate === 'report' ? '' : 'Diff against the base commit:\n';
+      const whole = heading ? await diffBetween(task, project, stamp.fork, signal, stamp.commit) : '';
+      const fixed = material.size + heading.length + guidance.length;
+      const keep = findingPaths(task, project, previous), rounds = fixRounds(task);
+      reviewerContext = () => {
+        const fitted = fitReviewPrompt({ fixed: fixed + (ctx.reask?.text.length ?? 0), whole, round: roundDiff, keep, rounds });
+        return { ...fitted, text: heading + fitted.whole + material.extra + guidance + fitted.round };
+      };
       try {
-        review = await host.agent(ctx, project, step, cwd, reviewerContext);
+        review = await ask();
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
         const fault = reviewFormatFault(review, gate, previous);
         if (fault) {
           await host.event(ctx.id, 'result-reasked', `The reviewer's result had a format fault: ${fault} Asked the same reviewer once more to fix only the result.`, { gate, fault });
           const text = `\n\nForeman rejected the review result: ${fault}\nRejected JSON:\n${JSON.stringify(review)}\nKeep the code as is; fix only the result. Return the same JSON with only that fixed.`;
           ctx.reask = { session: receipt?.session_id ?? '', text };
-          try { review = await host.agent(ctx, project, step, cwd, reviewerContext); }
+          try { review = await ask(); }
           finally { delete ctx.reask; }
           receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
           const repeat = reviewFormatFault(review, gate, previous);
@@ -406,7 +470,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           + ' Return {"verdicts":[{"n":1,"verdict":"blocking|not blocking","reason":"…"}]}. Keep the code as is.';
         ctx.reask = { session: 'session_id' in receipt ? receipt.session_id : '', text };
         let answer;
-        try { answer = await host.agent(ctx, project, step, cwd, reviewerContext); }
+        try { answer = await ask(); }
         catch (error) {
           if (error instanceof Recheck) return;
           if (!(error instanceof Error && error.message === 'The agent finished without the structured answer Foreman asked for.')) throw error;

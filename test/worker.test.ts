@@ -90,6 +90,18 @@ test('scenario: a deep review runs one second opinion, including when the first 
   });
 });
 
+test('scenario: a review the provider rejects as too long stops with the too-large reason', async t => {
+  const f = await fixture(t, 'Fix answer.js prompt-too-long', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.start();
+  const stopped = await f.state('stuck');
+  assert.match(stopped.needs_you_reason, /^This task has grown too large for one agent: 1 files, 0 fix rounds\./);
+  assert.match(stopped.needs_you_reason, /Split this task/);
+  assert.doesNotMatch(stopped.needs_you_reason, /unknown|Couldn't finish the task/);
+  const runs = await f.store.readRuns(f.task.id);
+  assert.ok(runs.some(run => run.step === 'review' && run.agent === 'claude' && run.exit === 1));
+});
+
 test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {
   const { saveProposal } = await import('../src/core/proposals.ts');
   const { store, task, start } = await fixture(t);

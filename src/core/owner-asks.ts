@@ -11,7 +11,7 @@ export const defaults = {
     'absorbed-work': 'circling', 'fork-point': 'circling', 'arbiter-final': 'circling',
     'root-cause': 'circling', 'fix-no-change': 'circling', 'fix-rounds': 'circling', 'after-merge': 'circling',
     restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'push-moved': 'circling', network: 'circling',
-    snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
+    snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', 'too-large': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },
 } as const;
 export const featureReviewDefault = 'Wait for Accept on the checked feature diff.';
