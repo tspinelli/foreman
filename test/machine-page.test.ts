@@ -45,14 +45,14 @@ test('Machine shows warning trials and offers silence only for the three cache t
   };
   const act = (id: string, action: string) => json('/api/alerts', 'POST', { id, action });
   const html = await page();
-  for (const text of ['Warnings and limits', 'Being tried out since', 'Needs your look: fired on 3 days', 'Sends at once, cannot be silenced',
-    'Limit 25 GB', 'Last fired:', 'Last sent:', '<details class="adv"><summary>Trial message for Spotlight can index the cache',
+  for (const text of ['Warnings and limits', 'In trial since', 'Needs your look: fired on 3 days', 'Sends at once, cannot be silenced',
+    'Limit 25 GB', 'Fired:', 'Sent:', '<summary>How warnings work</summary>', 'class="rows flat cols"', '<details class="adv"><summary>Trial message for Spotlight can index the cache',
     'Looks right, allow messages', 'Last seen: Never']) assert.ok(html.includes(text), text);
   assert.deepEqual([...html.matchAll(/data-alert-id="([^"]+)" data-alert-action="silence" aria-pressed="false"/g)].map(match => match[1]),
     ['cache-backup', 'cache-indexing', 'cache-size']);
   assert.match(html, /data-alert-id="learned-run-alone" data-alert-action="seen" aria-label="Looks right, use it for Learned rule: tests that run alone"/);
   assert.equal((await act(runAloneRule, 'seen')).status, 200);
-  assert.match(await page(), /<strong>Learned rule: tests that run alone<\/strong>[\s\S]*?<p class="hint">In use\.<\/p>/);
+  assert.match(await page(), /<strong class="t">Learned rule: tests that run alone<\/strong>(?:(?!<\/li>)[\s\S])*?<div>In use<\/div>/);
   assert.deepEqual(await act('scheduler-idle', 'silence'), { status: 400, data: { error: 'Safety alarms cannot be silenced.' } });
   assert.equal((await act('cache-indexing', 'seen')).status, 200);
   assert.match(await page(), /Can send messages/);

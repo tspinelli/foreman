@@ -609,7 +609,6 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .actions.compact { margin-top: var(--s2); }
 .actions.flush, .attach-button { margin: 0; }
 .push-end { margin-left: auto; }
-.short-field { max-width: 14rem; }
 .notice { padding: var(--s3) var(--s4); overflow-wrap: anywhere; }
 .meta-line { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: baseline; }
 #task .page-head .meta-line { align-items: center; }
@@ -838,6 +837,16 @@ a.pchip { color: var(--accent); }
 .sum-group h3 { font: 600 0.95rem/1.3 var(--font-ui); color: var(--soft); margin: 0 0 var(--s2); }
 ul.rows.flat { background: transparent; border: 0; box-shadow: none; padding: 0; }
 ul.rows.flat > li { padding-inline: 0; }
+ul.rows.cols > li { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) min(25%, 13rem);
+  align-items: center; padding-block: var(--s2); overflow-wrap: anywhere; }
+.rows.cols .hint { margin: 0; }
+.row-actions { display: grid; gap: var(--s1); }
+.card > :is(p, .hint), .card > .adv > p.prose { max-width: 75ch; }
+@media (max-width: 44rem) {
+  ul.rows.cols > li { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+  .rows.cols > li > :empty { display: none; }
+  .rows.cols summary { min-height: 44px; }
+}
 ul.rows.history > li { grid-template-columns: 13rem minmax(0, 1fr) auto; gap: var(--s1) var(--s4); padding-block: var(--s2); align-items: baseline; }
 ul.rows.history p { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 36rem) {
@@ -968,11 +977,13 @@ html { overflow-anchor: none; }
 .settings-nav [aria-current="page"] { background: var(--sheet); border-color: var(--line); color: var(--ink); font-weight: 600; }
 .settings-panel[hidden] { display: none; }
 .settings-panel > h2 { margin: 0; }
-.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3) var(--s5);
+.setting-row { display: grid; grid-template-columns: min(32%, 15rem) minmax(0, 42rem); gap: var(--s3) var(--s5);
   align-items: start; border-top: 1px solid var(--line); padding-block: var(--s3); min-width: 0; overflow-wrap: anywhere; }
 .setting-row label { margin: 0; }
 .setting-control { min-width: 0; }
 .setting-control :is(input, select, textarea) { max-width: 100%; }
+.short-field, :is(.setting-row, #pf) :is(select, input[type="number"], input[type="time"], input[type="checkbox"]),
+#pf-name, #pf-task-prefix { max-width: min(100%, 14rem); }
 .setting-control input[type="checkbox"] { min-height: auto; }
 .setting-control .state { margin-inline-end: var(--s2); }
 #global-model-table, #project-model-table { container-type: inline-size; gap: var(--s2); }

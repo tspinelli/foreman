@@ -23,7 +23,7 @@ export function mountSettingsSections(root, address, navigation, sections, path,
 }
 
 export function settingRow(id, label, help, control) {
-  return `<div class="setting-row"><div><label for="${id}">${label}</label><p class="hint" id="${id}-help">${help}</p></div><div class="setting-control">${control}</div></div>`;
+  return `<div class="setting-row"><div><label for="${id}">${label}</label></div><div class="setting-control">${control}<p class="hint" id="${id}-help">${help}</p></div></div>`;
 }
 
 // Existing project forms also serve Add project. Lay them out as rows only when editing settings.
@@ -43,13 +43,13 @@ export function layoutSettingRows(host) {
     if (!control.id) control.id = "setting-" + host.querySelectorAll(".setting-row").length + "-" + (host.id || "panel");
     label.htmlFor = control.id;
     copy.append(label);
+    if (picker) slot.append(picker);
+    slot.append(field);
     if (help?.matches(".hint")) {
       help.id ||= control.id + "-help";
       control.setAttribute("aria-describedby", help.id);
-      copy.append(help);
+      slot.append(help);
     }
-    if (picker) slot.append(picker);
-    slot.append(field);
     row.append(copy, slot);
   }
 }

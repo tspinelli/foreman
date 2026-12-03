@@ -8,7 +8,7 @@ const byteLimits: Record<string, number> = {
   'src/server/app.ts': 92061,
   'src/ui/app.js': 140847,
   'src/ui/graph.js': 62535,
-  'src/ui/styles.css': 85298,
+  'src/ui/styles.css': 86498,
   'src/worker/index.ts': 138638,
 };
 

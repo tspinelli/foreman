@@ -114,8 +114,9 @@ export const settings = {
         ${panel("appearance", `<div class="card form">
           ${settingRow("settings-theme", "Theme", "System follows your Mac’s appearance.", select("settings-theme", ["System", "Light", "Dark"].map(label => `<option value="${label.toLowerCase()}" ${theme() === label.toLowerCase() ? "selected" : ""}>${label}</option>`).join("")))}
           ${settingRow("settings-replies", "Reply alerts", "Show reply pop-ups and any system notifications you have allowed.", toggle("settings-replies", alertsOn()))}
-          <div class="setting-row"><div><strong>System notifications</strong><p class="hint" id="chat-notification-hint" ${notification.hint ? "" : "hidden"}>${notification.hint}</p></div>
-            <div class="setting-control"><span class="state${notification.tone}" id="chat-notification-status" role="status">${notification.label}</span><button type="button" class="quiet" id="chat-notifications" ${notification.canRequest ? "" : "hidden"}>Turn on notifications</button></div></div>
+          <div class="setting-row"><div><strong>System notifications</strong></div>
+            <div class="setting-control"><span class="state${notification.tone}" id="chat-notification-status" role="status">${notification.label}</span><button type="button" class="quiet" id="chat-notifications" ${notification.canRequest ? "" : "hidden"}>Turn on notifications</button>
+              <p class="hint" id="chat-notification-hint" ${notification.hint ? "" : "hidden"}>${notification.hint}</p></div></div>
           ${settingRow("morning-time", "Morning summary", "Send finished work and decisions to paired Telegram chats at this Mac’s local time.", select("morning-time", timeOptions(d.morning_summary ?? "08:00")))}
           <details class="adv"><summary>About the morning summary</summary><p class="hint">The summary includes finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used. Set up Telegram in each project’s settings.</p></details>
           <div class="actions"><button type="button" class="quiet" id="morning-send">Send summary now</button><span role="status" class="hint" id="morning-status"></span></div>

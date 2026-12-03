@@ -24,7 +24,7 @@ function projectPanels(project, branches, path) {
   const fields = projectFieldGroups(project, branches);
   const card = body => `<div class="card form">${body}</div>`;
   return [
-    panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong><p class="hint">Open this project’s folder on this Mac.</p></div><div class="setting-control prose actions flush project-folder">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button></div></div>
+    panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong></div><div class="setting-control prose actions flush project-folder">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button><p class="hint">Open this project’s folder on this Mac.</p></div></div>
       ${fields.basics}`)),
     panel("checks", card(`${fields.tests}<details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
       <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>
@@ -37,7 +37,7 @@ function projectPanels(project, branches, path) {
       </div>`).join("") : '<p class="empty">No landing tests have failed and then passed alone yet.</p>'}</div></details>${fields.extraChecks}${fields.build}
       ${fields.security}`)),
     panel("release", card(`${fields.targets}${fields.releaseCommand}
-      <div class="setting-row"><div><strong>Build number source</strong><p class="hint">Foreman reads the number from the project’s base branch.</p></div><div class="setting-control">Xcode project version, then the BUILD file</div></div>
+      <div class="setting-row"><div><strong>Build number source</strong></div><div class="setting-control">Xcode project version, then the BUILD file<p class="hint">Foreman reads the number from the project’s base branch.</p></div></div>
       <details class="adv"><summary>Release checks, notes and exports</summary><div class="form">${fields.releaseOptions}</div></details>`)),
     panel("connections", fields.connections),
     panel("agents", card(`${fields.coder}${fields.quick}${fields.critic}

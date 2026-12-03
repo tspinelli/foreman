@@ -12,8 +12,8 @@ const duration = ms => {
   return number(ms / 3600000) + " hr";
 };
 const empty = message => `<p class="empty">${esc(message)}</p>`;
-const list = (items, render, message) => items.length
-  ? `<ul class="rows flat machine-rows">${items.map(item => `<li>${render(item)}</li>`).join("")}</ul>`
+const list = (items, render, message, layout = "machine-rows") => items.length
+  ? `<ul class="rows flat ${layout}">${items.map(item => `<li>${render(item)}</li>`).join("")}</ul>`
   : empty(message);
 const kinds = {
   plan: "Planning", code: "Coding", review: "Review", chat: "Chat", prepare: "Preparation",
@@ -96,24 +96,25 @@ function cachePanel(cache, pruning, topProcess) {
 
 function warningsPanel(alerts) {
   const stamp = value => value == null ? "Never" : esc(new Date(value).toLocaleString());
-  return `<p class="hint">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review. Silence pauses messages for that warning. Safety alarms can send immediately and cannot be silenced. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days.</p>
+  return `<p class="hint">See what each warning checks and choose which messages Foreman can send.</p>
+    <details class="adv"><summary>How warnings work</summary><p class="prose">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review.
+    Silence pauses messages for that warning. Safety alarms can send immediately and cannot be silenced. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days.</p></details>
     ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, rule, canSilence, silenced }) => {
       const trying = trial && trial.endedAt == null;
-      const status = trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : "Being tried out since " + stamp(trial.startedAt))
+      const status = trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : "In trial since " + stamp(trial.startedAt))
         : rule ? "In use" : !canSilence ? "Sends at once, cannot be silenced" : silenced ? "Silenced" : "Can send messages";
       const approve = rule ? "Looks right, use it" : "Looks right, allow messages";
-      return `<div class="prose">
-        <strong>${esc(title)}</strong>
-        ${rule && !firing ? "" : `<p>${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</p>`}
-        <p class="hint">${status}.${trying && silenced ? " Silenced." : ""}</p>
-        <p class="hint">${lastSeenOnly ? "" : `Last fired: ${stamp(lastFiredAt)}. `}${rule ? "" : `Last sent: ${stamp(lastSentAt)}.`}</p>
+      return `<div><strong class="t">${esc(title)}</strong>
+        ${rule && !firing ? "" : `<div class="hint">${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</div>`}
         ${trial?.text ? `<details class="adv"><summary>Trial message for ${esc(title)}</summary><p class="prose">${esc(trial.text)}</p><p class="hint">Recorded ${trial.count} ${trial.count === 1 ? "time" : "times"} during the trial.</p></details>` : ""}
-        ${trying || canSilence ? `<div class="actions flush">
-          ${trying ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="${approve} for ${esc(title)}">${approve}</button>` : ""}
-          ${canSilence ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>` : ""}
-        </div>` : ""}
+      </div>
+      <div>${status}${trying && silenced ? ". Silenced" : ""}</div>
+      <div class="hint">${lastSeenOnly ? "" : `<div>Fired: ${stamp(lastFiredAt)}</div>`}${rule ? "" : `<div>Sent: ${stamp(lastSentAt)}</div>`}</div>
+      <div class="row-actions">
+        ${trying ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="${approve} for ${esc(title)}">${approve}</button>` : ""}
+        ${canSilence ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>` : ""}
       </div>`;
-    }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
+    }, "No warnings are listed yet. Keep this page open for the next reading.", "cols")}`;
 }
 
 export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0,
