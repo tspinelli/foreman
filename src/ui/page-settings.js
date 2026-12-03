@@ -117,9 +117,10 @@ export const settings = {
           <div class="setting-row"><div><strong>System notifications</strong></div>
             <div class="setting-control"><span class="state${notification.tone}" id="chat-notification-status" role="status">${notification.label}</span><button type="button" class="quiet" id="chat-notifications" ${notification.canRequest ? "" : "hidden"}>Turn on notifications</button>
               <p class="hint" id="chat-notification-hint" ${notification.hint ? "" : "hidden"}>${notification.hint}</p></div></div>
-          ${settingRow("morning-time", "Morning summary", "Send finished work and decisions to paired Telegram chats at this Mac’s local time.", select("morning-time", timeOptions(d.morning_summary ?? "08:00")))}
-          <details class="adv"><summary>About the morning summary</summary><p class="hint">The summary includes finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used. Set up Telegram in each project’s settings.</p></details>
-          <div class="actions"><button type="button" class="quiet" id="morning-send">Send summary now</button><span role="status" class="hint" id="morning-status"></span></div>
+          <div><div class="setting-row"><div><label for="morning-time">Morning summary</label></div><div class="setting-control">
+            <div class="actions flush">${select("morning-time", timeOptions(d.morning_summary ?? "08:00"))}<button type="button" class="quiet" id="morning-send">Send summary now</button><span role="status" class="hint" id="morning-status"></span></div>
+            <p class="hint" id="morning-time-help">Send finished work and decisions to paired Telegram chats at this Mac’s local time.</p></div></div>
+          <details class="adv"><summary>About the morning summary</summary><p class="hint">The summary includes finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used. Set up Telegram in each project’s settings.</p></details></div>
         </div>`)}
         ${panel("mac", `<div class="card form"><div id="machine-reading">${machineReading(this.machine)}</div>
           <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
@@ -150,16 +151,14 @@ export const settings = {
           ${settingRow("board-address", "Board address for links", "Telegram links use this address. Enter an HTTPS address with just a host and optional port, or leave it blank.", remoteInput("board-address", "url", d.board_address))}
           ${settingRow("other-address", "Other address the board is also reached at", "Enter a second HTTPS address with just a host and optional port, or leave it blank.", remoteInput("other-address", "url", d.other_address))}
           <h3>Tailscale</h3>
-          ${settingRow("tailscale-login", "Allowed Tailscale login", "Enter your Tailscale login to allow only that login. Leave it blank to allow every login on your tailnet.", remoteInput("tailscale-login", "email", d.tailscale_login))}
-          <p class="hint">Never use Tailscale Funnel for this address. Funnel makes the board public.</p>
+          ${settingRow("tailscale-login", "Allowed Tailscale login", "Enter your Tailscale login to allow only that login. Leave it blank to allow every login on your tailnet. Never use Tailscale Funnel for this address. Funnel makes the board public.", remoteInput("tailscale-login", "email", d.tailscale_login))}
           <details class="adv"><summary>Set up Tailscale on this Mac</summary>
             <p class="hint">Run <code>tailscale serve --bg 4317</code> in Terminal on this Mac.</p>
             <p class="hint">Run <code>tailscale serve status</code> to find the HTTPS address, then enter it in one of the address fields above.</p>
             <p class="hint">Foreman never starts or changes Tailscale.</p>
           </details>
           <h3>Traefik</h3>
-          <p class="hint">This route is reachable from the internet behind your Google sign-in.</p>
-          ${settingRow("proxy-address", "Proxy address", "Enter the NAS’s LAN IPv4 address. Clear it to turn off this route.", remoteInput("proxy-address", "decimal", d.proxy_address))}
+          ${settingRow("proxy-address", "Proxy address", "Enter the NAS’s LAN IPv4 address. Clear it to turn off this route. This route is reachable from the internet behind your Google sign-in.", remoteInput("proxy-address", "decimal", d.proxy_address))}
           ${settingRow("allowed-sign-in", "Allowed sign-in", "Enter the Google email address allowed to open the board through Traefik. Leave it blank to refuse all Traefik sign-ins.", remoteInput("allowed-sign-in", "email", d.allowed_sign_in))}
           ${settingRow("proxy-secret", "Proxy secret", "Traefik sends this secret to Foreman. Regenerating it requires updating Traefik with the new value.", `<button class="quiet" type="button" id="proxy-secret" aria-labelledby="proxy-secret-label" aria-describedby="proxy-secret-help"><span id="proxy-secret-label">${proxySecretLabel(d)}</span></button>`)}
           <p class="hint" id="proxy-secret-error" role="status"></p>
@@ -175,7 +174,7 @@ export const settings = {
         </div>`)}
         ${panel("updates", `<div class="card form"><h3>Foreman updates</h3>
           ${settingRow("self-update-auto", "Update Foreman automatically", "Update after this project’s tasks land.", toggle("self-update-auto", d.self_update_auto !== false))}
-          <button type="button" class="quiet" data-self-update="check">Check for Foreman updates now</button>
+          ${settingRow("check-update", "Check now", "Check whether a newer version of Foreman is available.", '<button type="button" class="quiet" id="check-update" aria-describedby="check-update-help" data-self-update="check">Check for Foreman updates now</button>')}
           <div id="settings-cli">${cliUpdatesCard(d.cli_updates)}</div></div><div id="settings-update-state">${selfUpdateCard(d.self_update)}</div>`)}
         ${panel("data", `${healthCard(d.health)}
           <section class="card form"><h3>Project map drafts</h3>

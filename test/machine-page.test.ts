@@ -29,7 +29,7 @@ test('Machine renders Mac readings, jobs and history', () => {
   assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
   for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', '<dt>CPU in use</dt><dd>10%</dd>', '<dt>One-minute load average</dt><dd>60</dd>', 'Foreman itself', 'href="/t/guide-0001"', 'Usual time: 2 min', 'Move to front',
     'class="machine-allowed"', 'class="machine-server"', '<circle', '40%', 'Task slots are full.',
-    'Field Guide', 'Test files at once', 'The cache needs attention.', (600000).toLocaleString(),
+    'Field Guide', 'Test files at once', '<p class="hint" role="status">The cache needs attention.</p>', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
 });
 

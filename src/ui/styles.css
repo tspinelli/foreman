@@ -638,7 +638,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .chat-body { margin-top: var(--s4); }
 .chat-log > li { min-width: 0; width: fit-content; }
 .ins-bars, .ins-track, .dv-stat { font-variant-numeric: tabular-nums; }
-.card > h2 + p, .card > h2 + .actions { margin-top: var(--s3); }
+.card > h2 + p, .card > h2 + .actions, #machine details.adv + details.adv { margin-top: var(--s3); }
 .card.form > h2 + p { margin-top: 0; }
 .section-group > .sec-head { margin-bottom: var(--s4); }
 .section-group > .hint + .stack { margin-top: var(--s4); }
@@ -844,9 +844,9 @@ ul.rows.cols > li { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(
   .rows.cols > li > :nth-child(2):last-child { grid-column: 2 / -1; }
   .rows.cols > li > :nth-child(3):last-child { grid-column: 3 / -1; }
 }
-.row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s1); }
+.row-actions { display: flex; flex-wrap: wrap; justify-content: safe flex-end; gap: var(--s1); }
 .row-actions button { white-space: nowrap; }
-.card > :is(p, .hint), .card > .adv > p.prose { max-width: 75ch; }
+.card > :is(p, .hint), .card > .adv > p.prose, #settings-release details.adv textarea { max-width: 75ch; }
 @media (max-width: 44rem) {
   ul.rows.cols > li { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
   .rows.cols > li > :empty { display: none; }
@@ -987,6 +987,7 @@ html { overflow-anchor: none; }
   align-items: start; border-top: 1px solid var(--line); padding-block: var(--s3); min-width: 0; overflow-wrap: anywhere; }
 .setting-row label { margin: 0; }
 .setting-control { min-width: 0; }
+#settings-preparation summary > h3 { display: inline; }
 .setting-control :is(input, select, textarea) { max-width: 100%; }
 .short-field, :is(.setting-row, #pf) :is(select, input[type="number"], input[type="time"], input[type="checkbox"]),
 #pf-name, #pf-task-prefix { max-width: min(100%, 14rem); }

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, unlink, utimes, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { ForemanStore, atomicWrite, states as taskStates, transition } from '../src/core/index.ts';
 import { markdown, taskBody } from '../src/core/files.ts';
 import { propose } from '../src/core/proposals.ts';
@@ -56,6 +57,15 @@ else {
   const store = await ForemanStore.open(resolve(destination), { watch: false, cache: process.env.FOREMAN_CACHE });
   try {
     if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
+    if (process.platform === 'darwin' && process.env.FOREMAN_CACHE) {
+      const cache = await realpath(await store.path('cache'));
+      const tempRoots = await Promise.all([realpath(tmpdir()), realpath('/tmp')]);
+      if (tempRoots.some(root => cache.startsWith(root + sep))) {
+        const marker = await store.path('cache', '.metadata_never_index');
+        if ((await lstat(marker, { throwIfNoEntry: false }))?.isFile()) await unlink(marker);
+        await mkdir(marker, { recursive: true });
+      }
+    }
     await store.writeProject({ ...(await store.getProject('ibird-react')),
       repo: '/private/tmp/foreman-demo-ibird-react', base: 'main', release: 'true' });
     const speciesFeature = 'feature/species-navigation';
@@ -70,6 +80,7 @@ else {
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.',
       disabled_skills: ['check-offline-reading'],
+      load_flaky: [{ test: 'opens a saved guide', count: 3, last: Date.now(), task: 'field-guide-0001' }],
       test_isolation: [{ file: 'test/offline.test.ts', at: Date.now(), task: 'field-guide-0001',
         test: 'opens a saved guide', failure: 'The temporary folder was already in use.', learned: true }] });
     const earlier = new Date(Date.now() - 86400000).toISOString();
