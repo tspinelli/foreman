@@ -236,6 +236,30 @@ for (const startupError of ['', 'npm error Missing script: "test:ui"', 'Error [E
   if (!startupError) assert.ok(!(await f.store.readRuns(ready.id)).some(run => run.fix_gate));
 });
 
+test('scenario: a cd client baseline check can use installed sibling package dependencies', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'mkdir -p client/node_modules/.bin server/node_modules/dep && cp client/tool client/node_modules/.bin/tool && echo sibling-dependency-installed > server/node_modules/dep/marker');
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nnode_modules/\n');
+  for (const folder of ['client', 'server']) {
+    await mkdir(join(f.repo, folder));
+    await writeFile(join(f.repo, folder, 'package.json'), '{}\n');
+    await writeFile(join(f.repo, folder, 'package-lock.json'), '{}\n');
+  }
+  await writeFile(join(f.repo, 'client/tool'), `#!/bin/sh
+cat ../server/node_modules/dep/marker || { echo 'Cannot find server dependency'; exit 1; }
+echo 'FAIL existing client test'
+exit 1
+`, { mode: 0o755 });
+  f.git('add', '.'); f.git('commit', '-qm', 'Add client check with a server dependency');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['cd client && ./node_modules/.bin/tool'] });
+  await f.start();
+  const ready = await f.state('ready'), gate = ready.gates.find((g: Gate) => g.key === 'check-0');
+  const runs = join(dirname(await f.store.taskFile(ready.id)), 'runs');
+  const baseline = await readFile(join(runs, gate.log.replace('.log', '-base.log')), 'utf8');
+  assert.match(baseline, /sibling-dependency-installed/);
+  assert.doesNotMatch(baseline, /Cannot find/);
+  assert.match(gate.detail, /No new problems \(1 were already there/);
+});
+
 for (const regression of [true, false]) test(regression
   ? 'scenario: a base that cannot reach its API server stops as a setup problem only when new failures remain'
   : 'scenario: Playwright failures shared with the base are not new problems', async t => {

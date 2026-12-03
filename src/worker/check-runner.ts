@@ -3,7 +3,7 @@ import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
 import { guardReferences, ReferenceError } from './references.ts';
 import { refreshReferenceLinks, shareFiles } from '../core/shared.ts';
-import { prepareCopy, buildDirectory } from './preparation.ts';
+import { prepareCopy, buildDirectory, inspectPreparation } from './preparation.ts';
 import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
@@ -225,6 +225,15 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
         try { await symlink(source, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
       }
       if (folder === taskRoot) break;
+    }
+    const { packages } = await inspectPreparation(project, taskRoot);
+    for (const folder of packages) {
+      const source = resolve(taskCwd, folder, 'node_modules'), targetDir = resolve(baseCwd, folder);
+      // The original revision may lack this directory or have a symlink in its place.
+      if (await realpath(targetDir).catch(() => undefined) !== targetDir) continue;
+      if (!await stat(source).then(entry => entry.isDirectory(), () => false)) continue;
+      try { await symlink(source, join(targetDir, 'node_modules')); }
+      catch (error) { if (!['EEXIST', 'ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
     }
     const baseFiles: string[] = [];
     for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
