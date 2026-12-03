@@ -50,6 +50,26 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   assert.equal((await store.listTasks('trial')).length, 4);
 });
 
+test('rework counts only machine-pressure checks that passed on retry', () => {
+  const task = { id: 'trial-0001', title: 'Busy checks', project: 'trial', created: new Date(2026, 10, 14).toISOString() } as Task;
+  const event = (day: number, text: string, load_related: TaskEvent['data']['load_related']): TaskEvent =>
+    ({ t: new Date(2026, 10, day, 12).toISOString(), type: 'load-related-check', text, data: { load_related } });
+  const outcomes = (day: number) => [
+    event(day, 'Failed again', { retried: true, passed: false }),
+    event(day, 'Skipped retry', { retried: false, reason: 'still busy' }),
+    event(day, 'Passed on retry', { retried: true, passed: true }),
+  ];
+  const evidence = new Map();
+  const report = reworkReport([{ task, events: [...outcomes(14), ...outcomes(21)] }],
+    +new Date(2026, 10, 15), +new Date(2026, 10, 22), 7, new Map(), evidence);
+  assert.deepEqual(report.reasons, [{
+    key: 'load-related', label: 'Check recovered on retry after machine pressure',
+    count: 1, previous: 1, example: 'Passed on retry',
+  }]);
+  assert.deepEqual(evidence.get('load-related'), [{ id: task.id, count: 1, total: 1 }]);
+  assert.equal(report.stuck_events, 0);
+});
+
 test('Usage counts each hiccup once in the local week when it stopped', () => {
   const task = { id: 'trial-0001', title: 'Hiccups', project: 'trial', created: new Date(2026, 10, 19).toISOString() } as Task;
   const event = (day: number, type: string, text: string, data: TaskEvent['data'] = {}): TaskEvent =>

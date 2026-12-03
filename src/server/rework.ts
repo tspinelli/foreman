@@ -180,11 +180,13 @@ export function reworkReport(history: History[], since: number, until: number, d
         if (e.type === 'retried') retries++;
         if (e.type === 'done' || e.data.to === 'done') done = Math.max(done, time);
       }
-      const loadRelated = e.type === 'load-related-check' && Boolean(e.data.load_related);
+      const retry = e.data.load_related;
+      const loadRelated = e.type === 'load-related-check' && retry !== null && typeof retry === 'object'
+        && 'retried' in retry && retry.retried === true && 'passed' in retry && retry.passed === true;
       if (e.type !== 'stuck' && !loadRelated) continue;
       if (!loadRelated) first = Math.min(first, time);
       if (!current && time < +prior) continue;
-      const { key, label } = loadRelated ? { key: 'load-related', label: 'Check failed under machine pressure' } : stuckReason(e.text);
+      const { key, label } = loadRelated ? { key: 'load-related', label: 'Check recovered on retry after machine pressure' } : stuckReason(e.text);
       const row = reasons.get(key) ?? { key, label, count: 0, previous: days ? 0 : null, example: e.text };
       reasons.set(key, row);
       if (current) {
