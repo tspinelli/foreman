@@ -21,7 +21,7 @@ export function scanFinding(file: string, kind: string, line: string): Finding {
   return { key, file, kind, line };
 }
 const jsDeclaration = /(?:^|\)\s+)\s*(?:await\s+)?(?:it|test|describe)(?:\.(?:skip|only|todo))?\s*\(\s*(['"`])(.+?)\1/;
-const declaration = (line: string) => line.match(jsDeclaration)?.[2]
+export const declaration = (line: string) => line.match(jsDeclaration)?.[2]
   ?? line.match(/^\s*@Test\b[\s\S]*?\bfunc\s+(\w+)\s*\(/)?.[1]
   ?? line.match(/\bfunc\s+(test\w*)\s*\(/)?.[1] ?? line.match(/^\s*(@Test\b.*)/)?.[1];
 export function fixedPrefix(line: string, name: string) {
@@ -32,7 +32,7 @@ export function fixedPrefix(line: string, name: string) {
   return /[\s\p{P}]$/u.test(prefix) && (prefix.match(/[\p{L}\p{N}]+/gu)?.length ?? 0) >= 3 ? prefix : '';
 }
 const skipMarker = /\.(?:skip|only|todo|disabled)\b(?=\s*(?:\(|\.each\b))|\b(?:xit|xtest|xdescribe|XCTSkip\w*)\s*\(|\{\s*(?:skip|todo)\b/;
-const assertions = /\bassert(?:\.\w+)?\s*\(|\bexpect\s*\(|\bXCTAssert\w*\s*\(|#require\s*\(/g;
+export const assertions = /\bassert(?:\.\w+)?\s*\(|\bexpect\s*\(|\bXCTAssert\w*\s*\(|#require\s*\(/g;
 const strong = /\b(?:strictEqual|deepStrictEqual|deepEqual|equal|toBe|toEqual|toStrictEqual|XCTAssertEqual)\s*\(|#expect\(.*==/;
 const weak = /\b(?:ok|assert|toBeTruthy|toBeDefined|match|toContain|XCTAssertNotNil|XCTAssertTrue)\s*\(/;
 const numberLiteral = /\b\d(?:_?\d)*(?:\.\d(?:_?\d)*)?\b/g;
@@ -206,9 +206,10 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
       const next = expected(row.line);
       if (next && prior.some(old => old[0] === next[0] && old[1] === next[1]) && !prior.some(old => old.every((arg, i) => arg === next[i]))) flag(row, 'Expected value changed');
     }
-    if (removed.filter(r => strong.test(r.line)).length > added.filter(r => strong.test(r.line)).length) {
+    const removedStrong = removed.filter(r => strong.test(r.line));
+    if (removedStrong.length > added.filter(r => strong.test(r.line)).length) {
       const replacement = added.find(r => weak.test(r.line) && !strong.test(r.line));
-      if (replacement) flag(replacement, 'Weaker assertion');
+      if (replacement) flag(replacement, 'Weaker assertion', { removed: removedStrong.map(r => r.line) });
     }
     for (const next of added.filter(r => /timeout|setTimeout|waitFor|LessThan|GreaterThan|CloseTo|accuracy|within/i.test(r.line))) {
       const before = removed.find(r => r.hunk === next.hunk && r.line.replace(numberLiteral, '#') === next.line.replace(numberLiteral, '#'));

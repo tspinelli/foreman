@@ -88,13 +88,21 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     });
     if (unchangedReview) {
       const gate = task.gates!.find(g => g.key === pending.gate)!;
-      const decision = choicesFromNote(result.summary);
+      const summary = result.summary ?? '';
+      let decision = choicesFromNote(summary);
+      if (!decision) {
+        const latest = reviewRounds(await host.store.readEvents(ctx.id), gate.key).at(-1);
+        if (latest?.findings.length && latest.findings.every(f => /^W-[0-9a-f]{6} /.test(f.text))) {
+          const headline = gate.name + ' still blocks on ' + latest.findings.length + ' test-scan findings only you can waive';
+          decision = { gate: gate.key, headline, report: formatFindings(latest.findings), choices: reviewDecisionChoices(latest) };
+        }
+      }
       if (decision) {
         await host.save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
         await host.move(ctx, 'decide');
       } else {
         const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-        await host.save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
+        await host.save(ctx, task => ({ ...task, agent_note: summary.trim(), result: `${summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
         await host.move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
       }
       throw new Interrupted('The review fix changed nothing.');

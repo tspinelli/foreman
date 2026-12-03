@@ -17,6 +17,7 @@ import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparati
 import { promptFor } from './prompts.ts';
 import { currentTestUpdates, missingTestReason } from './test-updates.ts';
 import { blocks, reviewFinding, waivedRisk, fixtureFile, testFile } from './test-weakening.ts';
+import { revertExcuse } from './revert-attribution.ts';
 import { providerName, providerState } from './providers.ts';
 
 export async function reviewText(root: string, file: string) {
@@ -384,7 +385,13 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       classified.notes.push(...raw.notes);
       if (gate === 'review') {
         const notes = (task.test_updates ?? []).map(u => 'Test updated: ' + u.test + ' in ' + u.file + ' — ' + (u.reason.trim() || 'no reason given'));
+        const reverted = currentRisks.filter(f => f.excused?.startsWith(revertExcuse));
+        if (reverted.length) {
+          const sha = reverted[0].excused!.slice(revertExcuse.length, -1);
+          notes.push(reverted.length + ' test changes were added by the reverted change ' + sha + ' and removed with it: ' + reverted.map(f => f.key).join(', '));
+        }
         for (const f of currentRisks) {
+          if (reverted.includes(f)) continue;
           const item = reviewFinding(f);
           if (blocks(f) && !waivedRisk(f, scope?.waived)) classified.blocking.push(item);
           else notes.push(f.excused ? item.text + ' — ' + f.excused : item.text);

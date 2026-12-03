@@ -4,7 +4,8 @@ import { existsSync } from 'node:fs';
 import { writeFile, readFile, mkdir, unlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate } from '../src/core/types.ts';
+import type { Gate, Task } from '../src/core/types.ts';
+import { parseDecision } from '../src/core/decision.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
@@ -44,8 +45,10 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
       await f.store.transition(f.task.id, 'retry');
     }
     await f.start();
-    const task = await f.state('stuck');
+    const task = await f.state('decision');
     const key = task.test_weakening.find(f => f.kind === 'Test skipped or restricted').key;
+    const choices: NonNullable<Task['decision']>['choices'] = task.decision.choices;
+    assert.ok(choices.some(choice => choice.label.startsWith('Waive this finding: ' + key) && choice.waive?.length));
     const review = (await f.store.readReviews(task.id)).at(-1)!;
     assert.equal(review.gate, 'review');
     assert.equal(review.result, 'failed');
@@ -57,6 +60,21 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
     if (manual && !uncommitted) assert.ok(events.some(e => e.type === 'retry-checks'));
   });
 }
+
+test('scenario: a malformed fix decision with only scan findings reaches a waive card', async t => {
+  const f = await fixture(t, 'add-skip malformed-fix-decision', true);
+  await f.start();
+  const task = await f.state('decision');
+  const skip = task.test_weakening.find(f => f.kind === 'Test skipped or restricted');
+  assert.ok(skip.blocking);
+  assert.doesNotThrow(() => parseDecision(task.decision));
+  const choices: NonNullable<Task['decision']>['choices'] = task.decision.choices;
+  assert.ok(choices.some(choice => choice.label.startsWith('Waive this finding: ' + skip.key) && choice.waive?.length));
+  assert.ok(choices.some(choice => choice.label === 'Try again with a different approach'));
+  const review = (await f.store.readReviews(task.id)).at(-1)!;
+  assert.equal(review.result, 'failed');
+  assert.ok(review.findings.some(f => f.text.startsWith(skip.key + ' Test skipped or restricted:')));
+});
 
 for (const remark of [false, true]) test('scenario: ' + (remark ? 'a reviewer finding on a test file becomes a note' : 'an edited test without a reason or verdict is a note'), async t => {
   const f = await fixture(t, 'fix-round edit-test-in-fix' + (remark ? ' test-file-remark' : ''), true);

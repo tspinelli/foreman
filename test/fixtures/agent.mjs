@@ -317,6 +317,8 @@ if (step === 'research') {
     done({ decision: { headline: 'Which wording should the page use?', report: 'The final wording is ambiguous and needs your decision.', choices: [{ action: 'none', label: 'Keep the number', effect: 'Keep showing 42.' }, { action: 'report', label: 'Compare wording options', effect: 'Explain which wording is clearer before deciding.' }] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ action: 'code', label: 'Pilot', effect: 'Run a pilot' }, { action: 'code', label: 'Implement', effect: 'Build it now' }, { label: 'Wait for an outside team', effect: 'Wait for their reply.' }] } });
+  } else if (step === 'fix' && request.includes('malformed-fix-decision')) {
+    done({ decision: { headline: 'Please waive the skip.', report: '', choices: [{ label: 'Waive the skip', effect: 'Keep the skip.' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {
     done({ summary: 'Stopped: the change needs approval for @scope/pkg 1.2.3.', how_to_test: 'node --test', learned: [] });
   } else if (request.includes('report-options')) {

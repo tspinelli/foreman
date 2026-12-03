@@ -16,6 +16,10 @@ export function parseDecision(value: any): Decision {
     })) };
 }
 
+export function wellFormedDecision(value: unknown): boolean {
+  try { parseDecision(value); return true; } catch { return false; }
+}
+
 export const FOREMAN_ACTIONS = ['code', 'report', 'none'];
 export function usableChoices(decision: Decision) {
   const choices = decision.choices.filter(choice => choice.action && FOREMAN_ACTIONS.includes(choice.action));

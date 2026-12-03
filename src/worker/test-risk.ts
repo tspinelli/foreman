@@ -5,6 +5,7 @@ import { agentsMayRead } from '../core/secrets.ts';
 import type { Project, Task } from '../core/types.ts';
 import { diff, forkPoint, git } from './git.ts';
 import { scanModule } from './related-tests.ts';
+import { attributeToRevert } from './revert-attribution.ts';
 import { testTexts } from './test-updates.ts';
 import { blocks, waivedRisk, fixedPrefix, fixtureFile, scanFinding, testFile, weakenedTests } from './test-weakening.ts';
 
@@ -111,6 +112,10 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       const used = (body.match(/[\w$]+/g) ?? []).filter(name => bindings.has(name));
       if (used.length && used.every(name => bindings.get(name)) && !/\b(?:import|require)\s*\(/.test(source)) f.excused = 'The code it tested was deleted.';
     }
+  }
+  if (findings.some(blocks)) {
+    fork ||= await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
+    await attributeToRevert(task, project.subdir, fork, findings, readable, signal);
   }
   return findings.map(({ removed, ...finding }) => {
     const waived = waivedRisk(finding, task.review_scope?.review?.waived);

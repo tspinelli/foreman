@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { parseDecision } from '../src/core/decision.ts';
 import { changedLines, classify, formatFindings, normalizeReview, repeatedThrice, reviewDecisionChoices, reviewRounds, stalled } from '../src/core/review-rounds.ts';
 import { transition } from '../src/core/transitions.ts';
 import type { Task } from '../src/core/types.ts';
@@ -10,6 +11,17 @@ const round = (...blocking: (string | { text: string; priority: 'P1' })[]) => ({
   data: { gate: 'review', findings: normalizeReview({ blocking, notes: [] }).blocking },
 });
 const scan = "W-fb3a5c Test removed: test/worker.test.ts — test('scenario: moving base — ' + mode, fn)";
+
+test('a review with twenty test-scan findings offers one valid grouped waiver', () => {
+  const keys = Array.from({ length: 20 }, (_, i) => 'W-' + i.toString(16).padStart(6, '0'));
+  const [latest] = reviewRounds([round(...keys.map(key => key + ' Test removed: answer.test.js'))], 'review');
+  const choices = reviewDecisionChoices(latest);
+  const waivers = choices.filter(choice => choice.waive);
+  assert.equal(waivers.length, 1);
+  assert.deepEqual(waivers[0].waive, latest.findings.map(f => f.id));
+  assert.ok(keys.every(key => waivers[0].effect.includes(key)));
+  assert.doesNotThrow(() => parseDecision({ report: formatFindings(latest.findings), choices }));
+});
 
 test('all six historical reviews preserve the complete findings', async () => {
   const lines = await readFile(new URL('./fixtures/foreman-0161-review-events.jsonl', import.meta.url), 'utf8');

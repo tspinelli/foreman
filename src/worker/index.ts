@@ -15,8 +15,8 @@ import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts
 import { answerApprovedDecision } from './approved-decision.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
-import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, usableChoices } from '../core/decision.ts';
-import { codeResult, hasCheckSteps } from './change-report.ts';
+import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, usableChoices, wellFormedDecision } from '../core/decision.ts';
+import { agentResult, codeResult, hasCheckSteps } from './change-report.ts';
 import { runScreenProof } from './screen-proof.ts';
 import { storyProject } from '../core/types.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
@@ -142,13 +142,6 @@ class BuildBlocked extends Error {
   constructor(value: BuildBlocked['value']) { super('Build blocked'); this.value = value; }
 }
 const needsDeviceCheck = (value: any) => /Needs a device check/i.test(`${value?.summary ?? ''}\n${value?.how_to_test ?? ''}`);
-function agentResult(value: any, text: string): any {
-  const blocked = value?.build_blocked;
-  const cannotBuild = /\b(?:could not|couldn't|cannot|can't|unable to|did not|was not able to)\b[^\n.!?]{0,100}\b(?:build|xcodebuild|gradle|simulator|emulator|device)\b/i.test(value ? `${value.summary ?? ''}\n${value.how_to_test ?? ''}` : text);
-  if (!blocked && !cannotBuild) return value;
-  const detail = blocked ? `${blocked.step ?? 'Device build'}: ${blocked.error ?? 'The agent could not build the app.'}` : value?.how_to_test || text;
-  return { ...value, summary: `${value?.summary || 'The agent left device verification to the owner.'}\n\nNeeds a device check\n${detail}`, how_to_test: `Needs a device check. Use Try it for this task and check the requested behaviour.\n${detail}`, learned: value?.learned ?? [], check_steps: value?.check_steps?.length ? value.check_steps : ['Press Try it for this task, open the changed screen and check the requested behaviour.'], watch_for: value?.watch_for ?? [] };
-}
 function projectMismatch(value: any): Task['mismatch'] {
   if (value?.wrong_project === undefined) return;
   const mismatch = value.wrong_project;
@@ -1419,9 +1412,10 @@ export class Worker {
         if (!rerun && !instructionsOnly && step === 'code' && answer?.decision && !projectMismatch(answer) && await answerApprovedDecision(this.store, await this.#task(ctx), answer.decision)) rerun = 'approved-decision';
       }
       if (!rerun && !instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const value = agentResult(handOver ?? answer, outcome.parser.final);
+        const value = agentResult(handOver ?? answer, outcome.parser.final, task);
         if (projectMismatch(value)) throw new NoChanges(value);
-        if ((step === 'code' || task.state === 'checking') && value?.decision !== undefined) throw decisionStop(value.decision);
+        if ((step === 'code' || task.state === 'checking') && value?.decision !== undefined &&
+            (task.state !== 'checking' || wellFormedDecision(value.decision))) throw decisionStop(value.decision);
         if (step === 'code' && (task.outcome === 'decision' || task.outcome === 'staged')) {
           const changed = initialSnapshot !== await snapshot(task, ctx.controller.signal);
           await this.#save(ctx, t => ({ ...t, agent_note: value?.summary, result: value?.summary || '' }));
@@ -1494,7 +1488,7 @@ export class Worker {
     }
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
     const answer = handOver ?? lastJson(outcome.parser.final);
-    const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final) : answer;
+    const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final, task) : answer;
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
     if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent), { independence, step });
     if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });

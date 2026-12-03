@@ -50,6 +50,54 @@ for (const [name, input, kinds] of cases) test(name, () => {
   assert.equal(findings.some(blocks), kinds.some(kind => !['Expected value changed', 'Inline rule disabled'].includes(kind)));
 });
 
+test('a verified revert excuses only tests and assertions added on its base', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const file = 'reverted.test.ts';
+  const path = join(f.repo, file);
+  const oldAssertion = '  assert.equal(oldValue, 1);\n';
+  const weakAssertion = '  assert.ok(answer);\n';
+  const original = "test('old case', () => {\n" + oldAssertion + weakAssertion + '});\n';
+  await writeFile(path, original);
+  f.git('add', file); f.git('commit', '-qm', 'Add original test');
+  await writeFile(path, original.replace(weakAssertion, '  assert.strictEqual(answer, 42);\n  assert.equal(newValue, 2);\n') +
+    "\ntest('new case', () => {\n  assert.equal(newValue, 3);\n});\n");
+  f.git('add', file); f.git('commit', '-qm', 'Add coverage to revert');
+  const reverted = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-qc', 'task-copy');
+  f.git('revert', '--no-edit', reverted);
+  const scan = (plan = 'Revert ' + reverted) => testRisks(
+    { ...f.task, worktree: f.repo, plan, files: [file] }, project, new AbortController().signal);
+  const assertExcused = async () => {
+    const risks = await scan();
+    assert.deepEqual(risks.map(finding => finding.kind).sort(), ['Fewer assertions', 'Test removed', 'Weaker assertion']);
+    assert.ok(risks.every(finding => !finding.blocking && finding.excused === 'Removed with the reverted change ' + reverted.slice(0, 12) + '.'));
+  };
+
+  await assertExcused();
+  await writeFile(path, '');
+  const removedOld = (await scan()).find(finding => finding.kind === 'Test removed' && finding.test === 'old case');
+  assert.equal(removedOld?.blocking, true);
+
+  await writeFile(path, original.replace(oldAssertion, ''));
+  const mixed = await scan();
+  assert.equal(mixed.find(finding => finding.kind === 'Fewer assertions')?.blocking, true);
+  assert.equal(mixed.find(finding => finding.kind === 'Weaker assertion')?.blocking, true);
+  await writeFile(path, original);
+
+  f.git('commit', '--amend', '-qm', 'Restore original coverage');
+  await assertExcused();
+
+  const assertBlocking = (risks: Awaited<ReturnType<typeof scan>>) => {
+    assert.equal(risks.length, 3);
+    assert.ok(risks.every(finding => finding.blocking && !finding.excused));
+  };
+  assertBlocking(await scan('Update coverage'));
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 1;\n');
+  f.git('add', 'answer.js'); f.git('commit', '-qm', 'Edit an unplanned file');
+  assertBlocking(await scan());
+});
+
 test('a removal must match the plan or the deleted code used by that case', async t => {
   const f = await fixture(t);
   const project = { ...await f.store.getProject('trial'), base: 'main', checks: ['npm run verify', 'sh scripts/check.sh'] };

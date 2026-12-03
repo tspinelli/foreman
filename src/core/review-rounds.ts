@@ -136,5 +136,11 @@ export function reviewDecisionChoices(round: Round): NonNullable<Task['decision'
     }];
   });
   const canNarrow = round.findings.some(f => f.priority !== 'P1' && !/^W-[0-9a-f]{6} /.test(f.text));
-  return [...waivers, ...reviewChoices.filter(choice => !choice.block_only || canNarrow)];
+  const standard = reviewChoices.filter(choice => !choice.block_only || canNarrow);
+  if (waivers.length + standard.length > 6) return [{
+    label: 'Waive these ' + waivers.length + ' test-scan findings',
+    effect: 'Allow these test changes: ' + waivers.map(choice => choice.label.match(/W-[0-9a-f]{6}/)![0]).join(', ') + '.',
+    waive: waivers.flatMap(choice => choice.waive),
+  }, ...standard];
+  return [...waivers, ...standard];
 }

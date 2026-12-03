@@ -1,4 +1,5 @@
-import type { ChangeReport, CodeResult } from '../core/types.ts';
+import { wellFormedDecision } from '../core/decision.ts';
+import type { ChangeReport, CodeResult, Task } from '../core/types.ts';
 
 export function parseChangeReport(value: unknown): ChangeReport | undefined {
   if (!value || typeof value !== 'object') return;
@@ -29,3 +30,30 @@ export const codeResult = (value: any, requireSteps = true): CodeResult => {
     summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for,
   };
 };
+
+export function agentResult(value: any, text: string, task: Task): any {
+  if (task.state === 'checking' && value?.decision !== undefined && !wellFormedDecision(value.decision)) {
+    const previous = task.worker?.result;
+    const checks = hasCheckSteps(value) ? value : previous;
+    return {
+      ...value,
+      summary: typeof value.summary === 'string' && value.summary.trim()
+        ? value.summary : 'The fix attempt returned a decision Foreman could not use.',
+      how_to_test: typeof value.how_to_test === 'string' ? value.how_to_test : previous?.how_to_test ?? '',
+      learned: Array.isArray(value.learned) ? value.learned.filter((item: unknown) => typeof item === 'string') : [],
+      check_steps: checks?.check_steps?.length ? checks.check_steps : ['Open the task and check the review findings.'],
+      watch_for: checks?.watch_for ?? [],
+    };
+  }
+  const blocked = value?.build_blocked;
+  const cannotBuild = /\b(?:could not|couldn't|cannot|can't|unable to|did not|was not able to)\b[^\n.!?]{0,100}\b(?:build|xcodebuild|gradle|simulator|emulator|device)\b/i.test(value ? `${value.summary ?? ''}\n${value.how_to_test ?? ''}` : text);
+  if (!blocked && !cannotBuild) return value;
+  const detail = blocked ? `${blocked.step ?? 'Device build'}: ${blocked.error ?? 'The agent could not build the app.'}` : value?.how_to_test || text;
+  return { ...value,
+    summary: `${value?.summary || 'The agent left device verification to the owner.'}\n\nNeeds a device check\n${detail}`,
+    how_to_test: `Needs a device check. Use Try it for this task and check the requested behaviour.\n${detail}`,
+    learned: value?.learned ?? [],
+    check_steps: value?.check_steps?.length ? value.check_steps : ['Press Try it for this task, open the changed screen and check the requested behaviour.'],
+    watch_for: value?.watch_for ?? [],
+  };
+}
