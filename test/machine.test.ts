@@ -24,6 +24,37 @@ test('queueBuild requires a job description', () => {
   assert.throws(() => queueBuild('check', new AbortController().signal, undefined, {}), /requires a job description/);
 });
 
+test('landing tests and heavy jobs wait for each other by name while owner Try it keeps priority', async t => {
+  const { store } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const signal = AbortSignal.timeout(10000);
+  const shadow = { store, project: 'trial', kind: 'test' as const };
+  const build = { shadow: { ...shadow, kind: 'build' as const }, heavy: 'the device build for first' };
+  const tests = { shadow, kind: 'landing-check' as const, landingTests: true };
+  async function waiting(id: string, options: typeof build | typeof tests, reason: string) {
+    const blocked = Promise.withResolvers<string>();
+    const job = queueBuild(id, signal, undefined, { ...options, onWait: blocked.resolve });
+    void job.ready.then(release => { t.after(release); blocked.reject(new Error('Admitted before the wait')); }, blocked.reject);
+    assert.equal(await blocked.promise, reason);
+    return job;
+  }
+  const buildDone = await acquireBuildSlot('first', signal, undefined, build);
+  t.after(buildDone);
+  const landing = await waiting('landing', tests, 'Waiting for the device build for first to finish.');
+  await buildDone();
+  await (await landing.ready)();
+
+  const landingDone = await acquireBuildSlot('first', signal, undefined, tests);
+  t.after(landingDone);
+  const nextBuild = await waiting('next', build, 'Waiting for the landing tests for first to finish.');
+  const ownerDone = await acquireBuildSlot('owner', signal, undefined, { ...build, kind: 'try-owner' });
+  t.after(ownerDone);
+  await ownerDone();
+  await landingDone();
+  assert.equal(landingDone.ownerTryOverlap, true);
+  await (await nextBuild.ready)();
+});
+
 test('a held build slot reads usage from its marked process', async t => {
   const { store } = await fixture(t);
   const shadow = { store, project: 'trial', kind: 'test' as const };

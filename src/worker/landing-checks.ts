@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
 import { changedFilesFrom, git } from './git.ts';
 import { requiredGates, fullSuite, gateCommand } from './config.ts';
-import { planTests, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, type TestRun } from './related-tests.ts';
+import { planTests, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, nodeFailures } from './related-tests.ts';
 import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
 import { busyTestDetail } from './test-isolation.ts';
 import { firstLine, type Check } from './landing.ts';
@@ -60,38 +60,51 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work);
     command = tests?.command ?? command;
     if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(host.store, project, tree, true, task.id);
-    // Same rule as the gates: only problems that are not already on the newer base count.
+    // Regular landings compare failures with the newer base. Feature checks use an empty baseline.
     let sorted: string | undefined, failureOutput: string | undefined;
     let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '';
-    if (exit && !task.feature_work && result.load_related?.retried !== false && !cannotRun(output)) {
-      const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
+    if (exit && (tests?.node || !task.feature_work && result.load_related?.retried !== false) && !cannotRun(output)) {
+      const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
+      const problems = problemLines(output, roots);
       let newBase = task.base!;
       // The batch fetch pins its base without updating the shared FETCH_HEAD.
       if (!candidate) {
         try { newBase = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], ctx.controller.signal); } catch {}
       }
-      const before = await host.baselineProblems(ctx, project, task, gate, files, log, origin, newBase, tests, failedTestFiles(tests, output, cwd));
-      const added = problems.filter(line => !before.problems.includes(line));
+      const before = task.feature_work ? { problems: [], unusable: undefined }
+        : await host.baselineProblems(ctx, project, task, gate, files, log, origin, newBase, tests, failedTestFiles(tests, output, cwd));
+      const baseline = before.unusable ? [] : before.problems;
+      const added = problems.filter(line => !baseline.includes(line));
       known = problems.length - added.length;
-      if (before.unusable) {
-        failureOutput = result.output;
-        output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
-        sorted = sortedFix(result.output, output, [], true);
-      } else if (added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length) {
-        const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before.problems, project, origin, result.load_related?.retried ? result : undefined, tests, result.busy);
+      const confirm = before.unusable ? tests?.node : added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length;
+      if (confirm) {
+        const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy);
         output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
+        if (tests?.node && flaky) {
+          const failures = nodeFailures(tests, result.output, cwd);
+          const names = [...new Set(rerun.flaky.flatMap(file => {
+            const named = failures.filter(failure => failure.file === file && failure.test !== file && !failure.test.endsWith('/' + file));
+            return named.length ? named.map(failure => failure.test) : [file];
+          }))];
+          await host.store.recordLoadFlaky(project.id, names, task.id);
+          await host.event(ctx.id, 'tests-passed-alone', `${names.length} tests failed under load and passed alone: ${names.join(', ')}`, { tests: names });
+        }
         if (rerun.busy) retryNote += busyTestDetail;
         if (rerun.learned?.length) retryNote += ' Will run alone: ' + rerun.learned.join(', ') + '.';
         if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
         if (!rerun.confirmed.length) exit = 0;
-        else if (!rerun.cannotRun) {
+        else if (!before.unusable && !rerun.cannotRun) {
           failureOutput = rerun.output ?? result.output;
-          sorted = sortedFix(failureOutput, output, problems.filter(line => before.problems.includes(line)), true);
+          sorted = sortedFix(failureOutput, output, problems.filter(line => baseline.includes(line)), true);
         }
-      }
-      else if (problems.length) {
+      } else if (!before.unusable && problems.length) {
         exit = 0; known = problems.length;
         if (problems.every(line => testFailure.test(line))) knownTests = `${known} ${known === 1 ? 'test already fails' : 'tests already fail'} on ${base} (${problems.map(line => line.replace(/^(?:FAIL |--- FAIL: |FAILED )/, '').replace(/ FAILED$/, '')).join(', ')}); nothing new failed.`;
+      }
+      if (exit && before.unusable) {
+        failureOutput = result.output;
+        output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
+        sorted = sortedFix(result.output, output, [], true);
       }
     } else if (exit) {
       const unavailable = cannotRun(output);

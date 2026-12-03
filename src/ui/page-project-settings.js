@@ -28,7 +28,13 @@ function projectPanels(project, branches, path) {
       ${fields.basics}`)),
     panel("checks", card(`${fields.tests}<details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
       <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>
-      <div class="stack" data-isolation-list><p class="empty">Loading learned tests…</p></div><p class="hint" data-isolation-status role="status"></p></details>${fields.extraChecks}${fields.build}
+      <div class="stack" data-isolation-list><p class="empty">Loading learned tests…</p></div><p class="hint" data-isolation-status role="status"></p></details>
+      <details class="adv"><summary>Tests that failed under load</summary>
+      <p class="hint">These tests failed during landing checks and passed when their files ran alone.</p>
+      <div class="stack">${project.load_flaky?.length ? project.load_flaky.map(entry => `<div class="card prose">
+        <strong>${esc(entry.test)}</strong>
+        <p class="hint">Passed alone ${entry.count} ${entry.count === 1 ? "time" : "times"}. Last seen on ${esc(new Date(entry.last).toLocaleDateString())} in <a href="/t/${encodeURIComponent(entry.task)}">${esc(entry.task)}</a>.</p>
+      </div>`).join("") : '<p class="empty">No landing tests have failed and then passed alone yet.</p>'}</div></details>${fields.extraChecks}${fields.build}
       ${fields.security}`)),
     panel("release", card(`${fields.targets}${fields.releaseCommand}
       <div class="setting-row"><div><strong>Build number source</strong><p class="hint">Foreman reads the number from the project’s base branch.</p></div><div class="setting-control">Xcode project version, then the BUILD file</div></div>

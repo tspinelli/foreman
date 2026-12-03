@@ -351,6 +351,17 @@ export class ForemanStore {
       return learnedIsolation(updated);
     });
   }
+  async recordLoadFlaky(id: string, names: string[], task: string) {
+    return withLock(join(this.root, 'project-input'), async () => {
+      const project = await this.getProject(id);
+      const byTest = new Map((project.load_flaky ?? []).map(entry => [entry.test, entry]));
+      const last = Date.now();
+      for (const test of new Set(names)) {
+        byTest.set(test, { test, count: (byTest.get(test)?.count ?? 0) + 1, last, task });
+      }
+      await this.writeProject({ ...project, load_flaky: [...byTest.values()] });
+    });
+  }
   async saveProject(input: any, id?: string): Promise<Project> {
     if (!object(input)) throw new ForemanError('Send project details as an object.');
     return withLock(join(this.root, 'project-input'), async () => {

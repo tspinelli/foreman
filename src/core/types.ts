@@ -87,6 +87,7 @@ export interface Project {
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
   test_isolation?: IsolationRecord[];
+  load_flaky?: { test: string; count: number; last: number; task: string }[];
   reference?: string[];
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
   screen_proof?: { enabled: boolean; command: string };

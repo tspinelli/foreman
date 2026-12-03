@@ -16,7 +16,11 @@ export function weight(kind: HeavyKind | LightKind) {
   return { background: backgroundJobs.has(kind) };
 }
 export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject', checkProject?: string) {
-  const release = await acquireBuildSlot(label, signal, undefined, { shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) }, kind, label, onWait, checkScope: check ? store.root : undefined, checkProject, rejectOnRestart: check === 'reject' });
+  const release = await acquireBuildSlot(label, signal, undefined, {
+    shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) },
+    kind, label, heavy: kind === 'release' ? 'the release' : undefined,
+    onWait, checkScope: check ? store.root : undefined, checkProject, rejectOnRestart: check === 'reject',
+  });
   try {
     signal.throwIfAborted();
     return await (kind === 'health' || kind === 'maintenance'

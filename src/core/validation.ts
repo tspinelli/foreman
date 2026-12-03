@@ -162,6 +162,8 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.test_isolation === undefined || Array.isArray(value.test_isolation) && value.test_isolation.every((entry: any) =>
     object(entry) && fileList([entry.file]) && count(entry.at) && typeof entry.learned === 'boolean'
     && ['task', 'test', 'failure'].every(key => typeof entry[key] === 'string')), 'learned test isolation');
+  validFile(value.load_flaky === undefined || Array.isArray(value.load_flaky) && value.load_flaky.every((entry: any) =>
+    object(entry) && typeof entry.test === 'string' && typeof entry.task === 'string' && count(entry.count) && count(entry.last)), 'tests that passed alone');
   validFile(value.screen_proof === undefined || screenProofPolicy(value.screen_proof), 'screen proof settings');
   validFile(value.prepare === undefined || preparationPolicy(value.prepare), 'project preparation');
   validFile(value.build_gate === undefined || buildGatePolicy(value.build_gate), 'project build gate');

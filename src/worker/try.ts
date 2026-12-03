@@ -81,7 +81,7 @@ export class TryManager {
           const project = await this.store.getProject(task.project);
           if (value.clean !== undefined && task.worktree) ctx.build = { project, tree: task.worktree, commit: value.commit };
           ctx.release = await queueBuild(task.id, ctx.controller.signal, value.pid, {
-            shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, resource: await buildDirectory(this.store, project),
+            shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, heavy: 'the device build for ' + task.id, resource: await buildDirectory(this.store, project),
           }).ready;
           await markBuildPid(value.pid!, value.identity, ctx.release);
         } else ctx.untrack = await admitLight('try', 'Try it for ' + task.id, ctx.controller.signal, undefined, undefined, tryJob(this.store, task.project, value, true), true, true);
@@ -307,7 +307,7 @@ export class TryManager {
       const folder = await buildDirectory(this.store, project);
       if (ctx.value.mode === 'full') {
         ctx.release = await queueBuild(ctx.id, signal, undefined, {
-          shadow: tryJob(this.store, project.id, ctx.value, owner), kind: owner ? 'try-owner' : 'task-check', label: 'a build for ' + ctx.id, resource: folder,
+          shadow: tryJob(this.store, project.id, ctx.value, owner), kind: owner ? 'try-owner' : 'task-check', label: 'a build for ' + ctx.id, heavy: 'the device build for ' + ctx.id, resource: folder,
           onWait,
         }).ready;
         acceptingWait = false;

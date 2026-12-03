@@ -19,14 +19,16 @@ export interface BuildOptions {
   tests?: TestSlot;
   refreshTests?: () => Promise<{ tests?: TestSlot } | undefined>;
   kind?: HeavyKind; label?: string; resource?: string; project?: string;
+  heavy?: string; landingTests?: boolean;
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
 }
-export type BuildRelease = (() => Promise<void>) & { token: string };
+export type BuildRelease = (() => Promise<void>) & { token: string; ownerTryOverlap?: boolean };
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string;
+  heavy?: string; landingTests?: boolean; ownerTryOverlap?: boolean;
   checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
 }
@@ -176,19 +178,21 @@ function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRe
     if (build_pid && processGroupAlive(build_pid) && build_identity && await ownsCommand(build_pid, build_identity)) await stopCommand(build_pid).catch(() => {});
     while (build_pid && processGroupAlive(build_pid)) await sleep(100);
     await update(base, state => {
+      handle.ownerTryOverlap = state.holders.find(other => other.token === job.token)?.ownerTryOverlap;
       state.holders = state.holders.filter(other => other.token !== job.token);
       if (preserve()) parkCheck(state, job, true);
     });
     active.delete(job.token);
   }
   let completion: Promise<void> | undefined;
-  return Object.assign(() => {
+  const handle: BuildRelease = Object.assign(() => {
     if (completion) return completion;
     holder.releasing = true;
     completion = release();
     completion.catch(() => { completion = undefined; holder.releasing = false; });
     return completion;
   }, { token: job.token });
+  return handle;
 }
 async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, scheduled: ReturnType<typeof registerJob>, notify: (id: string | undefined, reason: string, waitKind?: WaitKind) => Promise<void>): Promise<BuildRelease> {
   job.owner_identity = await ownIdentity();
@@ -223,6 +227,12 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
   }, signal);
   const ownerTry = kind(job) === 'try-owner';
   const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
+  // Remember the overlap even if Try it finishes before the landing check does.
+  const markOwnerTryOverlap = (state: State) => {
+    if (ownerTry && job.heavy) for (const holder of state.holders) {
+      if (holder.landingTests) holder.ownerTryOverlap = true;
+    }
+  };
   try {
     for (;;) {
       await scheduled.poll();
@@ -256,6 +266,8 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           adopted.owner_identity = job.owner_identity;
           adopted.started ??= Date.now();
           adopted.checkProject ??= job.checkProject;
+          adopted.heavy ??= job.heavy;
+          markOwnerTryOverlap(state);
           state.pending = state.pending.filter(other => other.token !== job.token);
           return { granted: adopted };
         }
@@ -273,14 +285,20 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         // Keep the shared folder and test-isolation protections across Foreman processes.
         const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests));
+        const heavy = job.landingTests && state.holders.find(other => other.heavy);
+        const landing = !ownerTry && kind(job) !== 'release' && (job.heavy || job.landingTests)
+          && state.holders.find(other => other.landingTests);
+        const conflict = heavy ? `Waiting for ${heavy.heavy} to finish.`
+          : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : undefined;
         const request = ownerStarting();
-        scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined);
+        scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : conflict ?? (holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined));
         // A check that was ahead before a restart keeps its turn until it returns or its recovery time ends.
-        const parked = !request && !holder && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
+        const parked = !request && !holder && !conflict && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
         if (parked) { scheduled.wait('Waiting its turn: ' + label(parked) + ' was queued before Foreman restarted.'); return {}; }
         if (!job.build_pid && !scheduled.claim()) return {};
         state.pending = state.pending.filter(other => other.token !== job.token);
         job.started = Date.now();
+        markOwnerTryOverlap(state);
         state.holders.push(job);
         return { granted: job };
       }, signal);
@@ -320,7 +338,7 @@ export async function recoverCheckActivity(store: ForemanStore, task: Task) {
 }
 
 /** A machine-wide slot shared by all Foreman instances for this user. */
-export function queueBuild(id: string, signal: AbortSignal, recoveringPid: number | undefined, opts: BuildOptions) {
+export function queueBuild(id: string, signal: AbortSignal, recoveringPid: number | undefined, opts: BuildOptions): { waiting: Promise<string>; ready: Promise<BuildRelease> } {
   if (!opts?.shadow) throw new Error('A build slot requires a job description.');
   const base = root();
   let resolveWaiting!: (id: string) => void;
@@ -329,6 +347,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
   const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, recovery: opts.recovery,
+    heavy: opts.heavy, landingTests: opts.landingTests,
     checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow.project ?? opts.project : undefined,
     queued_at: Date.now(), build_pid: recoveringPid };
   let reported: { holder?: string; reason: string } | undefined;
@@ -357,11 +376,13 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   const ready = admission.then(release => {
     scheduled.watch(() => slotUsage(needs.store, release.token));
     observe('start', 'The scheduler started the job.');
-    return Object.assign(async () => {
+    const done: BuildRelease = Object.assign(async () => {
       await release();
+      done.ownerTryOverlap = release.ownerTryOverlap;
       scheduled.finish();
       observe('finish', 'The job finished.');
     }, { token: release.token });
+    return done;
   }, error => { scheduled.finish(); observe('withdraw', 'The wait ended.'); throw error; });
   return { waiting, ready };
 }

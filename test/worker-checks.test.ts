@@ -355,6 +355,47 @@ for (const mode of ['calm', 'busy flaky', 'busy persistent']) test(
   assert.equal(events.filter(e => e.type === 'check-passed' && e.data.gate === 'tests' && e.data.selected).length, 2);
 });
 
+test('scenario: a landing test passes alone when the baseline cannot run', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const node = join(f.root, 'node'), attempts = join(f.root, 'test-commands'), marker = join(f.root, 'failed-once');
+  await writeFile(node, `#!/bin/sh
+printf '%s\\n' "$*" >> '${attempts}'
+if grep -q 'answer = 0' answer.js; then
+  echo 'Missing script: test'
+  exit 1
+fi
+exec '${process.execPath}' "$@"
+`, { mode: 0o700 });
+  await writeFile(join(f.repo, 'sometimes.test.js'), `
+import test from 'node:test';
+import { existsSync, writeFileSync } from 'node:fs';
+const marker = ${JSON.stringify(marker)};
+test('passes on a quiet Mac', () => {
+  if (!existsSync(marker)) { writeFileSync(marker, ''); throw Error('first attempt'); }
+});
+`);
+  f.git('add', 'sometimes.test.js'); f.git('commit', '-qm', 'Add landing-only test');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [],
+    gates: { tests: `${node} --test {files}`, tests_full: `${node} --test`, tests_full_at_landing: true } });
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(existsSync(marker), false);
+  await writeFile(attempts, '');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const done = await f.state('done');
+  const commands = (await readFile(attempts, 'utf8')).trim().split('\n');
+  assert.equal(commands.length, 3);
+  assert.match(commands[0], /^--test --test-reporter=tap --test-concurrency=\d+$/);
+  assert.match(commands[1], / sometimes\.test\.js$/);
+  assert.equal(commands[2], '--test --test-reporter=tap --test-concurrency=1 sometimes.test.js');
+  const events = await f.store.readEvents(done.id);
+  assert.equal(events.find(event => event.type === 'tests-passed-alone')?.text,
+    '1 tests failed under load and passed alone: passes on a quiet Mac');
+  assert.ok(!(await f.store.readRuns(done.id)).some(run => run.fix_gate));
+  const [entry] = (await f.store.getProject('trial')).load_flaky!;
+  assert.deepEqual({ test: entry.test, count: entry.count, task: entry.task }, { test: 'passes on a quiet Mac', count: 1, task: done.id });
+});
+
 for (const baseline of [false, true]) test(`scenario: landing reuses a clean related pass (baseline failure ${baseline})`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await writeFile(join(f.repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test *.test.js', posttest: 'echo ran >> .fake-full-suite' } }));

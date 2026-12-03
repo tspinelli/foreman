@@ -36,6 +36,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
   if (testsGate) requireTestsTime(ctx, task);
   const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
+  const landingTests = origin !== 'task-check' && Boolean(tests?.full || isolate && node);
   const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
   const refreshTests = !isolate && !native ? refreshQueuedTests(tests, command, project) : undefined;
   const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
@@ -61,6 +62,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
       shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
       project: native ? undefined : project.id,
+      landingTests, heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
       tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
       onWait: (reason, _holder, kind) => host.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
     });
@@ -141,6 +143,11 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   }
   await host.task(ctx);
   const text = log ? await readFile(log, 'utf8') : result!.output;
+  if (result!.exit && isolate && node && release?.ownerTryOverlap) {
+    await host.event(ctx.id, 'tests-alone-try-overlap', 'A device build from Try it was running during a failed test re-run.');
+    // A failed re-run with competing work cannot be dismissed as a baseline match.
+    result!.busy = true;
+  }
   if (beforeSnapshots && result!.exit && text.includes("A snapshot doesn't exist at ")) {
     const missing = new Set([...stripVTControlCharacters(text).matchAll(/^[ \t]*Error: A snapshot doesn't exist at (.+?)(?:, writing actual\.|\.)[ \t]*\r?$/gm)].map(m => resolve(cwd, commandDir(command) ?? '.', m[1])));
     for (const file of await untrackedSnapshots()) {
