@@ -33,7 +33,7 @@ const done = value => {
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
     if (request.includes('owner-only-rule')) value.check_steps.push('Open the question. Expect its title.', 'Open the board. Expect the task card.');
   }
-  if (step === 'review' && value.blocking && prompt.includes('This is a fix review.')) {
+  if (step === 'review' && value.blocking && prompt.includes('This is a fix review.') && !request.includes('data-loss-note')) {
     const earlier = prompt.split(/Previous blocking findings at [^\n]+:\n/).at(-1).split('This is a fix review.')[0];
     value.resolved = [...earlier.matchAll(/^(\d+)\. (.+)$/gm)].filter(([, , line]) =>
       !value.blocking.some(f => line.endsWith(typeof f === 'string' ? f : f.text))).map(([, number]) => Number(number));
@@ -42,6 +42,10 @@ const done = value => {
   if (claude) emit({ type: 'result', subtype: 'success', num_turns: 2, duration_ms: 1234, session_id: `claude-${Date.now()}`, result, total_cost_usd: 0.012, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } }, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
+if (claude && args.includes('--resume') && !step && prompt.includes('You described these as notes:') && prompt.includes('saved note is permanently lost')) {
+  done({ verdicts: [{ n: 1, verdict: 'blocking', reason: 'Saving discards the stored text.' }] });
+  process.exit(0);
+}
 if (claude && args.includes('--resume') && !step && prompt.includes('fix only the result') && existsSync('.fake-bad-owner-check')) {
   done(readFileSync('.fake-bad-owner-check', 'utf8') === 'twice' ? { blocking: [], notes: [], owner_checks: ['  '] } : { blocking: [], notes: [] });
   process.exit(0);
@@ -210,7 +214,9 @@ if (step === 'research') {
     setInterval(() => {}, 1000);
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-    if (request.includes('stalled-review')) {
+    if (blocking && request.includes('data-loss-note')) {
+      done({ blocking: [], notes: [{ text: 'The saved note is permanently lost.', preexisting: true }] });
+    } else if (request.includes('stalled-review')) {
       const blocking = ['First defect', 'Second defect'].map(text => ({ text, file: 'answer.js:1', priority: 'P2' }));
       blocking.push({ text: 'Base behaviour', priority: 'P1', file: 'answer.test.js:1', preexisting: true });
       if (prompt.includes('What changed since then')) blocking.push({ text: 'New observation on an unchanged line', priority: 'P2', file: `${process.cwd()}/answer.js:1` });

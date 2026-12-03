@@ -6,7 +6,7 @@ import { parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
 import { safePath } from '../core/files.ts';
 import type { Agent, Arbitration, ForemanStore, Project, ReviewGate, ReviewRecord, RunReceipt, Task } from '../core/index.ts';
 import { modelCatalog } from '../core/models.ts';
-import { fixReviewInstructions } from '../core/review-finish-line.ts';
+import { describedDefect, fixReviewInstructions } from '../core/review-finish-line.ts';
 import { classify, formatFindings, missingTestVerdict, normalizeReview, type ReviewFinding } from '../core/review-rounds.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 import { assignTrialArm, modelRule, reviewRule } from './config.ts';
@@ -291,6 +291,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text)) ? match : undefined;
     let receipt: RunReceipt | ReviewRecord | undefined = reused;
     let review;
+    let reviewerContext = '';
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
     const scanId = /^W-[0-9a-f]{6} /;
     const currentRisks = gate === 'review' ? task.test_weakening ?? [] : [];
@@ -310,15 +311,16 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => legacy(f.text) || scanId.test(f.text) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
         (fixReview ? '\n' + fixReviewInstructions + '\n' : '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n') + since;
       const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
+      reviewerContext = extra + guidance;
       try {
-        review = await host.agent(ctx, project, step, cwd, extra + guidance);
+        review = await host.agent(ctx, project, step, cwd, reviewerContext);
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
         const fault = reviewFormatFault(review, gate, previous);
         if (fault) {
           await host.event(ctx.id, 'result-reasked', `The reviewer's result had a format fault: ${fault} Asked the same reviewer once more to fix only the result.`, { gate, fault });
           const text = `\n\nForeman rejected the review result: ${fault}\nRejected JSON:\n${JSON.stringify(review)}\nKeep the code as is; fix only the result. Return the same JSON with only that fixed.`;
           ctx.reask = { session: receipt?.session_id ?? '', text };
-          try { review = await host.agent(ctx, project, step, cwd, extra + guidance); }
+          try { review = await host.agent(ctx, project, step, cwd, reviewerContext); }
           finally { delete ctx.reask; }
           receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
           const repeat = reviewFormatFault(review, gate, previous);
@@ -327,10 +329,6 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       }
       catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
     }
-    const after = await reviewFingerprint(task, project.base, signal);
-    const latest = await host.task(ctx);
-    if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
-        (await materialFor(latest, after.fork)).hash !== material.hash) return;
     if (!receipt) throw new Error('Missing reviewer run receipt.');
     const record: ReviewRecord = { ...identity, id: randomUUID(), step, gate, round, at: new Date().toISOString(),
       agent: receipt.agent, model: receipt.model, independence: receipt.independence, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
@@ -374,15 +372,19 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         });
       }
       const lines = changes?.lines ?? new Map();
+      const canBlockOnNote = (f: ReviewFinding) => !waived.includes(f.id)
+        && (!scope?.block_only || f.priority === scope.block_only) && describedDefect(f);
       const classified = classify(raw.blocking, open, lines, (gate === 'review' && !fixReview) || !previous || previous.result === 'plan-problem' || !!(fixReview && reused), waived, scope?.block_only, worktreeRoots, fixReview);
       if (fixReview && !reused) {
         const closed = [...(Array.isArray(review.resolved) ? review.resolved : []), ...(Array.isArray(review.withdrawn) ? review.withdrawn : [])];
         const stillOpen = open.flatMap((finding, i) =>
-          previous?.findings[i]?.correction || legacy(finding.text) || scanId.test(finding.text) || onTestFile(finding) || closed.includes(i + 1)
+          previous?.findings[i]?.correction || legacy(finding.text) || scanId.test(finding.text) || (onTestFile(finding) && !describedDefect(finding)) || closed.includes(i + 1)
             || classified.blocking.some(f => f.id === finding.id) ? [] : [{ ...finding, previous: i + 1 }]);
-        classified.blocking.push(...classify(stillOpen, open, lines, false, waived, scope?.block_only, worktreeRoots, true).blocking);
+        const remaining = classify(stillOpen, open, lines, false, waived, scope?.block_only, worktreeRoots, true);
+        classified.blocking.push(...remaining.blocking, ...remaining.notes.filter(canBlockOnNote));
       }
       classified.notes.push(...raw.notes);
+      const candidates = classified.notes.filter(canBlockOnNote);
       if (gate === 'review') {
         const notes = (task.test_updates ?? []).map(u => 'Test updated: ' + u.test + ' in ' + u.file + ' — ' + (u.reason.trim() || 'no reason given'));
         const reverted = currentRisks.filter(f => f.excused?.startsWith(revertExcuse));
@@ -398,11 +400,42 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         }
         classified.notes.push(...normalizeReview({ blocking: [], notes: notes.filter(text => !classified.notes.some(n => n.text === text)) }).notes);
       }
+      if (!reused && !classified.blocking.length && candidates.length) {
+        const items = candidates.map((f, i) => (i + 1) + '. ' + formatFindings([f])).join('\n');
+        const text = '\n\nYou described these as notes:\n' + items + '\nFor each, is it blocking? Answer blocking or not blocking with one reason.'
+          + ' Return {"verdicts":[{"n":1,"verdict":"blocking|not blocking","reason":"…"}]}. Keep the code as is.';
+        ctx.reask = { session: 'session_id' in receipt ? receipt.session_id : '', text };
+        let answer;
+        try { answer = await host.agent(ctx, project, step, cwd, reviewerContext); }
+        catch (error) {
+          if (error instanceof Recheck) return;
+          if (!(error instanceof Error && error.message === 'The agent finished without the structured answer Foreman asked for.')) throw error;
+        } finally { delete ctx.reask; }
+        for (const [i, note] of candidates.entries()) {
+          const matches = Array.isArray(answer?.verdicts) ? answer.verdicts.filter((v: { n?: number } | null) => v?.n === i + 1) : [];
+          const verdict = matches.length === 1 ? matches[0] : undefined;
+          if (verdict?.verdict === 'not blocking' && typeof verdict.reason === 'string' && verdict.reason.trim()) {
+            note.text += ' (reviewer: not blocking, ' + verdict.reason.trim() + ')';
+          } else classified.blocking.push(note);
+        }
+        classified.notes = classified.notes.filter(f => !classified.blocking.includes(f));
+        await host.event(ctx.id, 'review-severity-asked', 'Asked the reviewer about ' + candidates.length + ' notes. '
+          + classified.blocking.length + ' were marked blocking.', { gate, asked: candidates.length, blocking: classified.blocking.length });
+      } else if (reused?.classified) {
+        // Classification can demote a previously confirmed blocker again, for example a preexisting P1.
+        const confirmed = candidates.filter(f => reused.classified!.blocking.some(b => b.file === f.file && b.text === f.text && !waived.includes(b.id)));
+        classified.blocking.push(...confirmed);
+        classified.notes = classified.notes.filter(f => !confirmed.includes(f));
+      }
       record.classified = classified;
       review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
     } else if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) {
       throw new Error('The reviewer did not return the required review JSON.');
     }
+    const after = await reviewFingerprint(task, project.base, signal);
+    const latest = await host.task(ctx);
+    if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
+        (await materialFor(latest, after.fork)).hash !== material.hash) return;
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
       : [...ownerChecks].map(text => 'Needs a device check: ' + text);

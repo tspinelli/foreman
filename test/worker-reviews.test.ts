@@ -71,6 +71,8 @@ test('blocking review gets a fix, worker checks, and a second review', async t =
   const [failed, passed] = await f.store.readReviews(f.task.id);
   assert.equal(passed.previous_id, failed.id);
   assert.deepEqual(passed.resolved, [1]);
+  assert.equal(passed.result, 'passed');
+  assert.ok(!(await f.store.readEvents(f.task.id)).some(e => e.type === 'review-severity-asked'));
   assert.ok(passed.notes.includes('Clarify the new edge-case comment.'));
   assert.deepEqual(passed.findings, []);
   assert.notEqual(passed.commit, failed.commit);
@@ -91,6 +93,33 @@ test('blocking review gets a fix, worker checks, and a second review', async t =
   const latestPrompt = (await f.store.readRunFiles(f.task.id, latestRun.run)).prompt;
   assert.match(latestPrompt, /Diff against the base commit/);
   assert.doesNotMatch(latestPrompt, /This is a fix review|Do not restart the review from scratch/);
+});
+
+test('scenario: a confirmed data-loss note fails review and gets a fix and a second review', async t => {
+  const f = await fixture(t, 'review-needed blocking-review data-loss-note');
+  await f.start();
+  await f.state('decision');
+  const [failed, stillOpen] = await f.store.readReviews(f.task.id);
+  assert.equal(failed.result, 'failed');
+  assert.deepEqual(failed.findings.map(f => f.text), ['The saved note is permanently lost.']);
+  assert.deepEqual(failed.notes, []);
+  assert.equal(stillOpen.result, 'failed');
+  assert.deepEqual(stillOpen.classified?.blocking.map(f => f.id), failed.classified!.blocking.map(f => f.id));
+  assert.equal(stillOpen.previous_id, failed.id);
+  const events = (await f.store.readEvents(f.task.id)).filter(e => e.type === 'review-severity-asked');
+  assert.deepEqual(events.map(e => e.data), [{ gate: 'review', asked: 1, blocking: 1 }]);
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'review', 'code', 'review']);
+});
+
+test('a P1-only review keeps a P2 data-loss note without asking the reviewer', async t => {
+  const f = await fixture(t, 'review-needed blocking-review data-loss-note');
+  await f.store.updateTask(f.task.id, task => ({ ...task, review_scope: { review: { block_only: 'P1' } } }));
+  await f.start();
+  await f.state('ready');
+  const [review] = await f.store.readReviews(f.task.id);
+  assert.equal(review.result, 'passed');
+  assert.ok(review.notes.includes('The saved note is permanently lost.'));
+  assert.ok(!(await f.store.readEvents(f.task.id)).some(e => e.type === 'review-severity-asked'));
 });
 
 test('scenario: imported task work stops the gate before a reviewer runs', async t => {

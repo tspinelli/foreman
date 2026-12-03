@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseDecision } from '../src/core/decision.ts';
 import { changedLines, classify, formatFindings, normalizeReview, repeatedThrice, reviewDecisionChoices, reviewRounds, stalled } from '../src/core/review-rounds.ts';
+import { describedDefect } from '../src/core/review-finish-line.ts';
 import { transition } from '../src/core/transitions.ts';
 import type { Task } from '../src/core/types.ts';
 
@@ -11,6 +12,14 @@ const round = (...blocking: (string | { text: string; priority: 'P1' })[]) => ({
   data: { gate: 'review', findings: normalizeReview({ blocking, notes: [] }).blocking },
 });
 const scan = "W-fb3a5c Test removed: test/worker.test.ts — test('scenario: moving base — ' + mode, fn)";
+
+test('review severity checks structured P1s and data-loss wording but skips ordinary notes', () => {
+  const { notes } = normalizeReview({ blocking: [], notes: [
+    { priority: 'P2', text: 'The stored note is permanently lost.' },
+    { priority: 'P1', text: 'Private records are public.' }, 'Consider renaming the helper.',
+  ] });
+  assert.deepEqual(notes.map(describedDefect), [true, true, false]);
+});
 
 test('a review with twenty test-scan findings offers one valid grouped waiver', () => {
   const keys = Array.from({ length: 20 }, (_, i) => 'W-' + i.toString(16).padStart(6, '0'));

@@ -1,4 +1,5 @@
-import type { Task } from '../core/types.ts';
+import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
+import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 import { featureMoveProblem } from '../core/features.ts';
 
 // Board and project rows use these fields for status, dependencies and actions.
@@ -34,4 +35,13 @@ export function taskSummary(t: Readonly<Task>) {
     worker: worker?.landing_fix ? { ...active.worker, landing_fix: { gate: worker.landing_fix.gate } } : active.worker,
     merge_review, secrets: t.secrets?.found && { found: t.secrets.found }, has_result: Boolean(t.result?.trim()),
   };
+}
+
+export function reviewView(events: TaskEvent[], runs: RunReceipt[]) {
+  return Object.fromEntries(['review', 'security'].map(key => [key, reviewRounds(events, key).map(round => {
+    const receipt = round.model === 'Model unrecorded' && runs.findLast(run => run.step === key && run.ended && run.ended <= round.at);
+    const display = (f: typeof round.findings[number]) => ({ ...f, line: formatFindings([f]) });
+    return { ...round, model: receipt ? receipt.model || receipt.agent + ' default' : round.model,
+      split: suggestSplit(round), findings: round.findings.map(display), notes: round.notes.map(display) };
+  })]));
 }

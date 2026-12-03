@@ -5,10 +5,10 @@ import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { taskTry, baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
 import { recentStopRecommendation, reopenedRequest } from './rework.ts';
-import { taskSummary } from './task-summary.ts';
+import { reviewView, taskSummary } from './task-summary.ts';
 import { taskActivity, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
-import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
+import { formatFindings } from '../core/review-rounds.ts';
 import { summarizeUsage } from './usage-summary.ts';
 import { contextUsage } from './context-usage.ts';
 import { usagePeriod } from '../core/store.ts';
@@ -72,7 +72,7 @@ import { once } from 'node:events';
 import { stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
-import type { ForemanStore, Action, Task, TaskEvent, RunReceipt, Change } from '../core/index.ts';
+import type { ForemanStore, Action, Task, Change } from '../core/index.ts';
 import { approveTopicProposal, taskNote, topicProposal } from '../core/topic-notes.ts';
 import { changeRetiredNote, noteSettings, noteUsage, retirementDate, retiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
@@ -96,15 +96,6 @@ import { evaluateContext, readEvaluation, proposeEvaluated, evaluatedFiles } fro
 import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
-
-function reviewView(events: TaskEvent[], runs: RunReceipt[]) {
-  return Object.fromEntries(['review', 'security'].map(key => [key, reviewRounds(events, key).map(round => {
-    const receipt = round.model === 'Model unrecorded' && runs.findLast(run => run.step === key && run.ended && run.ended <= round.at);
-    const display = (f: typeof round.findings[number]) => ({ ...f, line: formatFindings([f]) });
-    return { ...round, model: receipt ? receipt.model || receipt.agent + ' default' : round.model,
-      split: suggestSplit(round), findings: round.findings.map(display), notes: round.notes.map(display) };
-  })]));
-}
 
 function unplannedBacklog(task: Task) {
   return task.backlog && !task.declined && !task.kind && (!task.plan.trim() || task.lane === 'fast' && !task.started_at) && ['inbox', 'queued'].includes(task.state);
@@ -939,6 +930,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         ...(showReviewRounds ? { review: rounds.review } : {}),
         ...(active && rounds[gate] ? { [gate]: rounds[gate] } : {}),
       };
+      const review_notes = Object.fromEntries(['review', 'security'].map(key =>
+        [key, events.findLast(e => e.type === 'gate-finished' && e.data.gate === key && Array.isArray(e.data.notes))?.data.notes ?? []]));
       const test_review_notes = ['review', 'security'].flatMap(key => rounds[key]?.at(-1)?.notes ?? [])
         .filter(note => note.text.startsWith('About a test file:')).map(note => note.text);
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
@@ -969,7 +962,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           }
         }
       }
-      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

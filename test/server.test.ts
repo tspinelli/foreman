@@ -475,6 +475,7 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   assert.equal(overview.status, 200);
   assert.equal(overview.data.events.length, 0);
   assert.deepEqual(overview.data.test_review_notes, [remark]);
+  assert.deepEqual(overview.data.review_notes, { review: [], security: [{ id: 'note', priority: 'P3', text: remark }] });
   assert.equal(overview.data.review_rounds.review[0].findings[0].text, 'Save the changes.');
   assert.equal(overview.data.latest_activity, 'Reading task history.');
   assert.ok(overview.data.latest_events.some(event => event.text === 'Reading task history.'));

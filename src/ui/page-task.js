@@ -9,6 +9,18 @@ import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
 
+function reviewNotes(groups = {}) {
+  const rows = notes => `<ul class="rows">${notes.map(note => `<li><span class="sub">${esc(note.text)}</span></li>`).join("")}</ul>`;
+  const lists = [["review", "Review notes"], ["security", "Security review notes"]].map(([gate, label]) => {
+    const notes = groups[gate] ?? [];
+    if (!notes.length) return "";
+    const more = notes.length - 3;
+    return `<h3>${label}</h3>${rows(notes.slice(0, 3))}${more > 0
+      ? `<details class="adv" id="${gate}-overview-notes"><summary>${more} more ${more === 1 ? "note" : "notes"}</summary>${rows(notes.slice(3))}</details>` : ""}`;
+  }).join("");
+  return lists && `<div class="card">${lists}<p class="hint">These notes do not block landing. Read them in case one points to a fault.</p></div>`;
+}
+
 function landingPosition({ place, behind }) {
   const suffix = { one: "st", two: "nd", few: "rd", other: "th" }[new Intl.PluralRules("en", { type: "ordinal" }).select(place)];
   return `<p class="hint" role="status">Waiting to land: ${place}${suffix} in line${behind ? " behind " + esc(behind) : ""}.</p>`;
@@ -361,6 +373,7 @@ export const task = {
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
         ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}
+        ${tab === "overview" ? reviewNotes(this.data.review_notes) : ""}
         ${tabBar}
         ${showingChanges && remarks.length ? `<details class="adv card" id="test-review-remarks" open><summary>What the reviewer said about tests</summary>
           <p class="hint">These notes do not block landing. Read them in case one points to a fault.</p>
