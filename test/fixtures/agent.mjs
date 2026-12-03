@@ -162,6 +162,10 @@ if (step === 'research') {
     { finding: 3, kind: 'wrong', reason: 'Already handled by the base.' },
   ] });
 } else if (step === 'critic') {
+  if (prompt.includes('critic-prompt-too-long')) {
+    emit(claude ? { type: 'result', is_error: true, result: 'Prompt is too long' } : { type: 'error', message: 'Prompt is too long' });
+    process.exit(1);
+  }
   if (request.includes('broken-critic')) { done({}); process.exit(0); }
   if (!claude && !args.some(arg => arg.includes('sandbox_mode="read-only"')) && !args.includes('read-only')) throw new Error('Plan check needs read-only permissions.');
   done({ ...(prompt.includes('Include same_scope') ? { same_scope: true } : {}), findings: request.includes('contradictory-files') ? [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] : [] });

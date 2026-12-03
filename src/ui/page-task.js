@@ -217,13 +217,16 @@ export const task = {
       const stepLabels = { transition: "Status change", assignee: "Assignee", note: "Build note" };
       const historyStart = Math.max(0, events.length - 60);
       const log = events.slice(historyStart).map((e, i) => {
+        const leftOut = e.type === "left-out" && Array.isArray(e.data?.files) ? e.data.files : [];
+        const text = leftOut.length ? e.text.split("\n", 1)[0] : e.text;
         const steps = ["jira-updated", "jira-error"].includes(e.type) ? Object.entries(e.data?.steps || {}) : [];
         const details = steps.length ? `<details class="adv"><summary>Jira update details</summary>
           ${steps.map(([name, step]) => {
             const result = { failed: "Failed", already: "Already done", left: "Left alone", done: "Done" }[step.result];
             return `<p><strong>${esc(stepLabels[name] || name)}</strong> ${esc(result)}${step.status ? ` (${esc(step.status)})` : ""}${step.reason ? `. ${esc(step.reason)}` : ""}</p>`;
-          }).join("")}</details>` : "";
-        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(e.text)}</span>${details}</div>` : `<span>${esc(e.text)}</span>`}</li>`;
+          }).join("")}</details>` : leftOut.length
+          ? `<details class="adv"><summary>Temporary files moved</summary><p class="source-text">${esc(leftOut.join("\n"))}</p></details>` : "";
+        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(text)}</span>${details}</div>` : `<span>${esc(text)}</span>`}</li>`;
       }).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
       const total = runs.reduce((a, r) => ({ i: a.i + (r.tokens?.input || 0), c: a.c + (r.tokens?.cached || 0), o: a.o + (r.tokens?.output || 0) }), { i: 0, c: 0, o: 0 });

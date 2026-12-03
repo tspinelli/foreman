@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
+import { normalizeReview } from '../src/core/review-rounds.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
-import type { Project, Task } from '../src/core/types.ts';
+import type { Project, ReviewRecord, Task } from '../src/core/types.ts';
+import { reviewFingerprint } from '../src/worker/git.ts';
+import type { Context } from '../src/worker/index.ts';
 import { agentError, fitDiff, fitReviewPrompt, PROMPT_LIMIT_CHARS, PromptTooLarge, RESERVE_CHARS } from '../src/worker/prompt-budget.ts';
+import { promptFor } from '../src/worker/prompts.ts';
+import { arbitrate } from '../src/worker/reviews.ts';
 import { EventParser } from '../src/worker/runner.ts';
+import { fixGate } from '../src/worker/verify.ts';
+import { fixture } from './context-fixture.ts';
 
 const patch = (file: string, line: string) => `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+${line}\n`;
 
@@ -44,6 +53,67 @@ test('the whole review including its round diff and reserve fits the prompt budg
     return true;
   });
 });
+
+for (const step of ['fix', 'arbiter'] as const) {
+  test(step === 'fix' ? 'the fix round trims its base diff' : 'the arbiter trims its current diff', async t => {
+    const { repo, git, store } = await fixture(t);
+    const project = { ...await store.getProject('trial'), subdir: 'app' };
+    const cwd = join(repo, project.subdir);
+    await mkdir(cwd);
+    const base = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'task');
+    await writeFile(join(cwd, 'finding.ts'), 'finding change\n');
+    await writeFile(join(cwd, 'planned.ts'), 'planned change\n');
+    await writeFile(join(cwd, 'medium.ts'), 'm'.repeat(100_000) + '\n');
+    await writeFile(join(cwd, 'large.ts'), 'x'.repeat(260_000) + '\n');
+    git('add', '--all');
+    git('commit', '-qm', 'Patch to review');
+    const task = { ...await store.createTask('trial', { title: 'Fix the finding', request: 'Fix the flagged code' }),
+      base, worktree: repo, files: ['./planned.ts'] };
+    const ctx = { id: task.id, controller: new AbortController() } as Context;
+    const { signal } = ctx.controller;
+    const stamp = await reviewFingerprint(task, project.base, signal);
+    const history = 'review context '.repeat(10_000);
+    const classified = normalizeReview({ blocking: [{ file: 'finding.ts:1', text: 'Fix the defect.' }], notes: [] });
+    const review: ReviewRecord = {
+      id: 'review-1', step: 'review', gate: 'review', round: 1, at: task.created, agent: 'claude', model: '', effort: '',
+      commit: stamp.commit, content_hash: stamp.hash, context_hash: '', result: 'failed', classified,
+      findings: classified.blocking, notes: [history],
+    };
+    t.mock.method(store, 'readReviews', async () => [review]);
+    const captured = new Error('Captured prompt');
+    let extra = '';
+    if (step === 'fix') {
+      task.worker = { epoch: 'test', spent_ms: 0, tokens: 0,
+        pending_fix: { kind: 'review', gate: 'review', before_commit: stamp.commit, extra: history } };
+      const host = {
+        store, task: async () => task, reviewHost: () => ({ troubleshootDirectories: async () => [] }),
+        codingResult: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material = '') => {
+          extra = material;
+          throw captured;
+        },
+      } as unknown as Parameters<typeof fixGate>[0];
+      await assert.rejects(fixGate(host, ctx, project, cwd), captured);
+      assert.match(extra, /Diff against the base commit:\n/);
+    } else {
+      const host = {
+        store, agent: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material: string) => {
+          extra = material;
+          throw captured;
+        },
+      } as unknown as Parameters<typeof arbitrate>[0];
+      await assert.rejects(arbitrate(host, ctx, project, task, 'review', cwd, review), captured);
+      assert.match(extra, /Numbered open findings:\n1\. Fix the defect\.\nCurrent diff:\n/);
+    }
+    assert.ok(extra.includes(history));
+    assert.match(extra, /\+finding change\n/);
+    assert.match(extra, /\+planned change\n/);
+    assert.match(extra, /app\/medium\.ts \+1 -0, full change left out/);
+    assert.match(extra, /app\/large\.ts \+1 -0, full change left out/);
+    const prompt = await promptFor(store, project, task, step, extra);
+    assert.ok(prompt.length + RESERVE_CHARS <= PROMPT_LIMIT_CHARS);
+  });
+}
 
 test('Claude retry notices do not make a successful result look like a failure', () => {
   const parser = new EventParser('claude');

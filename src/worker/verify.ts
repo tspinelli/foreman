@@ -11,7 +11,9 @@ import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { firstLine, Interrupted } from './landing.ts';
-import { acceptRuling, applyRulings, arbitrate, taskPodReport } from './reviews.ts';
+import { acceptRuling, applyRulings, arbitrate, findingPaths, taskPodReport } from './reviews.ts';
+import { fitPromptDiff } from './prompt-budget.ts';
+import { promptFor } from './prompts.ts';
 import { testRisks } from './test-risk.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { evaluateGate } from './verify-gate.ts';
@@ -40,24 +42,31 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       pending = { ...pending, before_commit, before };
       await host.save(ctx, current => { current.worker!.pending_fix = pending; return current; });
     }
-    const corrected = async () => {
-      if (pending.kind !== 'review') return false;
+    const reviewState = async () => {
       const records = await host.store.readReviews(task.id);
       const latest = records.findLast(record => record.gate === pending.gate);
       const original = latest?.reused_from ? records.find(record => record.id === latest.reused_from) : latest;
-      return original?.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner');
+      return { latest, corrected: original?.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') };
     };
-    if (await corrected()) {
-      await host.save(ctx, current => {
-        delete current.worker!.pending_fix;
-        current.gates!.find(g => g.key === pending.gate)!.status = 'pending';
-        return current;
-      });
-      return;
+    let extra = pending.extra;
+    if (pending.kind === 'review') {
+      const { latest, corrected } = await reviewState();
+      if (corrected) {
+        await host.save(ctx, current => {
+          delete current.worker!.pending_fix;
+          current.gates!.find(g => g.key === pending.gate)!.status = 'pending';
+          return current;
+        });
+        return;
+      }
+      const { signal } = ctx.controller;
+      const extraRead = await host.reviewHost().troubleshootDirectories(project);
+      const prompt = await promptFor(host.store, project, task, 'fix', '', extraRead, undefined, undefined, signal);
+      const diff = await diffBetween(task, project, await taskForkPoint(project, task, signal), signal);
+      const keep = [...findingPaths(task, project, latest), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
+      extra += '\nDiff against the base commit:\n';
+      extra += fitPromptDiff(diff, extra.length + prompt.length, keep).text;
     }
-    const extra = pending.kind === 'review'
-      ? pending.extra + '\nDiff against the base commit:\n' + await diffBetween(task, project, await taskForkPoint(project, task, ctx.controller.signal), ctx.controller.signal)
-      : pending.extra;
     const result = await host.codingResult(ctx, project, 'fix', cwd, extra);
     await host.prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
@@ -67,7 +76,7 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
     const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
     const parallel = true;
-    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !await corrected();
+    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !(await reviewState()).corrected;
     await host.save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
       const gate = task.gates!.find(g => g.key === pending.gate)!;

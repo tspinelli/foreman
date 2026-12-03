@@ -1,5 +1,6 @@
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
 import { fixGate, checkLane, recordWeakening, verify } from './verify.ts';
+import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
 import { Paused } from './verify-jobs.ts';
 import { shell, runCheck, confirmProblems, baselineProblems } from './check-runner.ts';
@@ -26,6 +27,7 @@ import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass } from './worker-pass.ts';
 import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat, timeProcess } from './task-budget.ts';
+import { PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -920,7 +922,7 @@ export class Worker {
             findings = revised.unresolved;
           }
         } catch (error) {
-          if (ctx.controller.signal.aborted || error instanceof Interrupted || error instanceof BudgetStop || error instanceof SandboxBlocked) throw error;
+          if (ctx.controller.signal.aborted || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
           failure = ' Using the original plan. ' + (error instanceof Error ? error.message : 'The plan check failed.');
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
@@ -1568,15 +1570,7 @@ export class Worker {
     };
   }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> { return fixGate(this.#verifyHost(), ctx, project, cwd); }
-  async #saveRemainingChanges(ctx: Context, task: Task) {
-    let merging = false;
-    try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
-    if (!merging && await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
-      await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
-      await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`], ctx.controller.signal);
-      await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
-    }
-  }
+  #saveRemainingChanges(ctx: Context, task: Task) { return saveRemainingChanges({ store: this.store, event: this.#event.bind(this) }, task, ctx.controller.signal); }
   #reviewHost() {
     return {
       store: this.store,

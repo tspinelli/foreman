@@ -220,7 +220,10 @@ function taskBrief(request, events, id, { esc, clock }) {
   return `<div class="task-brief">
     <section class="card stack"><h2>What you asked for</h2>${request}</section>
     <section class="card stack"><h2>Latest</h2>
-      ${events.length ? `<ol class="log">${events.slice(-4).reverse().map(event => `<li><time datetime="${esc(event.t)}">${esc(clock(event.t))}</time><span>${esc(event.text)}</span></li>`).join("")}</ol>`
+      ${events.length ? `<ol class="log">${events.slice(-4).reverse().map(event => {
+        const text = event.type === "left-out" ? event.text.split("\n", 1)[0] : event.text;
+        return `<li><time datetime="${esc(event.t)}">${esc(clock(event.t))}</time><span>${esc(text)}</span></li>`;
+      }).join("")}</ol>`
         : '<p class="empty">Task activity will appear here as work begins.</p>'}
       <p><a href="/t/${esc(id)}#task-rest" data-task-history>View full history</a></p>
     </section>

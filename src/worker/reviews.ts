@@ -15,7 +15,7 @@ import { changedFilesFrom, checkAbsorbedWork, diffBetween, forkPoint, git, revie
 import type { Context } from './index.ts';
 import { gitPodChanges, podReport } from './pods.ts';
 import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparation } from './preparation.ts';
-import { fitReviewPrompt, fixRounds } from './prompt-budget.ts';
+import { fitPromptDiff, fitReviewPrompt, fixRounds } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
 import { currentTestUpdates, missingTestReason } from './test-updates.ts';
 import { blocks, reviewFinding, waivedRisk, fixtureFile, testFile } from './test-weakening.ts';
@@ -56,7 +56,7 @@ export function reviewUpdates(task: Task) {
   return task.snapshot_update?.commit ? '\nCompare the PNGs at ' + task.snapshot_update.commit + ' with its parent and check for subsequent edits.' : '';
 }
 
-function findingPaths(task: Task, project: Project, previous?: ReviewRecord) {
+export function findingPaths(task: Task, project: Project, previous?: ReviewRecord) {
   return previous?.classified?.blocking.flatMap((finding, i) => {
     if (!finding.file || previous.findings[i]?.correction) return [];
     const file = finding.file.replace(/:\d+(?:[-–:]\d+)?$/, '').replace(/^\.\//, '');
@@ -128,9 +128,12 @@ export async function arbitrate(host: ReviewHost, ctx: Context, project: Project
     const history = (await host.store.readReviews(task.id)).filter(r => r.gate === key);
     const extra = 'Review rounds:\n' + JSON.stringify(history.map(r => ({ round: r.round, findings: r.classified?.blocking ?? r.findings, notes: r.notes })))
       + '\nNumbered open findings:\n' + review.findings.map((f, i) => (i + 1) + '. ' + f.text).join('\n')
-      + '\nCurrent diff:\n' + await diffBetween(task, project, stamp.fork, ctx.controller.signal, stamp.commit);
+      + '\nCurrent diff:\n';
+    const prompt = await promptFor(host.store, project, task, 'arbiter', '', [], undefined, undefined, ctx.controller.signal);
+    const diff = await diffBetween(task, project, stamp.fork, ctx.controller.signal, stamp.commit);
+    const keep = [...findingPaths(task, project, review), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
     let answer;
-    try { answer = await host.agent(ctx, project, 'arbiter', cwd, extra); }
+    try { answer = await host.agent(ctx, project, 'arbiter', cwd, extra + fitPromptDiff(diff, extra.length + prompt.length, keep).text); }
     catch (error) { if (error instanceof Recheck) return; throw error; }
     const rulings = parseRulings(answer, review);
     const runs = await host.store.readRuns(task.id);

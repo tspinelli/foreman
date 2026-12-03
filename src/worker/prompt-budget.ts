@@ -79,6 +79,10 @@ export function fitDiff(diff: string, maxChars: number, keepFiles: Iterable<stri
   return { text, summarised: shortened.length, total: sections.length };
 }
 
+export function fitPromptDiff(diff: string, fixedChars: number, keep: Iterable<string>) {
+  return fitDiff(diff, Math.max(4_000, PROMPT_LIMIT_CHARS - RESERVE_CHARS - fixedChars), keep);
+}
+
 export function fitReviewPrompt({ fixed, whole, round, keep, rounds }: { fixed: number; whole: string; round: string; keep: Iterable<string>; rounds: number }) {
   const room = PROMPT_LIMIT_CHARS - RESERVE_CHARS - fixed;
   const wholeSections = diffSections(whole), roundSections = diffSections(round);

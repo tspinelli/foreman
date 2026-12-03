@@ -102,6 +102,18 @@ test('scenario: a review the provider rejects as too long stops with the too-lar
   assert.ok(runs.some(run => run.step === 'review' && run.agent === 'claude' && run.exit === 1));
 });
 
+test('scenario: a plan check the provider rejects as too long uses the original plan', async t => {
+  const f = await fixture(t, 'Fix answer.js approval-needed critic-prompt-too-long');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), plan_critic: true });
+  await f.start();
+  const task = await f.state('plan-ready');
+  assert.match(task.plan, /Fix answer\.js and run node --test\./);
+  assert.equal(task.plan_findings, undefined);
+  const events = await f.store.readEvents(task.id);
+  assert.match(events.find(event => event.type === 'plan-critic')?.text ?? '', /Using the original plan\./);
+  assert.ok((await f.store.readRuns(task.id)).some(run => run.step === 'critic' && run.exit === 1));
+});
+
 test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {
   const { saveProposal } = await import('../src/core/proposals.ts');
   const { store, task, start } = await fixture(t);
