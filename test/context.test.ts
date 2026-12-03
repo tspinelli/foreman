@@ -9,6 +9,25 @@ import { execFileSync } from 'node:child_process';
 import { fixture, skill } from './context-fixture.ts';
 import { managedEdit, contextIndex, selectNotes, prepareTaskContext, prepareSkills, projectContext } from '../src/core/context.ts';
 
+test('page check screenshot guidance is limited to projects that serve Try it pages', async t => {
+  const { store } = await fixture(t);
+  const project = await store.getProject('trial');
+  const task = await store.createTask('trial', { title: 'Update a page', request: 'Capture the changed page' });
+  for (const full of ['serve --port {port}', 'open-app']) {
+    const web = full.includes('{port}');
+    const configured = { ...project, try: [{ name: 'Try it', full }] };
+    for (const [step, independence] of [
+      ['plan', undefined], ['code', undefined], ['fix', undefined],
+      ['critic', undefined], ['critic', 'fresh-session'], ['review', undefined],
+    ] as const) {
+      const prompt = await promptFor(store, configured, task, step, '', [], undefined, independence);
+      assert.equal(/Foreman takes before and after screenshots.*shows them on the task page.*list the pages and states to capture without asking the owner to take or attach screenshots/.test(prompt),
+        web && step !== 'review', step);
+      assert.equal(prompt.includes('name those pages under “Before you approve”'), web && (step === 'plan' || step === 'critic'), step);
+    }
+  }
+});
+
 test('managed edits preserve owner bytes and enforce the block budget', () => {
   const before = 'Owner\r\n  \r\n<!-- foreman:start -->\r\nold\r\n<!-- foreman:end -->\r\nEnd\r\n';
   assert.equal(managedEdit(before, 'new\nrule'), before.replace('old', 'new\r\nrule'));
