@@ -22,7 +22,7 @@
 - Preserve keyboard and screen-reader access: use real buttons and links, `aria-expanded` on toggles, and visible focus.
 <!-- foreman:start -->
 - Put source code in the matching src/<area>/ folder (core, integrations, server, ui, worker), and put standalone TypeScript utilities directly in scripts/. Do not add new top-level source folders unless the task calls for it.
-- Keep `src/ui/app.js` and `src/worker/index.ts` within the ceilings in `test/file-size.test.ts`. Put new UI code in `src/ui/page-<name>.js` and new worker code in a module behind the Worker class, and run that test for any change to either file.
+- Keep every file under `src/` and `scripts/` within its ceiling in `test/file-size.test.ts`. `src/ui/app.js`, `src/worker/index.ts`, `src/server/app.ts` and `src/core/store.ts` are close to theirs. Put new UI code in `src/ui/page-<name>.js`, new worker code in a module behind the Worker class, and new server code in a smaller module next to `src/server/app.ts`. Run that test for any change that grows a source file.
 - Put tests directly in test/ and name them <topic>.test.ts. Do not add subdirectories for tests.
 - Name shared test helpers test/<kind>-fixture.ts, and reuse an existing fixture (context, http, integration, process, server) before adding a new one.
 - Put non-TypeScript test assets in test/fixtures/.
@@ -34,7 +34,6 @@
 - No release process is defined; do not publish or release.
 - When a retry lists the findings to fix, change only those. Reviewers block only on a listed item that is still not fixed, a new defect in lines changed that round, or a P1 that loses data, breaks a build or breaks Foreman's own runs. Report anything else as a follow-up note.
 - When a retry says the work is already on the branch (fixed or merged with main by hand), change no code. Return the result for the branch as it is, and list test_updates for every existing test the task edited.
-- Agents cannot start Try it, open local ports or run the read-isolation canary. Put those under how to check it as owner steps. Do not make them a condition for passing review or landing.
 - Add or update a focused test for changed behaviour before handing off the task.
 - For every UI change, list owner steps under how to check it: the page path to open on that demo board, what to look for, and a check in both light and dark themes.
 - In the UI, use the system font stacks in `src/ui/styles.css` (`--font-ui`, `--font-mono`). Do not bundle, download or reference web fonts, even when a mock-up names them.
@@ -45,4 +44,6 @@
 - Before handing off, check the diff and remove edits outside the approved task scope.
 - When a test fails on the task copy and the owner or a check says it passes on main, treat it as a fault in the change: fix the source and leave the test as it is, unless the approved plan names that behaviour change. If the test only depended on code the plan removed (an old message or record), fix it in place under its own name, keep what it proves, and list it in the result with the reason. Do not call such a failure flaky.
 - When a change replaces or removes behaviour, keep each existing test under its name and make it assert the new behaviour. Delete a test only when the code it covered is deleted in the same change and the plan names the removal. Delete it whole, never leave a cut-down version, and list it by file and exact name under 'Tests removed with the feature' at the top of the result.
+- Do not run `test/worker.test.ts`, `test/worker-*.test.ts` or `test/task-kinds.test.ts` in the agent sandbox; their fixture's folder rename is refused. If a focused test run fails with a sandbox EPERM (folder rename or removal, temp folder, port, `.env`), do not stop the task: finish, say in the result which test could not run and why, and leave it to Foreman's checks.
+- Agents cannot start Try it, open local ports, run the read-isolation canary or run the real Claude and Codex CLIs. Put those under how to check it as owner steps; for changes to provider run options or agent tools, name what to check with the real CLIs after landing (tool loads, a call succeeds, plan-mode runs too). Do not make them a condition for passing review or landing.
 <!-- foreman:end -->
