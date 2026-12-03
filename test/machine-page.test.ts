@@ -15,13 +15,18 @@ test('Machine renders Mac readings, jobs and history', () => {
     now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, reading: { logicalCores: 10, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
     cache: { files: 600000, processes: [{ name: 'fseventsd', cpu: 95, bytes: 3 * 1024 ** 3 }], warning: 'The cache needs attention.' },
     prepared_pruning: [{ project: 'Field Guide', before: 4 * 1024 ** 3, after: 1024 ** 3, at: now }],
-    running: [job], waiting: [{ ...job, reason: 'Waiting for another job.' }],
+    running: [job], waiting: [{ ...job, label: 'First job', waiting: true, front: true, reason: 'Waiting for resources.' },
+      { ...job, id: 'next', label: 'Next job', waiting: true, reason: 'Waiting for another job.' }],
     history: { from: now - 86400000, now, utilization: 0.4, waiting: [['Task slots are full.', 30000]],
       points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'test_files_at_once', before: 2, after: 3 }] },
     costs: [{ project: 'guide', kind: 'code', samples: 5, usualSeconds: 120, measured: { cores: 2, memory: 1 } }],
     projects: [{ id: 'guide', name: 'Field Guide' }],
   });
 
+  const waiting = html.split('<h2>Waiting</h2>')[1].split('</section>')[0];
+  assert.ok(waiting.includes('<ul class="rows flat cols">'));
+  assert.match(waiting, /<div class="row-actions"><span class="hint">At the front<\/span><\/div>/);
+  assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
   for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', '<dt>CPU in use</dt><dd>10%</dd>', '<dt>One-minute load average</dt><dd>60</dd>', 'Foreman itself', 'href="/t/guide-0001"', 'Usual time: 2 min', 'Move to front',
     'class="machine-allowed"', 'class="machine-server"', '<circle', '40%', 'Task slots are full.',
     'Field Guide', 'Test files at once', 'The cache needs attention.', (600000).toLocaleString(),
@@ -45,7 +50,7 @@ test('Machine shows warning trials and offers silence only for the three cache t
   };
   const act = (id: string, action: string) => json('/api/alerts', 'POST', { id, action });
   const html = await page();
-  for (const text of ['Warnings and limits', 'In trial since', 'Needs your look: fired on 3 days', 'Sends at once, cannot be silenced',
+  for (const text of ['Warnings and limits', 'In trial since', 'Needs your look: fired on 3 days', '<div>Always sends</div>',
     'Limit 25 GB', 'Fired:', 'Sent:', '<summary>How warnings work</summary>', 'class="rows flat cols"', '<details class="adv"><summary>Trial message for Spotlight can index the cache',
     'Looks right, allow messages', 'Last seen: Never']) assert.ok(html.includes(text), text);
   assert.deepEqual([...html.matchAll(/data-alert-id="([^"]+)" data-alert-action="silence" aria-pressed="false"/g)].map(match => match[1]),

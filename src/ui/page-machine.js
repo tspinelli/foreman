@@ -74,9 +74,9 @@ function cachePanel(cache, pruning, topProcess) {
   const size = bytes => bytes >= 1e9 ? number(bytes / 1e9) + " GB"
     : bytes >= 1e6 ? number(bytes / 1e6) + " MB" : number(bytes / 1e3) + " KB";
   const names = ["fseventsd", "mds", "backupd", "photoanalysisd"];
-  return `<p class="prose">Cache folder ${esc(cache?.path ?? "unavailable")}.</p>
-    <p>${cache?.bytes == null ? "Cache size is still being measured or is unavailable." : `Cache size is ${size(cache.bytes)}.`}
-    ${cache?.files == null ? "File count is still being measured or is unavailable." : `${cache.files.toLocaleString()} files.`}</p>
+  return `<ul class="rows flat cols"><li><strong class="t">Cache folder</strong><div><code>${esc(cache?.path ?? "unavailable")}</code>
+    <p class="hint">${cache?.bytes == null ? "Cache size is still being measured or is unavailable." : `Cache size is ${size(cache.bytes)}.`}
+    ${cache?.files == null ? "File count is still being measured or is unavailable." : `${cache.files.toLocaleString()} files.`}</p></div></li></ul>
     ${cache?.byteLimit ? `<p class="hint">Foreman warns if Time Machine includes the cache, Spotlight can index it, disk usage exceeds ${size(cache.byteLimit)}, or cleanup fails.</p>` : ""}
     ${cache?.warning ? `<p class="prose" role="status">${esc(cache.warning)}</p>` : ""}
     ${topProcess ? `<p>Top process while the Mac is busy is <strong>${esc(topProcess.name)}</strong>.</p>` : ""}
@@ -84,7 +84,7 @@ function cachePanel(cache, pruning, topProcess) {
       ${list(names, name => {
         const reading = cache?.processes?.find(row => row.name === name);
         return `<strong>${name}</strong><span>${reading ? `${number(reading.cpu)}% of one CPU core, ${memory(reading.bytes)} of memory` : cache?.processes ? "Not running at the last sample" : "No reading yet"}</span>`;
-      }, "")}
+      }, "", "cols")}
     </details>
     <details class="adv"><summary>Last prepared cache cleanup by project</summary>
       ${list(pruning, row => `<strong>${esc(row.project)}</strong><div class="prose">
@@ -98,11 +98,11 @@ function warningsPanel(alerts) {
   const stamp = value => value == null ? "Never" : esc(new Date(value).toLocaleString());
   return `<p class="hint">See what each warning checks and choose which messages Foreman can send.</p>
     <details class="adv"><summary>How warnings work</summary><p class="prose">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review.
-    Silence pauses messages for that warning. Safety alarms can send immediately and cannot be silenced. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days.</p></details>
+    Silence pauses messages for that warning. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days. Always sends marks a safety alarm: it sends as soon as it fires and cannot be silenced.</p></details>
     ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, rule, canSilence, silenced }) => {
       const trying = trial && trial.endedAt == null;
-      const status = trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : "In trial since " + stamp(trial.startedAt))
-        : rule ? "In use" : !canSilence ? "Sends at once, cannot be silenced" : silenced ? "Silenced" : "Can send messages";
+      const status = trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : `<span title="${stamp(trial.startedAt)}">In trial since ${esc(new Date(trial.startedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}</span>`)
+        : rule ? "In use" : !canSilence ? "Always sends" : silenced ? "Silenced" : "Can send messages";
       const approve = rule ? "Looks right, use it" : "Looks right, allow messages";
       return `<div><strong class="t">${esc(title)}</strong>
         ${rule && !firing ? "" : `<div class="hint">${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</div>`}
@@ -111,13 +111,14 @@ function warningsPanel(alerts) {
       <div>${status}${trying && silenced ? ". Silenced" : ""}</div>
       <div class="hint">${lastSeenOnly ? "" : `<div>Fired: ${stamp(lastFiredAt)}</div>`}${rule ? "" : `<div>Sent: ${stamp(lastSentAt)}</div>`}</div>
       <div class="row-actions">
-        ${trying ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="${approve} for ${esc(title)}">${approve}</button>` : ""}
-        ${canSilence ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>` : ""}
+        ${trying ? `<button type="button" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="${approve} for ${esc(title)}">${approve}</button>` : ""}
+        ${canSilence ? `<button type="button" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>` : ""}
       </div>`;
     }, "No warnings are listed yet. Keep this page open for the next reading.", "cols")}`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0,
+export function renderMachine({ now, reading, running = [],
+  waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0,
   cores_share_while_active }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
@@ -133,15 +134,15 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
     ${card("Running", list(running, job => {
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
       return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
-    }, "Nothing is running. Jobs will appear here as they start."))}
+    }, "Nothing is running. Jobs will appear here as they start.", "cols"))}
     ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
     ${card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
       `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
-      "Agent levels will appear when the scheduler loads them."))}
+      "Agent levels will appear when the scheduler loads them.", "cols"))}
     ${card("Waiting", `${waiting.length ? `<p class="hint">Move one waiting job to the front of the queue. It starts when its resources are free.</p>` : ""}
       ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
-        ${job.front ? `<span class="hint">At the front</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}`,
-      "No jobs are waiting for the scheduler.")}`)}
+        <span></span><div class="row-actions">${job.front ? `<span class="hint">At the front</span>` : `<button type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`,
+      "No jobs are waiting for the scheduler.", "cols")}`)}
     ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
       <details class="adv"><summary>Time spent waiting by reason</summary>
@@ -151,10 +152,10 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
     ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
-      "No job costs measured yet. Measurements appear after jobs finish.")}</details>
+      "No job costs measured yet. Measurements appear after jobs finish.", "cols")}</details>
       <details class="adv"><summary>Limits changed today</summary>${list(history.changes, change =>
         `<strong>${esc(limits[change.limit] ?? change.limit)}</strong><span>${change.before ?? "Automatic"} to ${change.after ?? "Automatic"} at ${time(change.at)}</span>`,
-      "No limit changes recorded today.")}</details>`)}`;
+      "No limit changes recorded today.", "cols")}</details>`)}`;
 }
 
 export const machine = {
