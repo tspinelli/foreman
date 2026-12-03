@@ -185,6 +185,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           ${showHolder && !activeStop ? `<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}
           ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}`}
+          ${activeStop && stop.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command, then press Run checks again.</p>` : ""}
           ${stage === running && !stage.checks?.length ? "" : `<ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
             <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
             <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
@@ -288,7 +289,8 @@ export function taskTop(page, {
     stop.explanation = stageReason;
     stop.recommendation = undefined;
   }
-  const acts = approving ? "" : actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop });
+  const acts = approving ? "" : actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop,
+    label: stop?.setup ? action => action.key === "retry" ? "Run checks again" : action.label : undefined });
   const stageControls = `
       ${t.state === "stuck" && t.worktree && !manualMerge ? folderPath(t.worktree) : ""}
       ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${t.state === "decision" && t.decision?.report ? `<details class="adv"><summary>Read about the decision</summary>${agentNote(t, data.reviews)}</details>` : agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}

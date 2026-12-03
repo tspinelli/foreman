@@ -1,12 +1,40 @@
 import { basename } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { Gate } from '../core/index.ts';
+import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { sortFailures } from './snapshots.ts';
+
+function playwrightSummary(output: string, status: 'failed' | 'flaky'): string[] {
+  const section = new RegExp(`^[ \\t]*[1-9]\\d* ${status}[ \\t]*\\r?\\n((?:[ \\t]+[^\\r\\n]+:\\d+:\\d+ › [^\\r\\n]+(?:\\r?\\n|$))+)`, 'gm');
+  const entries = [...output.matchAll(section)].at(-1)?.[1] ?? '';
+  return [...new Set(entries.trim().split(/\r?\n/).filter(Boolean)
+    .map(line => 'FAIL ' + line.trim().replace(/:\d+:\d+(?= › )/, '')))];
+}
+export function playwrightFlaky(output: string): string[] {
+  return playwrightSummary(stripVTControlCharacters(output), 'flaky');
+}
+export function baseEnvironment(output: string, failing: number): string | undefined {
+  if (failing < 5) return;
+  const clean = stripVTControlCharacters(output);
+  if (!playwrightSummary(clean, 'failed').length) return;
+  const counts = new Map<string, number>();
+  for (const [, proxy, connect] of clean.matchAll(/to (http:\/\/(?:localhost|127\.0\.0\.1):\d+)\/[^\r\n]*? \[ECONNREFUSED\]|connect ECONNREFUSED (127\.0\.0\.1:\d+)\b/g)) {
+    const address = proxy ?? 'http://' + connect;
+    counts.set(address, (counts.get(address) ?? 0) + 1);
+  }
+  const address = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (address) return `${checkSetupStop} the suite could not reach ${address} (${failing} tests). The project's check needs its API server started.`;
+  if (/^.*(?:timed? out|error|failed|could not).*config\.webServer\b|^.*config\.webServer\b.*(?:timed? out|error|failed|could not)/im.test(clean)) {
+    return `${checkSetupStop} the suite's web server did not start (${failing} tests). The project's check needs its web server started.`;
+  }
+}
 
 export const testFailure = /^(?:FAIL(?: |$)|--- FAIL:|FAILED\b|test .* \.\.\. FAILED$)| FAILED$/;
 export function problemLines(output: string, roots: string[]): string[] {
   let clean = stripVTControlCharacters(output);
   for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
+  const playwright = playwrightSummary(clean, 'failed');
+  if (playwright.length) return playwright;
   // Jest prints one FAIL heading per suite even when several independent tests in it failed.
   let suite = '';
   clean = clean.replace(/^(?:[ \t]*FAIL[ \t]+([^\n]+)|[ \t]*● (.+))$/gm, (heading, file, title) => {

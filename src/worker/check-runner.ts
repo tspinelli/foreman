@@ -15,7 +15,7 @@ import { subscriptionEnvironment, processIdentity } from './runner.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
 import { baselineCommand, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
-import { cannotRun, problemLines, retryLegacyCheck } from './checks.ts';
+import { baseEnvironment, cannotRun, playwrightFlaky, problemLines, retryLegacyCheck } from './checks.ts';
 import { commandDir, gateCommand, gateScope } from './config.ts';
 import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
@@ -198,7 +198,8 @@ export async function confirmProblems(host: CheckHost, ctx: Context, command: st
   return { output: rerun.output, confirmed, flaky: added.filter(line => !problems.includes(line)) };
 }
 
-export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }> {
+export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string):
+  Promise<{ problems: string[]; unusable?: string; environment?: string }> {
   if (tests && !failed?.length) return { problems: [] };
   const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
   if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
@@ -238,7 +239,9 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     if (result.exit && ([126, 127].includes(result.exit) || startupError(result.output))) {
       return { problems: [], unusable: firstLine(result.output.split('\n').find(startupError) ?? result.output) };
     }
-    return { problems: result.exit && !(tests?.node && result.busy) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [] };
+    if (!result.exit || tests?.node && result.busy) return { problems: [] };
+    const problems = problemLines(result.output, [baseCwd, path, await realpath(path)]);
+    return { problems: [...new Set([...problems, ...playwrightFlaky(result.output)])], environment: baseEnvironment(result.output, problems.length) };
   } catch (error) {
     ctx.controller.signal.throwIfAborted();
     if (error instanceof Interrupted) throw error;

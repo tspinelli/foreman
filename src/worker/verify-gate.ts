@@ -26,7 +26,7 @@ type VerifyHost = {
   shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, build?: boolean): Promise<{ exit: number; output: string; ms?: number; at?: string; commit?: string; releaseInterrupted: boolean }>;
   runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
-  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }>;
+  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string }>;
   confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
   buildCommand(command: string, project: Project): unknown;
   updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun): Promise<{ detail: string; output: string }>;
@@ -145,6 +145,11 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           if (rerun.busy) detail += busyTestDetail;
           if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
           if (projectProblem) detail = "The check itself couldn't run: " + failure;
+          if (failure && !projectProblem && baseline.environment) {
+            projectProblem = true;
+            headline = baseline.environment;
+            detail = `${headline}\n${rerun.confirmed.length} more failed only with this change: ${firstLine(failure)}`;
+          }
           if (failure && !projectProblem) {
             const confirmed = rerun.output ?? output.output;
             sorted = sortedFix(confirmed, failure, [...problems.filter(line => baseline.problems.includes(line)), ...rerun.flaky]);
@@ -165,6 +170,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
             }
           }
         } else detail = `No new problems (${problems.length} were already there before this change).`;
+        if (baseline.environment && !failure) detail += ' ' + baseline.environment;
       }
     } else detail = 'No new problems (0 were already there before this change).';
     if (loadRelated?.retried) log = log.replace('.log', '-rerun.log');

@@ -4,6 +4,7 @@ import type { TaskEvent } from './types.ts';
 export const testsBudgetStop = 'The Tests gate ran out of its time budget.';
 export const testsBudgetMinutes = 45;
 export const secretsStop = 'Secrets found before landing:';
+export const checkSetupStop = 'This check cannot pass on the base either:';
 
 const reasons: [RegExp, string, string][] = [
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
@@ -22,6 +23,7 @@ const reasons: [RegExp, string, string][] = [
   [/^Foreman can't tell where this task's work starts/i, 'fork-point', 'Cannot find the start of the task branch'],
   [/still fails after the arbiter's scoped round and your extra round/i, 'arbiter-final', 'Review still failing after the extra round'],
   [/still fails after two fix attempts/i, 'fix-rounds', 'Checks or review still failing after two fix rounds'],
+  [/This check cannot pass on the base either:/i, 'check-setup', 'Check needs project setup'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
   [/^The Tests gate ran out of its time budget/i, 'tests-budget', 'Tests ran out of time'],
   [/^Ran out of its (time|token) budget/i, 'budget', 'Ran out of budget'],

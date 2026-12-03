@@ -365,6 +365,7 @@ test('task stops explain the failure or question and fill only a recommendation 
     return stageRail({ ...task, stages: [{ ...stage, checks: [{ key: 'tests', name: 'Tests', status: 'failed' }] }],
       current_stage: stage.name }, null, {
       esc: String, stop, controls: actions(task, { stop, stagePart: 'main' }),
+      reason: undefined, activity: undefined, live: false, runningActions: undefined, labelFor: undefined,
     });
   };
   const failure = { id: 'demo-0001', state: 'stuck', gates: [{ name: 'Tests', status: 'failed', rounds: 2,

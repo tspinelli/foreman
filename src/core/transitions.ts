@@ -1,6 +1,6 @@
 import { hiccup, landingCheckStop, retryLandingCheck } from './task-stop.ts';
 import { featureReviewDefault } from './owner-asks.ts';
-import { secretsStop, stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
+import { checkSetupStop, secretsStop, stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
 import { isCodeTask } from './decision.ts';
@@ -188,7 +188,10 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? retryLandingCheck(landingFix) : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.
-    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
+    ...(action === 'retry' && (task.needs_you_reason.startsWith(checkSetupStop) || task.needs_you_reason.startsWith("The check itself couldn't run:")
+      || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange
+      || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result
+      ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   if (secretsStopped && action === 'accept-anyway') {
     const allowed = [...(task.secrets?.allowed ?? [])];

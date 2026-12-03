@@ -1595,7 +1595,7 @@ export class Worker {
   async #refreshScreenshotEvidence(ctx: Context, task: Task): Promise<Task> { return refreshScreenshotEvidence(this.#screenshotHost(), ctx, task); }
   async #stopScreenshots(ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> { return stopScreenshots(this.#screenshotHost(), ctx, gate, reason, log, inspect); }
   async #updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, failures: ReturnType<typeof sortFailures>, tests?: TestRun) { return updateScreenshots(this.#screenshotHost(), ctx, task, gate, cwd, command, log, failures, tests); }
-  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }> { return baselineProblems(this.#checkHost(), ctx, project, task, gate, files, log, origin, at, tests, failed, exactCommand); }
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): ReturnType<typeof baselineProblems> { return baselineProblems(this.#checkHost(), ctx, project, task, gate, files, log, origin, at, tests, failed, exactCommand); }
 }
 
 // Agents sometimes wrap the JSON answer in a sentence or a code fence. Take the last complete object.

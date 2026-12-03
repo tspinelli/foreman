@@ -1,0 +1,139 @@
+[WebServer] [HPM] Error occurred while proxying request 127.0.0.1:3000/api/version to http://localhost:3001/ [ECONNREFUSED] (https://nodejs.org/api/errors.html#errors_common_system_errors)
+[WebServer] [HPM] Error occurred while proxying request 127.0.0.1:3000/api/settings/database to http://localhost:3001/ [ECONNREFUSED] (https://nodejs.org/api/errors.html#errors_common_system_errors)
+[WebServer] [HPM] Error occurred while proxying request 127.0.0.1:3000/api/users/me to http://localhost:3001/ [ECONNREFUSED] (https://nodejs.org/api/errors.html#errors_common_system_errors)
+[WebServer] [HPM] Error occurred while proxying request 127.0.0.1:3000/api/version to http://localhost:3001/ [ECONNREFUSED] (https://nodejs.org/api/errors.html#errors_common_system_errors)
+  ✘    2 [desktop] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /users renders without scroll traps (1.8s)
+  ✓    3 [desktop] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /settings renders without scroll traps (2.0s)
+  ✓    4 [desktop] › tests/admin-layout.spec.js:121:3 › admin workspace responsive layout › /settings tabs support arrow-key navigation and labelled panels (2.2s)
+  ✓    1 [desktop] › tests/admin-layout.spec.js:107:3 › admin workspace responsive layout › /settings rules section remains reachable (2.2s)
+  ✘    5 [desktop] › tests/admin-layout.spec.js:99:3 › admin workspace responsive layout › /users invite form does not push controls off screen (6.3s)
+  ✘    9 [desktop] › tests/bird-detail-search.spec.js:11:1 › bird detail search highlights matches and steps between them (30.1s)
+
+  1) [desktop] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /users renders without scroll traps 
+
+    Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoEqual[2m([22m[32mexpected[39m[2m) // deep equality[22m
+
+    [32m- Expected  - 1[39m
+    [31m+ Received  + 6[39m
+
+    [32m- Array [][39m
+    [31m+ Array [[39m
+    [31m+   "error: Failed to load resource: the server responded with a status of 504 (Gateway Timeout)",[39m
+    [31m+   "error: Failed to load resource: the server responded with a status of 504 (Gateway Timeout)",[39m
+    [31m+   "error: Failed to load resource: the server responded with a status of 504 (Gateway Timeout)",[39m
+    [31m+   "error: Failed to load resource: the server responded with a status of 504 (Gateway Timeout)",[39m
+    [31m+ ][39m
+
+      93 |       await expectWorkspaceCanScroll(page);
+      94 |
+    > 95 |       expect(page.consoleMessages.filter(message => !/webpack-dev-server|DeprecationWarning|React Router Future Flag Warning/i.test(message))).toEqual([]);
+         |                                                                                                                                                ^
+      96 |     });
+      97 |   }
+      98 |
+        at tests/admin-layout.spec.js:95:144
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/admin-layout-admin-workspa-4750e-enders-without-scroll-traps-desktop/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/admin-layout-admin-workspa-4750e-enders-without-scroll-traps-desktop/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/admin-layout-admin-workspa-4750e-enders-without-scroll-traps-desktop/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/admin-layout-admin-workspa-4750e-enders-without-scroll-traps-desktop/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) [desktop] › tests/admin-layout.spec.js:99:3 › admin workspace responsive layout › /users invite form does not push controls off screen 
+
+    Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoBeVisible[2m([22m[2m)[22m failed
+
+    Locator: getByRole('heading', { name: 'Users', level: 1 })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+    [2m  - Expect "toBeVisible" with timeout 5000ms[22m
+    [2m  - waiting for getByRole('heading', { name: 'Users', level: 1 })[22m
+
+
+       99 |   test('/users invite form does not push controls off screen', async ({ page }) => {
+      100 |     await page.goto('/users');
+    > 101 |     await expect(page.getByRole('heading', { name: 'Users', level: 1 })).toBeVisible();
+          |                                                                          ^
+      102 |     await expectInvitePanelControlsStayInside(page);
+      103 |     await expect(page.locator('.users-table-wrap:not(.access-denied-table-wrap)')).toBeVisible();
+      104 |     await expectNoDocumentHorizontalOverflow(page);
+        at tests/admin-layout.spec.js:101:74
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/admin-layout-admin-workspa-1dc51-ot-push-controls-off-screen-desktop/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/admin-layout-admin-workspa-1dc51-ot-push-controls-off-screen-desktop/error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results/admin-layout-admin-workspa-1dc51-ot-push-controls-off-screen-desktop/trace.zip
+    Usage:
+
+        npx playwright show-trace test-results/admin-layout-admin-workspa-1dc51-ot-push-controls-off-screen-desktop/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  49 failed
+    [desktop] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /users renders without scroll traps 
+    [desktop] › tests/admin-layout.spec.js:99:3 › admin workspace responsive layout › /users invite form does not push controls off screen 
+    [desktop] › tests/bird-detail-search.spec.js:11:1 › bird detail search highlights matches and steps between them 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /birds keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /data-integrity keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/crashes keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/feedback keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /exports keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /history keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /users keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /settings keeps the shell usable 
+    [desktop] › tests/platform-responsive.spec.js:61:3 › platform responsive smoke › /birds filter modal stays within the viewport 
+    [narrow-desktop] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /users renders without scroll traps 
+    [narrow-desktop] › tests/admin-layout.spec.js:99:3 › admin workspace responsive layout › /users invite form does not push controls off screen 
+    [narrow-desktop] › tests/bird-detail-search.spec.js:11:1 › bird detail search highlights matches and steps between them 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /birds keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /data-integrity keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/crashes keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/feedback keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /exports keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /history keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /users keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /settings keeps the shell usable 
+    [narrow-desktop] › tests/platform-responsive.spec.js:61:3 › platform responsive smoke › /birds filter modal stays within the viewport 
+    [tablet] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /users renders without scroll traps 
+    [tablet] › tests/admin-layout.spec.js:99:3 › admin workspace responsive layout › /users invite form does not push controls off screen 
+    [tablet] › tests/bird-detail-search.spec.js:11:1 › bird detail search highlights matches and steps between them 
+    [tablet] › tests/phase4-flows.spec.js:62:1 › jump menu opens, navigates species, keeps Shift+J out of text inputs, and closes with Escape 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /birds keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /data-integrity keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/crashes keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/feedback keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /exports keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /history keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /users keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /settings keeps the shell usable 
+    [tablet] › tests/platform-responsive.spec.js:61:3 › platform responsive smoke › /birds filter modal stays within the viewport 
+    [mobile] › tests/admin-layout.spec.js:87:5 › admin workspace responsive layout › /users renders without scroll traps 
+    [mobile] › tests/admin-layout.spec.js:99:3 › admin workspace responsive layout › /users invite form does not push controls off screen 
+    [mobile] › tests/bird-detail-search.spec.js:11:1 › bird detail search highlights matches and steps between them 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /birds keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /data-integrity keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/crashes keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /analytics/feedback keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /exports keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /history keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /users keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:54:5 › platform responsive smoke › /settings keeps the shell usable 
+    [mobile] › tests/platform-responsive.spec.js:61:3 › platform responsive smoke › /birds filter modal stays within the viewport 
+  45 skipped
+  20 did not run
+  510 passed (6.8m)

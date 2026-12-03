@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
+import { taskStop } from '../src/ui/page-task-stop.js';
+import { baseEnvironment, playwrightFlaky, problemLines } from '../src/worker/checks.ts';
+
+const logs = ['', '-base', '-rerun'].map(suffix =>
+  readFileSync(new URL(`fixtures/db-0024-check${suffix}.log`, import.meta.url), 'utf8'));
+const [task, base, rerun] = logs;
+const keys = (output: string) => problemLines(output, []);
+const setup = "This check cannot pass on the base either: the suite could not reach http://localhost:3001 (49 tests). The project's check needs its API server started.";
+
+const regression = '[desktop] › tests/admin-layout.spec.js › admin workspace responsive layout › /settings renders without scroll traps';
+const baselineFlaky = base.replace('  45 skipped', '  1 flaky\n    ' + regression.replace('.spec.js', '.spec.js:87:5') + '\n  45 skipped');
+const withRegression = task.replace('  48 failed\n', '  49 failed\n    ' + regression.replace('.spec.js', '.spec.js:117:5') + '\n');
+
+test('db-0024 task and rerun failures were already on the base', () => {
+  const known = new Set(keys(base));
+  for (const output of [task, rerun]) {
+    const added = keys(output).filter(key => !known.has(key));
+    assert.equal(added.length, 0, `Unexpected new problem: ${added[0]}`);
+  }
+  assert.deepEqual(logs.map(output => keys(output).length), [48, 49, 47]);
+  assert.ok(keys(task).includes('FAIL [desktop] › tests/admin-layout.spec.js › admin workspace responsive layout › /users renders without scroll traps'));
+  assert.ok(logs.flatMap(keys).every(key => /^FAIL \[[^\]]+\] › [^:]+ › /.test(key) && !/\[WebServer\]|flaky|:\d+:\d+/.test(key)));
+});
+
+test('a Playwright failure that passed on the base is new', () => {
+  assert.match(base, /✓\s+\d+ \[desktop\].*\/settings renders without scroll traps/);
+  assert.deepEqual(keys(withRegression).filter(key => !keys(base).includes(key)), ['FAIL ' + regression]);
+});
+
+test('a Playwright failure that was flaky on the base is already known', () => {
+  assert.deepEqual(keys(baselineFlaky), keys(base));
+  const flaky = playwrightFlaky(baselineFlaky);
+  assert.deepEqual(flaky, ['FAIL ' + regression]);
+  const known = new Set([...keys(baselineFlaky), ...flaky]);
+  assert.deepEqual(keys(withRegression).filter(key => !known.has(key)), []);
+});
+
+test('a Playwright base with widespread local connection failures reports the setup issue', () => {
+  assert.equal(baseEnvironment(base, 49), setup);
+  assert.equal(baseEnvironment(base + '\nError: connect ECONNREFUSED 127.0.0.1:4567\n', 49), setup);
+  assert.equal(baseEnvironment(base, 2), undefined);
+  const withoutProxy = base.replace(/^\[WebServer\].*\n/gm, '');
+  assert.equal(baseEnvironment(withoutProxy, 49), undefined);
+  const startup = 'Error: Timed out waiting 60000ms from config.webServer.\n';
+  assert.equal(baseEnvironment(startup + withoutProxy, 49),
+    "This check cannot pass on the base either: the suite's web server did not start (49 tests). The project's check needs its web server started.");
+  assert.equal(baseEnvironment(startup, 5), undefined);
+});
+
+test('the base environment message identifies an owner setup stop', () => {
+  assert.equal(stuckReason(setup).key, 'check-setup');
+  const stop = taskStop({ state: 'stuck' }, undefined, setup);
+  assert.equal(stop?.setup, true);
+  assert.equal(stop?.reason, setup);
+});

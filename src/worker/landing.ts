@@ -1,4 +1,5 @@
 import { landingCheckStop, movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
+import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { safePath, withLock } from '../core/files.ts';
@@ -409,6 +410,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     return { tree: squash?.tree };
   };
   const checkStopped = async (check: Check, baseCommit: string) => {
+    if (check.headline?.startsWith(checkSetupStop)) return stop(check.headline);
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
       const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}\nFix this task's code or the affected tests so that both this task's change and the merged work hold.`;
       await host.save(ctx, current => ({ ...current, landing: { checks_pending: true,

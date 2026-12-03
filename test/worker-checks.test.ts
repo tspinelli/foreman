@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate, Task } from '../src/core/types.ts';
 import { parseDecision } from '../src/core/decision.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
@@ -233,6 +234,69 @@ for (const startupError of ['', 'npm error Missing script: "test:ui"', 'Error [E
   assert.match(await readFile(join(runs, gate.log), 'utf8'), /export const answer = 42;/);
   assert.match(await readFile(join(runs, gate.log.replace('.log', '-base.log')), 'utf8'), /export const answer = 0;/);
   if (!startupError) assert.ok(!(await f.store.readRuns(ready.id)).some(run => run.fix_gate));
+});
+
+for (const regression of [true, false]) test(regression
+  ? 'scenario: a base that cannot reach its API server stops as a setup problem only when new failures remain'
+  : 'scenario: Playwright failures shared with the base are not new problems', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const remote = join(f.root, 'remote.git'), toggle = join(f.root, 'regression');
+  const logs = await Promise.all(['', '-base', '-rerun'].map(suffix =>
+    readFile(new URL(`./fixtures/db-0024-check${suffix}.log`, import.meta.url), 'utf8')));
+  const [task, base, rerun] = logs;
+  const title = '/settings renders without scroll traps';
+  const entry = `    [desktop] › tests/admin-layout.spec.js:117:5 › admin workspace responsive layout › ${title}\n`;
+  const withRegression = (log: string) => log.replace(/^  (\d+) failed$/m, (_, count) => `  ${Number(count) + 1} failed\n${entry.trimEnd()}`);
+  assert.match(base, /✓\s+\d+ \[desktop\].*\/settings renders without scroll traps/);
+  await writeFile(join(f.repo, 'check.js'), `
+    import { existsSync, readFileSync } from 'node:fs';
+    const base = readFileSync('answer.js', 'utf8').includes('answer = 0');
+    process.stdout.write(base ? ${JSON.stringify(base)} : existsSync(${JSON.stringify(toggle)})
+      ? ${JSON.stringify(withRegression(rerun))} : ${JSON.stringify(task)});
+    process.exitCode = 1;
+  `);
+  f.git('add', 'check.js'); f.git('commit', '-qm', 'Add Playwright output fixture');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [`${process.execPath} check.js`] });
+  const environment = "This check cannot pass on the base either: the suite could not reach http://localhost:3001 (49 tests). The project's check needs its API server started.";
+  const gate = (task: Task) => task.gates!.find(g => g.key === 'check-0')!;
+  const checkStop = (task: Task) => {
+    assert.equal(task.needs_you_reason, environment);
+    assert.equal(stuckReason(task.needs_you_reason).key, 'check-setup');
+    assert.equal(gate(task).status, 'failed');
+    assert.ok(gate(task).detail.includes('1 more failed only with this change: FAIL [desktop]'));
+    assert.ok(gate(task).detail.includes(title));
+    assert.equal(task.landing?.failed_check, undefined);
+  };
+  if (regression) await writeFile(toggle, '');
+  await f.start();
+  if (regression) {
+    const stopped = await f.state('stuck');
+    checkStop(stopped);
+    await unlink(toggle);
+    assert.ok((await f.store.transition(stopped.id, 'retry')).ok);
+    assert.ok((await f.store.getTask(stopped.id)).worker?.result);
+  }
+  const ready = await f.state('ready');
+  assert.equal(gate(ready).status, 'passed');
+  assert.match(gate(ready).detail, /^No new problems \(48 were already there/);
+  assert.ok(gate(ready).detail.includes(environment));
+
+  if (regression) await writeFile(toggle, '');
+  await writeFile(join(f.repo, 'upstream.txt'), 'The base moved.\n');
+  f.git('add', 'upstream.txt'); f.git('commit', '-qm', 'Advance main'); f.git('push', '-q');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const landed = await f.state(regression ? 'stuck' : 'done');
+  if (regression) checkStop(landed);
+  else {
+    assert.equal(gate(landed).status, 'passed');
+    assert.match(gate(landed).detail, /^No new problems \(48 were already there/);
+    assert.ok(gate(landed).detail.includes(environment));
+  }
+  const events = await f.store.readEvents(ready.id);
+  assert.ok(events.some(e => e.type === 'gate-started' && e.data.gate === 'check-0' && e.text.endsWith('at landing.')));
+  assert.ok(!(await f.store.readRuns(ready.id)).some(run => run.fix_gate));
 });
 
 test('native check diagnostics retain relative paths when run in the build copy', async t => {

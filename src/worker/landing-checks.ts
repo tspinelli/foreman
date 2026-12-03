@@ -61,7 +61,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     command = tests?.command ?? command;
     if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(host.store, project, tree, true, task.id);
     // Regular landings compare failures with the newer base. Feature checks use an empty baseline.
-    let sorted: string | undefined, failureOutput: string | undefined;
+    let sorted: string | undefined, failureOutput: string | undefined, headline: string | undefined;
     let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '';
     if (exit && (tests?.node || !task.feature_work && result.load_related?.retried !== false) && !cannotRun(output)) {
       const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
@@ -71,7 +71,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       if (!candidate) {
         try { newBase = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], ctx.controller.signal); } catch {}
       }
-      const before = task.feature_work ? { problems: [], unusable: undefined }
+      const before = task.feature_work ? { problems: [], unusable: undefined, environment: undefined }
         : await host.baselineProblems(ctx, project, task, gate, files, log, origin, newBase, tests, failedTestFiles(tests, output, cwd));
       const baseline = before.unusable ? [] : before.problems;
       const added = problems.filter(line => !baseline.includes(line));
@@ -93,14 +93,18 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
         if (rerun.learned?.length) retryNote += ' Will run alone: ' + rerun.learned.join(', ') + '.';
         if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
         if (!rerun.confirmed.length) exit = 0;
-        else if (!before.unusable && !rerun.cannotRun) {
+        else if (before.environment && !rerun.cannotRun) {
+          headline = before.environment;
+          output = `${headline}\n${rerun.confirmed.length} more failed only with this change: ${output}`;
+        } else if (!before.unusable && !rerun.cannotRun) {
           failureOutput = rerun.output ?? result.output;
           sorted = sortedFix(failureOutput, output, problems.filter(line => baseline.includes(line)), true);
         }
       } else if (!before.unusable && problems.length) {
         exit = 0; known = problems.length;
-        if (problems.every(line => testFailure.test(line))) knownTests = `${known} ${known === 1 ? 'test already fails' : 'tests already fail'} on ${base} (${problems.map(line => line.replace(/^(?:FAIL |--- FAIL: |FAILED )/, '').replace(/ FAILED$/, '')).join(', ')}); nothing new failed.`;
+        if (!before.environment && problems.every(line => testFailure.test(line))) knownTests = `${known} ${known === 1 ? 'test already fails' : 'tests already fail'} on ${base} (${problems.map(line => line.replace(/^(?:FAIL |--- FAIL: |FAILED )/, '').replace(/ FAILED$/, '')).join(', ')}); nothing new failed.`;
       }
+      if (!exit && before.environment) retryNote += ' ' + before.environment;
       if (exit && before.unusable) {
         failureOutput = result.output;
         output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
@@ -112,9 +116,10 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
       if (unavailable) output = "The check itself couldn't run: " + output;
     }
-    results.push({ gate: gate.key, sorted, headline: failureOutput ? failureHeadline(failureOutput) : undefined, command, ...result, exit, output });
+    results.push({ gate: gate.key, sorted, headline: headline ?? (failureOutput ? failureHeadline(failureOutput) : undefined), command, ...result, exit, output });
     const status = exit ? 'failed' : 'passed';
-    const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + (exit ? firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`) + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
+    const outcome = exit ? headline ? output : firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`;
+    const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + outcome + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
     if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
     if (recorded && (!tests || exit || task.gates?.find(g => g.key === gate.key)?.status === 'failed')) await host.gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
     await host.event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { ...event, status });

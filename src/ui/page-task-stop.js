@@ -3,12 +3,13 @@ export function taskStop(task, recommendation, status) {
   const failed = task.gates?.find(check => check.status === "failed");
   const detail = failed?.detail?.split("\n").find(line => line.trim())?.trim();
   const summary = status.split("\n")[0];
-  const reason = summary.length > 160 ? summary.slice(0, 157).trimEnd() + "…" : summary;
+  const setup = /This check cannot pass on the base either:/i.test(status);
+  const reason = setup || summary.length <= 160 ? summary : summary.slice(0, 157).trimEnd() + "…";
   const explanation = task.state === "decision"
     ? "Foreman paused until you choose how to continue."
     : failed ? `${failed.name} did not pass${failed.rounds ? ` after ${failed.rounds} fix ${failed.rounds === 1 ? "attempt" : "attempts"}` : ""}. ${detail && !summary.includes(detail) && detail.length <= 160 ? detail : "See the check statuses below."}`
       : "Foreman stopped here and needs you to choose what happens next.";
-  return { reason, explanation, recommendation, fullReason: reason !== status ? status : "",
+  return { reason, explanation, recommendation, setup, fullReason: reason !== status ? status : "",
     hint: (action, esc) => stopActionHint(action, recommendation, esc) };
 }
 
