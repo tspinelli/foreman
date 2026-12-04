@@ -379,6 +379,10 @@ test('SSE identifies task changes and external edits and delivers owner-readable
   }
   assert.deepEqual(await until('activity', value => value.id === existing.id),
     { id: existing.id, text: 'Another check is running.', wait_kind: 'queue' });
+  const process_started = new Date(Date.now() + 1).toISOString();
+  await store.writeRun(existing.id, { run: 1, agent: 'codex', model: '', step: 'code', started: process_started, process_started,
+    ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' });
+  assert.deepEqual(await until('activity', value => value.id === existing.id && value.text === ''), { id: existing.id, text: '' });
   const task = (await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Scroll correctly', request: 'Keep heading visible.' })).data.task;
   assert.deepEqual(await until('task', value => value.id === task.id), { id: task.id, project: task.project });
   const path = await store.taskFile(existing.id);

@@ -55,8 +55,8 @@ export function criticRule(settings: Settings, project: Project, size: Task['siz
 }
 
 /** Capacity retries and escalation should use the same alternate model selection. */
-export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule, category?: Category, projectOnly = false) {
-  return tableFallback(projectOnly ? {} : storedTable(settings), storedTable(project), step, size, from, category, projectOnly);
+export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule, category?: Category) {
+  return tableFallback(storedTable(settings), storedTable(project), step, size, from, category);
 }
 
 export function escalationTrigger(events: TaskEvent[], gate?: Gate) {

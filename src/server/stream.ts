@@ -59,11 +59,13 @@ export class LiveStream {
     if (change.activity) { this.#showActivity(change.activity.id, change.activity.text, change.activity.wait_kind); return; }
     const { taskId: id, project, event, path } = change;
     if (id) {
-      const detailOnly = event?.type === 'activity' || /^projects\/[^/]+\/tasks\/[^/]+\/(?:attachments(?:\/|$)|runs\/\d+\/(?:prompt\.md|transcript\.jsonl)$)/.test(relative(this.#store.root, path));
+      const file = relative(this.#store.root, path);
+      const detailOnly = event?.type === 'activity' || /^projects\/[^/]+\/tasks\/[^/]+\/(?:attachments(?:\/|$)|runs\/\d+\/(?:prompt\.md|transcript\.jsonl)$)/.test(file);
       this.#broadcast('task', { id, project, ...(detailOnly && { detail_only: true }) });
       if (event?.type === 'activity') this.#showPersisted(id, event);
       else if (event && this.#activity.get(id)?.wait_kind && (event.type === 'stage-command-start' || typeof event.data.to === 'string')) this.#showActivity(id, '');
       else if (change.external && path.endsWith('/events.jsonl')) void this.#readActivity(id);
+      else if (this.#activity.get(id)?.wait_kind && /^projects\/[^/]+\/tasks\/[^/]+\/runs\/\d+\/receipt\.json$/.test(file)) void this.#readActivity(id);
     } else if (/\/(?:(?:foreman|health|self-update|models|map|cli-updates|build-speed)\.json|project\.md)$|\/proposals(?:\/|$)|\/projects(?:\/[a-z0-9-]+)?$/.test(path)) {
       this.#broadcast('overview', /\/(?:project\.md|build-speed\.json)$/.test(path) ? { project } : {});
     } else if (project && path.includes('/tasks')) {
@@ -77,8 +79,10 @@ export class LiveStream {
       const events = await this.#store.readEvents(id);
       const index = events.findLastIndex(event => event.type === 'activity');
       const latest = events[index];
+      const resumed = latest?.data.wait_kind && (events.slice(index + 1).some(event => event.type === 'stage-command-start' || typeof event.data.to === 'string') ||
+        (await this.#store.readRuns(id)).some(run => run.process_started && run.process_started >= latest.t));
       if (!this.#closed && latest && this.#activity.get(id) === before && this.#persisted.get(id) === persisted) {
-        if (latest.data.wait_kind && events.slice(index + 1).some(event => event.type === 'stage-command-start' || typeof event.data.to === 'string')) {
+        if (resumed) {
           if (before?.wait_kind) this.#showActivity(id, '');
         } else this.#showPersisted(id, latest);
       }

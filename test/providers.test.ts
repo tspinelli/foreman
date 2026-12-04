@@ -13,19 +13,20 @@ import type { Project, Settings, Task } from '../src/core/types.ts';
 test('capacity fallback requires an available model from the other provider in the project table', () => {
   const codex = { agent: 'codex', model: 'gpt-6.1-sol' } as const;
   const claude = { agent: 'claude', model: 'sonnet' } as const;
-  const settings = { model_rules: { plan: { agent: 'claude', model: 'opus' } } } as Settings;
+  const globalClaude = { agent: 'claude', model: 'opus', effort: 'low' } as const;
+  const settings = { model_rules: { plan: globalClaude } } as Settings;
   const project = { model_rules: { execute: codex } } as Project;
   const task = { worker: { epoch: 'run', spent_ms: 0, tokens: 0, capacity_fallback: true }, size: 'small' } as Task;
   const available = { on: true, usable: true, why: 'Available' };
   const state: ProviderState = { codex: available, claude: available };
-  const withClaude = { ...project, model_rules: { ...project.model_rules, review: claude } };
+  const withClaude = { ...project, model_rules: { ...project.model_rules, plan: claude } };
   const choose = (scope: Project = withClaude, providers = state) => capacityFallback(task, settings, scope, 'code', task.size, codex, providers);
   const alternate = choose();
   assert.ok(alternate && 'use' in alternate);
   assert.deepEqual(alternate.use, claude);
-  const missing = choose(project);
-  assert.ok(missing && 'stuck' in missing);
-  assert.match(missing.stuck, /this project has no model from the other provider/);
+  const global = choose(project);
+  assert.ok(global && 'use' in global);
+  assert.deepEqual(global.use, globalClaude);
   for (const status of [{ problem: 'off' as const }, { atCapacity: true }]) {
     const blocked = choose(withClaude, { ...state, claude: { ...available, ...status } });
     assert.ok(blocked && 'stuck' in blocked);

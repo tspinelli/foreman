@@ -32,12 +32,12 @@ export function tableRule(global: ModelTable, project: ModelTable, step: Step, s
     (row === 'code' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' });
 }
 
-export function tableFallback(global: ModelTable, project: ModelTable, step: Step, size: Task['size'], from: ModelRule, kind?: Category, configuredOnly = false): ModelRule {
+export function tableFallback(global: ModelTable, project: ModelTable, step: Step, size: Task['size'], from: ModelRule, kind?: Category): ModelRule {
   for (const row of [step === 'research' ? 'research' : stepRows[step], 'plan', 'review', 'research'] as const) {
     const alternate = cells(global, project, row, size, kind).find(rule => rule && rule.agent !== from.agent);
     if (alternate) return alternate;
   }
-  return configuredOnly ? from : reviewRule(from, from.agent);
+  return reviewRule(from, from.agent);
 }
 
 export function tableLadder(global: ModelTable, projectTable: ModelTable, settings: Settings, project: Project, size: Task['size'], catalog: ModelCatalog, task?: Task) {

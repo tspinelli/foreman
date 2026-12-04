@@ -38,6 +38,7 @@ type StopHiccup = Hiccup<StopStep> & {
   more?: Partial<Budget>;
   reasonKey?: 'budget' | 'after-merge';
   landingNetwork?: true;
+  perIncident?: true;
   gaveUpData?: TaskEvent['data'];
 };
 type OperatorStep = {
@@ -100,12 +101,12 @@ const rows = [
     gaveUp: reason => `${reason} The automatic fix already ran. Choose Try again to renew the allowance, or cancel the task.` },
   { kind: 'push-moved', label: 'The base moved while Foreman was landing', line: reason => reason.startsWith(movedLandingStop), runs: 'stop',
     steps: [{ event: 'landing-retry', data: { attempt: 1 }, text: append('Tried again on the latest work.') }] },
-  { kind: 'agent-capacity', label: 'The model is at capacity', runs: 'stop', when: awayFromLanding,
+  { kind: 'agent-capacity', label: 'The model is at capacity', runs: 'stop', when: awayFromLanding, perIncident: true,
     line: /^Couldn't finish the task: (?:Selected model is at capacity|API Error: (?:(?:Repeated )?529|Overloaded))\b/i,
     steps: [...agentDelays('The model is at capacity'), { wait: 'agent fallback',
-      text: () => "The model was still at capacity after 1, 3 and 10 minutes. Foreman will run this step with the other provider's model if this project has one." }],
+      text: () => "The model was still at capacity after 1, 3 and 10 minutes. Foreman will run this step with the other provider's model." }],
     gaveUp: append('The model was still at capacity after Foreman retried and tried the other provider. Choose Try again later, or cancel the task.') },
-  { kind: 'agent-network', label: 'The agent lost its network connection', runs: 'stop', when: awayFromLanding,
+  { kind: 'agent-network', label: 'The agent lost its network connection', runs: 'stop', when: awayFromLanding, perIncident: true,
     line: /^Couldn't finish the task: (?:stream disconnected before completion|(?:Connection failed: )?error sending request|Reconnecting\.\.\. waiting for network|API Error: Connection error|Unable to connect to API|Request timed out)\b/i,
     steps: agentDelays('The agent lost its network connection'),
     gaveUp: append("The connection still failed after retries at 1, 3 and 10 minutes. Check this Mac's internet connection, then choose Try again.") },
@@ -156,6 +157,11 @@ export function attemptStart(history: TaskEvent[]) {
   return history.findLastIndex(event => event.type === 'retried' && event.data.action === 'retry' && !event.data.auto) + 1;
 }
 
+function progress({ type, data }: TaskEvent) {
+  return (typeof data.to === 'string' && data.to !== data.from) ||
+    type === 'gate-finished' || type === 'review-independence' || type === 'plan-critic';
+}
+
 export function retryKind(event: TaskEvent) {
   // Older landing retries shared the final-check kind.
   return event.type === 'landing-retry' && event.data.hiccup === 'base-moved' ? 'push-moved' : event.data.hiccup;
@@ -185,7 +191,8 @@ export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true 
   if (!history || !task.worker || task.merge_review || task.landing?.review_head || task.resolve_files || (task.snapshot_update?.inspect || task.snapshot_update?.state === 'started')) return stop;
   const reason = stop.task.needs_you_reason, row = stopHiccup(reason, task);
   if (!row) return stop;
-  const { n, step, earlier } = nextTry(row, history);
+  const from = row.perIncident ? Math.max(attemptStart(history), history.findLastIndex(progress) + 1) : attemptStart(history);
+  const { n, step, earlier } = nextTry(row, history, from);
   if (!step) {
     const next = row.more ? 'Give it more time' : task.landing && reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again';
     const detail = row.gaveUp?.(reason, n, earlier!) ?? `${reason} This happened again after Foreman tried once on its own. Earlier: ${earlier!.text} Recommended: choose ${next} if you want to continue, or cancel the task.`;

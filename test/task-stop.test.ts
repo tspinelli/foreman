@@ -120,6 +120,32 @@ test('known provider stops wait without spending attempts and ordinary failures 
   }
 });
 
+for (const [kind, message] of [
+  ['agent-capacity', 'Selected model is at capacity'], ['agent-network', 'Request timed out'],
+]) test(`${kind} starts a fresh retry schedule after progress`, () => {
+  const task = { agent: 'codex', state: 'running', worker: { epoch: 'run', spent_ms: 0, tokens: 0 }, budget: { minutes: 10, tokens: 100 } } as Task;
+  const stop = transition(task, 'stuck', `Couldn't finish the task: ${message}`);
+  assert.ok(stop.ok);
+  const { t } = stop.event;
+  const history: TaskEvent[] = [];
+  const expectDelay = (minutes: number) => {
+    const result = taskStop(task, stop, history);
+    assert.equal(result.task.worker?.pause?.until, Date.parse(t) + minutes * 60_000);
+    history.push(result.event);
+  };
+  for (const type of ['gate-finished', 'review-independence', 'plan-critic']) {
+    expectDelay(1);
+    history.push({ t, type, text: '', data: {} });
+  }
+  expectDelay(1);
+  history.push({ t, type: 'running', text: '', data: { from: 'checking', to: 'running' } });
+  expectDelay(1);
+  history.push({ t, type: 'check-passed', text: '', data: {} });
+  expectDelay(3);
+  history.push({ t, type: 'check-failed', text: '', data: {} });
+  expectDelay(10);
+});
+
 test('each hiccup uses its declared retry steps and then gives up', () => {
   const task = { state: 'checking', worker: { epoch: 'run', spent_ms: 0, tokens: 0 }, budget: { minutes: 10, tokens: 100 } } as Task;
   const single = /This happened again after Foreman tried once on its own\. Earlier:/;
