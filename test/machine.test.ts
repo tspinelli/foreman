@@ -125,11 +125,12 @@ test('two checks on an idle heavy lane take turns when neither fits the core bud
   const options = { shadow: { store, project: 'trial', kind: 'test' as const }, resource: 'build-folder' };
   const aWaiting = Promise.withResolvers<void>(), bWaiting = Promise.withResolvers<void>();
   let aReason = '', bReason = '';
+  const overBudget = 'Needs more of the Mac than is free; it starts anyway after 2 minutes if nothing else is building';
   const a = queueBuild('A', signal, undefined, {
     ...options, label: 'A', async onWait(reason) {
       aReason = reason;
       assert.doesNotMatch(reason, /^Waiting its turn: B is ahead/);
-      if (reason.includes('free core')) {
+      if (reason === overBudget) {
         aWaiting.resolve();
         await bWaiting.promise;
       }
@@ -147,7 +148,7 @@ test('two checks on an idle heavy lane take turns when neither fits the core bud
     await Promise.race([bWaiting.promise, b.ready.then(() => assert.fail('B started before waiting behind A'))]);
     const aDone = await a.ready;
     assert.deepEqual(heavyLane(), { running: ['A'], waiting: ['B'] });
-    assert.match(aReason, /free core/);
+    assert.equal(aReason, overBudget);
     assert.match(bReason, /^Waiting (its turn: A is ahead|for A to release its shared resources)/);
     await aDone();
     const bDone = await b.ready;

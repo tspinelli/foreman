@@ -75,7 +75,7 @@ export function stageHistory(task: Readonly<Task>, events: TaskEvent[], runs: Ru
       activity = undefined;
       ended = terminal(state) ? at : undefined;
     }
-    if (event.type === 'activity' || event.type === 'setup-started' && event.text === 'Getting the project ready.') activity = event;
+    if (event.type === 'activity' || data.wait_kind || event.type === 'setup-started' && event.text === 'Getting the project ready.') activity = event;
     if (activeGate && event.type === 'activity' && (data.wait_kind || /^waiting\b/i.test(event.text))) activeGate.waited = true;
     if (event.type === 'landing-merge') merged = true;
     if (event.type === 'landing-resolved') {

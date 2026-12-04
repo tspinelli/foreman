@@ -94,6 +94,7 @@ export class SchedulerAdmission {
       updateNeeds: (values: Partial<SchedulerJob>) => { Object.assign(entry.needs, values); },
       watch: (live: NonNullable<Entry['live']>) => { entry.live = live; },
       poll: () => this.#poll(),
+      hasPositiveBudget: () => this.#budget !== undefined && this.#budget.cores > 0 && this.#budget.memory > 0,
       wait: (reason: string) => { entry.reason = reason; },
       block: (reason?: string) => { entry.blocked = reason; if (reason) entry.reason = reason; },
       claim: (stalled = false) => {

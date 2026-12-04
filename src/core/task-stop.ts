@@ -103,7 +103,7 @@ const rows = [
     steps: [{ event: 'landing-retry', data: { attempt: 1 }, text: append('Tried again on the latest work.') }] },
   { kind: 'agent-capacity', label: 'The model is at capacity', runs: 'stop', when: awayFromLanding, perIncident: true,
     line: /^Couldn't finish the task: (?:Selected model is at capacity|API Error: (?:(?:Repeated )?529|Overloaded))\b/i,
-    steps: [...agentDelays('The model is at capacity'), { wait: 'agent fallback',
+    steps: [...agentDelays('The model is at capacity'), { wait: 'agent fallback', data: { wait_kind: 'queue' },
       text: () => "The model was still at capacity after 1, 3 and 10 minutes. Foreman will run this step with the other provider's model." }],
     gaveUp: append('The model was still at capacity after Foreman retried and tried the other provider. Choose Try again later, or cancel the task.') },
   { kind: 'agent-network', label: 'The agent lost its network connection', runs: 'stop', when: awayFromLanding, perIncident: true,

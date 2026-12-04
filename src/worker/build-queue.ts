@@ -41,6 +41,7 @@ const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
 const active = new Map<string, { base: string; job: Job; releasing: boolean }>();
 const ownerStarts = new Set<{ id: string }>();
+const idleBudgetWait = 'Needs more of the Mac than is free; it starts anyway after 2 minutes if nothing else is building';
 let stallMs = 120_000;
 export function setHeavyLaneStallMs(ms = 120_000) { stallMs = ms; }
 export function reserveTryStart(id: string) {
@@ -340,7 +341,9 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         continue;
       }
-      await notify(undefined, scheduled.reason(), 'machine');
+      const reason = scheduled.reason();
+      await notify(undefined, laneIdleSince !== undefined && !job.build_pid && scheduled.hasPositiveBudget()
+        && /^needs \S+ (cores|GB of memory), /.test(reason) ? idleBudgetWait : reason, 'machine');
       await sleep(250, undefined, { signal });
     }
   } catch (error) {

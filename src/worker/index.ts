@@ -1373,7 +1373,7 @@ export class Worker {
         },
       }); earlier = { ...receipt.tokens }; return result; };
       outcome = probes ? await withResearchProbes({ store: this.store, event: this.#event.bind(this) }, task, receipt, ctx.controller.signal,
-        probeReadOnly => researchTurns(project.research_web !== false, prompt, turnInterrupt.signal, turn => run({ ...turn, probeReadOnly }))) : await run();
+        probeReadOnly => researchTurns(project.research_web !== false, prompt, turnInterrupt.signal, turn => run({ ...turn, probeReadOnly }), text => this.store.activity(ctx.id, text, true))) : await run();
       if (capacity) await this.#save(ctx, t => { delete t.worker!.capacity_fallback; return t; });
       if (outcome.parser.allowance) await this.store.noteAllowance('claude', { ...outcome.parser.allowance, source: 'run', checked: Date.now() });
       if (chatImages) { await rm(chatImages, { recursive: true, force: true }); chatImages = undefined; }

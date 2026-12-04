@@ -74,6 +74,22 @@ test('a queued task shows its memory hold and elapsed wait in its stages and on 
   assert.equal((await view.detail(row)).staged.stages[1].label, 'Waiting to start.');
 });
 
+test('Build shows the capacity fallback wait until the replacement process starts', () => {
+  const row: Task = { ...task, state: 'running' };
+  const reason = "The model was still at capacity after 1, 3 and 10 minutes. Foreman will run this step with the other provider's model if this project has one.";
+  const events = [
+    move(1, 'queued', 'running'),
+    event(3, 'hiccup-retried', { hiccup: 'agent-capacity', auto: true, from: 'running', to: 'running', wait_kind: 'queue' }, reason),
+  ];
+  const build = (runs: RunReceipt[]) =>
+    taskStages(row, project, stageHistory(row, events, runs), { now: 10 * minute, live: true }).stages.find(stage => stage.name === 'Build');
+  const replacement: RunReceipt = { run: 2, agent: 'claude', model: 'fallback-model', step: 'code', started: at(4),
+    ended: null, exit: null, tokens: { input: 0, output: 0, cached: 0 }, commits: [], session_id: '' };
+  assert.equal(build([])?.waiting_reason, reason);
+  assert.equal(build([replacement])?.waiting_reason, reason);
+  assert.equal(build([{ ...replacement, process_started: at(5), process_pid: 123 }])?.waiting_reason, undefined);
+});
+
 test('working time counts the union of processes and leaves gaps as waiting', () => {
   const row: Task = { ...task, state: 'ready', updated: at(10) };
   const events = [

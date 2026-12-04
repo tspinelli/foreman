@@ -142,9 +142,10 @@ const probeTurnNote = (notes: string) => '\n\nThis is the probe turn. You have n
 
 /** A run never has both a shell and web tools: web research runs first without a shell, then probes run without the web in a fresh session. */
 export async function researchTurns<T extends { exit: number; parser: { final: string; error?: string; pause?: unknown } }>(
-  web: boolean, prompt: string, interrupt: AbortSignal, run: (turn: ResearchTurn) => Promise<T>) {
+  web: boolean, prompt: string, interrupt: AbortSignal, run: (turn: ResearchTurn) => Promise<T>, announce?: (text: string) => unknown) {
   if (!web) return run({ probes: true, web: false });
   const notes = await run({ probes: false, web: true, prompt: prompt + webTurnNote });
   if (notes.exit || notes.parser.error || notes.parser.pause || interrupt.aborted) return notes;
+  await announce?.('Web research done; now running checks');
   return run({ probes: true, web: false, fresh: true, prompt: prompt + probeTurnNote(notes.parser.final) });
 }

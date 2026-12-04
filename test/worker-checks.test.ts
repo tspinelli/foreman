@@ -166,6 +166,8 @@ test('scenario: review starts after a project check that needs a withheld shared
   const task = await f.state('ready');
   const events = await f.store.readEvents(task.id);
   const check = events.findIndex(e => e.type === 'check-passed' && e.data.gate === 'check-0');
+  const deferred = events.findIndex(e => e.type === 'activity' && e.text === 'The review starts after the checks finish');
+  assert.ok(deferred >= 0 && deferred < check, 'The review wait must be recorded before the project check passes');
   const review = events.findIndex(e => e.type === 'gate-started' && e.data.gate === 'review');
   assert.ok(check >= 0 && review > check, 'The project check must pass before review starts');
   assert.equal(task.gates!.find(g => g.key === 'check-0')?.status, 'passed');
