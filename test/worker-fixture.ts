@@ -1,13 +1,14 @@
 import './process-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ForemanStore, ownerResponses, type Action } from '../src/core/index.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { Worker } from '../src/worker/index.ts';
+import { derivedDataRoot } from '../src/worker/cleanup.ts';
 
 export async function until(check: () => Promise<any>, timeout = 120000): Promise<any> {
   const end = Date.now() + timeout;
@@ -32,6 +33,7 @@ export async function fixture(t: any, request = 'Fix answer.js', queued = false,
   await store.writeProject({ id: 'trial', name: 'Trial', fast_lane: { off: true }, repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.', plan_critic: false });
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, projects: ['trial'], model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
+  assert.ok(derivedDataRoot(await store.readSettings()).startsWith(join(tmpdir(), sep)));
   await store.noteAllowance('codex', { percent: 0, checked: Date.now(), source: 'probe' });
   let task = await store.createTask('trial', { title: 'Fix the answer', request, from_branch });
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));

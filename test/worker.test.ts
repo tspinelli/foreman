@@ -11,6 +11,7 @@ import { SelfUpdate } from '../src/server/self-update.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { SECOND_OPINION_QUESTION } from '../src/worker/second-opinion.ts';
+import { researchTurns } from '../src/worker/research-probes.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
 import { budgetFromReading, liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
@@ -452,7 +453,9 @@ test('planning, coding, fixing and research leave preparation and builds to Fore
   const { promptFor } = await import('../src/worker/prompts.ts');
   const project = await f.store.getProject('trial');
   for (const step of ['plan', 'code', 'fix', 'research'] as const) {
-    const prompt = await promptFor(f.store, project, f.task, step);
+    const base = await promptFor(f.store, project, f.task, step);
+    const prompt = step === 'research' ? (await researchTurns(false, base, new AbortController().signal,
+      async turn => ({ exit: 0, parser: { final: turn.prompt! } }))).parser.final : base;
     assert.match(prompt, /must not build, run, install or launch apps, simulators, emulators or dev servers/);
     assert.match(prompt, /Never call build\/simulator MCP tools/);
     assert.match(prompt, /Foreman's job and is already approved/);

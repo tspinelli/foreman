@@ -11,6 +11,9 @@ import { setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts'
 
 const buildLock = await mkdtemp(join(tmpdir(), 'foreman-machine-build-test-'));
 process.env.FOREMAN_BUILD_LOCK_DIR = buildLock;
+const derivedData = await mkdtemp(join(tmpdir(), 'foreman-derived-data-test-'));
+process.env.FOREMAN_DERIVED_DATA = derivedData;
+after(() => rm(derivedData, { recursive: true, force: true }));
 setMachineReader(() => ({ cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] }));
 export const idleSchedulerReading = async () => ({ cores: 4, memory: 16 });
 setSchedulerMachineReader(idleSchedulerReading);

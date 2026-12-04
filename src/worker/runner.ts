@@ -13,11 +13,11 @@ import { fileURLToPath } from 'node:url';
 import { trackJob, type Job } from './job-needs.ts';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, existsSync } from 'node:fs';
 import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { finished } from 'node:stream/promises';
-import { basename, join, relative, resolve, isAbsolute } from 'node:path';
+import { basename, delimiter, join, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
 import { gitHistoryRetryPrompt, gitToolPrompt, restrictedHistoryPrompt } from './prompts.ts';
 import { PROMPT_LIMIT_CHARS } from './prompt-budget.ts';
@@ -342,7 +342,7 @@ async function probeReadRoots(worktree: string, references: string[]) {
 }
 
 // Probe shells cannot read the owner's Git config, which would stop Git. Fixture repositories get the owner's name and email and no helpers.
-async function probeGitEnvironment(folder: string) {
+export async function probeGitEnvironment(folder: string) {
   const lines: string[] = [];
   for (const key of ['name', 'email']) {
     const value = await promisify(execFile)('git', ['config', '--global', '--get', 'user.' + key], { cwd: folder, timeout: 2000, env: subscriptionEnvironment() })
@@ -351,7 +351,13 @@ async function probeGitEnvironment(folder: string) {
   }
   const config = join(folder, 'gitconfig');
   await writeFile(config, lines.length ? `[user]\n${lines.join('\n')}\n` : '');
-  return { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', NPM_CONFIG_USERCONFIG: '/dev/null' };
+  const developerDir = '/Library/Developer/CommandLineTools';
+  const tools = join(developerDir, 'usr/bin');
+  const toolchain = existsSync(join(tools, 'git')) ? {
+    DEVELOPER_DIR: developerDir,
+    PATH: [tools, ...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute)].join(delimiter),
+  } : {};
+  return { ...toolchain, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', NPM_CONFIG_USERCONFIG: '/dev/null' };
 }
 
 async function executeAgent(options: {
