@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir, lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fixture } from './server-fixture.ts';
 import { buildProblems } from '../src/worker/build-errors.ts';
@@ -139,4 +139,40 @@ test('legacy recovery protects the checkout and check repair reruns the current 
   for (let i = 0; i < 200 && (await store.getTask(task.id)).state !== 'ready'; i++) await new Promise(resolve => setTimeout(resolve, 25));
   assert.equal((await store.getTask(task.id)).state, 'ready', JSON.stringify({ task: await store.getTask(task.id), events: await store.readEvents(task.id) }));
   assert.equal((await store.readRuns(task.id)).length, 0);
+});
+
+test('finishing without the agent build leaves unreadable shared files out of the commit', async t => {
+  const { store, dir, json } = await fixture(t);
+  const { execFileSync } = await import('node:child_process');
+  const repo = join(dir, 'repo');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  await mkdir(repo); git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
+  git('config', 'core.excludesFile', '/dev/null');
+  await mkdir(join(repo, 'app'));
+  await writeFile(join(repo, 'app/answer.js'), 'base'); git('add', '.'); git('commit', '-qm', 'Base');
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, repo, subdir: 'app', base: 'main', setup: '', checks: [], gates: {}, share: ['inputs'] });
+  const base = git('rev-parse', 'HEAD');
+  const task = await store.createTask(project.id, { title: 'Legacy build', request: 'Answer' });
+  const tree = join(dir, 'tree'), branch = `foreman/${task.id}`;
+  git('worktree', 'add', '-qb', branch, tree);
+  const inherited = 'app/inputs/.env.example';
+  await mkdir(join(repo, 'app/inputs'));
+  await writeFile(join(repo, inherited), 'incoming fixture\n');
+  git('add', '-f', inherited);
+  git('commit', '-qm', 'Add incoming shared file');
+  git('-C', tree, 'merge', '--no-commit', '--no-ff', 'main');
+  await writeFile(join(tree, 'app/answer.js'), 'changed');
+  const env = join(tree, 'app/inputs/.env');
+  await writeFile(env, 'dummy fixture');
+  await store.updateTask(task.id, task => ({ ...task, size: 'small', base, branch, worktree: tree, result: '### Build blocked: implemented, not verified' }));
+  assert.ok((await store.transition(task.id, 'stuck', 'Build blocked at xcodebuild: timed out.')).ok);
+  const finished = await json(`/api/tasks/${task.id}/build/finish`, 'POST', {});
+  assert.equal(finished.status, 200, JSON.stringify(finished.data));
+  assert.equal(git('diff', '--name-only', 'main', branch), 'app/answer.js');
+  assert.equal(git('show', `${branch}:${inherited}`), 'incoming fixture');
+  await assert.rejects(lstat(env), { code: 'ENOENT' });
+  assert.ok((await store.readEvents(task.id)).some(event =>
+    event.type === 'share' && event.text === 'Removed inputs/.env from the task copy because agents may not read it.'));
 });

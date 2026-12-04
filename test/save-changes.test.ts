@@ -4,6 +4,8 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import type { ForemanStore } from '../src/core/index.ts';
+import { saveMergeAttempt } from '../src/worker/merge-state.ts';
 import type { Project, Task } from '../src/core/types.ts';
 import { saveRemainingChanges } from '../src/worker/save-changes.ts';
 
@@ -132,4 +134,55 @@ test('saving remaining changes refuses a shared folder replaced by a symbolic li
   await symlink(outside, join(worktree, 'app/inputs'));
   await assert.rejects(save(), /Shared paths cannot pass through a symbolic link\./);
   assert.ok((await lstat(env)).isFile());
+});
+
+test('saving an unfinished merge drops unreadable shared files from the snapshot and patch', async t => {
+  const { root, worktree, project, git, events } = await sharedSaveFixture(t);
+  await writeFile(join(worktree, '.gitignore'), '');
+  const conflict = join(worktree, 'answer.js');
+  await writeFile(conflict, 'base\n');
+  git('add', '.'); git('commit', '-qm', 'Prepare conflict');
+  git('checkout', '-qb', 'incoming');
+  await writeFile(conflict, 'incoming\n');
+  const inherited = 'app/inputs/.env.example';
+  await mkdir(join(worktree, 'app/inputs'));
+  await writeFile(join(worktree, inherited), 'incoming fixture\n');
+  git('add', '-f', inherited);
+  git('commit', '-qam', 'Incoming edit');
+  git('checkout', '-q', '-b', 'task', 'HEAD^');
+  await writeFile(conflict, 'task\n');
+  git('commit', '-qam', 'Task edit');
+  assert.throws(() => git('merge', 'incoming'), { status: 1 });
+  assert.equal(git('ls-files', '-u', '--', 'answer.js').split('\n').length, 3);
+
+  await writeFile(join(worktree, inherited), 'edited fixture\n');
+  const withheld = ['app/inputs/.env', 'app/inputs/staged.key'];
+  for (const file of withheld) await writeFile(join(worktree, file), 'dummy fixture');
+  await writeFile(join(worktree, 'app/inputs/data.json'), '{}');
+  git('add', '-f', withheld[1]);
+  const task = { id: 'trial-0001', project: project.id, worktree } as Task;
+  const store = {
+    taskFile: async () => join(root, 'task.json'),
+    path: async (...parts: string[]) => join(root, ...parts),
+    getProject: async () => project,
+    appendEvent: async (_id: string, { type, text }: { type: string; text: string }) => { events.push({ type, text }); },
+  } as unknown as ForemanStore;
+  const saved = await saveMergeAttempt(store, task, new AbortController().signal);
+  assert.ok(saved);
+  const paths = git('ls-tree', '-r', '--name-only', saved.ref).split('\n');
+  assert.ok(paths.includes('app/inputs/data.json'));
+  const patchPaths = git('apply', '--numstat', '-z', saved.patch).split('\0')
+    .map(entry => entry.split('\t')[2]);
+  assert.ok(patchPaths.includes(inherited));
+  assert.equal(git('show', `${saved.ref}:${inherited}`), 'edited fixture');
+  assert.equal(await readFile(join(worktree, inherited), 'utf8'), 'edited fixture\n');
+  assert.equal(git('show', `:${inherited}`), 'incoming fixture');
+  for (const file of withheld) {
+    assert.ok(!paths.includes(file), file + ' was saved in the snapshot');
+    assert.ok(!patchPaths.includes(file), file + ' was saved in the patch');
+    await assert.rejects(lstat(join(worktree, file)), { code: 'ENOENT' });
+  }
+  assert.deepEqual(events, ['inputs/.env', 'inputs/staged.key'].map(file => ({
+    type: 'share', text: `Removed ${file} from the task copy because agents may not read it.`,
+  })));
 });

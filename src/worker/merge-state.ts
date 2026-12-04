@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { missing, safePath } from '../core/files.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { agentsMayRead } from '../core/secrets.ts';
+import { removeUnreadableShared } from '../core/shared.ts';
 import { git } from './git.ts';
 import { digest, reviewText } from './reviews.ts';
 import { subscriptionEnvironment } from './runner.ts';
@@ -23,6 +24,10 @@ export async function saveMergeAttempt(store: ForemanStore, task: Task, signal: 
   const cwd = task.worktree!;
   const incoming = await mergeHead(cwd, signal);
   if (!incoming) return;
+  const project = await store.getProject(task.project);
+  for (const file of await removeUnreadableShared(project, cwd, signal)) {
+    await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'share', text: `Removed ${file} from the task copy because agents may not read it.`, data: {} });
+  }
   const head = await git(cwd, ['rev-parse', 'HEAD'], signal);
   const stamp = Date.now() + '-' + randomUUID();
   const patch = await safePath(dirname(await store.taskFile(task.id)), `merge-attempt-${stamp}.patch`);

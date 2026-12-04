@@ -1,4 +1,5 @@
 import { withheldPaths } from '../core/secrets.ts';
+import { removeUnreadableShared } from '../core/shared.ts';
 import { buildCopyPath, syncBuildCopy, verifyBuildCopy } from '../worker/build-copy.ts';
 import { acquireBuildSlot, buildSlotBusy } from '../worker/build-queue.ts';
 import { readFile, writeFile, mkdir, rm, realpath, lstat } from 'node:fs/promises';
@@ -189,6 +190,9 @@ export async function finishAgentBuild(store: ForemanStore, id: string) {
   const location = relative(owner, copy);
   if (!location || location !== '..' && !location.startsWith('..' + sep)) throw new ForemanError('Foreman can only finish work in its own task copy.', 409);
   await ensureWorktree(project, task, AbortSignal.timeout(20000), store);
+  for (const file of await removeUnreadableShared(project, task.worktree, AbortSignal.timeout(20000))) {
+    await store.appendEvent(id, { t: new Date().toISOString(), type: 'share', text: `Removed ${file} from the task copy because agents may not read it.`, data: {} });
+  }
   if (!await taskHasChanges(task, project, AbortSignal.timeout(20000))) {
     const result = await store.transition(id, 'retry', 'Foreman owns builds. Do not build or launch the app. Finish with Needs a device check and exact owner steps.');
     if (!result.ok) throw new ForemanError(result.error.message, 409);

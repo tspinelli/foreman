@@ -173,6 +173,21 @@ export async function removeUnreadableShared(project: Project, worktree: string,
   // Without ignore rules, Git lists ignored inputs along with other untracked files.
   const untracked = (await run(['ls-files', '--others', '-z', '--', ...scope])).split('\0').filter(Boolean);
   const staged = new Set((await run(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', '--', ...scope])).split('\0').filter(Boolean));
+  if (staged.size) {
+    const mergePath = await run(['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD']);
+    const incoming = await readFile(mergePath, 'utf8').catch(error => { if (!absent(error)) throw error; return ''; });
+    // An addition relative to HEAD can already belong to an incoming parent.
+    for (const parent of incoming.trim().split(/\s+/).filter(Boolean)) {
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(parent)) throw new ForemanError('Foreman could not verify the incoming merge commit.');
+      const entries = (await run(['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', parent, '--', ...scope])).split('\0');
+      const differs = new Set<string>();
+      for (let i = 0; i + 1 < entries.length; i += 2) {
+        const [, , incomingBlob, stagedBlob] = entries[i].split(' ');
+        if (incomingBlob !== stagedBlob) differs.add(entries[i + 1]);
+      }
+      for (const name of staged) if (!differs.has(name)) staged.delete(name);
+    }
+  }
   const removed = [];
   for (const name of new Set([...untracked, ...staged])) {
     signal.throwIfAborted();
