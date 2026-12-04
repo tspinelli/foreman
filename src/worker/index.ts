@@ -36,14 +36,14 @@ import { withheldPaths } from '../core/secrets.ts';
 import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
 import { linkReferences, mentionedWaits, oncePerRun, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
-import { podLine, podsToMove, readPodFacts } from './pods.ts';
-import { prepareCopy, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
+import { planPodSection } from './plan-pods.ts';
+import { prepareCopy, PreparationError, preparationErrorLine } from './preparation.ts';
 import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart } from './task-shadow.ts';
 import { MachineStillBusy, sample } from './machine.ts';
 import { recoverCheckActivity } from './build-queue.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, stat, lstat, readFile, readdir, realpath, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, relative, basename } from 'node:path';
+import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
@@ -160,22 +160,6 @@ export interface Context {
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
-async function planPodSection(project: Project, tree: string, cwd: string, files: string[]) {
-  if (!files.some(path => ['Podfile', 'package.json', 'package-lock.json'].includes(basename(path)))) return '';
-  const info = await inspectPreparation(project, tree);
-  const sections: string[] = [];
-  for (const folder of info.pods) {
-    let pkg = folder;
-    while (pkg !== '.' && !info.packages.includes(pkg)) pkg = dirname(pkg);
-    if (![join(folder, 'Podfile'), join(pkg, 'package.json'), join(pkg, 'package-lock.json')].some(path => files.includes(path))) continue;
-    const { model, unknown } = await readPodFacts(join(cwd, folder), join(cwd, pkg));
-    const moves = podsToMove(model);
-    sections.push(`### ${join(folder, 'Podfile.lock')}\n\n` + model.map(pod => '- ' + podLine(pod)).join('\n') +
-      '\n\nLikely to move: ' + (moves.join(', ') || 'none identified from current metadata') + '.' +
-      (unknown ? ' Some Podfile requirements could not be read.' : ''));
-  }
-  return sections.length ? '\n\n## Native dependencies\n\nThese are provisional. Actual old and new versions appear in the result and diff after Foreman prepares the copy.\n\n' + sections.join('\n\n') : '';
-}
 /** The server owns this worker and store. No HTTP request waits on its work. */
 export class Worker {
   async #troubleshootDirectories(project: Project): Promise<string[]> {
@@ -1287,7 +1271,7 @@ export class Worker {
     if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
-    if (task.worktree) await shareFiles(project, task.worktree, undefined, true, this.store);
+    if (task.worktree) await shareFiles(project, task.worktree, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), true, this.store);
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};

@@ -548,7 +548,7 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
   if (scenario !== 'sensitive') {
     const resolved = await f.state('ready');
     assert.equal(resolved.base, base);
-    assert.equal(resolved.needs_you_reason, 'The latest base also changed answer.js, which this task changed too. Foreman merged both changes and the checks passed. Review the merged file and accept again to land it.');
+    assert.equal(resolved.needs_you_reason, 'The latest base also changed answer.js, which this task changed too. Both changes were merged and the checks passed. Review the merged file and accept again to land it.');
     assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   }
   await f.state('done');

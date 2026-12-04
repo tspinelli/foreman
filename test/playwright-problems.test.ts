@@ -36,13 +36,15 @@ test('a failed Playwright summary also compares interruptions and errors outside
   const known = new Set(keys(base));
   const extra = [
     ['  1 interrupted\n    ' + regression.replace('.spec.js', '.spec.js:117:5'), 'FAIL ' + regression],
-    ['  1 error was not a part of any test', 'FAIL 1 error was not a part of any test'],
-    ['  2 errors were not a part of any test, see above for details', 'FAIL 2 errors were not a part of any test, see above for details'],
+    ['  1 error was not a part of any test', 'FAIL errors were not a part of any test'],
+    ['  2 errors were not a part of any test, see above for details', 'FAIL errors were not a part of any test'],
   ];
   for (const [summary, key] of extra) {
     const output = base.replace('  45 skipped', summary + '\n  45 skipped');
     assert.deepEqual(keys(output).filter(problem => !known.has(problem)), [key]);
   }
+  const [oneError, twoErrors] = extra.slice(1).map(([summary]) => keys(base.replace('  45 skipped', summary + '\n  45 skipped')));
+  assert.deepEqual(twoErrors.filter(problem => !oneError.includes(problem)), []);
 });
 
 test('a Playwright failure that was flaky on the base is already known', () => {

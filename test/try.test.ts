@@ -62,6 +62,33 @@ test('shared inputs fill mixed tracked folders without links, overwrites, or sou
   await assert.rejects(shareFiles(f.project, f.tree), /symbolic link/);
 });
 
+test('only agent sharing allows a missing shared path that git does not ignore', async t => {
+  const f = await repoFixture(t, false), project = { ...f.project, share: ['assets/missing'] };
+  await assert.rejects(shareFiles(project, f.tree), /Only paths that git ignores can be shared: assets\/missing/);
+  await assert.doesNotReject(shareFiles(project, f.tree, undefined, true));
+});
+
+test('agent sharing records the path of a removed leftover', async t => {
+  const f = await repoFixture(t, false), project = { ...f.project, share: ['assets/db'] };
+  const file = 'assets/db/.env.local', events: string[] = [];
+  await writeFile(join(f.tree, file), 'fixture contents');
+  await shareFiles(project, f.tree, async text => { events.push(text); }, true);
+  await assert.rejects(lstat(join(f.tree, file)), { code: 'ENOENT' });
+  assert.deepEqual(events, [`Removed ${file} from the task copy because agents may not read it.`]);
+});
+
+test('a protected leftover in a missing shared folder counts as withheld', async t => {
+  const f = await repoFixture(t, false), project = { ...f.project, share: ['assets/db'] };
+  const file = 'assets/db/.env.local';
+  await rm(join(f.repo, 'assets/db'), { recursive: true });
+  await writeFile(join(f.tree, file), 'fixture contents');
+  assert.equal(await withholdsSharedFiles(project, f.tree), true);
+  await shareFiles(project, f.tree, undefined, true);
+  await assert.rejects(lstat(join(f.tree, file)), { code: 'ENOENT' });
+  assert.ok((await lstat(join(f.tree, 'assets/db/tracked.txt'))).isFile());
+  assert.equal(await withholdsSharedFiles(project, f.tree), false);
+});
+
 test('agent sharing removes withheld leftovers when shared inputs disappear', async t => {
   const f = await repoFixture(t, false);
   const hidden = 'assets/db/nested/hidden.txt', readable = 'assets/db/readable.txt', tracked = 'assets/db/tracked.txt';

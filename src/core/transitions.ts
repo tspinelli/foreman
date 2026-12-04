@@ -111,7 +111,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
   const reason = resolvedFiles?.length
-    ? `The latest base also changed ${resolvedFiles.join(', ')}, which this task changed too. Foreman merged both changes and the checks passed. Review the merged ${resolvedFiles.length === 1 ? 'file' : 'files'} and accept again to land it.`
+    ? `The latest base also changed ${resolvedFiles.join(', ')}, which this task changed too. Both changes were merged and the checks passed. Review the merged ${resolvedFiles.length === 1 ? 'file' : 'files'} and accept again to land it.`
     : state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.feature_work?.action === 'finish' ? featureReviewDefault : task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
   const reviewGate = action === 'choose' ? task.decision?.gate : undefined;
   const reviewDecision = reviewGate === 'review' || reviewGate === 'security';

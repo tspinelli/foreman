@@ -24,8 +24,10 @@ async function noLinks(root: string, path: string) {
     catch (error) { if (absent(error)) return; throw error; }
   }
 }
+type SharedEntry = { path: string; files: string[]; missing: boolean; directory: boolean };
+
 /** Validate the entire request before copying; mixed folders are containers, never tracked inputs. */
-export async function sharedEntries(project: Project, allowMissing = false): Promise<{ path: string; files: string[]; missing: boolean; directory: boolean }[]> {
+export async function sharedEntries(project: Project, allowMissing = false): Promise<SharedEntry[]> {
   const root = resolve(project.repo, project.subdir); const result = [];
   for (const path of project.share ?? []) {
     sharePath(path); const source = resolve(root, path); await noLinks(root, source);
@@ -39,14 +41,25 @@ export async function sharedEntries(project: Project, allowMissing = false): Pro
   }
   return result;
 }
-export async function withholdsSharedFiles(project: Project): Promise<boolean> {
+export async function withholdsSharedFiles(project: Project, tree?: string): Promise<boolean> {
   const root = resolve(project.repo, project.subdir), withheld = withheldPaths(project);
-  return (await sharedEntries(project, true)).some(entry => {
+  const entries = await sharedEntries(project, true);
+  if (entries.some(entry => {
     if (entry.files.some(file => !agentsMayRead(project, file))) return true;
     if (!entry.missing && !entry.directory) return false;
     const path = relative(root, resolve(root, entry.path));
     return !agentsMayRead(project, path) || withheld.some(file => file.startsWith(path + '/'));
-  });
+  })) return true;
+  const folders = entries.filter(entry => entry.missing || entry.directory);
+  if (!tree || !folders.length) return false;
+  const sourceRoot = await realpath(root), targetRoot = await realpath(resolve(tree, project.subdir));
+  const tracked = new Set((await git(targetRoot, 'ls-files', '-z')).split('\0'));
+  const cache: SharedTracking = {};
+  for (const entry of folders) {
+    const first = await withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache).next();
+    if (!first.done) return true;
+  }
+  return false;
 }
 
 export async function fileAccess(project: Project) {
@@ -270,7 +283,34 @@ export function oncePerRun(run: object, event: (text: string) => Promise<void>):
 
 async function removeWithheldFile(file: string, target: string, tracked?: Set<string>) {
   if (tracked?.has(file)) throw new ForemanError('A withheld shared file is tracked in the task copy: ' + file);
-  await unlink(target).catch(error => { if (!absent(error)) throw error; });
+  return unlink(target).then(() => true, error => { if (!absent(error)) throw error; return false; });
+}
+
+type SharedTracking = { sourceTracked?: Set<string>; taskCommitted?: Set<string> };
+
+async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRoot: string, targetRoot: string, tracked: Set<string>, cache: SharedTracking) {
+  const target = resolve(targetRoot, entry.path);
+  await noLinks(targetRoot, target);
+  const info = await fileInfo(target);
+  const leftovers = info?.isDirectory()
+    ? (await readdir(target, { recursive: true, withFileTypes: true }))
+        .filter(file => !file.isDirectory()).map(file => join(file.parentPath, file.name))
+    : info ? [target] : [];
+  const current = new Set(entry.files);
+  for (const leftover of leftovers) {
+    const file = relative(targetRoot, leftover);
+    if (current.has(file) || agentsMayRead(project, file)) continue;
+    if (entry.directory && tracked.has(file)) {
+      // A tracked file from the checkout is part of the repo, even inside a shared folder.
+      cache.sourceTracked ??= new Set((await git(sourceRoot, 'ls-files', '-z')).split('\0'));
+      if (cache.sourceTracked.has(file)) continue;
+      if (!withheldPaths(project).some(path => file === path || file.startsWith(path + '/'))) {
+        cache.taskCommitted ??= new Set((await git(targetRoot, 'ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', '.')).split('\0'));
+        if (cache.taskCommitted.has(file)) continue;
+      }
+    }
+    yield { file, leftover };
+  }
 }
 
 export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent = false, store?: ReferenceStore) {
@@ -279,32 +319,13 @@ export async function shareFiles(project: Project, destination: string, event: (
   const sourceRoot = await realpath(resolve(project.repo, project.subdir)); const targetRoot = await realpath(resolve(destination, project.subdir));
   if (sourceRoot === targetRoot) throw new ForemanError('Shared files need a separate task copy.');
   const tracked = forAgent ? new Set((await git(targetRoot, 'ls-files', '-z')).split('\0')) : undefined;
-  let sourceTracked: Set<string> | undefined, taskCommitted: Set<string> | undefined;
-  for (const entry of await sharedEntries(project, true)) {
+  const cache: SharedTracking = {};
+  for (const entry of await sharedEntries(project, forAgent)) {
     if (entry.missing) await event(`Couldn't find ${entry.path} in your checkout to share.`);
     if (tracked && (entry.missing || entry.directory)) {
-      const target = resolve(targetRoot, entry.path);
-      await noLinks(targetRoot, target);
-      const info = await fileInfo(target);
-      const leftovers = info?.isDirectory()
-        ? (await readdir(target, { recursive: true, withFileTypes: true }))
-            .filter(file => !file.isDirectory()).map(file => join(file.parentPath, file.name))
-        : info ? [target] : [];
-      const current = new Set(entry.files);
-      for (const leftover of leftovers) {
-        const file = relative(targetRoot, leftover);
-        if (current.has(file) || agentsMayRead(project, file)) continue;
-        if (entry.directory && tracked.has(file)) {
-          // A tracked file from the checkout is part of the repo, even inside a shared folder.
-          sourceTracked ??= new Set((await git(sourceRoot, 'ls-files', '-z')).split('\0'));
-          if (sourceTracked.has(file)) continue;
-          if (!withheldPaths(project).some(path => file === path || file.startsWith(path + '/'))) {
-            taskCommitted ??= new Set((await git(targetRoot, 'ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', '.')).split('\0'));
-            if (taskCommitted.has(file)) continue;
-          }
-        }
+      for await (const { file, leftover } of withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache)) {
         await noLinks(targetRoot, leftover);
-        await removeWithheldFile(file, leftover, tracked);
+        if (await removeWithheldFile(file, leftover, tracked)) await event(`Removed ${file} from the task copy because agents may not read it.`);
       }
     }
     if (entry.missing) continue;

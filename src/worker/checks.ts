@@ -32,8 +32,8 @@ export function problemLines(output: string, roots: string[]): string[] {
   for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
   const playwright = playwrightSummary(clean, 'failed');
   if (playwright.length) {
-    const outsideTests = clean.match(/^[ \t]*[1-9]\d* (?:error was|errors were) not a part of any test\b[^\r\n]*/m);
-    return [...new Set([...playwright, ...playwrightSummary(clean, 'interrupted'), ...(outsideTests ? ['FAIL ' + outsideTests[0].trim()] : [])])];
+    const outsideTests = /^[ \t]*[1-9]\d* (?:error was|errors were) not a part of any test\b/m.test(clean);
+    return [...new Set([...playwright, ...playwrightSummary(clean, 'interrupted'), ...(outsideTests ? ['FAIL errors were not a part of any test'] : [])])];
   }
   // Jest prints one FAIL heading per suite even when several independent tests in it failed.
   let suite = '';
