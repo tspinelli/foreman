@@ -1,4 +1,5 @@
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
+import { cacheRetryTracker, simulatorCommand, xcodeCacheRun } from './xcode-cache.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
 import { guardReferences, ReferenceError } from './references.ts';
@@ -47,6 +48,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const untrackedSnapshots = async () => (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ':(glob)**/*-snapshots/**/*'], signal)).split('\0').filter(Boolean);
   let copyRoot: string | undefined, processPid: number | undefined, commit: string | undefined;
   let release: BuildRelease | undefined;
+  let cacheRelease: (() => void) | undefined, tracker: ReturnType<typeof cacheRetryTracker> | undefined;
   let clean = false, buildStarted = 0, attemptStarted = 0;
   let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
   const releaseAbort = new AbortController();
@@ -74,6 +76,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       if (!useBuildCopy) throw new Error("Foreman needs a task copy before it can run the Build gate.");
     }
     await host.store.activity(ctx.id, 'Running ' + (native ? 'the build.' : 'the check.'), true);
+    let script = command;
     if (native) {
       const markers = (await host.store.listTasks()).filter(other => other.project === project.id && other.id !== task.id).map(other => other.trying ?? {});
       const leftovers = await findBuilds(buildDir, markers);
@@ -91,15 +94,23 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
         }
         copyRoot = await realpath(copy);
         cwd = join(copyRoot, taskRelative!);
-        buildStarted = Date.now();
       }
-      if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
+      script = command.includes('-derivedDataPath') ? command : command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
     }
     if (!copyRoot) await refreshReferenceLinks(project, cwd, host.store);
+    const env = subscriptionEnvironment();
+    const cache = native && useBuildCopy
+      ? await xcodeCacheRun(host.store, project, script, env, project.xcode_cache !== false && await simulatorCommand(command, project, cwd), cwd)
+      : { command: script, env };
+    cacheRelease = cache.release;
+    if (cacheRelease) tracker = cacheRetryTracker(host.store, project.id, text => host.event(ctx.id, 'xcode-cache', text));
+    if (cache.reason) await host.event(ctx.id, 'xcode-cache', cache.reason);
+    if (copyRoot) buildStarted = Date.now();
     const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
-    result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, command, {
-      cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }), stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, testsGate),
-      env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
+    result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, cache.command, {
+      cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
+      stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, testsGate),
+      env: { ...cache.env, FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
       onSpawn: async pid => {
         processPid = pid;
         const process = { pid, identity: await processIdentity(pid) };
@@ -112,6 +123,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     }, origin, tests?.command === command && !isolate ? tests : undefined)), Boolean(node));
     await testOutput.settled();
     signal.throwIfAborted();
+    buildStarted = tracker?.retriedAt ?? buildStarted;
     if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Date.now() - buildStarted, clean);
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
@@ -122,6 +134,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     result = { exit: 1, output: outputText, busy: false };
   } finally {
     try {
+      buildStarted = tracker?.retriedAt ?? buildStarted;
       if (gateBuild && attemptStarted && result && !signal.aborted) {
         const at = new Date().toISOString(), ms = Date.now() - (buildStarted || attemptStarted), ok = result.exit === 0;
         await host.save(ctx, current => ({ ...current, build_runs: [...(current.build_runs ?? []), { at, ms, ok }] }));
@@ -129,7 +142,11 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
         Object.assign(result, { at, ms, commit });
       }
     } finally {
-      try { await release?.(); }
+      try {
+        await tracker?.finish(result?.exit ?? 1);
+        cacheRelease?.();
+        await release?.();
+      }
       finally {
         releaseTaskSlotWait(ctx);
         await writes.finally(() => file?.close());

@@ -9,6 +9,7 @@ import { TryManager } from '../src/worker/try.ts';
 import { transition } from '../src/core/transitions.ts';
 import { taskDiff } from '../src/server/diff.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
+import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 
 test('scenario: ibird-0038 adopts the generated lock and checks the answered dependency decision', async t => {
@@ -225,6 +226,41 @@ test('configured full-build checks share the build slot and receive the stable f
   assert.equal(ready.gates!.find(gate => gate.key === 'check-0')!.status, 'passed');
   const log = await f.store.readRunLog(ready.id, ready.gates!.find(gate => gate.key === 'check-0')!.log!);
   assert.ok(log.includes(join(f.store.root, 'cache/builds/trial')));
+});
+
+test('Build gate simulator builds use the Try it compilation cache and retry', async t => {
+  for (const mode of ['simulator', 'retry', 'device']) await t.test(mode, async t => {
+    const f = await fixture(t, 'build-gate-native', true);
+    await mkdir(join(f.repo, 'ios'));
+    await writeFile(join(f.repo, 'ios', 'Foo.m'), 'original\n');
+    const calls = join(f.root, 'xcconfig-calls');
+    await writeFile(join(f.repo, 'compile.cjs'), `
+      const config = process.env.XCODE_XCCONFIG_FILE || '';
+      require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(config) + '\\n');
+      if (${mode === 'retry'} && config.endsWith('/foreman.xcconfig')) {
+        setTimeout(() => { console.log('** BUILD FAILED **'); process.exit(65); }, 600);
+      }
+    `);
+    f.git('add', '.'); f.git('commit', '-qm', 'Add the build stub');
+    const command = `"${process.execPath}" compile.cjs -sdk ${mode === 'device' ? 'iphoneos' : 'iphonesimulator'}`;
+    await f.store.writeProject({ ...await f.store.getProject('trial'), try: [{ name: 'iPhone', full: command }], build_gate: { enabled: true, command } });
+    await f.start();
+    const task = await f.state('ready');
+    const gate = task.gates!.find(gate => gate.key === 'build')!;
+    assert.equal(gate.status, 'passed');
+    const configs = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const config = await f.store.path('cache', 'xcode-cas', 'trial', 'foreman.xcconfig');
+    const original = process.env.XCODE_XCCONFIG_FILE || '';
+    assert.deepEqual(configs, mode === 'retry' ? [config, original] : [mode === 'simulator' ? config : original]);
+    const retries = (await f.store.readEvents(task.id)).filter(event => event.text.startsWith(cacheRetryMarker));
+    assert.equal(retries.length, Number(mode === 'retry'));
+    if (mode === 'retry') {
+      assert.match(retries[0].text, /cleared this project's compilation cache/);
+      for (const ms of [gate.ms, task.build_runs?.[0]?.ms]) {
+        assert.ok(Number.isInteger(ms) && ms! >= 0 && ms! < 600, `Expected only the retry time, got ${ms}`);
+      }
+    }
+  });
 });
 
 test('Build gate skips JavaScript, fixes compiler errors, and stops on machine errors', async t => {

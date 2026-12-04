@@ -80,6 +80,7 @@ export const mapOn = (project: Project) => project.project_map ?? ['ibird-react'
 export interface Project {
   fast_lane?: { off?: boolean; lines?: number; files?: number };
   project_map?: boolean;
+  xcode_cache?: boolean;
   keep_release_cache?: boolean;
   keep_finished_days?: number;
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];

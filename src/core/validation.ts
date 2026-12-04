@@ -131,6 +131,7 @@ export const screenProofDeviceRequired = 'The command must name the simulator wi
 const screenProofPolicy = (value: unknown) => object(value) && typeof value.enabled === 'boolean' && typeof value.command === 'string';
 
 export function validateProjectInput(candidate: Project) {
+  if (candidate.xcode_cache !== undefined && typeof candidate.xcode_cache !== 'boolean') throw new ForemanError('Choose whether to use the Xcode compilation cache.');
   const proof = candidate.screen_proof;
   if (proof !== undefined) {
     if (!screenProofPolicy(proof)) throw new ForemanError('Choose whether to take simulator screenshots and enter the command as text.');
@@ -151,6 +152,7 @@ export function validateProjectInput(candidate: Project) {
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
   validFile(value.task_prefix === undefined || taskPrefix(value.task_prefix), 'project task prefix');
   validFile(value.fast_lane === undefined || fastLanePolicy(value.fast_lane), 'quick change settings');
+  validFile(value.xcode_cache === undefined || typeof value.xcode_cache === 'boolean', 'Xcode compilation cache');
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
   validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');

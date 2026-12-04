@@ -1,3 +1,4 @@
+import { xcodeCacheItem } from './xcode-cache.ts';
 import { commandPriority } from './runner.ts';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -89,7 +90,7 @@ export async function temporaryCopy(store: ForemanStore, project: Project, kind:
   activeTemporary.add(copy); return copy;
 }
 type Removal = { path: string; bytes: number };
-async function protectedOwner(store: ForemanStore, path: string) {
+export async function protectedOwner(store: ForemanStore, path: string) {
   const actual = await realpath(path).catch(() => resolve(path));
   for (const project of await store.listProjects()) {
     const owner = await realpath(project.repo).catch(() => resolve(project.repo));
@@ -103,7 +104,7 @@ async function stopBuilds(folder: string, markers: { pid?: number; identity?: st
     await stopCommand(build.pid);
   }
 }
-async function erase(root: string, path: string, eligible?: () => Promise<boolean>): Promise<Removal | undefined> {
+export async function erase(root: string, path: string, eligible?: () => Promise<boolean>): Promise<Removal | undefined> {
   if (resolve(root) === resolve(path) || !await insideRoot(root, path)) throw new Error('Refusing cleanup outside a managed folder or through a symbolic link');
   if (!await exists(path)) return;
   const bytes = await folderBytes(path);
@@ -425,7 +426,7 @@ type SweepReport = { at?: string; freed: number; projects?: Record<string, numbe
 export async function lastSweep(store: ForemanStore): Promise<SweepReport> {
   try { return JSON.parse(await readFile(await store.path('cleanup.json'), 'utf8')); } catch { return { freed: 0 }; }
 }
-type StorageItem = {
+export type StorageItem = {
   item: string; name: string; paths: string[]; why: string; error?: string; manual?: boolean;
   clean?: () => Promise<Removal[]>;
 };
@@ -575,6 +576,8 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
       }) });
     }
   }
+  const xcodeCache = await xcodeCacheItem(store, id);
+  if (xcodeCache) items.push(xcodeCache);
   const fixedBuild = await store.path('cache', 'builds', id);
   if (await exists(fixedBuild)) items.push({ item: 'fixed-build', name: 'Project build folder', paths: [fixedBuild], why: 'Reused by Try builds' });
   const prepared = await store.path('cache', 'prepared', id);

@@ -1,3 +1,4 @@
+import { cacheRetryTracker, xcodeCacheRun } from './xcode-cache.ts';
 import { detectBuildGate, setupSource } from '../core/repositories.ts';
 import { registerCleanupStop, removeCopy, temporaryCopy } from './cleanup.ts';
 import { stripVTControlCharacters } from 'node:util';
@@ -25,6 +26,7 @@ export { nativeDefaults } from './build-copy.ts';
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
   controller: AbortController; own?: boolean;
+  releaseCache?: () => void;
   dispose?: () => Promise<void>;
   release?: BuildRelease; untrack?: () => void;
   build?: { project: Project; tree: string; commit?: string; recorded?: boolean };
@@ -110,6 +112,7 @@ export class TryManager {
   }
   get alive() { return Boolean(this.#starting || this.#commands.size); }
   async #finish(ctx: Trying) {
+    ctx.releaseCache?.(); ctx.releaseCache = undefined;
     const dispose = ctx.dispose; ctx.dispose = undefined;
     await dispose?.();
     ctx.release?.();
@@ -391,11 +394,17 @@ export class TryManager {
         resume();
       }
       signal.throwIfAborted();
+      const simulatorBuild = ctx.value.mode === 'full' && !ctx.own && !ctx.value.devices && ctx.value.testCopy === false;
+      const cache = await xcodeCacheRun(this.store, project, command, subscriptionEnvironment(), simulatorBuild, cwd);
+      ctx.releaseCache = cache.release;
+      const tracker = cache.release && cacheRetryTracker(this.store, project.id, text => this.#event(ctx.id, text));
+      if (cache.reason) await this.#event(ctx.id, cache.reason);
+      signal.throwIfAborted();
       const references = await startReferenceGuard(project);
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
-      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_DEMO_SIZE: 'large', FOREMAN_BUILD_DIR: folder,
+      const child = heldCommand(cache.command, cwd, { ...cache.env, FOREMAN_DEMO_SIZE: 'large', FOREMAN_BUILD_DIR: folder,
         ...(verification ? { FOREMAN_TRY_PORT: String(verification.port) } : {}),
         GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
       const measured = trackJob(child, tryJob(this.store, project.id, ctx.value, owner));
@@ -416,6 +425,7 @@ export class TryManager {
           }
         }
         writer.write(chunk);
+        tracker?.feed(chunk);
         ctx.buffer = (ctx.buffer + chunk).slice(-262144);
         if (!ctx.timer && !ctx.stopping) ctx.timer = setTimeout(() => { ctx.timer = undefined; void this.#save(ctx).catch(() => {}); }, 1000);
       };
@@ -425,11 +435,13 @@ export class TryManager {
       ctx.done = new Promise<void>(resolve => child.once('close', code => {
         clearTimeout(ctx.timer); writer.end();
         if (verification) ctx.controller.abort();
-        ctx.value.running = false; ctx.value.exit = code ?? 1;
+        const exit = code ?? 1;
+        ctx.value.running = false; ctx.value.exit = exit;
         finishDevices(ctx.value.devices, ctx.stopping ? 'The run was stopped.' : 'Open Watch the build for details.');
-        ctx.value.duration_ms = Date.now() - started;
+        ctx.value.duration_ms = Date.now() - (tracker?.retriedAt ?? started);
         if (ctx.value.verification === 'waiting') ctx.value.verification = ctx.stopping ? undefined : 'failed';
         void written.then(async () => {
+          await tracker?.finish(exit);
           const failure = await referenceFailure(references);
           if (failure) { ctx.value.exit = 1; ctx.buffer += '\n' + failure + '\n'; await this.#event(ctx.id, failure); }
           const installed = ctx.value.devices?.filter(d => d.status === 'installed').length ?? 0;

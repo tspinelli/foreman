@@ -14,6 +14,7 @@ import { deviceProgress, TryDevices } from '../src/worker/try-devices.ts';
 import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
 import { TryManager } from '../src/worker/try.ts';
+import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { tryTargets } from '../src/core/validation.ts';
 import { oncePerRun, shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
 
@@ -320,6 +321,32 @@ store.close();
   await until(() => second.output().includes('acquired:second'));
   second.child.stdin!.end('release\n');
   await until(() => second.child.exitCode === 0);
+});
+
+test('A cache retry does not count the failed attempt in build times', async t => {
+  const f = await repoFixture(t, false), { store, beforeClose } = await fixture(t);
+  // The server fixture points the seeded project at the data root, which contains the cache.
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo: f.repo });
+  const manager = new TryManager(store); beforeClose(() => manager.close());
+  await writeFile(join(f.tree, 'compile.sh'), `case "$XCODE_XCCONFIG_FILE" in
+  */foreman.xcconfig) sleep 0.6; echo '** BUILD FAILED **'; exit 65;;
+esac
+echo finished
+`);
+  const full = '/bin/sh compile.sh';
+  await store.writeProject({ ...f.project, share: [], try: [{ name: 'iPhone', full }] });
+  const task = await store.createTask('trial', { title: 'Time a simulator retry', request: '' });
+  await store.updateTask(task.id, current => ({ ...current, state: 'ready', base: f.base, worktree: f.tree }));
+  await manager.start(task.id, { target: 'iPhone', mode: 'full', force: true });
+  for (let i = 0; i < 1200 && manager.alive; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  const result = (await store.getTask(task.id)).trying!;
+  assert.equal(result.running, false, result.output);
+  assert.equal(result.exit, 0, result.output);
+  assert.equal((await store.readEvents(task.id)).filter(event => event.text.startsWith(cacheRetryMarker)).length, 1);
+  const builds = JSON.parse(await readFile(await store.path('projects', 'trial', 'native-builds.json'), 'utf8'));
+  for (const ms of [result.duration_ms, (await store.getProject('trial')).last_full_build_ms, builds.iPhone.ms]) {
+    assert.ok(Number.isInteger(ms) && ms! >= 0 && ms! < 600, `Expected only the retry time, got ${ms}`);
+  }
 });
 
 test('Fixed build copies preserve task trees, reuse preparation, fingerprint installed apps and stay project-specific', async t => {
