@@ -26,7 +26,7 @@ type Hiccup<Step> = {
 };
 
 type StopStep = {
-  text: (reason: string) => string;
+  text: (reason: string, t: string) => string;
   event?: string;
   wait?: keyof typeof waits;
   delay?: number;
@@ -54,6 +54,13 @@ type OperatorHiccup = Hiccup<OperatorStep> & {
 };
 
 const waits = {
+  'agent delay': (task: Task, t: string, _n: number, step: StopStep): Partial<Task> => {
+    const since = Date.parse(t);
+    return { worker: { ...task.worker!, pause: {
+      agent: task.agent, kind: 'limit', since, until: since + step.delay!, retry: true, reason: step.text('', t),
+    } } };
+  },
+  'agent fallback': (task: Task): Partial<Task> => ({ worker: { ...task.worker!, capacity_fallback: true } }),
   'landing delay': (task: Task, t: string, n: number, step: StopStep): Partial<Task> => ({
     landing: task.landing ?? { checks_pending: false },
     worker: { ...task.worker!, landing_network_retry: { attempts: n + 1, at: Date.parse(t) + step.delay! } },
@@ -65,6 +72,12 @@ const networkStop = (reason: string) =>
   /^(Couldn't (?:finish the task|get the project ready):|Couldn't merge:(?! the latest | it conflicts with newer work)|The push was rejected:)/.test(reason) &&
   networkError.test(reason);
 const networkLabel = 'Temporary connection failure';
+const retryClock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+const agentDelays = (message: string): StopStep[] => [1, 3, 10].map(minutes => ({
+  wait: 'agent delay', delay: minutes * 60_000,
+  text: (_, t) => `${message}; trying again at ${retryClock.format(Date.parse(t) + minutes * 60_000).toLowerCase()}.`,
+}));
+const awayFromLanding = (task: Task) => task.state !== 'landing';
 const operatorRetry = (action: string, label: string) => `Foreman repaired this itself: ${action} because ${label}.`;
 const operatorGaveUp = (reason: string, _n: number, earlier: TaskEvent) =>
   `The same problem came back. On ${earlier.t}: ${earlier.text} Current diagnosis: ${reason}`;
@@ -87,6 +100,15 @@ const rows = [
     gaveUp: reason => `${reason} The automatic fix already ran. Choose Try again to renew the allowance, or cancel the task.` },
   { kind: 'push-moved', label: 'The base moved while Foreman was landing', line: reason => reason.startsWith(movedLandingStop), runs: 'stop',
     steps: [{ event: 'landing-retry', data: { attempt: 1 }, text: append('Tried again on the latest work.') }] },
+  { kind: 'agent-capacity', label: 'The model is at capacity', runs: 'stop', when: awayFromLanding,
+    line: /^Couldn't finish the task: (?:Selected model is at capacity|API Error: (?:(?:Repeated )?529|Overloaded))\b/i,
+    steps: [...agentDelays('The model is at capacity'), { wait: 'agent fallback',
+      text: () => "The model was still at capacity after 1, 3 and 10 minutes. Foreman will run this step with the other provider's model if this project has one." }],
+    gaveUp: append('The model was still at capacity after Foreman retried and tried the other provider. Choose Try again later, or cancel the task.') },
+  { kind: 'agent-network', label: 'The agent lost its network connection', runs: 'stop', when: awayFromLanding,
+    line: /^Couldn't finish the task: (?:stream disconnected before completion|(?:Connection failed: )?error sending request|Reconnecting\.\.\. waiting for network|API Error: Connection error|Unable to connect to API|Request timed out)\b/i,
+    steps: agentDelays('The agent lost its network connection'),
+    gaveUp: append("The connection still failed after retries at 1, 3 and 10 minutes. Check this Mac's internet connection, then choose Try again.") },
   { kind: 'network', label: networkLabel, line: networkStop, runs: 'stop', when: task => task.state === 'landing', landingNetwork: true,
     steps: [
       { wait: 'landing delay', delay: 30_000, text: () => 'The network is down. Foreman will try landing again in about 30 seconds.' },
@@ -174,14 +196,14 @@ export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true 
   if (row.kind === 'landing-check-fix') return {
     ok: true,
     task: { ...stop.task, ...retryLandingCheck(task.landing!.failed_check!), state: 'queued', needs_you: false, needs_you_reason: '' },
-    event: { ...stop.event, type: step.event ?? 'hiccup-retried', text: step.text(reason),
+    event: { ...stop.event, type: step.event ?? 'hiccup-retried', text: step.text(reason, t),
       data: { ...stop.event.data, action: 'retry', to: 'queued', hiccup: row.kind, auto: true } },
   };
   const budget = { minutes: task.budget.minutes + (row.more?.minutes ?? 0), tokens: task.budget.tokens + (row.more?.tokens ?? 0) };
   return {
     ok: true,
     task: { ...task, budget, updated: t, needs_you: false, needs_you_reason: '', circling_warning: undefined, ...(step.wait && waits[step.wait](task, t, n, step)) },
-    event: { t, type: step.event ?? 'hiccup-retried', text: step.text(reason),
+    event: { t, type: step.event ?? 'hiccup-retried', text: step.text(reason, t),
       data: { hiccup: row.kind, auto: true, from: task.state, to: task.state, ...(row.landingNetwork && { landing_network: true, note: reason }), ...step.data } },
   };
 }

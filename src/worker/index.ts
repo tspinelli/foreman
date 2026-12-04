@@ -7,6 +7,7 @@ import { shell, runCheck, confirmProblems, baselineProblems } from './check-runn
 import { landingChecks } from './landing-checks.ts';
 import { refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
 import { providerQueued } from './provider-levels.ts';
+import { capacityFallback } from './capacity-fallback.ts';
 import { saveTopicLearnings } from '../core/topic-notes.ts';
 import { arbitrationChoice } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
@@ -429,6 +430,7 @@ export class Worker {
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
           this.#pass.keepPolling();
+          if (pause.retry) continue;
           const project = await this.store.getProject(task.project);
           const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || task.state === 'planning' || task.state === 'inbox' && task.lane !== 'fast' ? 'plan' : 'code';
           availability ??= await providerState(this.store, settings, false, tasks);
@@ -1278,13 +1280,16 @@ export class Worker {
       }
     }
     const block = availability[rule.agent];
-    const choice: ReturnType<typeof usableRule> = paired ? pairedResearchChoice(rule, block)
-      : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs);
+    const capacity = capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category);
+    if (capacity && 'stuck' in capacity) throw new Error(capacity.stuck);
+    const choice: ReturnType<typeof usableRule> = capacity ?? (paired ? pairedResearchChoice(rule, block)
+      : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs));
     if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
-    const selected = choice.why ? fallbackRule(settings, project, configuredStep, task.size, rule, category) : choice.use;
+    const selected = capacity?.use ?? (choice.why ? fallbackRule(settings, project, configuredStep, task.size, rule, category) : choice.use);
     const unavailable = choice.why ? rule : reviewing && preferred.agent !== choice.use.agent && availability[preferred.agent].problem ? preferred : undefined;
-    if (unavailable) {
+    if (capacity) await this.#event(ctx.id, 'allowance-fallback', capacity.why);
+    else if (unavailable) {
       const source = availability[unavailable.agent];
       if (escalation && catalog && !allowedRetry(settings, catalog, selected))
         await this.#pause(ctx, rule.agent, { kind: 'limit', until: block.until }, 'Waiting for allowance. The alternate model is unavailable or above your retry model limit.');
@@ -1382,6 +1387,7 @@ export class Worker {
           }
         },
       });
+      if (capacity) await this.#save(ctx, t => { delete t.worker!.capacity_fallback; return t; });
       if (outcome.parser.allowance) await this.store.noteAllowance('claude', { ...outcome.parser.allowance, source: 'run', checked: Date.now() });
       if (chatImages) { await rm(chatImages, { recursive: true, force: true }); chatImages = undefined; }
       receipt.exit = outcome.exit;

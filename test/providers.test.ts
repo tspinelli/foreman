@@ -5,9 +5,34 @@ import { join } from 'node:path';
 import { fixture } from './context-fixture.ts';
 import { allowanceLine } from '../src/worker/allowance-wait.ts';
 import { providerLevels } from '../src/worker/provider-levels.ts';
-import { providerState, recordProviderProbe, usableRule } from '../src/worker/providers.ts';
+import { providerState, recordProviderProbe, usableRule, type ProviderState } from '../src/worker/providers.ts';
+import { capacityFallback } from '../src/worker/capacity-fallback.ts';
 import { Worker } from '../src/worker/index.ts';
-import type { Task } from '../src/core/types.ts';
+import type { Project, Settings, Task } from '../src/core/types.ts';
+
+test('capacity fallback requires an available model from the other provider in the project table', () => {
+  const codex = { agent: 'codex', model: 'gpt-6.1-sol' } as const;
+  const claude = { agent: 'claude', model: 'sonnet' } as const;
+  const settings = { model_rules: { plan: { agent: 'claude', model: 'opus' } } } as Settings;
+  const project = { model_rules: { execute: codex } } as Project;
+  const task = { worker: { epoch: 'run', spent_ms: 0, tokens: 0, capacity_fallback: true }, size: 'small' } as Task;
+  const available = { on: true, usable: true, why: 'Available' };
+  const state: ProviderState = { codex: available, claude: available };
+  const withClaude = { ...project, model_rules: { ...project.model_rules, review: claude } };
+  const choose = (scope: Project = withClaude, providers = state) => capacityFallback(task, settings, scope, 'code', task.size, codex, providers);
+  const alternate = choose();
+  assert.ok(alternate && 'use' in alternate);
+  assert.deepEqual(alternate.use, claude);
+  const missing = choose(project);
+  assert.ok(missing && 'stuck' in missing);
+  assert.match(missing.stuck, /this project has no model from the other provider/);
+  for (const status of [{ problem: 'off' as const }, { atCapacity: true }]) {
+    const blocked = choose(withClaude, { ...state, claude: { ...available, ...status } });
+    assert.ok(blocked && 'stuck' in blocked);
+    assert.match(blocked.stuck, /currently unavailable/);
+  }
+  assert.equal(capacityFallback({ ...task, worker: undefined }, settings, withClaude, 'code', task.size, codex, state), undefined);
+});
 
 for (const scenario of ['only Claude', 'only Codex', 'Codex signed out', 'Codex switched off while queued']) {
   test(scenario + ' takes the task from planning to Ready', async t => {

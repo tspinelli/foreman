@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { busyStop, movedLandingStop, nextTry, operatorHiccup, restartStop, taskStop } from '../src/core/task-stop.ts';
+import { attemptStart, busyStop, movedLandingStop, nextTry, operatorHiccup, restartStop, taskStop } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
 import { ForemanError, ownerActions, type Task, type TaskEvent } from '../src/core/types.ts';
 import { fixture } from './context-fixture.ts';
@@ -66,6 +66,58 @@ test('the stop sorter renews the allowance only when the owner chooses Try again
   assert.ok((await store.transition(id, 'stuck', restartStop, { epoch })).ok);
   assert.equal((await store.getTask(id)).state, 'running');
   assert.equal((await store.readEvents(id)).at(-1)?.type, 'hiccup-retried');
+});
+
+test('known provider stops wait without spending attempts and ordinary failures stop immediately', () => {
+  const task = { agent: 'codex', state: 'running', worker: { epoch: 'run', spent_ms: 10, tokens: 5 }, budget: { minutes: 10, tokens: 100 } } as Task;
+  const now = '2026-12-03T21:01:00.000Z';
+  const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  const capacity = ['Selected model is at capacity. Please try a different model.', 'API Error: 529: overloaded', 'API Error: Repeated 529', 'API Error: Overloaded'];
+  const network = ['stream disconnected before completion', 'Connection failed: error sending request', 'error sending request',
+    'Reconnecting... waiting for network (Connection failed: error sending request)', 'API Error: Connection error', 'Unable to connect to API', 'Request timed out'];
+  for (const [messages, kind, label] of [
+    [capacity, 'agent-capacity', 'The model is at capacity'], [network, 'agent-network', 'The agent lost its network connection'],
+  ] as const) for (const message of messages) {
+    const history: TaskEvent[] = [];
+    const reason = `Couldn't finish the task: ${message}`;
+    const stop = transition(task, 'stuck', reason);
+    assert.ok(stop.ok);
+    stop.event.t = now;
+    for (const minutes of [1, 3, 10]) {
+      const result = taskStop(task, stop, history);
+      const until = Date.parse(now) + minutes * 60_000;
+      const text = `${label}; trying again at ${clock.format(until).toLowerCase()}.`;
+      assert.deepEqual(result.task.worker, { ...task.worker, pause: { agent: 'codex', kind: 'limit', since: Date.parse(now), until, retry: true, reason: text } });
+      assert.equal(result.task.state, 'running');
+      assert.equal(result.task.needs_you, false);
+      assert.equal(result.task.escalation, undefined);
+      assert.deepEqual(result.task.budget, task.budget);
+      assert.equal(result.event.type, 'hiccup-retried');
+      assert.equal(result.event.data.hiccup, kind);
+      assert.equal(result.event.text, text);
+      history.push(result.event);
+    }
+    if (kind === 'agent-capacity') {
+      const result = taskStop(task, stop, history);
+      assert.deepEqual(result.task.worker, { ...task.worker, capacity_fallback: true });
+      assert.equal(result.task.state, 'running');
+      assert.equal(result.event.type, 'hiccup-retried');
+      history.push(result.event);
+    }
+    assert.equal(attemptStart(history), 0);
+    const exhausted = taskStop(task, stop, history);
+    assert.equal(exhausted.task.state, 'stuck');
+    assert.match(exhausted.task.needs_you_reason, kind === 'agent-capacity' ? /tried the other provider.*Choose Try again later/ : /still failed after retries at 1, 3 and 10 minutes.*choose Try again/);
+    const landing = { ...task, state: 'landing' } as const;
+    const landingStop = transition(landing, 'stuck', reason);
+    assert.ok(landingStop.ok);
+    assert.equal(taskStop(landing, landingStop, []), landingStop);
+  }
+  for (const message of ['The agent did not return strict JSON.', 'The check reported that the queue is at capacity.', 'API Error: 5290']) {
+    const stop = transition(task, 'stuck', `Couldn't finish the task: ${message}`);
+    assert.ok(stop.ok);
+    assert.equal(taskStop(task, stop, []), stop);
+  }
 });
 
 test('each hiccup uses its declared retry steps and then gives up', () => {

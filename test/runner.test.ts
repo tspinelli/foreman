@@ -88,6 +88,10 @@ test('Claude result usage snapshots replace totals and survive zeroed execution 
   assert.deepEqual(parser.usage, { ...latest, subtype: 'error_during_execution', num_turns: 5, duration_ms: 3000 });
   const empty = new EventParser('claude'); empty.push(zero);
   assert.equal(empty.usage, undefined);
+  const message = 'API Error: Repeated 529';
+  empty.push({ ...zero, errors: [message] });
+  assert.equal(empty.error, message);
+  assert.equal(empty.pause, undefined);
 });
 
 test('exec events produce final JSON, session, tokens and readable tool activity without treating tool text as a limit', () => {
@@ -110,6 +114,8 @@ test('exec events produce final JSON, session, tokens and readable tool activity
 test('Codex reconnect notices allow a turn to finish while turn failures still surface', () => {
   const parser = new EventParser('codex');
   parser.push({ type: 'error', message: 'Reconnecting... 3/5 (Selected model is at capacity. Please try a different model.)' });
+  const waiting = 'Reconnecting... waiting for network (Connection failed: error sending request)';
+  parser.push({ type: 'error', message: waiting });
   parser.push({ type: 'item.completed', item: { type: 'agent_message', text: 'Finished' } });
   parser.push({ type: 'turn.completed' });
   assert.equal(parser.error, '');
@@ -117,6 +123,8 @@ test('Codex reconnect notices allow a turn to finish while turn failures still s
   assert.equal(parser.final, 'Finished');
   parser.push({ type: 'turn.failed', error: { message: 'Connection failed' } });
   assert.equal(parser.error, 'Connection failed');
+  parser.push({ type: 'turn.failed', error: { message: waiting } });
+  assert.equal(parser.error, waiting);
 });
 
 test('tool activity hides shell syntax and paths outside the project', () => {

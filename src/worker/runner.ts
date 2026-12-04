@@ -121,7 +121,7 @@ export class EventParser {
   constructor(agent: Agent, cwd = process.cwd(), root = cwd) { this.agent = agent; this.cwd = cwd; this.root = root; }
   push(event: any): Activity | undefined {
     if (!event || typeof event !== 'object') return;
-    if (this.agent === 'codex' && event.type === 'error' && /^Reconnecting\.\.\. \d+\/\d+/.test(String(event.message ?? ''))) return;
+    if (this.agent === 'codex' && event.type === 'error' && /^Reconnecting\.\.\. (?:\d+\/\d+|waiting for network\b)/.test(String(event.message ?? ''))) return;
     if (this.agent === 'claude' && event.type === 'system' && event.subtype === 'api_retry') return;
     if (this.agent === 'claude' ? event.type === 'system' && event.subtype === 'init' : ['thread.started', 'turn.context'].includes(event.type)) {
       const effort = event.effort ?? event.reasoning_effort ?? event.model_reasoning_effort;
@@ -132,7 +132,8 @@ export class EventParser {
     if (this.agent === 'claude' && event.type === 'rate_limit_event') this.allowance = claudeReading(event.rate_limit_info) ?? this.allowance;
     if (event.type === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected') this.pause = classifyFailure({ message: 'Usage limit reached', ...event.rate_limit_info });
     if (event.type === 'error' || event.type === 'turn.failed' || event.error || event.is_error) {
-      const failure = event.error ?? event.result ?? event;
+      const errors = this.agent === 'claude' && event.type === 'result' && Array.isArray(event.errors) ? event.errors : [];
+      const failure = event.error ?? event.result ?? errors[0] ?? event;
       this.pause = classifyFailure(failure) ?? this.pause;
       this.error = oneLine(typeof failure === 'object' ? failure.message ?? JSON.stringify(failure) : failure);
     }

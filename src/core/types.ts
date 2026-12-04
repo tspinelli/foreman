@@ -121,7 +121,8 @@ export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   landing_fix?: NonNullable<NonNullable<Task['landing']>['failed_check']>;
   landing_network_retry?: { attempts: number; at: number };
-  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string };
+  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string; retry?: true };
+  capacity_fallback?: true;
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[]; before_commit?: string };
   process?: { pid: number; identity?: string };

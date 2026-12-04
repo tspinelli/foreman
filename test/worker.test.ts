@@ -308,6 +308,44 @@ test('scenario: an unaffected older plan runs to Ready', async t => {
   assert.equal(await ownerCount(f), 0);
 });
 
+test('scenario: provider capacity stop waits, then reruns the same step without spending an attempt', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const { store, task } = f;
+  const settings = await store.readSettings(), cli = settings.worker!.executables!.codex!;
+  const stub = join(f.root, 'capacity-once.mjs');
+  await writeFile(stub, `import { existsSync, writeFileSync } from 'node:fs';
+const marker = ${JSON.stringify(join(f.root, 'capacity-seen'))};
+if (process.argv.includes('exec') && !existsSync(marker)) {
+  writeFileSync(marker, '');
+  const message = 'Selected model is at capacity. Please try a different model.';
+  console.log(JSON.stringify({ type: 'error', message }));
+  console.log(JSON.stringify({ type: 'turn.failed', error: { message } }));
+  process.exitCode = 1;
+} else await import(${JSON.stringify(cli.args![0])});
+`);
+  await store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { ...settings.worker!.executables, codex: { ...cli, args: [stub] } } } });
+  const scans = t.mock.method(store, 'listTasks').mock;
+  const worker = await f.start();
+  const paused = await until(async () => {
+    const current = await store.getTask(task.id);
+    assert.notEqual(current.state, 'stuck', current.needs_you_reason);
+    return current.worker?.pause?.retry && !worker.live().active.includes(task.id) && current;
+  });
+  assert.equal(paused.state, 'running');
+  assert.equal(paused.needs_you, false);
+  assert.match(paused.worker.pause.reason, /^The model is at capacity; trying again at \d{1,2}:\d{2} [ap]m\.$/);
+  const scanned = scans.callCount();
+  await until(async () => scans.callCount() >= scanned + 3);
+  assert.ok(Date.now() < paused.worker.pause.until);
+  assert.deepEqual((await store.readRuns(task.id)).map(run => [run.step, run.exit]), [['code', 1]]);
+
+  await store.updateTask(task.id, current => { current.worker!.pause!.until = Date.now(); return current; });
+  const ready = await f.state('ready');
+  assert.deepEqual((await store.readRuns(task.id)).filter(run => run.step === 'code').map(run => [run.agent, run.exit]), [['codex', 1], ['codex', 0]]);
+  assert.equal(ready.escalation, undefined);
+  assert.ok(!(await store.readEvents(task.id)).some(event => ['retried', 'stuck', 'escalated'].includes(event.type)));
+});
+
 test('scenario: foreman-0134 keeps the report after one stale-plan approval', async t => {
   const f = await fixture(t, 'foreman-0134', true);
   await f.store.updateTask(f.task.id, task => ({ ...task, outcome: 'decision', plan_version: PLAN_VERSION - 1, plan: 'Write one report note in `.foreman/context/notes/research/`.' }));
