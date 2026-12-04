@@ -88,6 +88,7 @@ export function deviceScript(template: string, devices: DeviceResults, xcrun: st
   const [first, ...others] = devices.filter(d => d.status === 'waiting').map(d => d.id);
   if (![first, ...others].every(validId)) throw new Error('Pick a connected device.');
   // The template can fail during install or launch after it has compiled a usable app.
+  // LC_ALL=C: in a UTF-8 locale awk's tolower() dies on a broken byte in build output, which kills the build with EPIPE.
   const build = `(
 ${template.replaceAll('{device}', first)}
 )`;
@@ -99,7 +100,7 @@ mark ${first} start
 ${others.length ? `(
 ${build}
 echo "$?" > "$stamp.exit"
-) | awk -v built="$stamp.built" '{
+) | LC_ALL=C awk -v built="$stamp.built" '{
   print; fflush()
   line = tolower($0)
   if (line ~ /build succeeded|failed to (install|launch) the app|device (is |was )?(locked|disconnected|not trusted|not reachable)/) {
