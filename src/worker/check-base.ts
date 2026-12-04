@@ -3,13 +3,39 @@ import { git, resolveBase } from './git.ts';
 import type { Context } from './index.ts';
 import { firstLine, resumeMerge, type MergeHost } from './landing.ts';
 
-export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo) {
+async function isLandedImport(run: (args: string[]) => Promise<string>, base: string, signal: AbortSignal, stop?: string) {
+  const imported = stop?.match(/^This task's branch also contains work from (foreman\/\S+): ([0-9a-f]{12}) /);
+  if (!imported) return false;
+  const [, source, prefix] = imported;
+  // Resolve the reported object by hash so moving a branch cannot extend the exception.
+  const commit = await run(['rev-parse', `--disambiguate=${prefix}`]);
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return false;
+  try {
+    await run(['merge-base', '--is-ancestor', commit, `refs/heads/${source}`]);
+    await run(['merge-base', '--is-ancestor', base, commit]);
+    return true;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+}
+
+export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo, previousStop?: string) {
   const base = task.feature ? { name: task.feature, commit: '' } : await resolveBase(project.repo, signal, project.base);
   const run = (args: string[]) => git(cwd, args, signal);
   const remotes = (await run(['remote'])).split('\n').filter(Boolean);
   const configured = await run(['config', '--get', `branch.${base.name}.remote`]).catch(() => '');
   const remote = task.feature ? 'origin' : remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes[0];
-  if (!remote) return base;
+  if (!remote) {
+    const recorded = [task.base, task.merged_base].filter((commit): commit is string => Boolean(commit));
+    if (cwd !== project.repo && recorded.length && !recorded.includes(base.commit) &&
+      !await run(['rev-list', '-1', base.commit, '--not', 'HEAD']) &&
+      await run(['rev-list', '-1', base.commit, '--not', ...recorded]) &&
+      !await isLandedImport(run, base.commit, signal, previousStop)) {
+      throw new Error(`The local base branch ${base.name} now points at this task's own work. Point the branch back to its previous commit in your checkout and choose Try again.`);
+    }
+    return base;
+  }
   // Give each fetch its own ref so simultaneous checks never read another task's FETCH_HEAD.
   const ref = `refs/worktree/foreman-check-base-${task.id}`;
   await run(['fetch', '--no-write-fetch-head', '--no-tags', remote, `+refs/heads/${base.name}:${ref}`]);
@@ -77,15 +103,19 @@ type CheckMergeHost = MergeHost & { saveRemainingChanges(ctx: Context, task: Tas
 
 async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task): Promise<string | undefined> {
   const resuming = task.check_merge;
+  let previousStop: string | undefined;
   if (!resuming) {
     const events = await host.store.readEvents(ctx.id);
     // An explicit Try again can refresh once, including when the task copy is already current.
-    const request = events.findLast(event => event.data.to === 'queued' || event.data.to === 'ready' ||
+    const requestIndex = events.findLastIndex(event => event.data.to === 'queued' || event.data.to === 'ready' ||
       event.data.from === 'stuck' || event.type === 'check-merge' || event.type === 'check-base-current');
+    const request = events[requestIndex];
     if (request?.type !== 'retried' || request.data.from !== 'stuck' || request.data.action !== 'retry' || request.data.auto) return task.base;
+    const stop = events.slice(0, requestIndex).findLast(event => typeof event.data.to === 'string');
+    if (stop?.type === 'stuck') previousStop = stop.text;
   }
   const signal = ctx.controller.signal, cwd = task.worktree!;
-  const latest = await latestTaskBase(project, task, signal, cwd);
+  const latest = await latestTaskBase(project, task, signal, cwd, previousStop);
   if (!resuming && latest.commit === task.base) {
     await host.event(ctx.id, 'check-base-current', `The task copy is already based on the latest ${latest.name}.`);
     return latest.commit;

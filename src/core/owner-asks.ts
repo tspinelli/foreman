@@ -11,7 +11,7 @@ export const defaults = {
     'absorbed-work': 'circling', 'fork-point': 'circling', 'arbiter-final': 'circling',
     'root-cause': 'circling', 'fix-no-change': 'circling', 'fix-rounds': 'circling', 'after-merge': 'circling',
     'check-setup': 'circling',
-    restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'push-moved': 'circling', network: 'circling',
+    restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'base-self': 'circling', 'push-moved': 'circling', network: 'circling',
     'agent-capacity': 'circling', 'agent-network': 'circling',
     snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', 'too-large': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },

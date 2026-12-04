@@ -173,6 +173,7 @@ export async function removeUnreadableShared(project: Project, worktree: string,
   // Without ignore rules, Git lists ignored inputs along with other untracked files.
   const untracked = (await run(['ls-files', '--others', '-z', '--', ...scope])).split('\0').filter(Boolean);
   const staged = new Set((await run(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', '--', ...scope])).split('\0').filter(Boolean));
+  const restoreFrom = new Map<string, string>();
   if (staged.size) {
     const mergePath = await run(['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD']);
     const incoming = await readFile(mergePath, 'utf8').catch(error => { if (!absent(error)) throw error; return ''; });
@@ -183,7 +184,10 @@ export async function removeUnreadableShared(project: Project, worktree: string,
       const differs = new Set<string>();
       for (let i = 0; i + 1 < entries.length; i += 2) {
         const [, , incomingBlob, stagedBlob] = entries[i].split(' ');
-        if (incomingBlob !== stagedBlob) differs.add(entries[i + 1]);
+        const name = entries[i + 1];
+        if (incomingBlob === stagedBlob) continue;
+        differs.add(name);
+        if (staged.has(name) && !/^0+$/.test(incomingBlob) && !restoreFrom.has(name)) restoreFrom.set(name, parent);
       }
       for (const name of staged) if (!differs.has(name)) staged.delete(name);
     }
@@ -197,6 +201,11 @@ export async function removeUnreadableShared(project: Project, worktree: string,
     if (!within(root, target)) throw new ForemanError('Shared paths must stay inside the project folder.');
     if (agentsMayRead(project, file)) continue;
     await noLinks(worktree, dirname(target));
+    const parent = staged.has(name) && restoreFrom.get(name);
+    if (parent) {
+      await run(['restore', `--source=${parent}`, '--staged', '--worktree', '--', name]);
+      continue;
+    }
     const info = await fileInfo(target);
     if (staged.has(name)) await run(['rm', '--cached', '-q', '-f', '--', name]);
     if (!info?.isFile() && !info?.isSymbolicLink()) continue;

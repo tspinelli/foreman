@@ -13,11 +13,7 @@ export async function git(repo: string, args: string[], signal: AbortSignal, tim
   let pushOutput = '';
   const fullOutput = args.includes('-z') || args[0] === 'rev-list' || args[0] === 'for-each-ref';
   const combined = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
-  let subcommand = 0;
-  while (args[subcommand]?.startsWith('-')) subcommand += args[subcommand] === '-c' ? 2 : 1;
-  const config = args[subcommand] !== 'push' && repo.split(sep).some(part => /^(?:[a-z0-9]+-\d{4}|chat-\d+-task)$/.test(part))
-    ? ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] : [];
-  const command = ['-C', repo, ...config, ...args];
+  const command = ['-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args];
   const result = await runProcess('git', command, { cwd: repo, signal: combined, input, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stderr: chunk => { if (args[0] === 'push') pushOutput += chunk; }, stdout: chunk => { if (args[0] === 'push') pushOutput += chunk; stdout = fullOutput ? stdout + chunk : (stdout + chunk).slice(-262144); } });
   if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();

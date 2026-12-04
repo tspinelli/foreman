@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ForemanStore } from '../src/core/index.ts';
-import { shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
+import { removeUnreadableShared, shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
 import { saveMergeAttempt } from '../src/worker/merge-state.ts';
 import type { Project, Task } from '../src/core/types.ts';
 import { saveRemainingChanges } from '../src/worker/save-changes.ts';
@@ -260,4 +260,26 @@ test('saving an unfinished merge drops unreadable shared files from the snapshot
   assert.deepEqual(events, ['inputs/.env', 'inputs/staged.key'].map(file => ({
     type: 'share', text: `Removed ${file} from the task copy because agents may not read it.`,
   })));
+});
+
+test('an unfinished merge restores a staged edit to an incoming unreadable shared file', async t => {
+  const { worktree, project, git } = await sharedSaveFixture(t);
+  const file = 'app/inputs/.env.example', target = join(worktree, file);
+  await writeFile(join(worktree, 'answer.js'), 'base\n');
+  git('add', 'answer.js'); git('commit', '-qm', 'Prepare conflict');
+  git('checkout', '-qb', 'incoming');
+  await mkdir(join(worktree, 'app/inputs'));
+  await writeFile(target, 'incoming fixture\n');
+  await writeFile(join(worktree, 'answer.js'), 'incoming\n');
+  git('add', '-f', file); git('commit', '-qam', 'Incoming edit');
+  git('checkout', '-q', 'main');
+  await writeFile(join(worktree, 'answer.js'), 'task\n');
+  git('commit', '-qam', 'Task edit');
+  assert.throws(() => git('merge', 'incoming'), { status: 1 });
+
+  await writeFile(target, 'edited fixture\n');
+  git('add', '-f', file);
+  await removeUnreadableShared(project, worktree, AbortSignal.timeout(20000));
+  assert.equal(git('show', `:${file}`), 'incoming fixture');
+  assert.equal(await readFile(target, 'utf8'), 'incoming fixture\n');
 });
