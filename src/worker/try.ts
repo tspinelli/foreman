@@ -3,10 +3,12 @@ import { detectBuildGate, setupSource } from '../core/repositories.ts';
 import { registerCleanupStop, removeCopy, temporaryCopy } from './cleanup.ts';
 import { stripVTControlCharacters } from 'node:util';
 import { dirname, join } from 'node:path';
-import { mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, writeFile, appendFile, lstat } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { ForemanError } from '../core/index.ts';
+import { missing } from '../core/files.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
 import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
@@ -21,8 +23,10 @@ import { jobScope, trackJob, tryJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
-import { nativeChange, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
+import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
+import { tryPhase, otherWork, waitPhase, prepareStep } from './try-progress.ts';
 export { nativeDefaults } from './build-copy.ts';
+type ReportPhase = (step: string, line: string) => Promise<void>;
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
   controller: AbortController; own?: boolean;
@@ -220,7 +224,8 @@ export class TryManager {
       const devices = deviceRun ? await this.#devices.select(input.devices) : undefined;
       const preparedTree: Pick<Trying, 'dispose'> = {};
       try {
-        const prepareTree = async (holder: Pick<Trying, 'dispose'>) => {
+        const prepareTree = async (holder: Pick<Trying, 'dispose'>, phase?: ReportPhase) => {
+          await phase?.('Preparing the copy', "Preparing this task's copy.");
           if (task.feature) {
             const signal = AbortSignal.timeout(60_000);
             const tip = await featureHead(project.repo, task.feature, signal);
@@ -244,6 +249,7 @@ export class TryManager {
           const tree = task.worktree!;
           let cwd: string;
           try { cwd = await workdir(tree, project.subdir); } catch { throw new ForemanError('This task needs an existing worktree before you can try it.', 409); }
+          await phase?.('Sharing files', 'Sharing project files into the copy.');
           await shareFiles(project, tree, text => this.#event(id, text), false, this.store);
           return { task, cwd };
         };
@@ -276,26 +282,38 @@ export class TryManager {
           ctx.value.clean = clean;
         }
         ctx.value.step = 'Waiting to start';
+        // Return the initial device run before the background launch reports progress.
         if (devices) await this.#save(ctx);
+        const started = devices ? await this.store.getTask(id) : undefined;
         ctx.dispose = preparedTree.dispose; delete preparedTree.dispose;
         this.#commands.set(id, ctx);
         const waiting = Promise.withResolvers<void>();
-        ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, releaseStart,
-          devices ? () => prepareTree(ctx) : undefined);
+        const startReservation = releaseStart;
+        ctx.launching = devices
+          ? nextTurn().then(() => this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, startReservation, phase => prepareTree(ctx, phase)))
+          : this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, startReservation);
+        if (devices) void ctx.launching.catch(() => {});
         releaseStart = undefined;
         // Return the first persisted wait or the started command, outside the manager lock.
-        if (devices) waiting.resolve();
-        return { response: Promise.race([waiting.promise, ctx.launching]) };
+        return { started, response: devices ? undefined : Promise.race([waiting.promise, ctx.launching]) };
       } finally { await preparedTree.dispose?.(); }
-    }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { simulatorStart.release(); releaseStart?.(); this.#starting--; });
+    }).then(async ({ started, response }) => { await response; return started ?? this.store.getTask(id); }).finally(() => { simulatorStart.release(); releaseStart?.(); this.#starting--; });
   }
-  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void, prepareDevice?: () => Promise<{ task: Task; cwd: string }>) {
+  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void, prepareDevice?: (phase: ReportPhase) => Promise<{ task: Task; cwd: string }>) {
     const reason = ctx.value.reason, signal = ctx.controller.signal;
+    const phase: ReportPhase = async (step, line) => {
+      signal.throwIfAborted();
+      ctx.buffer = await tryPhase(ctx.value, ctx.buffer, step, line);
+      await this.#save(ctx, line);
+    };
     let acceptingWait = true;
     const onWait = async (text: string, holder = 'the Mac') => {
       if (!acceptingWait || signal.aborted || this.#commands.get(ctx.id) !== ctx) return;
       ctx.value.queued = true; ctx.value.waiting_for = holder; ctx.value.reason = text;
-      await this.#save(ctx, text);
+      if (ctx.value.devices) {
+        const notice = waitPhase(text, holder, otherWork(this.store, ctx.id));
+        await phase(notice.step, notice.line);
+      } else await this.#save(ctx, text);
       waiting();
     };
     const resume = () => {
@@ -303,8 +321,9 @@ export class TryManager {
       ctx.value.reason = reason;
     };
     try {
+      await writeFile(ctx.value.log!, '');
       if (prepareDevice) {
-        ({ task, cwd } = await prepareDevice());
+        ({ task, cwd } = await prepareDevice(phase));
         ctx.build!.tree = task.worktree!;
       }
       const folder = await buildDirectory(this.store, project);
@@ -319,7 +338,10 @@ export class TryManager {
       resume();
       if (!ctx.value.devices) ctx.value.since = new Date().toISOString();
       await this.#save(ctx, reason);
-      await writeFile(ctx.value.log!, '');
+      if (ctx.value.devices) {
+        const exists = await lstat(await buildCopyPath(this.store, project)).catch(error => { if (!missing(error)) throw error; });
+        await phase('Preparing the copy', exists ? "Updating Foreman's build copy to this task's code." : "Making Foreman's build copy (first time, slower).");
+      }
       if (ctx.value.mode === 'full') {
         const tasks = await this.store.listTasks();
         const markers = tasks.filter(t => t.id !== ctx.id && t.project === project.id && t.trying?.mode === 'full').map(t => t.trying!);
@@ -345,18 +367,16 @@ export class TryManager {
         ctx.value.clean ||= snapshot.created;
         cwd = await workdir(copy, project.subdir); ctx.value.cwd = cwd;
       }
+      if (ctx.value.devices) await phase('Preparing the copy', 'Checking whether the copy needs repairs.');
       const prepared = await prepareCopy(this.store, project, copy, {
         slotHeld: Boolean(ctx.release), slot: ctx.release, kind: owner ? 'try-owner' : 'prepare', base: copy === task.worktree ? task.base : undefined,
         signal, taskId: ctx.id, onWait, log: async text => {
           if (signal.aborted) return;
           resume();
-          if (ctx.value.devices) {
-            ctx.buffer = (ctx.buffer + text + '\n').slice(-262144);
-            await appendFile(ctx.value.log!, text + '\n');
-          }
-          if (/Installing CocoaPods|\bpod (install|update)\b/i.test(text)) ctx.value.step = 'Installing pods';
-          else if (ctx.value.step !== 'Installing pods') ctx.value.step = 'Preparing the copy';
-          ctx.value.reason = text; await this.#save(ctx, text);
+          ctx.value.reason = text;
+          const step = prepareStep(text, ctx.value.step);
+          if (ctx.value.devices) await phase(step, text);
+          else { ctx.value.step = step; await this.#save(ctx, text); }
         },
       });
       resume();

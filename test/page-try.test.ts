@@ -51,6 +51,25 @@ test('a device run shows its step, elapsed time, device states and bounded live 
   assert.match(render(), /Watch the build[\s\S]*Waiting for output/);
 });
 
+test('a running device install disables the install actions and names the devices in a muted note', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const task = { id: 'active-devices', state: 'ready', trying: { running: true, since: new Date().toISOString(),
+    devices: [{ id: 'phone', name: 'Phone', status: 'waiting' }, { id: 'tablet', name: 'Tablet', status: 'waiting' }] } };
+  const project = { try: [{ full: '{device}', clean_flag: '--clean' }] };
+  const paint = Promise.withResolvers<void>();
+  const api = t.mock.fn(async () => ({ targets: [{ device: true, id: 'phone', name: 'Phone', pickable: true }] }));
+  loadTryTargets(task, project, { api, paint: paint.resolve });
+  await paint.promise;
+  const button = { hasAttribute: (name: string) => name === 'data-try-install', dataset: { tryOne: 'phone' },
+    closest: () => ({ dataset: { tryTask: task.id } }) };
+  handleTryClick({ target: { closest: () => button } }, { api, current: { data: { task }, paint: () => {} } } as never);
+  const html = tryHtml(task, project, { esc: String, webLinks, folderPath: String, pending: false });
+  assert.equal(api.mock.callCount(), 1);
+  assert.equal(html.match(/data-try-install[^>]*\bdisabled\b/g)?.length, 3);
+  assert.match(html, /<p class="hint" role="status">Building for Phone and Tablet\. You can install again when it finishes\.<\/p>/);
+  assert.doesNotMatch(html, /inline-error/);
+});
+
 test('a stale Try it copy names both commits and offers to refresh', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const task = { id: 'copy-1', state: 'ready', base: '123456789', feature_work: { action: 'try' } };

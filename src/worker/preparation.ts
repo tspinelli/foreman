@@ -24,6 +24,7 @@ export class PreparationError extends ForemanError {
   constructor(message: string) { super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED'); }
 }
 export class MergePreparationError extends PreparationError {}
+const preparingTasks = new Map<string, string>();
 export function preparationErrorLine(error: unknown) {
   if (!(error instanceof PreparationError)) return firstLine(error);
   const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
@@ -235,9 +236,11 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
   };
   let release: BuildRelease | undefined;
   const needsSlot = () => !options.slotHeld && !release;
-  const prepare = () => {
+  const prepare = async () => {
     let entered = false;
-    const pass = withLock(cacheRoot, async () => {
+    const holder = preparingTasks.get(cacheRoot);
+    if (holder && holder !== options.taskId) await log(`Waiting for ${holder} to finish preparing its copy.`);
+    const work = async () => {
       entered = true;
       signal.throwIfAborted();
       await mkdir(cacheRoot, { recursive: true });
@@ -522,6 +525,11 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       await mkdir(stateRoot, { recursive: true }); await writeFile(state, JSON.stringify({ key, packageKey }));
       await log('This task’s copy is ready.'); await save();
       return { ...info, key, log: logFile, redone };
+    };
+    const pass = withLock(cacheRoot, async () => {
+      if (options.taskId) preparingTasks.set(cacheRoot, options.taskId);
+      try { return await work(); }
+      finally { preparingTasks.delete(cacheRoot); }
     });
     // A page check may time out while another task holds the cache lock. The
     // queued callback checks the signal before touching its discarded checkout.

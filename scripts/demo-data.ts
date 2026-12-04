@@ -100,6 +100,7 @@ else {
       { name: 'iPhone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' },
       { name: 'iPad', full: 'just sim-ipad', fast: 'npx expo start --dev-client' },
       { name: 'iPhone Duo', full: 'just sim-duo', fast: 'npx expo start --dev-client' },
+      { name: 'Phones', full: 'just device {device}' },
     ] });
     const skill = '---\nname: check-offline-reading\ndescription: Checks saved pages when offline reading changes.\n---\n## Goal\nKeep downloaded pages readable.\n\n## Steps\nOpen a saved guide in airplane mode.\n\n## Verify\nThe saved pages and headings are still visible.\n\n## Gotchas\nStart with a completed download.\n';
     await atomicWrite(await store.path('skills', 'check-offline-reading', 'SKILL.md'), skill);
@@ -134,6 +135,11 @@ else {
       ['Remove the duplicate save button', 'The new toolbar already includes Save, so remove the extra action below the photo.'],
     ];
     const states = Object.keys(paths) as (keyof typeof paths)[];
+    const deviceRuns: Partial<Record<State, { step: string; output: string }>> = {
+      queued: { step: 'Waiting because the Mac is busy', output: 'Waiting for a free core (the Mac is busy). Other work running: research for ibird-0002.' },
+      checking: { step: 'Preparing the copy', output: "Making Foreman's build copy (first time, slower)." },
+      ready: { step: 'Building', output: 'Building for Demo iPhone and Demo iPad.' },
+    };
     for (const [index, state] of states.entries()) {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
       const [title, request] = examples[index];
@@ -159,6 +165,12 @@ else {
         const result = await store.transition(task.id, action, action === 'stuck' ? "The offline guide disappears when a download is interrupted." : undefined);
         if (!result.ok) throw new Error(result.error.message);
       }
+      const deviceRun = project === 'ibird-react' && deviceRuns[state];
+      if (deviceRun) await store.updateTask(task.id, current => ({ ...current, trying: {
+        ...deviceRun, mode: 'full', target: 'Phones', running: true, reason: deviceRun.step,
+        since: new Date(Date.now() - 120000).toISOString(),
+        devices: [{ id: 'demo-iphone', name: 'Demo iPhone', status: 'waiting' }, { id: 'demo-ipad', name: 'Demo iPad', status: 'waiting' }],
+      } }));
       if (['running', 'checking', 'ready', 'stuck', 'done'].includes(state)) {
         const started = new Date(Date.now() - (index + 1) * 180000).toISOString();
         await store.updateTask(task.id, current => ({ ...current, started_at: started }));

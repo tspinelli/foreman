@@ -13,7 +13,9 @@ import { confirmTaskBundle, simulatorStatus, simulatorTarget } from '../src/work
 import { deviceProgress, deviceScript, TryDevices } from '../src/worker/try-devices.ts';
 import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
+import { ForemanStore } from '../src/core/index.ts';
 import { TryManager } from '../src/worker/try.ts';
+import { prepareStep, waitPhase } from '../src/worker/try-progress.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { tryTargets } from '../src/core/validation.ts';
 import { oncePerRun, shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
@@ -644,6 +646,47 @@ test('device start returns before preparation finishes and saves the preparation
   const result = (await store.getTask(task.id)).trying!;
   assert.equal(result.running, false);
   assert.match(result.step!, /^Failed: .*Device setup failed/s);
+});
+
+test('a device install logs each phase before project setup finishes', async t => {
+  const f = await repoFixture(t, false);
+  const fake = await fakeDevices(t, [physical('a', 'Phone')], { a: false });
+  const store = await ForemanStore.open(join(f.root, 'data'), { watch: false });
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: join(f.root, 'worktrees') } });
+  const manager = new TryManager(store, fake.detector);
+  const marker = join(f.root, 'continue');
+  const setup = `touch '${marker}.entered'; i=0; while [ ! -f '${marker}' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done`;
+  await store.writeProject({ ...f.project, share: ['assets/db'], setup, try: [fake.template] });
+  const task = await store.createTask(f.project.id, { title: 'Device preparation progress', request: '' });
+  await store.updateTask(task.id, t => ({ ...t, base: f.base, worktree: f.tree, state: 'ready' }));
+  try {
+    await manager.start(task.id, { devices: ['a'] });
+    for (let i = 0; i < 1200 && !await lstat(marker + '.entered').catch(() => false); i++) await new Promise(r => setTimeout(r, 25));
+    await lstat(marker + '.entered');
+    const run = (await store.getTask(task.id)).trying!;
+    assert.equal(run.step, 'Preparing the copy');
+    const log = await readFile(run.log!, 'utf8');
+    const phases = ["Preparing this task's copy.", 'Sharing project files into the copy.',
+      "Making Foreman's build copy (first time, slower).", 'Checking whether the copy needs repairs.'];
+    assert.deepEqual(log.split('\n').filter(line => phases.includes(line)), phases);
+    assert.ok(log.startsWith(run.output + '\n'));
+  } finally {
+    await writeFile(marker, '');
+    try { await manager.close(); }
+    finally { store.close(); }
+  }
+});
+
+test('device progress names build blockers, competing work and preparation phases', () => {
+  const buildWait = 'Waiting for a build for react-0160 to release its shared resources.';
+  assert.equal(waitPhase(buildWait, 'react-0160', []).step, 'Waiting for a build for react-0160');
+  assert.equal(waitPhase(buildWait, 'the Mac', []).step, 'Waiting for a build for react-0160');
+  const busy = waitPhase('Waiting for a free core (the Mac is busy)', 'the Mac', ['research for foreman-0470']);
+  assert.equal(busy.step, 'Waiting because the Mac is busy');
+  assert.match(busy.line, /Other work running: research for foreman-0470/);
+  assert.equal(prepareStep('node_modules is missing.\nForeman is repairing this copy once.'), 'Repairing the copy');
+  assert.equal(prepareStep('Waiting for foreman-0001 to finish preparing its copy.'), 'Waiting for foreman-0001');
 });
 
 test('a second device installs the app reported outside the usual build folders', async t => {

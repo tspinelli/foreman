@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, symlink } from 'node
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { checkOnlyStop, ForemanStore } from '../src/core/index.ts';
 import type { Project, Task } from '../src/core/index.ts';
 import { repoCheck } from '../src/core/repositories.ts';
@@ -47,6 +48,24 @@ test('preparation installs nested packages, clones a cache hit, and invalidates 
   await clearPrepared(f.store, project);
   assert.equal((await preparationStorage(f.store, project)).bytes, 0);
   assert.equal(f.git('status', '--porcelain'), '');
+});
+
+test('preparation names the task holding the shared project cache', async t => {
+  const f = await fixture(t), project = { ...f.project, setup: 'true' };
+  await f.store.writeProject(project);
+  const owner = await f.store.createTask(project.id, { title: 'First copy', request: '' });
+  const waiter = await f.store.createTask(project.id, { title: 'Second copy', request: '' });
+  const first = await f.tree('first'), second = await f.tree('second');
+  const holding = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), waiting = Promise.withResolvers<string>();
+  const active = prepareCopy(f.store, project, first, { taskId: owner.id, slotHeld: true, log: async line => {
+    if (line.startsWith('$ cd ')) { holding.resolve(); await release.promise; }
+  } });
+  await Promise.race([holding.promise, active.then(() => assert.fail('The first copy did not run setup'))]);
+  const pending = prepareCopy(f.store, project, second, { taskId: waiter.id, slotHeld: true, log: async line => { waiting.resolve(line); } });
+  try {
+    assert.equal(await Promise.race([waiting.promise, pending, delay(5000, undefined, { ref: false })]),
+      `Waiting for ${owner.id} to finish preparing its copy.`);
+  } finally { release.resolve(); await Promise.all([active, pending]); }
 });
 
 test('a stray yarn.lock does not trigger package setup or preparation', async t => {

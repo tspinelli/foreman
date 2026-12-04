@@ -158,6 +158,11 @@ function targetRow(target, info, run, project, local, disabled, esc) {
 function connectedDevices(local, run, project, projectId, esc, disabled) {
   const configured = deviceTarget(project);
   if (!configured) return "";
+  const active = run?.running || local.busy;
+  const installDisabled = active || disabled ? " disabled" : "";
+  const names = run?.running && run.devices?.map(device => device.name);
+  const activity = names?.length ? "Building for " + new Intl.ListFormat("en").format(names)
+    : run?.running && run.target ? "Try it is running " + run.target : "A Try it action is running";
   const canClean = Boolean(configured.clean_flag?.trim());
   const buildFailure = !run?.running && run?.devices && !run.clean && run.build_failure;
   const retryClean = buildFailure && canClean;
@@ -180,7 +185,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled) {
   else picker = `<p class="hint">Pick one or more devices. Foreman builds once for the first device you pick and installs that build on each device in order.</p>
       <ul class="rows flat cols">${targets.map(d => {
         const progress = run?.devices?.find(device => device.id === d.id);
-        const busy = !d.pickable || run?.running ? "disabled" : disabled;
+        const busy = !d.pickable || active ? "disabled" : disabled;
         return `<li data-key="device-${esc(d.id)}"><div><label class="pick">
           <input type="checkbox" data-keep="try-device-${esc(d.id)}" data-try-device="${esc(d.id)}" ${local.devices.has(d.id) ? "checked" : ""} ${busy}> ${esc(d.name)}</label>
           <p class="hint">${esc([d.model, hints[d.status]].filter(Boolean).join(". "))}</p></div>
@@ -200,12 +205,13 @@ function connectedDevices(local, run, project, projectId, esc, disabled) {
       ${run.running ? elapsedSpan(run.since, esc) : ""}
       ${run.running && estimate ? `This usually takes about ${duration(estimate.ms)}.` : ""}
       ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>` : ""}</p>` : ""}
-    <div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install>${count
+    <div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install${installDisabled}>${count
       ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
-      ${canClean ? `<button class="${retryClean ? "primary" : "quiet"}" data-keep="try-install-clean" data-try-install="clean">Clean build and install</button>` : ""}</div>
+      ${canClean ? `<button class="${retryClean ? "primary" : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
+      ${active ? `<p class="hint" role="status">${esc(activity)}. You can install again when it finishes.</p>` : ""}
       ${canClean ? "" : `<p class="hint">To offer a clean build, set the device target’s clean build flag in <a href="/p/${esc(encodeURIComponent(projectId))}/settings?section=release">Project settings</a>.</p>`}
       ${last ? `<p class="hint">Last install ${duration(last.ms)} (${last.clean ? "clean build" : "incremental"})${!last.clean && times.clean ? `, last clean build ${duration(times.clean.ms)}` : ""}.</p>` : ""}
-    ${local.installError ? `<p class="inline-error" role="alert">${esc(local.installError)}</p>` : ""}
+    ${!active && local.installError ? `<p class="inline-error" role="alert">${esc(local.installError)}</p>` : ""}
     ${buildFailure ? `<p class="inline-error prose" role="alert">${esc(buildFailure)}</p>` : ""}
   </section>`;
 }
@@ -273,8 +279,8 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     if (custom && !command) { local.error = "Enter a command to run in this task’s copy."; current.paint(); return true; }
     const install = button.hasAttribute("data-try-install");
     if (install) {
-      local.installError = local.busy || task.trying?.running ? "Wait for the current Try it action to finish before installing."
-        : !button.dataset.tryOne && !local.devices.size ? "Pick at least one connected device before installing." : "";
+      if (local.busy || task.trying?.running) return true;
+      local.installError = !button.dataset.tryOne && !local.devices.size ? "Pick at least one connected device before installing." : "";
       if (local.installError) { current.paint(); return true; }
     }
     const clean = button.dataset.tryInstall === "clean";
