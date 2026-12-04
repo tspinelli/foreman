@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
-import type { Task } from '../src/core/types.ts';
+import test, { type TestContext } from 'node:test';
+import type { Project, Task } from '../src/core/types.ts';
 import { saveRemainingChanges } from '../src/worker/save-changes.ts';
 
 test('saving remaining changes moves untracked tsx caches out and preserves planned files', async t => {
@@ -33,7 +33,7 @@ test('saving remaining changes moves untracked tsx caches out and preserves plan
   const events: { type: string; text: string; data?: Record<string, unknown> }[] = [];
   const host = {
     store: {
-      getProject: async () => ({ subdir: 'app' }),
+      getProject: async () => ({ id: 'trial', name: 'Trial', repo: worktree, subdir: 'app', setup: '', checks: [] }),
       path: async (...parts: string[]) => join(root, ...parts),
     },
     event: async (_id: string, type: string, text: string, data?: Record<string, unknown>) => { events.push({ type, text, data }); },
@@ -60,4 +60,76 @@ test('saving remaining changes moves untracked tsx caches out and preserves plan
   assert.equal(git('status', '--porcelain'), '');
   assert.equal(await readFile(join(movedTo, paths[0]), 'utf8'), paths[0]);
   assert.equal(events.filter(event => event.type === 'committed').length, 1);
+});
+
+async function sharedSaveFixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-save-shared-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const worktree = join(root, 'repo');
+  execFileSync('git', ['init', '-q', worktree]);
+  const git = (...args: string[]) => execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8' }).trim();
+  await writeFile(join(worktree, '.gitignore'), 'app/inputs/\n');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@localhost');
+  git('config', 'core.excludesFile', '/dev/null');
+  git('add', '.gitignore');
+  git('commit', '-qm', 'Base fixture');
+  await mkdir(join(worktree, 'app'));
+  const project: Project = { id: 'trial', name: 'Trial', repo: worktree, subdir: 'app', setup: '', checks: [], share: ['inputs'] };
+  const task = { id: 'trial-0001', title: 'Save changes', project: project.id, worktree } as Task;
+  const events: { type: string; text: string }[] = [];
+  const host = {
+    store: { getProject: async () => project, path: async (...parts: string[]) => join(root, ...parts) },
+    event: async (_id: string, type: string, text: string) => { events.push({ type, text }); },
+  };
+  const save = () => saveRemainingChanges(host, task, new AbortController().signal);
+  return { root, worktree, project, git, events, save };
+}
+
+test('saving remaining changes leaves unreadable shared files out of the commit', async t => {
+  const { worktree, project, git, events, save } = await sharedSaveFixture(t);
+  const inputs = join(worktree, 'app/inputs'), env = join(inputs, '.env');
+  const data = join(inputs, 'data.json');
+  const base = git('rev-parse', 'HEAD');
+  const removed = (path: string) => ({ type: 'share', text: `Removed ${path} from the task copy because agents may not read it.` });
+  await mkdir(inputs);
+  await writeFile(env, 'dummy fixture');
+  await writeFile(data, '{}');
+  await save();
+  await assert.rejects(lstat(env), { code: 'ENOENT' });
+  assert.equal(await readFile(data, 'utf8'), '{}');
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.deepEqual(events, [removed('inputs/.env')]);
+  events.length = 0;
+
+  const nested = join(inputs, 'tsx-1/.env'), staged = join(inputs, 'staged.key');
+  await writeFile(join(worktree, '.gitignore'), '');
+  await writeFile(env, 'dummy fixture');
+  await mkdir(dirname(nested));
+  await writeFile(nested, 'dummy fixture');
+  await writeFile(staged, 'dummy fixture');
+  git('add', '-f', 'app/inputs/staged.key');
+  await writeFile(staged, 'updated fixture');
+  await save();
+  assert.deepEqual(git('diff', base, 'HEAD', '--name-only').split('\n'), ['.gitignore', 'app/inputs/data.json']);
+  for (const file of [env, nested, staged]) await assert.rejects(lstat(file), { code: 'ENOENT' });
+  assert.equal(git('status', '--porcelain'), '');
+  assert.deepEqual(events.filter(event => event.type === 'share').sort((a, b) => a.text.localeCompare(b.text)),
+    ['inputs/.env', 'inputs/staged.key', 'inputs/tsx-1/.env'].map(removed));
+  assert.ok(!events.some(event => event.type === 'left-out' && event.text.includes('inputs/tsx-1/.env')));
+
+  project.share_agents = { 'inputs/.env': true };
+  await writeFile(env, 'granted fixture');
+  await save();
+  assert.equal(git('diff', 'HEAD^', 'HEAD', '--name-only'), 'app/inputs/.env');
+});
+
+test('saving remaining changes refuses a shared folder replaced by a symbolic link', async t => {
+  const { root, worktree, save } = await sharedSaveFixture(t);
+  const outside = join(root, 'outside'), env = join(outside, '.env');
+  await mkdir(outside);
+  await writeFile(env, 'dummy fixture');
+  await symlink(outside, join(worktree, 'app/inputs'));
+  await assert.rejects(save(), /Shared paths cannot pass through a symbolic link\./);
+  assert.ok((await lstat(env)).isFile());
 });

@@ -10,6 +10,7 @@ import { agentsMayRead, looksSecret, secretPatterns, withheldPaths } from './sec
 import { atomicWrite, withLock } from './files.ts';
 import type { ForemanStore } from './store.ts';
 import { assertReferences, referencePath, referenceRoot, relativeReferencePath, walkReference, within } from '../worker/references.ts';
+import { forkPoint, git as workerGit } from '../worker/git.ts';
 
 const run = promisify(execFile);
 const absent = (error: any) => error.code === 'ENOENT';
@@ -41,7 +42,7 @@ export async function sharedEntries(project: Project, allowMissing = false): Pro
   }
   return result;
 }
-export async function withholdsSharedFiles(project: Project, tree?: string): Promise<boolean> {
+export async function withholdsSharedFiles(project: Project, tree?: string, task?: Pick<Task, 'feature'>): Promise<boolean> {
   const root = resolve(project.repo, project.subdir), withheld = withheldPaths(project);
   const entries = await sharedEntries(project, true);
   if (entries.some(entry => {
@@ -54,7 +55,7 @@ export async function withholdsSharedFiles(project: Project, tree?: string): Pro
   if (!tree || !folders.length) return false;
   const sourceRoot = await realpath(root), targetRoot = await realpath(resolve(tree, project.subdir));
   const tracked = new Set((await git(targetRoot, 'ls-files', '-z')).split('\0'));
-  const cache: SharedTracking = {};
+  const cache: SharedTracking = { task };
   for (const entry of folders) {
     const first = await withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache).next();
     if (!first.done) return true;
@@ -155,6 +156,38 @@ const referenceConflict = (path: string) => new ForemanError(
   `${path} in the task copy is not the link to your reference files. Remove it from the task copy and try again.`,
 );
 const fileInfo = (path: string) => lstat(path).catch(error => { if (!absent(error)) throw error; });
+
+export async function removeUnreadableShared(project: Project, worktree: string, signal: AbortSignal) {
+  const paths = project.share ?? [];
+  if (!paths.length) return [];
+  const root = resolve(worktree, project.subdir);
+  const scope = [];
+  for (const path of paths) {
+    sharePath(path);
+    const target = resolve(root, path);
+    if (!within(root, target) || !within(worktree, root)) throw new ForemanError('Shared paths must stay inside the project folder.');
+    await noLinks(worktree, target);
+    scope.push(relative(worktree, target));
+  }
+  const run = (args: string[]) => workerGit(worktree, ['--literal-pathspecs', ...args], signal);
+  // Without ignore rules, Git lists ignored inputs along with other untracked files.
+  const untracked = (await run(['ls-files', '--others', '-z', '--', ...scope])).split('\0').filter(Boolean);
+  const staged = new Set((await run(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', '--', ...scope])).split('\0').filter(Boolean));
+  const removed = [];
+  for (const name of new Set([...untracked, ...staged])) {
+    signal.throwIfAborted();
+    const target = resolve(worktree, name), file = relative(root, target);
+    if (!within(root, target)) throw new ForemanError('Shared paths must stay inside the project folder.');
+    if (agentsMayRead(project, file)) continue;
+    await noLinks(worktree, dirname(target));
+    const info = await fileInfo(target);
+    if (staged.has(name)) await run(['rm', '--cached', '-q', '-f', '--', name]);
+    if (!info?.isFile() && !info?.isSymbolicLink()) continue;
+    await unlink(target);
+    removed.push(file);
+  }
+  return removed;
+}
 
 async function retireLink(copy: string, entry: ReferenceLink) {
   const link = resolve(copy, entry.path);
@@ -286,7 +319,7 @@ async function removeWithheldFile(file: string, target: string, tracked?: Set<st
   return unlink(target).then(() => true, error => { if (!absent(error)) throw error; return false; });
 }
 
-type SharedTracking = { sourceTracked?: Set<string>; taskCommitted?: Set<string> };
+type SharedTracking = { sourceTracked?: Set<string>; taskCommitted?: Set<string>; task?: Pick<Task, 'feature'> };
 
 async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRoot: string, targetRoot: string, tracked: Set<string>, cache: SharedTracking) {
   const target = resolve(targetRoot, entry.path);
@@ -305,7 +338,10 @@ async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRo
       cache.sourceTracked ??= new Set((await git(sourceRoot, 'ls-files', '-z')).split('\0'));
       if (cache.sourceTracked.has(file)) continue;
       if (!withheldPaths(project).some(path => file === path || file.startsWith(path + '/'))) {
-        cache.taskCommitted ??= new Set((await git(targetRoot, 'ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', '.')).split('\0'));
+        if (!cache.taskCommitted) {
+          const base = cache.task ? await forkPoint(targetRoot, 'HEAD', project.base, AbortSignal.timeout(60000), cache.task.feature) : 'HEAD';
+          cache.taskCommitted = new Set((await git(targetRoot, 'ls-tree', '-r', '--name-only', '-z', base, '--', '.')).split('\0'));
+        }
         if (cache.taskCommitted.has(file)) continue;
       }
     }
@@ -313,14 +349,14 @@ async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRo
   }
 }
 
-export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent = false, store?: ReferenceStore) {
+export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent: boolean | Pick<Task, 'feature'> = false, store?: ReferenceStore) {
   await linkReferences(project, destination, store);
   if (!project.share?.length) return;
   const sourceRoot = await realpath(resolve(project.repo, project.subdir)); const targetRoot = await realpath(resolve(destination, project.subdir));
   if (sourceRoot === targetRoot) throw new ForemanError('Shared files need a separate task copy.');
   const tracked = forAgent ? new Set((await git(targetRoot, 'ls-files', '-z')).split('\0')) : undefined;
-  const cache: SharedTracking = {};
-  for (const entry of await sharedEntries(project, forAgent)) {
+  const cache: SharedTracking = { task: typeof forAgent === 'object' ? forAgent : undefined };
+  for (const entry of await sharedEntries(project, Boolean(forAgent))) {
     if (entry.missing) await event(`Couldn't find ${entry.path} in your checkout to share.`);
     if (tracked && (entry.missing || entry.directory)) {
       for await (const { file, leftover } of withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache)) {

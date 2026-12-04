@@ -1,12 +1,13 @@
 import { cp, mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize } from 'node:path';
-import type { Task } from '../core/types.ts';
+import { removeUnreadableShared } from '../core/shared.ts';
+import type { Project, Task } from '../core/types.ts';
 import { git } from './git.ts';
 
 export const tempFolders = [/^tsx-\d+$/];
 
 interface SaveHost {
-  store: { getProject(id: string): Promise<{ subdir: string }>; path(...parts: string[]): Promise<string> };
+  store: { getProject(id: string): Promise<Project>; path(...parts: string[]): Promise<string> };
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
 }
 
@@ -51,13 +52,16 @@ export async function saveRemainingChanges(host: SaveHost, task: Task, signal: A
   let merging = false;
   try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); merging = true; } catch {}
   if (merging) return;
+  const project = await host.store.getProject(task.project);
+  for (const file of await removeUnreadableShared(project, repo, signal)) {
+    await host.event(task.id, 'share', `Removed ${file} from the task copy because agents may not read it.`);
+  }
   const status = await run(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']);
   if (!status) return;
   const candidates = status.split('\0').filter(entry => entry.startsWith('?? ')).map(entry => entry.slice(3))
     .filter(file => !file.endsWith('/') && file.split('/').slice(0, -1).some(dir => tempFolders.some(pattern => pattern.test(dir))));
   if (candidates.length) {
-    const { subdir } = await host.store.getProject(task.project);
-    const planned = new Set((task.files ?? []).flatMap(file => [normalize(file), join(subdir, file)]));
+    const planned = new Set((task.files ?? []).flatMap(file => [normalize(file), join(project.subdir, file)]));
     const files = candidates.filter(file => !planned.has(file));
     if (files.length) await moveTempFiles(host, task, files, signal);
   }

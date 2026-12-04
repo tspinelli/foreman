@@ -129,6 +129,18 @@ test('agent sharing rejects a tracked leftover from a missing shared input', asy
   await assert.rejects(shareFiles(project, f.tree, undefined, true), /A withheld shared file is tracked in the task copy: assets\/db\/birds\.db/);
 });
 
+test("agent sharing for a task rejects a withheld file committed after the task's fork point", async t => {
+  const f = await repoFixture(t, false);
+  const project = { ...f.project, base: 'main', share: ['assets/db'] };
+  const file = 'assets/db/.env.local';
+  await writeFile(join(f.tree, file), 'dummy fixture');
+  f.git('-C', f.tree, 'add', '-f', file);
+  f.git('-C', f.tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Add shared leftover');
+  assert.equal(await withholdsSharedFiles(project, f.tree, {}), true);
+  await assert.rejects(shareFiles(project, f.tree, undefined, {}),
+    /A withheld shared file is tracked in the task copy: assets\/db\/\.env\.local/);
+});
+
 test('missing shared input events are recorded once across callbacks for the same run', async t => {
   const f = await repoFixture(t, false), project = { ...f.project, share: ['.env'] };
   const run = {}, events: string[] = [];

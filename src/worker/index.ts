@@ -1271,7 +1271,7 @@ export class Worker {
     if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
-    if (task.worktree) await shareFiles(project, task.worktree, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), true, this.store);
+    if (task.worktree) await shareFiles(project, task.worktree, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), task, this.store);
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};

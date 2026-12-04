@@ -209,7 +209,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
       // Starting a review removes shared files that agents may not read.
-      const deferReview = firstReview && pending.some(g => g.key !== 'review' && g.key !== 'security') && await withholdsSharedFiles(project, task.worktree);
+      const deferReview = firstReview && pending.some(g => g.key !== 'review' && g.key !== 'security') && await withholdsSharedFiles(project, task.worktree, task);
       if (deferReview) await host.store.activity(ctx.id, 'The review starts after the checks finish', true);
       const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || !deferReview && g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;
