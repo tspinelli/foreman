@@ -10,7 +10,7 @@ import { agentsMayRead, looksSecret, secretPatterns, withheldPaths } from './sec
 import { atomicWrite, withLock } from './files.ts';
 import type { ForemanStore } from './store.ts';
 import { assertReferences, referencePath, referenceRoot, relativeReferencePath, walkReference, within } from '../worker/references.ts';
-import { forkPoint, git as workerGit } from '../worker/git.ts';
+import { git as workerGit } from '../worker/git.ts';
 
 const run = promisify(execFile);
 const absent = (error: any) => error.code === 'ENOENT';
@@ -42,7 +42,7 @@ export async function sharedEntries(project: Project, allowMissing = false): Pro
   }
   return result;
 }
-export async function withholdsSharedFiles(project: Project, tree?: string, task?: Pick<Task, 'feature'>): Promise<boolean> {
+export async function withholdsSharedFiles(project: Project, tree?: string, task?: SharedTaskBase): Promise<boolean> {
   const root = resolve(project.repo, project.subdir), withheld = withheldPaths(project);
   const entries = await sharedEntries(project, true);
   if (entries.some(entry => {
@@ -188,6 +188,8 @@ export async function removeUnreadableShared(project: Project, worktree: string,
       for (const name of staged) if (!differs.has(name)) staged.delete(name);
     }
   }
+  // Intent-to-add paths appear as additions only in the unstaged diff.
+  for (const name of (await run(['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', '--', ...scope])).split('\0').filter(Boolean)) staged.add(name);
   const removed = [];
   for (const name of new Set([...untracked, ...staged])) {
     signal.throwIfAborted();
@@ -334,7 +336,8 @@ async function removeWithheldFile(file: string, target: string, tracked?: Set<st
   return unlink(target).then(() => true, error => { if (!absent(error)) throw error; return false; });
 }
 
-type SharedTracking = { sourceTracked?: Set<string>; taskCommitted?: Set<string>; task?: Pick<Task, 'feature'> };
+type SharedTaskBase = Pick<Task, 'base' | 'merged_base'>;
+type SharedTracking = { sourceTracked?: Set<string>; taskCommitted?: Set<string>; task?: SharedTaskBase };
 
 async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRoot: string, targetRoot: string, tracked: Set<string>, cache: SharedTracking) {
   const target = resolve(targetRoot, entry.path);
@@ -354,8 +357,13 @@ async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRo
       if (cache.sourceTracked.has(file)) continue;
       if (!withheldPaths(project).some(path => file === path || file.startsWith(path + '/'))) {
         if (!cache.taskCommitted) {
-          const base = cache.task ? await forkPoint(targetRoot, 'HEAD', project.base, AbortSignal.timeout(60000), cache.task.feature) : 'HEAD';
-          cache.taskCommitted = new Set((await git(targetRoot, 'ls-tree', '-r', '--name-only', '-z', base, '--', '.')).split('\0'));
+          cache.taskCommitted = new Set();
+          const revisions = cache.task ? [cache.task.base, cache.task.merged_base] : ['HEAD'];
+          const options = cache.task ? ['--no-replace-objects'] : [];
+          for (const base of new Set(revisions)) {
+            if (!base) continue;
+            for (const path of (await git(targetRoot, ...options, 'ls-tree', '-r', '--name-only', '-z', base, '--', '.')).split('\0')) cache.taskCommitted.add(path);
+          }
         }
         if (cache.taskCommitted.has(file)) continue;
       }
@@ -364,7 +372,7 @@ async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRo
   }
 }
 
-export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent: boolean | Pick<Task, 'feature'> = false, store?: ReferenceStore) {
+export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent: boolean | SharedTaskBase = false, store?: ReferenceStore) {
   await linkReferences(project, destination, store);
   if (!project.share?.length) return;
   const sourceRoot = await realpath(resolve(project.repo, project.subdir)); const targetRoot = await realpath(resolve(destination, project.subdir));

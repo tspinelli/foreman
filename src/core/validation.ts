@@ -289,6 +289,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.options === undefined || Array.isArray(value.options) && value.options.every(o => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && (o.task === undefined || typeof o.task === 'string')), 'task options');
   validFile(value.questions === undefined || strings(value.questions) && value.questions.length > 0 && value.questions.length <= 4 && value.questions.every((question: string) => question.trim()), 'task');
   validFile(value.check_merge === undefined || typeof value.check_merge === 'boolean', 'task');
+  validFile(value.merged_base === undefined || typeof value.merged_base === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.merged_base), 'task merged base');
   validFile(value.landing === undefined || object(value.landing) && typeof value.landing.checks_pending === 'boolean' && (value.landing.review_head === undefined || typeof value.landing.review_head === 'string' && /^[a-f0-9]{40,64}$/.test(value.landing.review_head)), 'task');
   validFile(value.declined === undefined || typeof value.declined === 'boolean', 'task');
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');

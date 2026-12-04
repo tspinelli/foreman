@@ -1,6 +1,6 @@
 import { cp, mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize } from 'node:path';
-import { removeUnreadableShared } from '../core/shared.ts';
+import { oncePerRun, removeUnreadableShared } from '../core/shared.ts';
 import type { Project, Task } from '../core/types.ts';
 import { git } from './git.ts';
 
@@ -53,8 +53,9 @@ export async function saveRemainingChanges(host: SaveHost, task: Task, signal: A
   try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); merging = true; } catch {}
   if (merging) return;
   const project = await host.store.getProject(task.project);
+  const shareEvent = oncePerRun(signal, text => host.event(task.id, 'share', text));
   for (const file of await removeUnreadableShared(project, repo, signal)) {
-    await host.event(task.id, 'share', `Removed ${file} from the task copy because agents may not read it.`);
+    await shareEvent(`Removed ${file} from the task copy because agents may not read it.`);
   }
   const status = await run(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']);
   if (!status) return;

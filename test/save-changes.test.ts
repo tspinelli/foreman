@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ForemanStore } from '../src/core/index.ts';
+import { shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
 import { saveMergeAttempt } from '../src/worker/merge-state.ts';
 import type { Project, Task } from '../src/core/types.ts';
 import { saveRemainingChanges } from '../src/worker/save-changes.ts';
@@ -64,11 +65,11 @@ test('saving remaining changes moves untracked tsx caches out and preserves plan
   assert.equal(events.filter(event => event.type === 'committed').length, 1);
 });
 
-async function sharedSaveFixture(t: TestContext) {
+async function sharedSaveFixture(t: TestContext, folder = 'repo') {
   const root = await mkdtemp(join(tmpdir(), 'foreman-save-shared-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const worktree = join(root, 'repo');
-  execFileSync('git', ['init', '-q', worktree]);
+  const worktree = join(root, folder);
+  execFileSync('git', ['init', '-qb', 'main', worktree]);
   const git = (...args: string[]) => execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8' }).trim();
   await writeFile(join(worktree, '.gitignore'), 'app/inputs/\n');
   git('config', 'user.name', 'Test');
@@ -84,9 +85,83 @@ async function sharedSaveFixture(t: TestContext) {
     store: { getProject: async () => project, path: async (...parts: string[]) => join(root, ...parts) },
     event: async (_id: string, type: string, text: string) => { events.push({ type, text }); },
   };
-  const save = () => saveRemainingChanges(host, task, new AbortController().signal);
+  const save = (signal = new AbortController().signal) => saveRemainingChanges(host, task, signal);
   return { root, worktree, project, git, events, save };
 }
+
+test('saving remaining changes drops unreadable shared intent-to-add files', async t => {
+  const { worktree, git, save } = await sharedSaveFixture(t);
+  const file = 'app/inputs/intent.key', base = git('rev-parse', 'HEAD');
+  await mkdir(join(worktree, 'app/inputs'));
+  await writeFile(join(worktree, file), 'dummy fixture');
+  git('add', '-N', '-f', file);
+  await save();
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.equal(git('ls-files', '--', file), '');
+  await assert.rejects(lstat(join(worktree, file)), { code: 'ENOENT' });
+});
+
+test('shared-file checks trust recorded base commits over moved refs', async t => {
+  const { root, worktree, project, git } = await sharedSaveFixture(t);
+  const tree = join(root, 'trial-0001'), upstream = join(root, 'upstream');
+  const inTree = (cwd: string, ...args: string[]) => git('-C', cwd, ...args);
+  const base = git('rev-parse', 'HEAD');
+  await mkdir(join(worktree, 'app/inputs'));
+  await writeFile(join(worktree, 'app/inputs/data.json'), '{}');
+  git('worktree', 'add', '-qb', 'task', tree);
+  git('worktree', 'add', '-qb', 'newer-base', upstream);
+  await mkdir(join(upstream, 'app/inputs'), { recursive: true });
+  const inherited = 'app/inputs/.env.example';
+  await writeFile(join(upstream, inherited), 'base fixture');
+  inTree(upstream, 'add', '-f', inherited);
+  inTree(upstream, 'commit', '-qm', 'Newer base work');
+  const mergedBase = inTree(upstream, 'rev-parse', 'HEAD');
+  inTree(tree, 'merge', '--no-ff', '--no-edit', mergedBase);
+  const task = { base, merged_base: mergedBase };
+  const inheritedAllowed = !await withholdsSharedFiles(project, tree, task);
+
+  const added = 'app/inputs/.env.local';
+  await writeFile(join(tree, added), 'task fixture');
+  inTree(tree, 'add', '-f', added);
+  inTree(tree, 'commit', '-qm', 'Task work');
+  const head = inTree(tree, 'rev-parse', 'HEAD');
+  inTree(tree, 'update-ref', 'refs/heads/main', head);
+  inTree(tree, 'update-ref', 'refs/remotes/origin/main', head);
+  const movedRefBlocked = await withholdsSharedFiles(project, tree, task);
+  inTree(tree, 'replace', mergedBase, head);
+  assert.equal(movedRefBlocked, true, 'Moving the base refs must not exempt a task addition');
+  assert.equal(inheritedAllowed, true, 'A file from the recorded merged base must stay allowed');
+  await assert.rejects(shareFiles(project, tree, undefined, task), /A withheld shared file is tracked in the task copy: inputs\/\.env\.local/);
+});
+
+test('saving remaining changes in a task copy disables hooks and fsmonitor', async t => {
+  for (const folder of ['trial-0001', 'chat-1-task']) await t.test(folder, async t => {
+    const { root, worktree, git, save } = await sharedSaveFixture(t, folder);
+    await mkdir(join(root, 'hooks'));
+    await writeFile(join(root, 'hooks/pre-commit'), '#!/bin/sh\ntouch ../pre-commit-ran\n', { mode: 0o755 });
+    await writeFile(join(root, 'fsmonitor'), '#!/bin/sh\ntouch ../fsmonitor-ran\n', { mode: 0o755 });
+    git('config', 'core.hooksPath', join(root, 'hooks'));
+    git('config', 'core.fsmonitor', join(root, 'fsmonitor'));
+    await writeFile(join(worktree, 'answer.js'), '42\n');
+    await save();
+    assert.equal(git('ls-tree', '--name-only', 'HEAD', 'answer.js'), 'answer.js');
+    assert.deepEqual((await readdir(root)).filter(file => file.endsWith('-ran')).sort(), []);
+  });
+});
+
+test('saving remaining changes reports the same shared-file removal once per run', async t => {
+  const { worktree, project, events, save } = await sharedSaveFixture(t);
+  const signal = new AbortController().signal;
+  const file = join(worktree, 'app/inputs/owner.input');
+  project.share_agents = { 'inputs/owner.input': false };
+  await mkdir(dirname(file));
+  for (let pass = 0; pass < 2; pass++) {
+    await writeFile(file, 'dummy fixture');
+    await save(signal);
+    await assert.rejects(lstat(file), { code: 'ENOENT' });
+  }
+  assert.deepEqual(events, [{ type: 'share', text: 'Removed inputs/owner.input from the task copy because agents may not read it.' }]);
+});
 
 test('saving remaining changes leaves unreadable shared files out of the commit', async t => {
   const { worktree, project, git, events, save } = await sharedSaveFixture(t);

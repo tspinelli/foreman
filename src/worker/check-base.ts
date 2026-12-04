@@ -94,7 +94,7 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
   const resumed = resuming ? await resumeMerge(host, ctx, task, latest.name) : task;
   if (!resumed) return undefined;
   await host.saveRemainingChanges(ctx, resumed);
-  if (!resuming) await host.save(ctx, current => ({ ...current, check_merge: true }));
+  const merging = await host.save(ctx, current => ({ ...current, check_merge: true, merged_base: latest.commit }));
   await host.event(ctx.id, 'check-merge', `Bringing the task copy up to date with ${latest.name} before checking.`);
   try {
     await run(['merge', '--no-edit', latest.commit]);
@@ -105,9 +105,9 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
       await host.move(ctx, 'stuck', `Couldn't merge: ${firstLine(error)}.`);
       return undefined;
     }
-    if (!await host.resolveConflict(ctx, project, resumed, latest.name, files)) return undefined;
+    if (!await host.resolveConflict(ctx, project, merging, latest.name, files)) return undefined;
   }
-  await host.save(ctx, current => ({ ...current, base: latest.commit, check_merge: undefined, landing: undefined,
+  await host.save(ctx, current => ({ ...current, base: latest.commit, merged_base: undefined, check_merge: undefined, landing: undefined,
     gates: current.gates?.map(gate => ({ key: gate.key, name: gate.name, why: gate.why, rounds: gate.rounds,
       status: 'pending', detail: '' })) }));
   return latest.commit;

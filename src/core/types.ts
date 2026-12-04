@@ -201,7 +201,7 @@ export interface Task {
   agent: Agent; model: string; budget: Budget; created: string; updated: string;
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
-  branch?: string; base?: string; worktree?: string;
+  branch?: string; base?: string; merged_base?: string; worktree?: string;
   feature?: string;
   feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string; commit_message?: string; checked_at?: string; checks?: { name: string; passed: boolean }[] };
   from_branch?: string;

@@ -504,7 +504,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         let changes = false;
         try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
         // Persist before merging: checks must still run after a conflict or a restart.
-        if (changes) task = await host.save(ctx, task => ({ ...task, landing: { ...task.landing, checks_pending: true, isolate } }));
+        if (changes) task = await host.save(ctx, task => ({ ...task, merged_base: fetched, landing: { ...task.landing, checks_pending: true, isolate } }));
         const continuing = Boolean(prepared?.length && !approved);
         let files = continuing ? prepared! : [];
         if (!prepared) {
@@ -552,7 +552,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         }
         await host.task(ctx);
         if (task.landing?.resolved_files?.length) {
-          await host.save(ctx, current => ({ ...current, base: fetched }));
+          await host.save(ctx, current => ({ ...current, base: fetched, merged_base: undefined }));
           await host.move(ctx, 'ready');
           return;
         }
@@ -562,7 +562,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           if (feature.reviewed_base !== fetched || feature.reviewed_tree !== tree || changes) {
             await host.save(ctx, current => ({ ...current,
               feature_work: { ...feature, reviewed_base: fetched, reviewed_tree: tree, checks: featureChecks, checked_at: new Date().toISOString() },
-              base: fetched, landed_commit: undefined,
+              base: fetched, merged_base: undefined, landed_commit: undefined,
               result: 'Full checks passed. Review the complete diff and the stories listed in the request, then Accept to land one commit on ' + base + '.'
             }));
             await host.move(ctx, 'ready');
