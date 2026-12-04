@@ -646,6 +646,31 @@ test('device start returns before preparation finishes and saves the preparation
   assert.match(result.step!, /^Failed: .*Device setup failed/s);
 });
 
+test('a second device installs the app reported outside the usual build folders', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-device-app-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const buildDir = join(root, 'build');
+  await mkdir(buildDir);
+  const devices: NonNullable<NonNullable<Task['trying']>['devices']> = [
+    { id: 'a', name: 'Phone', status: 'waiting' },
+    { id: 'b', name: 'Tablet', status: 'waiting' },
+  ];
+  const script = deviceScript(`
+app="$PWD/DerivedData/Demo App.app"
+mkdir -p "$app"
+printf '%s\\n' '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.demo</string></dict></plist>' > "$app/Info.plist"
+printf '\\377\\n\\033[32m› Installing %s\\033[0m\\n' "$app"
+`, devices, '/bin/echo');
+  const result = childProcess.spawnSync('/bin/sh', ['-c', script], {
+    cwd: root, env: { ...process.env, FOREMAN_BUILD_DIR: buildDir },
+    encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout);
+  assert.ok(result.stdout.includes(`devicectl device install app --device b ${root}/DerivedData/Demo App.app`));
+  assert.ok(result.stdout.includes('devicectl device process launch --device b test.demo'));
+});
+
 test('an early device output filter failure drains the build and preserves its status', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-device-filter-'));
   t.after(() => rm(root, { recursive: true, force: true }));

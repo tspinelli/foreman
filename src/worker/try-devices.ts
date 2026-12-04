@@ -95,14 +95,22 @@ ${template.replaceAll('{device}', first)}
   return `exec 2>&1
 mark() { printf '\\nFOREMAN_DEVICE %s %s %s\\n' "$1" "$2" "$3"; }
 stamp=$(mktemp "$FOREMAN_BUILD_DIR/.device-build.XXXXXX") || exit 1
-trap 'rm -f "$stamp" "$stamp.exit" "$stamp.built"' EXIT
+trap 'rm -f "$stamp" "$stamp.exit" "$stamp.built" "$stamp.app"' EXIT
 mark ${first} start
 ${others.length ? `(
 ${build}
 echo "$?" > "$stamp.exit"
 ) | (
-LC_ALL=C awk -v built="$stamp.built" '{
+LC_ALL=C awk -v built="$stamp.built" -v appfile="$stamp.app" '{
   print; fflush()
+  install = $0
+  gsub(sprintf("%c", 27) "[[][0-?]*[ -/]*[@-~]", "", install)
+  if (match(install, /(^|[[:blank:]])Installing[[:blank:]]+\\/.*\\.app[[:space:]]*$/)) {
+    install = substr(install, RSTART, RLENGTH)
+    sub(/^[[:blank:]]*Installing[[:blank:]]+/, "", install)
+    sub(/[[:space:]]+$/, "", install)
+    print install > appfile; close(appfile)
+  }
   line = tolower($0)
   if (line ~ /build succeeded|failed to (install|launch) the app|device (is |was )?(locked|disconnected|not trusted|not reachable)/) {
     print "yes" > built; close(built)
@@ -122,11 +130,17 @@ mark ${first} end "$built"
 failed=${devices.some(d => d.status === 'failed') ? 1 : 0}
 [ "$built" = 0 ] || failed=1
 ${others.length ? `app=''
-newest=$stamp
-for candidate in "$FOREMAN_BUILD_DIR"/Build/Products/*-iphoneos/*.app ios/build/Build/Products/*-iphoneos/*.app; do
-  [ -d "$candidate" ] || continue
-  if [ -n "$(find "$candidate" -prune -newer "$newest" -print)" ]; then app=$candidate; newest=$candidate; fi
-done
+reported=''
+if [ -f "$stamp.app" ]; then IFS= read -r reported < "$stamp.app"; fi
+if [ -d "$reported" ] && [ -n "$(find "$reported" -prune -newer "$stamp" -print)" ]; then
+  app=$reported
+else
+  newest=$stamp
+  for candidate in "$FOREMAN_BUILD_DIR"/Build/Products/*-iphoneos/*.app ios/build/Build/Products/*-iphoneos/*.app; do
+    [ -d "$candidate" ] || continue
+    if [ -n "$(find "$candidate" -prune -newer "$newest" -print)" ]; then app=$candidate; newest=$candidate; fi
+  done
+fi
 bundle=''
 if [ -n "$app" ]; then bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"); fi
 for id in ${others.join(' ')}; do
@@ -134,7 +148,11 @@ for id in ${others.join(' ')}; do
   if [ "$built" != 0 ] && [ ! -f "$stamp.built" ]; then
     if [ "$filter" != 0 ]; then echo FOREMAN_BUILD_FILTER_FAILED; else echo FOREMAN_BUILD_FAILED; fi
     code=1
-  elif [ -z "$app" ] || [ -z "$bundle" ]; then echo FOREMAN_APP_MISSING; code=1
+  elif [ -z "$app" ] || [ -z "$bundle" ]; then
+    echo FOREMAN_APP_MISSING
+    printf 'App path reported by the build: %s\\n' "\${reported:-none}"
+    printf 'Fallback locations: %s/Build/Products/*-iphoneos/*.app and ios/build/Build/Products/*-iphoneos/*.app\\n' "$FOREMAN_BUILD_DIR"
+    code=1
   else
     ${shellQuote(xcrun)} devicectl device install app --device "$id" "$app" &&
       echo 'Launching' &&
@@ -158,7 +176,7 @@ export function buildFailureLine(output: string) {
 function failure(name: string, output: string) {
   if (output.includes('FOREMAN_BUILD_FILTER_FAILED')) return `Foreman could not confirm the build was ready to install on ${name} because the output filter failed. Open Watch the build for details.`;
   if (output.includes('FOREMAN_BUILD_FAILED') || /^\s*\*\* BUILD FAILED \*\*\s*$/m.test(output)) return deviceBuildFailure(name);
-  if (output.includes('FOREMAN_APP_MISSING')) return `Foreman could not find the built app to install on ${name}. Check the device command’s build folder.`;
+  if (output.includes('FOREMAN_APP_MISSING')) return `Foreman could not find the built app to install on ${name}. It looked for the path reported by the build and checked Foreman’s build folder and ios/build. Open Watch the build for the search paths.`;
   if (/not trusted|untrusted|trust this|not paired|pairing.*(denied|required)/i.test(output)) return trust(name);
   if (/\blocked\b|DeviceLocked|passcodeRequired.*true/i.test(output)) return `Unlock ${name} and try again.`;
   if (/disconnect|not connected|not reachable|device.*(unavailable|not found)|no device.*found/i.test(output)) return `${name} disconnected during the install. Reconnect it and try again.`;
