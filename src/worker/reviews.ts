@@ -451,7 +451,18 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         classified.blocking.push(...remaining.blocking, ...remaining.notes.filter(canBlockOnNote));
       }
       classified.notes.push(...raw.notes);
-      const candidates = classified.notes.filter(canBlockOnNote);
+      const nonBlockingReason = ' (reviewer: not blocking,';
+      if (fixReview && !reused) {
+        for (const note of previous.classified?.notes ?? []) {
+          if (note.text.startsWith('Test updated: ') || scanId.test(note.text) || !describedDefect(note)) continue;
+          const originalText = note.text.split(nonBlockingReason, 1)[0];
+          const matches = (f: ReviewFinding) => f.id === note.id || f.text.split(nonBlockingReason, 1)[0] === originalText;
+          if (classified.blocking.some(matches)) continue;
+          if (originalText !== note.text) classified.notes = classified.notes.filter(f => !matches(f));
+          if (!classified.notes.some(matches)) classified.notes.push({ ...note });
+        }
+      }
+      const candidates = classified.notes.filter(f => canBlockOnNote(f) && !f.text.includes(nonBlockingReason));
       if (gate === 'review') {
         const notes = (task.test_updates ?? []).map(u => 'Test updated: ' + u.test + ' in ' + u.file + ' — ' + (u.reason.trim() || 'no reason given'));
         const reverted = currentRisks.filter(f => f.excused?.startsWith(revertExcuse));
@@ -467,7 +478,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         }
         classified.notes.push(...normalizeReview({ blocking: [], notes: notes.filter(text => !classified.notes.some(n => n.text === text)) }).notes);
       }
-      if (!reused && !classified.blocking.length && candidates.length) {
+      if (!reused && candidates.length) {
         const items = candidates.map((f, i) => (i + 1) + '. ' + formatFindings([f])).join('\n');
         const text = '\n\nYou described these as notes:\n' + items + '\nFor each, is it blocking? Answer blocking or not blocking with one reason.'
           + ' Return {"verdicts":[{"n":1,"verdict":"blocking|not blocking","reason":"…"}]}. Keep the code as is.';
@@ -482,12 +493,13 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           const matches = Array.isArray(answer?.verdicts) ? answer.verdicts.filter((v: { n?: number } | null) => v?.n === i + 1) : [];
           const verdict = matches.length === 1 ? matches[0] : undefined;
           if (verdict?.verdict === 'not blocking' && typeof verdict.reason === 'string' && verdict.reason.trim()) {
-            note.text += ' (reviewer: not blocking, ' + verdict.reason.trim() + ')';
+            note.text += nonBlockingReason + ' ' + verdict.reason.trim() + ')';
           } else classified.blocking.push(note);
         }
         classified.notes = classified.notes.filter(f => !classified.blocking.includes(f));
+        const promoted = candidates.filter(f => classified.blocking.includes(f)).length;
         await host.event(ctx.id, 'review-severity-asked', 'Asked the reviewer about ' + candidates.length + ' notes. '
-          + classified.blocking.length + ' were marked blocking.', { gate, asked: candidates.length, blocking: classified.blocking.length });
+          + promoted + ' were marked blocking.', { gate, asked: candidates.length, blocking: promoted });
       } else if (reused?.classified) {
         // Classification can demote a previously confirmed blocker again, for example a preexisting P1.
         const confirmed = candidates.filter(f => reused.classified!.blocking.some(b => b.file === f.file && b.text === f.text && !waived.includes(b.id)));

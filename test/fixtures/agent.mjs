@@ -46,6 +46,10 @@ if (claude && args.includes('--resume') && !step && prompt.includes('You describ
   done({ verdicts: [{ n: 1, verdict: 'blocking', reason: 'Saving discards the stored text.' }] });
   process.exit(0);
 }
+if (claude && args.includes('--resume') && !step && prompt.includes('You described these as notes:') && prompt.includes('draft copy is permanently lost')) {
+  done({ verdicts: [{ n: 1, verdict: 'not blocking', reason: 'Only the scratch copy is lost.' }] });
+  process.exit(0);
+}
 if (claude && args.includes('--resume') && !step && prompt.includes('fix only the result') && existsSync('.fake-bad-owner-check')) {
   done(readFileSync('.fake-bad-owner-check', 'utf8') === 'twice' ? { blocking: [], notes: [], owner_checks: ['  '] } : { blocking: [], notes: [] });
   process.exit(0);
@@ -219,11 +223,14 @@ if (step === 'research') {
     setInterval(() => {}, 1000);
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-    if (blocking && request.includes('data-loss-note')) {
+    if (request.includes('blocker-plus-loss-note') || request.includes('blocker-plus-kept-note')) {
+      const text = request.includes('blocker-plus-loss-note') ? 'The saved note is permanently lost.' : 'The draft copy is permanently lost.';
+      done({ blocking: blocking ? [{ file: 'answer.js:1', text: 'Please finish the requested edge case.' }] : [], notes: request.includes('blocker-plus-kept-note') || blocking ? [text] : [] });
+    } else if (blocking && request.includes('data-loss-note')) {
       done({ blocking: [], notes: [{ text: 'The saved note is permanently lost.', preexisting: true }] });
     } else if (request.includes('stalled-review')) {
       const blocking = ['First defect', 'Second defect'].map(text => ({ text, file: 'answer.js:1', priority: 'P2' }));
-      blocking.push({ text: 'Base behaviour', priority: 'P1', file: 'answer.test.js:1', preexisting: true });
+      blocking.push({ text: 'Base behaviour', priority: 'P2', file: 'answer.test.js:1', preexisting: true });
       if (prompt.includes('What changed since then')) blocking.push({ text: 'New observation on an unchanged line', priority: 'P2', file: `${process.cwd()}/answer.js:1` });
       done({ blocking, notes: [] });
     } else {
@@ -339,6 +346,12 @@ if (step === 'research') {
   } else {
     if (step === 'code' && request.includes('edit-existing-test') || step === 'fix' && request.includes('edit-test-in-fix')) {
       writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace('answer, 42', 'answer, 6 * 7'));
+    }
+    if (request.includes('blocker-plus-kept-note')) {
+      const original = readFileSync('answer.test.js', 'utf8');
+      const comment = '// eslint-disable-line -- The scratch copy is lost.\n';
+      if (step === 'code') writeFileSync('answer.test.js', original.replace('answer, 42', 'answer, 6 * 7') + comment);
+      if (step === 'fix') writeFileSync('answer.test.js', original.replace('answer, 6 * 7', 'answer, 42').replace(comment, ''));
     }
     if (step === 'fix' && request.includes('fix-rename-test')) {
       writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace("test('answer'", "test('answer is 42'"));

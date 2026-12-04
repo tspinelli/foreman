@@ -111,6 +111,44 @@ test('scenario: a confirmed data-loss note fails review and gets a fix and a sec
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'review', 'code', 'review']);
 });
 
+test('scenario: a blocker does not suppress the data-loss note severity question', async t => {
+  const f = await fixture(t, 'review-needed blocking-review blocker-plus-loss-note');
+  await f.start();
+  await f.state('ready');
+  const [failed, passed] = await f.store.readReviews(f.task.id);
+  assert.equal(failed.result, 'failed');
+  assert.deepEqual(failed.findings.map(f => f.text), [
+    'Please finish the requested edge case.',
+    'The saved note is permanently lost.',
+  ]);
+  assert.equal(passed.result, 'passed');
+  assert.deepEqual(passed.notes, []);
+  const asks = (await f.store.readEvents(f.task.id)).filter(e => e.type === 'review-severity-asked');
+  assert.deepEqual(asks.map(e => e.data), [{ gate: 'review', asked: 1, blocking: 1 }]);
+});
+
+test('scenario: a fix review keeps an answered data-loss note and its reason', async t => {
+  const f = await fixture(t, 'review-needed blocking-review blocker-plus-kept-note');
+  const reason = 'The old wording is lost.';
+  await f.store.updateTask(f.task.id, task => ({
+    ...task, test_updates: [{ key: 'U1', file: 'answer.test.js', test: 'answer', reason }],
+  }));
+  await f.start();
+  await f.state('ready');
+  const [failed, passed] = await f.store.readReviews(f.task.id);
+  const note = 'The draft copy is permanently lost. (reviewer: not blocking, Only the scratch copy is lost.)';
+  assert.equal(failed.result, 'failed');
+  assert.deepEqual(failed.findings.map(f => f.text), ['Please finish the requested edge case.']);
+  assert.ok(failed.notes.includes(note));
+  assert.ok(failed.notes.includes('Test updated: answer in answer.test.js — ' + reason));
+  assert.ok(failed.notes.some(text => /^W-[0-9a-f]{6} Inline rule disabled: .*The scratch copy is lost\./.test(text)));
+  assert.equal(passed.previous_id, failed.id);
+  assert.equal(passed.result, 'passed');
+  assert.deepEqual(passed.notes, [note]);
+  const asks = (await f.store.readEvents(f.task.id)).filter(e => e.type === 'review-severity-asked');
+  assert.deepEqual(asks.map(e => e.data), [{ gate: 'review', asked: 1, blocking: 0 }]);
+});
+
 test('a P1-only review keeps a P2 data-loss note without asking the reviewer', async t => {
   const f = await fixture(t, 'review-needed blocking-review data-loss-note');
   await f.store.updateTask(f.task.id, task => ({ ...task, review_scope: { review: { block_only: 'P1' } } }));
