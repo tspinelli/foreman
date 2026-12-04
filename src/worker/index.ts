@@ -1,5 +1,6 @@
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
 import { fixGate, checkLane, recordWeakening, verify } from './verify.ts';
+import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
 import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
 import { Paused } from './verify-jobs.ts';
@@ -59,8 +60,8 @@ import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, deepReviewBudget } from './config.ts';
-import { pairedResearch, pairedResearchChoice, researchFollowUpBase, researchPatch, researchRule, researchWithRetry, SECOND_OPINION_QUESTION } from './second-opinion.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
+import { pairedResearch, pairedResearchChoice, saveReport, storeResearchReport, researchRule, researchWithRetry, SECOND_OPINION_QUESTION } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
@@ -69,8 +70,7 @@ import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landin
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan } from '../core/validation.ts';
-import { renderResearch } from '../core/research.ts';
-import { frontMatter, safePath, withLock } from '../core/files.ts';
+import { safePath, withLock } from '../core/files.ts';
 class MissingProvider extends Error {}
 async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
   try { return await runAgent({ ...options, costStore: store }); }
@@ -81,7 +81,6 @@ async function runAvailableAgent(store: ForemanStore, settings: Settings, option
     throw new MissingProvider(providerName(options.agent) + ' is not installed.');
   }
 }
-const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
 function dependencyIds(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
@@ -1131,23 +1130,11 @@ export class Worker {
     return { store: this.store, task: this.#task.bind(this), event: this.#event.bind(this), gateSave: this.#gateSave.bind(this), prepareTaskCopy: this.#prepareTaskCopy.bind(this), shell: this.#shell.bind(this), runCheck: this.#runCheck.bind(this), baselineProblems: this.#baselineProblems.bind(this), confirmProblems: this.#confirmProblems.bind(this) };
   }
   async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false) { return shell(this.#checkHost(), ctx, command, cwd, log, origin, clearBy, gateBuild, tests, isolate, testsGate); }
-  async #saveReport(project: Project, task: Task, title: string, date: string, rendered: string) {
-    return withLock(join(this.store.root, project.id, 'research-notes'), async () => {
-      const base = `research/${date}-${researchSlug(title)}`;
-      let name = task.research?.note ?? base + '.md';
-      let existing;
-      try { existing = await this.store.readNote(project.id, name); } catch (error) { if (!(error instanceof ForemanError) || error.code !== 'NOT_FOUND') throw error; }
-      if (existing && frontMatter(existing.content).header.task !== task.id) name = `${base}-${task.id}.md`;
-      const previous = researchFollowUpBase(task, existing?.content);
-      const content = previous && task.research?.follow_up ? previous + `\n## Follow-up: ${task.research.follow_up.trimEnd()} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
-      return this.store.writeNote(project.id, name, content);
-    });
-  }
   async #finishReport(ctx: Context, project: Project, task: Task, cwd: string) {
     const decision = task.decision!;
     const date = new Date().toISOString().slice(0, 10);
     const choices = decision.choices.map(choice => `- ${choice.label}: ${choice.effect}`).join('\n');
-    const { file: note } = await this.#saveReport(project, task, task.title, date, `---\ntask: ${task.id}\n---\n# ${decision.headline || task.title}\n\n${decision.report}\n\n## Owner choices\n\n${choices}\n`);
+    const { file: note } = await saveReport(this.store, project, task, task.title, date, `---\ntask: ${task.id}\n---\n# ${decision.headline || task.title}\n\n${decision.report}\n\n## Owner choices\n\n${choices}\n`);
     await this.#save(ctx, t => ({ ...t, research: { ...t.research, note } }));
     let finding: string | undefined;
     try {
@@ -1184,13 +1171,7 @@ export class Worker {
     while (!task.second_opinion || !task.research?.report || task.research.follow_up) {
       const report = await researchWithRetry(async () => this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
       if (task.research?.follow_up === SECOND_OPINION_QUESTION && !report.verdicts) throw new ForemanError('The second opinion did not include verdicts.');
-      const date = new Date().toISOString().slice(0, 10);
-      const runs = await this.store.readRuns(task.id);
-      const rendered = renderResearch(report, { date, model: runs.at(-1)?.model || `${runs.at(-1)?.agent ?? 'agent'} default`, task: task.id });
-      const { file: name, content } = await this.#saveReport(project, task, report.question, date, rendered);
-      await this.store.writeAttachment(task.id, { name: 'research-report.md', base64: Buffer.from(content).toString('base64') });
-      const allowance = task.second_opinion && !task.research?.report ? deepReviewBudget(await this.store.readSettings()) : undefined;
-      task = await this.#save(ctx, t => researchPatch(t, report, name, content, allowance));
+      task = await this.#save(ctx, await storeResearchReport(this.store, project, task, report));
       if (task.research?.follow_up !== SECOND_OPINION_QUESTION) break;
     }
     await this.#move(ctx, 'report-ready');
@@ -1367,26 +1348,32 @@ export class Worker {
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       const reask = ctx.reask;
       if (reask) { prompt += reask.text; await this.store.writeRun(ctx.id, receipt, { prompt }); }
-      outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
+      const probes = step === 'research';
+      let earlier = { input: 0, cached: 0, output: 0 };
+      const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: timeProcess(ctx, task),
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
-        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: turn.web, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
+        ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
-          receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
+          if (!turn.fresh) receipt.session_id = parser.sessionId;
+          receipt.tokens = { input: earlier.input + parser.tokens.input, cached: earlier.cached + parser.tokens.cached, output: earlier.output + parser.tokens.output };
           if (parser.usage) receipt.usage = parser.usage;
-          ctx.tokens = startingTokens + parser.tokens.input - parser.tokens.cached + parser.tokens.output;
+          ctx.tokens = startingTokens + receipt.tokens.input - receipt.tokens.cached + receipt.tokens.output;
           if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
           if (activity) {
             if (activity.text.startsWith('Editing ')) edited.add(activity.text.slice(8));
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
           }
         },
-      });
+      }); earlier = { ...receipt.tokens }; return result; };
+      outcome = probes ? await withResearchProbes({ store: this.store, event: this.#event.bind(this) }, task, receipt, ctx.controller.signal,
+        probeReadOnly => researchTurns(project.research_web !== false, prompt, turnInterrupt.signal, turn => run({ ...turn, probeReadOnly }))) : await run();
       if (capacity) await this.#save(ctx, t => { delete t.worker!.capacity_fallback; return t; });
       if (outcome.parser.allowance) await this.store.noteAllowance('claude', { ...outcome.parser.allowance, source: 'run', checked: Date.now() });
       if (chatImages) { await rm(chatImages, { recursive: true, force: true }); chatImages = undefined; }
@@ -1455,7 +1442,7 @@ export class Worker {
         await this.#saveRemainingChanges(ctx, task);
       }
     } catch (error) {
-      if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted) throw new Steered(receipt);
+      if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted && (step !== 'research' || receipt.probe_files)) throw new Steered(receipt);
       if (!(error instanceof MissingProvider) && !retryGitRead) throw error;
     } finally {
       if (chatImages) await rm(chatImages, { recursive: true, force: true });

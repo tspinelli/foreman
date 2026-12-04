@@ -9,7 +9,7 @@ const byteLimits: Record<string, number> = {
   'src/ui/app.js': 140847,
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 86498,
-  'src/worker/index.ts': 138530,
+  'src/worker/index.ts': 137735,
 };
 
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.

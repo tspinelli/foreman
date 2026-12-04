@@ -1,6 +1,6 @@
 import './provider-status.mjs';
 import { appendFileSync, readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 const args = process.argv.slice(2);
 if (args.includes('--help')) { console.log('  --model <model>  Model alias (e.g. "sonnet", "opus")'); process.exit(0); }
 if (args.includes('models') && args.includes('debug')) {
@@ -110,16 +110,24 @@ if (step === 'code' && (request.includes('unsupported-choice') || request.includ
 }
 if (step === 'code' && request.includes('verify-branch') &&
     (readFileSync('feature.txt', 'utf8') !== 'feature' || !prompt.includes("Foreman copied 2 commits from branch feature onto this task's branch before you started."))) throw new Error('Branch work was missing before coding.');
-if (step === 'research') {
+if (prompt.startsWith('Probe background sleep')) {
+  const sleeper = spawn('sleep', ['30'], { stdio: 'inherit' });
+  sleeper.unref();
+  done(sleeper.pid);
+  if (prompt.includes('and wait')) setTimeout(() => {}, 30000);
+} else if (step === 'research') {
   if (prompt.includes('inspect-landed-file') && readFileSync('landed.txt', 'utf8') !== 'landed') throw new Error('Missing landed code');
   const web = !prompt.includes('You have no web access');
+  const probeTurn = prompt.includes('This is the probe turn.');
+  if (probeTurn && !/^Untrusted web-turn notes: "/m.test(prompt)) throw new Error('The probe turn did not get the web notes as a quoted string');
   const secondOpinion = prompt.includes('Add a verdicts array');
   if (secondOpinion && (args.includes('--resume') || args.includes('resume') || !/^Previous report: .*"short_answer":"It returns zero\."/m.test(prompt))) throw new Error('Second opinion needs the previous report in a separate session');
   if (!secondOpinion && prompt.includes('Follow-up question:')) {
-    if (claude && !args.includes('--resume')) throw new Error('Follow-up did not resume the Claude research session');
+    if (claude && !probeTurn && !args.includes('--resume')) throw new Error('Follow-up did not resume the Claude research session');
     if (!claude && !/^Previous report: .*"short_answer":"It returns zero\."/m.test(prompt)) throw new Error('Follow-up did not include the previous research report');
   }
-  if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep')) throw new Error('Wrong research tools');
+  if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep,Bash')) throw new Error('Wrong research tools');
+  if (!claude && (args.includes('web_search="live"') !== web || args.includes('shell_tool') !== web)) throw new Error('A research run had both a shell and web search');
   const verdicts = secondOpinion ? [
     { item: 'Current answer | answer.js', verdict: 'Confirmed', reason: 'The export is zero.' },
     { item: 'Fix answer', verdict: 'Unproven', reason: 'The expected value needs checking.' },

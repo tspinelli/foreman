@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
-import { agentReferenceAccess, referenceFailure } from './references.ts';
+import { agentReferenceAccess, referenceFailure, within } from './references.ts';
 import type { Project } from '../core/types.ts';
 import { looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,8 @@ import { trackJob, type Job } from './job-needs.ts';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { finished } from 'node:stream/promises';
 import { basename, join, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
@@ -201,7 +202,7 @@ export const commandsActive = () => activeCommands > 0;
 
 /** One process group per command, so cancellation and budgets terminate spawned tools as well. */
 export async function runProcess(command: string, args: string[], options: {
-  cwd: string; signal: AbortSignal; job?: Job; background?: boolean; slot?: BuildRelease; input?: string; env?: NodeJS.ProcessEnv;
+  cwd: string; signal: AbortSignal; job?: Job; background?: boolean; slot?: BuildRelease; sweepGroup?: boolean; input?: string; env?: NodeJS.ProcessEnv;
   stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
@@ -222,12 +223,15 @@ export async function runProcess(command: string, args: string[], options: {
     let closed = false;
     let finishRunning: (() => void) | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let killed: Promise<void> | undefined;
     const stop = () => {
       if (!child.pid) return;
       const kill = (signal: NodeJS.Signals) => { try { process.kill(-child.pid!, signal); } catch { /* Already exited. */ } };
       kill('SIGTERM');
-      killTimer ??= setTimeout(() => kill('SIGKILL'), 1000);
+      killed ??= new Promise(resolve => { killTimer = setTimeout(() => { kill('SIGKILL'); resolve(); }, 1000); });
     };
+    // Descendants can keep stdio open after the agent exits, delaying the close event.
+    if (options.sweepGroup) child.once('exit', () => { if (child.pid && processGroupAlive(child.pid)) stop(); });
     options.signal.addEventListener('abort', stop, { once: true });
     if (options.signal.aborted) stop();
     child.once('spawn', () => {
@@ -245,7 +249,16 @@ export async function runProcess(command: string, args: string[], options: {
     child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
     child.on('error', error => { spawnError = error; });
     child.stdin.on('error', () => {}); if (!options.onSpawn && !options.slot) child.stdin.end(input);
-    child.on('close', code => { closed = true; finishRunning?.(); void metadata.catch(() => {}).then(async () => { options.signal.removeEventListener('abort', stop); if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer); await measured; if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); }); });
+    child.on('close', code => {
+      closed = true; finishRunning?.();
+      void metadata.catch(() => {}).then(async () => {
+        options.signal.removeEventListener('abort', stop);
+        if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer);
+        else if (options.sweepGroup) await killed;
+        await measured;
+        if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output });
+      });
+    });
   }).finally(() => { activeCommands--; git?.untrack(); });
 }
 
@@ -311,9 +324,39 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
     return result;
   } finally { activeRuns--; untrack?.(); await finish?.(); }
 }
+// Probe shells read the system, the task copy, temp folders, reference data and toolchains, and nothing else on the disk.
+async function probeReadRoots(worktree: string, references: string[]) {
+  const home = homedir();
+  const system = new Set(['/System', '/usr', '/bin', '/sbin', '/dev', '/lib', '/lib32', '/lib64', '/proc', '/sys']);
+  const toolchains = ['/usr', '/bin', '/sbin', '/opt', '/etc', '/private/etc', '/private/var/db/xcode_select_link', '/private/var/db/timezone', '/private/var/select', '/Library/Developer/CommandLineTools',
+    '/Applications/Xcode.app/Contents/Developer', resolve(await realpath(process.execPath), '../..'),
+    ...['.nvm', '.volta', '.fnm', '.local/share/fnm', '.local/share/mise', '.asdf', '.pyenv', '.rbenv', '.rustup', '.cargo/bin', '.bun', '.deno'].map(path => join(home, path))];
+  const real = async (paths: string[]) => [...new Set((await Promise.all(paths.map(path => realpath(path).catch(() => '')))).filter(Boolean))];
+  // The Claude sandbox reads everything by default and allowRead only reopens denied folders, so deny every top-level folder but the system ones.
+  const top = (await readdir('/')).map(name => '/' + name).filter(path => !system.has(path));
+  return {
+    blocked: [...new Set(await Promise.all(top.map(path => realpath(path).catch(() => path))))].filter(path => !system.has(path) && path !== '/'),
+    read: [...new Set([...await real(toolchains), '/private/var/db/xcode_select_link', ...references])],
+    write: await real([worktree, tmpdir(), '/tmp']),
+  };
+}
+
+// Probe shells cannot read the owner's Git config, which would stop Git. Fixture repositories get the owner's name and email and no helpers.
+async function probeGitEnvironment(folder: string) {
+  const lines: string[] = [];
+  for (const key of ['name', 'email']) {
+    const value = await promisify(execFile)('git', ['config', '--global', '--get', 'user.' + key], { cwd: folder, timeout: 2000, env: subscriptionEnvironment() })
+      .then(result => result.stdout.trim(), () => '');
+    if (value && !/["\\\n]/.test(value)) lines.push(`\t${key} = "${value}"`);
+  }
+  const config = join(folder, 'gitconfig');
+  await writeFile(config, lines.length ? `[user]\n${lines.join('\n')}\n` : '');
+  return { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', NPM_CONFIG_USERCONFIG: '/dev/null' };
+}
+
 async function executeAgent(options: {
   costStore?: Job['store']; costProject?: string | null;
-  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
+  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; probes?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
   lightKind?: LightKind; label?: string; admitWaitMs?: number; onAdmitted?: () => void; slot?: BuildRelease; onWait?: (reason: string) => Promise<void>; background?: boolean;
   prompt: string; transcript: string; signal: AbortSignal;
   gitHistoryRetry?: boolean; onRestrictedPrompt?: (prompt: string) => Promise<void>;
@@ -321,9 +364,13 @@ async function executeAgent(options: {
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
-  alsoRead?: AlsoRead[];
+  alsoRead?: AlsoRead[]; probeReadOnly?: string[];
 }): Promise<{ parser: EventParser; exit: number }> {
   const research = options.research || options.readonly;
+  const probes = Boolean(options.probes && options.research && options.readonly && options.worktree);
+  const shell = probes || !options.readonly;
+  // A run never has both a shell and web tools. Foreman runs web research as a separate turn.
+  const web = Boolean(options.web && !probes);
   // Ephemeral Codex runs stay out of desktop history and cannot be resumed. Replay the full prompt instead.
   if (options.agent === 'codex' && options.sessionId) {
     options = { ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt };
@@ -333,6 +380,7 @@ async function executeAgent(options: {
   // "-c, --config <key=value>" / "Override a configuration value".
   // `codex exec --help` lists --ephemeral to run without persisting session files to disk.
   // Pass web_search="live" to exec itself; the root --search option is interactive-only.
+  // web_search defaults to "cached", which is still a web tool, so probe turns pass "disabled".
   // Config values: https://developers.openai.com/codex/config-reference/
   // 0.169.0 exec/resume help documents --disable FEATURE; features list marks plugins stable.
   // Exclude plugin-provided build/simulator MCP tools from Foreman's Codex runs.
@@ -352,10 +400,15 @@ async function executeAgent(options: {
   ] : [];
   const scopedPatterns = scopedWithheld.flatMap(path => [path, path + '/**']);
   const patterns = [...privatePaths];
-  const restrictHistory = !options.readonly && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
+  if (probes) {
+    patterns.push('.npmrc', '.pypirc', '*credentials*', '.git-credentials', 'docs/agent-handoff.md',
+      'auth.json', 'hosts.yml', 'token.json', 'tokens.json');
+    for (const dir of ['.aws', '.ssh', '.config/gh', '.docker']) patterns.push(dir, dir + '/**');
+  }
+  const restrictHistory = shell && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
   if (options.gitDir && !(options.research && options.readonly)) prompt += '\n\n' + gitToolPrompt;
-  if (restrictHistory) {
+  if (restrictHistory && !probes) {
     prompt += '\n\n' + restrictedHistoryPrompt;
     if (options.gitHistoryRetry) prompt += '\n' + gitHistoryRetryPrompt;
     const root = options.worktree;
@@ -365,9 +418,10 @@ async function executeAgent(options: {
     }
     await options.onRestrictedPrompt?.(prompt);
   }
-  if (restrictHistory) patterns.push('.git/objects', '.git/objects/**');
-  const reference = await agentReferenceAccess(options.project, options.worktree, options.project?.reference?.length && !options.readonly
-    ? [await realpath(options.worktree ?? options.cwd), ...(options.gitDir ? [await realpath(options.gitDir)] : [])] : []);
+  // Probe shells deny the task's own Git folder below, so Git still works for fixture repositories in the temp folder.
+  if (restrictHistory && !probes) patterns.push('.git/objects', '.git/objects/**');
+  const reference = await agentReferenceAccess(options.project, options.worktree, options.project?.reference?.length && shell
+    ? [await realpath(options.worktree ?? options.cwd), ...(options.gitDir && !probes ? [await realpath(options.gitDir)] : [])] : []);
   prompt += reference.prompt;
   if (prompt.length > PROMPT_LIMIT_CHARS && /^FOREMAN_STEP: (?:review|security)\n/.test(options.historyPrompt ?? options.prompt)) {
     parser.error = 'Prompt is too long';
@@ -381,6 +435,12 @@ async function executeAgent(options: {
     ...[...shellWithheld].flatMap(path => [`/**/${path}`, `/**/${path}/**`]),
     ...extraGitDirs,
   ];
+  if (probes) {
+    // The scoped file and Git tools can still serve approved records and history.
+    for (const dir of [options.costStore?.root, options.gitDir, join(options.worktree!, '.git')]) {
+      if (dir) denyRead.push(dir, join(dir, '**'));
+    }
+  }
   if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
   const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => [
     ...patterns.map(pattern => `${tool}(//**/${pattern})`),
@@ -400,7 +460,7 @@ async function executeAgent(options: {
     args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(withheld), reportWorktree ?? '',
       JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo, withheld }) => [id, { repo, withheld }]))), options.gitDir ?? ''],
   } : undefined;
-  const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
+  const claudeTools = options.readonly ? 'Read,Glob,Grep' + (probes ? ',Bash' : '') + (research && web ? ',WebSearch,WebFetch' : '') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcp = reportGit || reference.sqlite;
   const researchRoots = [options.worktree ?? options.cwd, ...readDirectories, ...reference.roots];
   const fileArgs = [fileURLToPath(new URL('./research-files.ts', import.meta.url)),
@@ -413,25 +473,42 @@ async function executeAgent(options: {
   const additionalDirectories = [...readDirectories, ...reference.folders];
   const permissions = { additionalDirectories, deny, ...(reference.reads.length ? { allow: reference.reads } : {}) };
   const denyWrite = [...extraFolders, ...extraGitDirs, ...reference.locations];
+  const probeReadOnly = probes ? [...(options.probeReadOnly ?? []), ...readDirectories, join(options.worktree!, '.git'), ...(options.gitDir ? [options.gitDir] : [])] : [];
+  if (probes) {
+    for (const folder of [options.project?.repo, options.costStore?.root]) {
+      if (folder && !within(folder, options.worktree!)) probeReadOnly.push(folder);
+    }
+    // Write roots are real paths, so compare and protect the real form of each folder as well.
+    probeReadOnly.push(...await Promise.all(probeReadOnly.map(path => realpath(path).catch(() => path))));
+  }
+  denyWrite.push(...probeReadOnly);
+  const probeRoots = probes ? await probeReadRoots(options.worktree!, reference.roots) : undefined;
+  // Tools outside the shell sandbox, such as the Git history tool, also read this config, so probes must not change it.
+  const probeGit = probes ? await realpath(await mkdtemp(join(tmpdir(), 'foreman-probe-git-'))) : undefined;
+  if (probeGit) denyWrite.push(probeGit);
   if (restrictHistory && options.gitDir) denyWrite.push(resolve(options.gitDir, 'objects'));
   const claudeSettings = {
     forceLoginMethod: 'claudeai', ...(mcp ? { disableAllHooks: true } : {}),
     permissions,
     sandbox: {
       enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
-      ...(alsoRead.length ? { failIfUnavailable: true } : {}),
+      ...(alsoRead.length || probes ? { failIfUnavailable: true } : {}),
+      ...(probes ? { network: { allowedDomains: [] } } : {}),
       filesystem: {
-        denyRead, allowWrite: options.gitDir ? [options.gitDir] : [],
+        denyRead: probeRoots ? [...denyRead, ...probeRoots.blocked] : denyRead,
+        ...(probeRoots ? { allowRead: [...probeRoots.write, ...probeRoots.read] } : {}),
+        allowWrite: options.gitDir && !probes ? [options.gitDir] : [],
         ...(denyWrite.length ? { denyWrite } : {}),
       },
     },
   };
   const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', ...(mcp ? [] : ['--safe-mode']),
-    '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly && !mcp ? 'plan' : 'dontAsk',
+    '--restricted', '--disable-slash-commands', '--permission-mode', !shell && !mcp ? 'plan' : 'dontAsk',
     '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
-    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(options.readonly ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
-  if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
+    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []),
+      ...(research && options.readonly && web ? ['-c', 'web_search="live"'] : probes ? ['-c', 'web_search="disabled"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(!shell ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+  if (research && !probes && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
   if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
@@ -449,13 +526,23 @@ async function executeAgent(options: {
     else args.push('-c', `model_reasoning_effort=${JSON.stringify(options.requestedEffort)}`);
   }
   if (options.model) args.push('--model', options.model);
-  if (options.agent === 'codex' && !options.readonly) {
+  if (options.agent === 'codex' && shell) {
     // codex 0.171 sandbox --help supports named profiles. Extending :workspace keeps
     // its write and network limits while adding filesystem read denials.
     const filesystem = new Map(denyRead.map(path => [path, 'deny']));
-    for (const folder of extraFolders) if (!filesystem.has(folder)) filesystem.set(folder, 'read');
-    if (options.gitDir) filesystem.set(options.gitDir, 'write');
-    if (options.project?.share_agents && options.worktree) {
+    if (probeRoots) {
+      // Probe profiles list every readable folder instead of extending :workspace, which reads the whole disk.
+      filesystem.set(':minimal', 'read');
+      for (const path of probeRoots.read) if (!filesystem.has(path)) filesystem.set(path, 'read');
+      for (const path of probeRoots.write) filesystem.set(path, 'write');
+      // Anything a probe may otherwise write, such as the restore snapshot in a temp cache, becomes read-only. Denied folders stay denied.
+      for (const path of probeReadOnly) {
+        if (probeRoots.write.some(root => within(root, path)) && !denyRead.some(denied => within(denied, path))) filesystem.set(path, 'read');
+      }
+      filesystem.set(probeGit!, 'read');
+    } else for (const folder of extraFolders) if (!filesystem.has(folder)) filesystem.set(folder, 'read');
+    if (options.gitDir && !probes) filesystem.set(options.gitDir, 'write');
+    if (!probes && options.project?.share_agents && options.worktree) {
       for (const path of await readableSecretFiles(options.project)) {
         if (alsoRead.length && withheld.some(name => ('/' + path + '/').includes('/' + name + '/'))) continue;
         const file = resolve(options.worktree, options.project.subdir, path);
@@ -466,7 +553,7 @@ async function executeAgent(options: {
     }
     for (const path of reference.locations) filesystem.set(path, 'read');
     const entries = [...filesystem].map(([path, mode]) => `${JSON.stringify(path)}=${JSON.stringify(mode)}`);
-    args.push('--strict-config', '-c', 'default_permissions="foreman"', '-c', 'permissions.foreman.extends=":workspace"',
+    args.push('--strict-config', '-c', 'default_permissions="foreman"', ...(probes ? [] : ['-c', 'permissions.foreman.extends=":workspace"']),
       '-c', `permissions.foreman.filesystem={${entries.join(',')}}`);
   }
   if (options.agent === 'codex') args.push('-');
@@ -500,7 +587,7 @@ async function executeAgent(options: {
   let result, referenceError;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      job: agentJob(options),
+      job: agentJob(options), sweepGroup: probes, env: probeGit ? { ...subscriptionEnvironment(), ...await probeGitEnvironment(probeGit) } : undefined,
       cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn, onRunning: options.onRunning,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
@@ -508,6 +595,7 @@ async function executeAgent(options: {
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
   } finally {
     clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt);
+    if (probeGit) await rm(probeGit, { recursive: true, force: true });
     writer.end();
     referenceError = await referenceFailure(reference.guard);
     await writerDone;

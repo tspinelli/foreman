@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, rename, unlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize } from 'node:path';
 import type { Task } from '../core/types.ts';
 import { git } from './git.ts';
@@ -10,7 +10,7 @@ interface SaveHost {
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
 }
 
-async function moveTempFiles(host: SaveHost, task: Task, files: string[], signal: AbortSignal) {
+export async function moveTempFiles(host: SaveHost, task: Task, files: string[], signal: AbortSignal, deleted: string[] = []) {
   const root = await host.store.path('cache', 'left-out', task.id);
   await mkdir(root, { recursive: true });
   // A later run may produce a different file at the same path.
@@ -24,15 +24,23 @@ async function moveTempFiles(host: SaveHost, task: Task, files: string[], signal
       try { await rename(from, to); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-        await cp(from, to, { verbatimSymlinks: true });
-        await unlink(from);
+        const directory = file.endsWith('/');
+        await cp(from, to, { verbatimSymlinks: true, recursive: directory });
+        if (directory) await rm(from, { recursive: true }); else await unlink(from);
       }
       moved.push(file);
     }
+    if (deleted.length) {
+      for (let name = '.deleted-paths.json'; ; name = '_' + name) {
+        try { await writeFile(join(folder, name), JSON.stringify(deleted) + '\n', { flag: 'wx' }); break; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      }
+    }
   } finally {
-    if (moved.length) {
-      const summary = `Foreman left ${moved.length} temporary files out of the commit and moved them to ${folder}.`;
-      await host.event(task.id, 'left-out', [summary, ...moved].join('\n'), { files: moved });
+    if (moved.length || deleted.length) {
+      const summary = deleted.length ? `Foreman saved ${moved.length} probe files and recorded ${deleted.length} deleted paths in ${folder}.` : `Foreman left ${moved.length} temporary files out of the commit and moved them to ${folder}.`;
+      await host.event(task.id, 'left-out', [summary, ...moved, ...deleted.map(file => 'Deleted by probe: ' + file)].join('\n'),
+        { files: moved, ...(deleted.length ? { deleted } : {}) });
     }
   }
 }

@@ -317,6 +317,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile((value?.notes_opened === undefined || strings(value.notes_opened)) && (value?.notes_index_chars === undefined || count(value.notes_index_chars)), 'run note usage');
   validFile(independence(value?.independence), 'run independence');
+  validFile(value?.probe_files === undefined || strings(value.probe_files), 'run probe files');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');
   validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'arbiter' || value.step === 'critic' || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
   validFile((value.process_pid === undefined || Number.isInteger(value.process_pid) && value.process_pid > 0) && ['process_identity', 'budget_epoch'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'run receipt');
@@ -367,6 +368,7 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
   }
   field('method', value.method === undefined || text(value.method));
   field('looked_at', value.looked_at === undefined || list(value.looked_at, text));
+  field('probe_files', value.probe_files === undefined || list(value.probe_files, text));
   if (value.verdicts !== undefined) rows('verdicts', (v, path) => {
     field(path + '.item', text(v.item));
     field(path + '.verdict', ['Confirmed', 'Wrong', 'Unproven'].includes(v.verdict));
@@ -375,6 +377,10 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
   rows('findings', (f, path) => {
     field(path + '.title', text(f.title));
     field(path + '.detail', text(f.detail));
+    field(path + '.severity', f.severity === undefined || ['P1', 'P2', 'P3'].includes(f.severity));
+    field(path + '.evidence', f.evidence === undefined || ['ran', 'read'].includes(f.evidence));
+    field(path + '.ran', f.evidence === 'ran' ? text(f.ran) : f.ran == null || typeof f.ran === 'string');
+    field(path + '.not_run', f.not_run == null || typeof f.not_run === 'string');
     field(path + '.sources', list(f.sources, s => object(s) && text(s.title) &&
       (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed)))));
   });
@@ -395,7 +401,11 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
     field(path + '.finding', Number.isInteger(p.finding) && p.finding >= 1 && p.finding <= value.findings.length);
   });
   const report = structuredClone(value);
-  report.findings.forEach((f: any, i: number) => { if (!f.sources.length) report.flags.push(`Finding ${i + 1} has no sources`); });
+  report.findings.forEach((f: any, i: number) => {
+    if (!f.sources.length) report.flags.push(`Finding ${i + 1} has no sources`);
+    if (['P1', 'P2'].includes(f.severity) && f.evidence !== 'ran' && !text(f.not_run))
+      report.flags.push(`Finding ${i + 1} (${f.severity}) gives no reason a probe was not run.`);
+  });
   report.flags = [...new Set(report.flags)];
   return report as import('./types.ts').ResearchReport;
 }

@@ -165,21 +165,29 @@ test('reported Claude reset clocks and rejected quota events supply a future res
 });
 
 test('research CLI tool arguments are read-only and web access stays out of coding runs', async t => {
-  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
+  const { mkdir, realpath, writeFile } = await import('node:fs/promises');
+  const { existsSync } = await import('node:fs');
+  const { homedir } = await import('node:os');
+  const { fixture } = await import('./context-fixture.ts');
+  const { dirname, join } = await import('node:path');
   const { runAgent } = await import('../src/worker/runner.ts');
-  const dir = await mkdtemp(join(tmpdir(), 'research-runner-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { repo: dir, root, store } = await fixture(t);
+  // The restore snapshot sits in a temp cache outside the task copy and must stay read-only to probes.
+  const baseline = join(await realpath(root), 'cache', 'research-baseline');
+  await mkdir(baseline, { recursive: true });
+  const probeDenials = [store.root, join(store.root, '**'), join(dir, '.git'), join(dir, '.git', '**'), '/**/.ssh/**', '/**/.aws/**',
+    '/**/.config/gh/**', '/**/.npmrc', '/**/.pypirc', '/**/*credentials*', '/**/.git-credentials', '/**/.env*', '/**/docs/agent-handoff.md'];
+  // Git must still work for fixture repositories in the temp folder.
+  const gitReads = ['/**/.git', '/**/.git/**', '/**/.gitconfig', '/**/gitconfig', '/**/.config/git/**'];
   const cli = join(dir, 'cli.mjs');
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
-  for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
-    const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline';
+  for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'review', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
+    const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline', probes = mode === 'offline';
     const worktree = mode === 'auxiliary' ? undefined : dir;
-    const gitDir = mode === 'plan' || mode === 'code' ? join(dir, '.git') : undefined;
+    const gitDir = worktree ? join(dir, '.git') : undefined;
     const hasGit = report || Boolean(gitDir);
-    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
-    const args = JSON.parse(outcome.parser.final);
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, probes, probeReadOnly: probes ? [baseline] : undefined, costStore: probes ? store : undefined, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const args: string[] = JSON.parse(outcome.parser.final);
     const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
     assert.equal(args.includes(effortFlag), !research);
     if (!research && agent === 'claude') assert.equal(args[args.indexOf(effortFlag) + 1], 'low');
@@ -187,8 +195,9 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       assert.equal(args.includes('--safe-mode'), !hasGit);
       assert.equal(args[args.indexOf('--permission-mode') + 1], research && !hasGit ? 'plan' : 'dontAsk');
       const tools = args[args.indexOf('--tools') + 1];
-      if (report) assert.doesNotMatch(tools, /\b(?:Edit|Write|Bash)\b/);
-      assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
+      if (report) assert.doesNotMatch(tools, /\b(?:Edit|Write)\b/);
+      if (research && !probes) assert.doesNotMatch(tools, /\b(?:Edit|Write|Bash)\b/);
+      assert.equal(tools, research ? 'Read,Glob,Grep' + (probes ? ',Bash' : '') + (web ? ',WebSearch,WebFetch' : '') : 'Read,Glob,Grep,Edit,Write,Bash');
       const fileTools = hasGit && research ? ',mcp__foreman_files__read_file,mcp__foreman_files__list_files,mcp__foreman_files__search_files' : '';
       assert.equal(args[args.indexOf('--allowedTools') + 1], tools + (hasGit ? ',mcp__foreman_git__git' : '') + fileTools);
       const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
@@ -199,6 +208,23 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       assert.deepEqual(settings.permissions.additionalDirectories, [join(dir, 'notes')]);
       const deny = ['Read(//**/secrets*.json)', 'Glob(//**/secrets*.json)', 'Grep(//**/secrets*.json)'];
       assert.ok(settings.sandbox.filesystem.denyRead.includes('/**/.env*'));
+      if (probes) {
+        for (const path of probeDenials) assert.ok(settings.sandbox.filesystem.denyRead.includes(path), path);
+        for (const path of gitReads) assert.ok(!settings.sandbox.filesystem.denyRead.includes(path), path);
+        assert.ok(settings.sandbox.filesystem.denyRead.includes(dirname(homedir())));
+        // Reads are denied by default: every top-level folder but the system ones, reopened only for the listed roots.
+        for (const path of ['/Library', '/Applications', '/private']) if (existsSync(path)) assert.ok(settings.sandbox.filesystem.denyRead.includes(path), path);
+        for (const path of ['/System', '/usr', '/bin']) assert.ok(!settings.sandbox.filesystem.denyRead.includes(path), path);
+        assert.ok(!settings.sandbox.filesystem.allowRead.some((path: string) => path === '/Library' || path.startsWith('/Library/Application Support')));
+        assert.ok(settings.sandbox.filesystem.denyWrite.includes(baseline));
+        assert.ok(settings.sandbox.filesystem.allowRead.includes(await realpath(dir)));
+        assert.ok(!settings.sandbox.filesystem.allowRead.includes(join(dir, 'notes')));
+        assert.deepEqual(settings.sandbox.filesystem.allowWrite, []);
+        assert.ok(settings.sandbox.filesystem.denyWrite.includes(gitDir));
+        assert.deepEqual(settings.sandbox.network.allowedDomains, []);
+        assert.equal(settings.sandbox.failIfUnavailable, true);
+        assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+      }
       if (research) {
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(//**/secrets.json)'));
         const disallowed = args[args.indexOf('--disallowedTools') + 1];
@@ -233,9 +259,21 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         const gitArgs = args.find(a => a.startsWith(prefix))!.slice(prefix.length);
         assert.deepEqual(JSON.parse(gitArgs).slice(2), [worktree, '{}', gitDir ?? '']);
       }
-      assert.equal(args.includes('--strict-config'), !research);
+      assert.equal(args.includes('--strict-config'), !research || probes);
       assert.ok(args.includes('approval_policy="never"'));
-      if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }
+      for (const flag of ['shell_tool', 'unified_exec', 'sandbox_mode="read-only"']) assert.equal(args.includes(flag), research && !probes);
+      assert.equal(args.includes('permissions.foreman.extends=":workspace"'), !research);
+      if (probes) {
+        const filesystem = args.find(arg => arg.startsWith('permissions.foreman.filesystem='));
+        assert.ok(filesystem, 'missing probe filesystem permissions');
+        for (const path of probeDenials) assert.ok(filesystem.includes(`${JSON.stringify(path)}="deny"`), path);
+        for (const path of gitReads) assert.ok(!filesystem.includes(JSON.stringify(path)), path);
+        assert.ok(filesystem.includes('":minimal"="read"'));
+        assert.ok(filesystem.includes(`${JSON.stringify(await realpath(dir))}="write"`));
+        assert.ok(filesystem.includes(`${JSON.stringify(baseline)}="read"`), 'restore snapshot is writable');
+        assert.ok(!filesystem.includes(JSON.stringify(join(dir, 'notes'))));
+        assert.ok(!filesystem.includes(JSON.stringify(homedir()) + '='));
+      }
     }
   }
 });
@@ -270,7 +308,7 @@ test('Also read gives both providers extra files and Git in report, plan and cod
   const shellPaths = [...withheld, ...otherWithheld].flatMap(path => [`/**/${path}`, `/**/${path}/**`]);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['report', 'plan', 'code']) {
     const outcome = await runAgent({
-      agent, model: '', project, readonly: mode !== 'code', research: mode === 'report', worktree: cwd, gitDir: join(cwd, '.git'),
+      agent, model: '', project, readonly: mode !== 'code', research: mode === 'report', probes: mode === 'report', worktree: cwd, gitDir: join(cwd, '.git'),
       alsoRead: [{ id: 'other', name: 'Other', repo, folder, gitDir, branch: 'main', dirty: false, withheld: otherWithheld }], withheld,
       executable: { command: process.execPath, args: [cli] }, cwd, prompt: '', transcript: join(dir, 'transcript'),
       signal: AbortSignal.timeout(5000), onEvent() {},
@@ -284,7 +322,7 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       for (const key of ['--strict-mcp-config', '--disable-slash-commands', '--restricted']) assert.ok(args.includes(key));
       assert.equal(flag('--setting-sources'), '');
       assert.equal(flag('--permission-mode'), 'dontAsk');
-      if (mode !== 'code') assert.equal(flag('--tools'), 'Read,Glob,Grep');
+      if (mode !== 'code') assert.equal(flag('--tools'), mode === 'report' ? 'Read,Glob,Grep,Bash' : 'Read,Glob,Grep');
       const { mcpServers } = JSON.parse(flag('--mcp-config'));
       assert.deepEqual(Object.keys(mcpServers), mode === 'code' ? ['foreman_git'] : ['foreman_git', 'foreman_files']);
       if (mode !== 'code') {
@@ -302,6 +340,12 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       assert.ok(sandbox.filesystem.denyRead.includes(gitDir));
       assert.ok(sandbox.filesystem.denyWrite.includes(folder));
       assert.ok(!sandbox.filesystem.allowWrite.includes(folder));
+      if (mode === 'report') {
+        assert.ok(sandbox.filesystem.denyRead.includes(join(cwd, '.git', 'objects')));
+        assert.ok(sandbox.filesystem.denyWrite.includes(join(cwd, '.git')));
+        // Only the task's own history is hidden, so fixture repositories in the temp folder can read their objects.
+        assert.ok(!sandbox.filesystem.denyRead.includes('/**/.git/objects'));
+      }
       if (mode === 'code') {
         assert.ok(sandbox.filesystem.allowWrite.includes(join(cwd, '.git')));
         assert.ok(sandbox.filesystem.denyWrite.includes(join(cwd, '.git', 'objects')));
@@ -313,10 +357,13 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       const fileArgs = JSON.parse(config('mcp_servers.research_files.args')!);
       assert.ok(fileArgs.slice(3).includes(folder));
       assert.deepEqual(JSON.parse(fileArgs[1]), [...scopedPaths, gitDir].map(path => path.slice(1)));
-      if (mode === 'code') {
+      if (mode !== 'plan') {
         const filesystem = config('permissions.foreman.filesystem')!;
+        assert.ok(filesystem.includes(`${JSON.stringify(join(cwd, '.git', 'objects'))}="deny"`));
+        assert.ok(filesystem.includes(`${JSON.stringify(join(cwd, '.git'))}="${mode === 'code' ? 'write' : 'deny'}"`));
+        assert.equal(filesystem.includes('"/**/.git/objects"'), mode === 'code');
         assert.ok(filesystem.includes(`${JSON.stringify(gitDir)}="deny"`));
-        assert.ok(filesystem.includes(`${JSON.stringify(folder)}="read"`));
+        assert.equal(filesystem.includes(`${JSON.stringify(folder)}="read"`), mode === 'code');
         assert.ok(!filesystem.includes(`${JSON.stringify(folder)}="write"`));
         for (const path of shellPaths) assert.ok(filesystem.includes(`${JSON.stringify(path)}="deny"`));
       } else assert.ok(args.includes('shell_tool'));
@@ -325,6 +372,64 @@ test('Also read gives both providers extra files and Git in report, plan and cod
     assert.deepEqual(JSON.parse(gitArgs[1]), withheld);
     assert.deepEqual(JSON.parse(gitArgs[3]), { other: { repo, withheld: otherWithheld } });
     assert.equal(gitArgs[4], join(cwd, '.git'));
+  }
+});
+
+test('a probe run offers no web tools and gives Git a config without credential helpers', async t => {
+  const { writeFile } = await import('node:fs/promises');
+  const { fixture } = await import('./context-fixture.ts');
+  const { join } = await import('node:path');
+  const { runAgent } = await import('../src/worker/runner.ts');
+  const { repo, store } = await fixture(t);
+  const cli = join(repo, 'cli.mjs');
+  await writeFile(cli, `
+    const { readFileSync } = await import('node:fs');
+    const text = JSON.stringify({ args: process.argv.slice(2), env: [process.env.GIT_CONFIG_NOSYSTEM, process.env.GIT_TERMINAL_PROMPT], config: readFileSync(process.env.GIT_CONFIG_GLOBAL, 'utf8') });
+    console.log(JSON.stringify(process.argv.includes('-p') ? { type: 'result', result: text } : { type: 'item.completed', item: { type: 'agent_message', text } }));
+  `);
+  for (const agent of ['claude', 'codex'] as const) {
+    const outcome = await runAgent({
+      agent, model: '', research: true, readonly: true, web: true, probes: true, worktree: repo, cwd: repo, costStore: store,
+      executable: { command: process.execPath, args: [cli] }, prompt: '', transcript: join(repo, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {},
+    });
+    const { args, env, config }: { args: string[]; env: string[]; config: string } = JSON.parse(outcome.parser.final);
+    assert.ok(!args.some(arg => /WebSearch|WebFetch|web_search="(?:live|cached)"/.test(arg)), agent);
+    if (agent === 'claude') assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash');
+    else {
+      assert.ok(!args.includes('shell_tool'));
+      assert.equal(args[args.indexOf('web_search="disabled"') - 1], '-c');
+    }
+    assert.deepEqual(env, ['1', '0']);
+    assert.match(config, /^(?:\[user\]\n(?:\t(?:name|email) = "[^"\n]*"\n)+)?$/);
+  }
+});
+
+test('probe runs keep research job tracking and sweep background children on exit and cancellation', async t => {
+  const { fixture } = await import('./context-fixture.ts');
+  const { repo, store } = await fixture(t);
+  const { join } = await import('node:path');
+  const { runAgent } = await import('../src/worker/runner.ts');
+  const { processUsage, runningProcesses } = await import('../src/worker/job-needs.ts');
+  for (const cancel of [false, true]) {
+    const controller = new AbortController();
+    const result = await runAgent({
+      agent: 'codex', model: '', research: true, probes: true, readonly: true, worktree: repo, cwd: repo,
+      costStore: store, transcript: join(repo, 'transcript'), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      executable: { command: process.execPath, args: [join(import.meta.dirname, 'fixtures', 'agent.mjs')] },
+      prompt: 'Probe background sleep' + (cancel ? ' and wait' : ''),
+      onSpawn: async pid => {
+        assert.ok(processUsage(store, pid));
+        assert.deepEqual(runningProcesses(store).map(job => job.kind), ['plan']);
+      },
+      onEvent(parser) { if (cancel && parser.final) controller.abort(); },
+    });
+    assert.equal(result.exit === 0, !cancel);
+    const pid = Number(result.parser.final);
+    assert.ok(pid > 0);
+    // The OS can close the inherited pipes just before it reaps the orphan.
+    const gone = () => { try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; } };
+    for (let i = 0; i < 40 && !gone(); i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.ok(gone(), 'background sleep survived the research run');
   }
 });
 

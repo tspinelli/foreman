@@ -134,8 +134,9 @@ export interface AttachmentInput { name: string; base64: string }
 export interface ResearchReport {
   question: string; short_answer: string;
   confidence?: { level: 'High' | 'Medium' | 'Low'; basis: string };
-  method?: string; looked_at?: string[];
-  findings: { title: string; detail: string; sources: { title: string; url?: string; path?: string; accessed?: string }[] }[];
+  method?: string; looked_at?: string[]; probe_files?: string[];
+  findings: { title: string; detail: string; severity?: 'P1' | 'P2' | 'P3'; evidence?: 'ran' | 'read'; ran?: string | null; not_run?: string | null;
+    sources: { title: string; url?: string; path?: string; accessed?: string }[] }[];
   options: { name: string; tradeoffs: string }[];
   recommendation: string; uncertain: string[];
   verdicts?: { item: string; verdict: 'Confirmed' | 'Wrong' | 'Unproven'; reason: string }[];
@@ -272,7 +273,7 @@ export interface RunReceipt {
   fallback?: { reason: 'off' | 'missing' | 'auth' | 'upgrade' | 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
   run: number; agent: Agent; model: string; step: Step | 'critic' | 'arbiter' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
-  commits: string[]; session_id: string;
+  commits: string[]; session_id: string; probe_files?: string[];
   effort_requested?: Effort | null; effort_reported?: string | null;
   effort_source?: 'auto' | 'owner' | 'default' | 'trial' | 'escalation'; effort_reason?: string;
   process_pid?: number; process_identity?: string; process_started?: string;
