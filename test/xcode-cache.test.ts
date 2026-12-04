@@ -46,18 +46,26 @@ test('the cache switch accepts only booleans and respects disabled, non-simulato
 
 test('only a failed Xcode build retries once with its original environment and exit status', async t => {
   const store = await temporaryStore(t);
+  const failed = '** BUILD FAILED **';
+  const cacheFault = 'error: CAS error encountered during compilation: corrupt object';
+  const cases = [
+    [`/src/App/View.swift:12:5: error: cannot find 'foo' in scope\n${failed}`, false],
+    [`${cacheFault}\n${failed}`, true],
+    [`${cacheFault}\n/src/App/View.swift:12:5: error: invalid expression\n${failed}`, false],
+    [`${cacheFault}\n/src/App/View.swift:12: error: invalid expression\n${failed}`, false],
+    ['launch failed', false],
+  ] as const;
   for (const original of [undefined, 'original.xcconfig']) {
-    for (const message of ['** BUILD FAILED **', '"xcodebuild" exited with error code 65', 'launch failed']) {
+    for (const [message, retry] of cases) {
       const script = join(store.root, 'stand-in.sh');
       await writeFile(script, [
         "echo attempt",
-        `case "$XCODE_XCCONFIG_FILE" in */foreman.xcconfig) echo '${message}' >&2; exit 65;; esac`,
+        `case "$XCODE_XCCONFIG_FILE" in */foreman.xcconfig) cat >&2 <<'LOG'\n${message}\nLOG\nexit 65;; esac`,
         'echo "restored=${XCODE_XCCONFIG_FILE-unset}"',
       ].join('\n'));
       const run = await xcodeCacheRun(store, project, '/bin/sh stand-in.sh', { XCODE_XCCONFIG_FILE: original }, true, store.root);
       const result = spawnSync('/bin/sh', ['-c', run.command], { cwd: store.root, env: run.env, encoding: 'utf8' });
-      const retry = message !== 'launch failed';
-      assert.equal(result.status, retry ? 0 : 65, result.stderr);
+      assert.equal(result.status, retry ? 0 : 65, result.stdout + result.stderr);
       assert.equal(result.stdout.split(cacheRetryMarker).length - 1, Number(retry));
       assert.equal(result.stdout.split('attempt\n').length - 1, retry ? 2 : 1);
       if (retry) assert.ok(result.stdout.includes('restored=' + (original ?? 'unset')));

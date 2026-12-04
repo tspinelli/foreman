@@ -238,7 +238,7 @@ test('Build gate simulator builds use the Try it compilation cache and retry', a
       const config = process.env.XCODE_XCCONFIG_FILE || '';
       require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(config) + '\\n');
       if (${mode === 'retry'} && config.endsWith('/foreman.xcconfig')) {
-        setTimeout(() => { console.log('** BUILD FAILED **'); process.exit(65); }, 600);
+        setTimeout(() => { console.log('error: CAS error encountered during compilation: corrupt object\\n** BUILD FAILED **'); process.exit(65); }, 600);
       }
     `);
     f.git('add', '.'); f.git('commit', '-qm', 'Add the build stub');

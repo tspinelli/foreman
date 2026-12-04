@@ -329,7 +329,7 @@ test('A cache retry does not count the failed attempt in build times', async t =
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: f.repo });
   const manager = new TryManager(store); beforeClose(() => manager.close());
   await writeFile(join(f.tree, 'compile.sh'), `case "$XCODE_XCCONFIG_FILE" in
-  */foreman.xcconfig) sleep 0.6; echo '** BUILD FAILED **'; exit 65;;
+  */foreman.xcconfig) sleep 0.6; echo 'error: CAS error encountered during compilation: corrupt object'; echo '** BUILD FAILED **'; exit 65;;
 esac
 echo finished
 `);
