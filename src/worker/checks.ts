@@ -13,6 +13,11 @@ function playwrightSummary(output: string, status: 'failed' | 'flaky' | 'interru
 export function playwrightFlaky(output: string): string[] {
   return playwrightSummary(stripVTControlCharacters(output), 'flaky');
 }
+export function baseKeys(output: string, roots: string[]) {
+  const problems = problemLines(output, roots);
+  const flaky = playwrightFlaky(output).filter(key => !problems.includes(key));
+  return { problems, flaky };
+}
 export function baseEnvironment(output: string, failing: number): string | undefined {
   if (failing < 5) return;
   const clean = stripVTControlCharacters(output);

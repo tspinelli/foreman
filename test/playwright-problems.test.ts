@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
-import { baseEnvironment, playwrightFlaky, problemLines } from '../src/worker/checks.ts';
+import { baseEnvironment, baseKeys, problemLines } from '../src/worker/checks.ts';
 
 const logs = ['', '-base', '-rerun'].map(suffix =>
   readFileSync(new URL(`fixtures/db-0024-check${suffix}.log`, import.meta.url), 'utf8'));
@@ -45,11 +45,11 @@ test('a failed Playwright summary also compares interruptions and errors outside
 });
 
 test('a Playwright failure that was flaky on the base is already known', () => {
-  assert.deepEqual(keys(baselineFlaky), keys(base));
-  const flaky = playwrightFlaky(baselineFlaky);
+  // Excuse a base-flaky test only if the task re-run passes or is flaky too, so a hard break stays visible.
+  const { problems, flaky } = baseKeys(baselineFlaky, []);
+  assert.deepEqual(problems, keys(base));
   assert.deepEqual(flaky, ['FAIL ' + regression]);
-  const known = new Set([...keys(baselineFlaky), ...flaky]);
-  assert.deepEqual(keys(withRegression).filter(key => !known.has(key)), []);
+  assert.deepEqual(keys(withRegression).filter(key => !problems.includes(key)), ['FAIL ' + regression]);
 });
 
 test('a Playwright base with widespread local connection failures reports the setup issue', () => {

@@ -709,6 +709,28 @@ exit 1`;
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
 });
 
+test('scenario: a Playwright test was flaky on the base and fails every retry on the task', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const project = await f.store.getProject('trial');
+  const existing = '[desktop] › tests/example.spec.js:1:1 › existing failure';
+  const regression = '[desktop] › tests/example.spec.js:2:1 › newly persistent failure';
+  const command = `if grep -q 'answer = 0' answer.js; then
+  printf '  1 failed\\n    %s\\n  1 flaky\\n    %s\\n' '${existing}' '${regression}'
+else
+  printf '  2 failed\\n    %s\\n    %s\\n' '${existing}' '${regression}'
+fi
+exit 1`;
+  await f.store.writeProject({ ...project, checks: [command] });
+  await f.start();
+  const stuck = await f.state('stuck');
+  const gate = stuck.gates!.find(g => g.key === 'check-0')!;
+  assert.equal(gate.status, 'failed');
+  assert.match(gate.detail, /1 new problem: FAIL .* › newly persistent failure/);
+  const runs = join(dirname(await f.store.taskFile(stuck.id)), 'runs');
+  const rerun = await readFile(join(runs, gate.log!.replace('.log', '-rerun.log')), 'utf8');
+  assert.match(rerun, /2 failed[\s\S]*newly persistent failure/);
+});
+
 test('scenario: setup can pass another project’s running check while checks still take turns', async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'touch .fake-prepared');
   liveScheduler(f.store, async () => ({ cores: 1.5, memory: 16 }));

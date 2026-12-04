@@ -16,7 +16,7 @@ import { subscriptionEnvironment, processIdentity } from './runner.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
 import { baselineCommand, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
-import { baseEnvironment, cannotRun, playwrightFlaky, problemLines, retryLegacyCheck } from './checks.ts';
+import { baseEnvironment, baseKeys, cannotRun, problemLines, retryLegacyCheck } from './checks.ts';
 import { commandDir, gateCommand, gateScope } from './config.ts';
 import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
@@ -216,7 +216,7 @@ export async function confirmProblems(host: CheckHost, ctx: Context, command: st
 }
 
 export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string):
-  Promise<{ problems: string[]; unusable?: string; environment?: string }> {
+  Promise<{ problems: string[]; flaky?: string[]; unusable?: string; environment?: string }> {
   if (tests && !failed?.length) return { problems: [] };
   const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
   if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
@@ -266,8 +266,8 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       return { problems: [], unusable: firstLine(result.output.split('\n').find(startupError) ?? result.output) };
     }
     if (!result.exit || tests?.node && result.busy) return { problems: [] };
-    const problems = problemLines(result.output, [baseCwd, path, await realpath(path)]);
-    return { problems: [...new Set([...problems, ...playwrightFlaky(result.output)])], environment: baseEnvironment(result.output, problems.length) };
+    const keys = baseKeys(result.output, [baseCwd, path, await realpath(path)]);
+    return { ...keys, environment: baseEnvironment(result.output, keys.problems.length) };
   } catch (error) {
     ctx.controller.signal.throwIfAborted();
     if (error instanceof Interrupted) throw error;
