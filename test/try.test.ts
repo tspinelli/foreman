@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture } from './server-fixture.ts';
 import { confirmTaskBundle, simulatorStatus, simulatorTarget } from '../src/worker/try-simulator.ts';
-import { deviceProgress, TryDevices } from '../src/worker/try-devices.ts';
+import { deviceProgress, deviceScript, TryDevices } from '../src/worker/try-devices.ts';
 import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
 import { TryManager } from '../src/worker/try.ts';
@@ -644,6 +644,28 @@ test('device start returns before preparation finishes and saves the preparation
   const result = (await store.getTask(task.id)).trying!;
   assert.equal(result.running, false);
   assert.match(result.step!, /^Failed: .*Device setup failed/s);
+});
+
+test('an early device output filter failure drains the build and preserves its status', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-device-filter-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'awk'), '#!/bin/sh\nIFS= read -r line\nexit 42\n', { mode: 0o700 });
+  const devices: NonNullable<NonNullable<Task['trying']>['devices']> = [
+    { id: 'a', name: 'Phone', status: 'waiting' },
+    { id: 'b', name: 'Tablet', status: 'waiting' },
+  ];
+  const script = deviceScript("printf '\\377\\n'; printf '%262144s\\n' '' && echo 'Expo finished' && exit 37", devices, '/usr/bin/false');
+  const result = childProcess.spawnSync('/bin/sh', ['-c', script], {
+    cwd: root, env: { ...process.env, FOREMAN_BUILD_DIR: root, PATH: root + ':' + process.env.PATH },
+    encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /Expo finished\n/);
+  assert.match(result.stdout, /filter exited with code 42/);
+  assert.match(result.stdout, /FOREMAN_DEVICE a end 37/);
+  deviceProgress(devices)(result.stdout);
+  assert.match(devices[1].message!, /could not confirm.*Tablet because the output filter failed/);
 });
 
 test('a failing device reports plainly while the other installs', async t => {

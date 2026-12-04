@@ -88,7 +88,7 @@ export function deviceScript(template: string, devices: DeviceResults, xcrun: st
   const [first, ...others] = devices.filter(d => d.status === 'waiting').map(d => d.id);
   if (![first, ...others].every(validId)) throw new Error('Pick a connected device.');
   // The template can fail during install or launch after it has compiled a usable app.
-  // LC_ALL=C: in a UTF-8 locale awk's tolower() dies on a broken byte in build output, which kills the build with EPIPE.
+  // Use the C locale so awk can scan malformed bytes. Keep the pipe open if awk fails anyway.
   const build = `(
 ${template.replaceAll('{device}', first)}
 )`;
@@ -100,13 +100,22 @@ mark ${first} start
 ${others.length ? `(
 ${build}
 echo "$?" > "$stamp.exit"
-) | LC_ALL=C awk -v built="$stamp.built" '{
+) | (
+LC_ALL=C awk -v built="$stamp.built" '{
   print; fflush()
   line = tolower($0)
   if (line ~ /build succeeded|failed to (install|launch) the app|device (is |was )?(locked|disconnected|not trusted|not reachable)/) {
     print "yes" > built; close(built)
   }
 }'
+filter=$?
+if [ "$filter" != 0 ]; then
+  cat
+  printf '\\nForeman could not scan the build output (filter exited with code %s).\\n' "$filter"
+fi
+exit "$filter"
+)
+filter=$?
 built=$(cat "$stamp.exit")` : `${build}
 built=$?`}
 mark ${first} end "$built"
@@ -122,7 +131,9 @@ bundle=''
 if [ -n "$app" ]; then bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"); fi
 for id in ${others.join(' ')}; do
   mark "$id" start
-  if [ "$built" != 0 ] && [ ! -f "$stamp.built" ]; then echo FOREMAN_BUILD_FAILED; code=1
+  if [ "$built" != 0 ] && [ ! -f "$stamp.built" ]; then
+    if [ "$filter" != 0 ]; then echo FOREMAN_BUILD_FILTER_FAILED; else echo FOREMAN_BUILD_FAILED; fi
+    code=1
   elif [ -z "$app" ] || [ -z "$bundle" ]; then echo FOREMAN_APP_MISSING; code=1
   else
     ${shellQuote(xcrun)} devicectl device install app --device "$id" "$app" &&
@@ -145,6 +156,7 @@ export function buildFailureLine(output: string) {
 }
 
 function failure(name: string, output: string) {
+  if (output.includes('FOREMAN_BUILD_FILTER_FAILED')) return `Foreman could not confirm the build was ready to install on ${name} because the output filter failed. Open Watch the build for details.`;
   if (output.includes('FOREMAN_BUILD_FAILED') || /^\s*\*\* BUILD FAILED \*\*\s*$/m.test(output)) return deviceBuildFailure(name);
   if (output.includes('FOREMAN_APP_MISSING')) return `Foreman could not find the built app to install on ${name}. Check the device command’s build folder.`;
   if (/not trusted|untrusted|trust this|not paired|pairing.*(denied|required)/i.test(output)) return trust(name);
