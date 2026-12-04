@@ -194,6 +194,10 @@ if (prompt.startsWith('Probe background sleep')) {
   }
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
+  if (step === 'review' && request.includes('review-trimmed') && (
+    !prompt.includes('Diff against the base commit:\ndiff --git a/answer.js b/answer.js\n') ||
+    !prompt.includes('-export const answer = 0;\n+export const answer = 42;\n')
+  )) throw new Error('The planned answer change must be first and whole.');
   if (step === 'review' && claude && request.includes('prompt-too-long')) { emit({ type: 'result', is_error: true, result: 'Prompt is too long' }); process.exit(1); }
   if (step === 'review' && request.includes('bad-owner-check')) {
     writeFileSync('.fake-bad-owner-check', request.includes('bad-owner-check-twice') ? 'twice' : 'once');
@@ -374,6 +378,11 @@ if (prompt.startsWith('Probe background sleep')) {
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
+    if (step === 'code' && request.includes('review-trimmed')) {
+      writeFileSync('large.txt', 'x'.repeat(300_000) + '\n');
+      writeFileSync('a', ''); // This smaller diff would otherwise be shown first.
+      execFileSync('git', ['add', '--', 'a', 'large.txt']);
+    }
     if (step === 'fix' && request.includes('preserve-latest-export')) writeFileSync('answer.js', 'export const answer = 42;\nexport const latest = true;\n');
     if (request.includes('steer-checking') && prompt.includes('The owner says:')) writeFileSync('answer.js', 'export const answer = 42;\nexport const TOKEN_SEPARATOR = ":";\n');
     if (request.includes('build-gate-native')) {

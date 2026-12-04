@@ -47,8 +47,8 @@ function fitSections(diff: string, sections: ReturnType<typeof diffSections>, ma
   let files = sections.length;
   let added = sections.reduce((sum, section) => sum + section.added, 0);
   let removed = sections.reduce((sum, section) => sum + section.removed, 0);
-  const fold = () => `${files} more files changed, +${added} -${removed}, left out\n`;
-  const maxDetail = max - fold().length;
+  const fold = () => `${files} more files changed, +${added} -${removed}, left out`;
+  const maxDetail = max - fold().length - 1;
   let text = '';
   const included = new Set<(typeof sections)[number]>();
   const full = new Set<(typeof sections)[number]>();
@@ -74,7 +74,15 @@ function fitSections(diff: string, sections: ReturnType<typeof diffSections>, ma
     const stat = `${section.file.replace(/[\r\n]/g, ' ')} +${section.added} -${section.removed}, full change left out\n`;
     if (text.length + stat.length <= maxDetail) append(section, stat);
   }
-  if (files && text.length + fold().length <= max) text += fold();
+  if (files) {
+    const names = sections.filter(section => !included.has(section)).slice(0, 3)
+      .map(section => section.file.replace(/[\r\n]/g, ' '));
+    const others = files - names.length;
+    const plain = fold();
+    const named = `${plain}: ${names.join(', ')}${others ? ` and ${others} others` : ''}\n`;
+    if (text.length + named.length <= max) text += named;
+    else if (text.length + plain.length + 1 <= max) text += plain + '\n';
+  }
   return { text, shortened: sections.filter(section => !full.has(section)).map(section => section.file) };
 }
 

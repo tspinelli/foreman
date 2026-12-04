@@ -9,7 +9,7 @@ import { reviewFingerprint } from '../src/worker/git.ts';
 import type { Context } from '../src/worker/index.ts';
 import { agentError, fitDiff, fitReviewPrompt, planCheckFallback, PROMPT_LIMIT_CHARS, PromptTooLarge, RESERVE_CHARS } from '../src/worker/prompt-budget.ts';
 import { promptFor } from '../src/worker/prompts.ts';
-import { arbitrate } from '../src/worker/reviews.ts';
+import { arbitrate, fittedDiff } from '../src/worker/reviews.ts';
 import { EventParser } from '../src/worker/runner.ts';
 import { fixGate } from '../src/worker/verify.ts';
 import { fixture } from './context-fixture.ts';
@@ -31,6 +31,11 @@ test('large diffs keep finding files first and summarise the rest within the lim
   const folded = fitDiff(diff, 150, ['small.ts']);
   assert.ok(folded.text.length <= 150);
   assert.match(folded.text, /61 more files changed, \+61 -0, left out/);
+  const omitted = ['a', 'b', 'c', 'd', 'e'].map(file => patch(file, 'x'.repeat(100))).join('');
+  const plain = '5 more files changed, +5 -0, left out\n';
+  const named = '5 more files changed, +5 -0, left out: a, b, c and 2 others\n';
+  assert.equal(fitDiff(omitted, named.length, []).text, named);
+  assert.equal(fitDiff(omitted, plain.length, []).text, plain);
   assert.ok(fitDiff(diff, 1, ['small.ts']).text.length <= 1);
   assert.deepEqual(fitDiff(small, small.length, []), { text: small, summarised: 0, total: 1 });
 });
@@ -52,6 +57,29 @@ test('the whole review including its round diff and reserve fits the prompt budg
     assert.match(error.message, /1 files, 4 fix rounds/);
     return true;
   });
+});
+
+test('a fresh review keeps the full planned diff before other files and records the trim', async t => {
+  const { repo, git, store } = await fixture(t);
+  const project = { ...await store.getProject('trial'), subdir: 'app' };
+  const base = git('rev-parse', 'HEAD');
+  await mkdir(join(repo, 'app'));
+  await writeFile(join(repo, 'app', 'other.ts'), 'x'.repeat(120_000) + '\n');
+  const planned = 'x'.repeat(120_000);
+  await writeFile(join(repo, 'app', 'planned.ts'), `planned change\n${planned}\n`);
+  git('add', '--all');
+  git('commit', '-qm', 'Patch to review');
+  const task = { ...await store.createTask('trial', { title: 'Review the patch', request: 'Review the planned change' }),
+    base, worktree: repo, files: ['./planned.ts'] };
+  const ctx = { id: task.id, controller: new AbortController() } as Context;
+  const event = t.mock.fn(async (_id: string, _type: string, _text: string, _data: Record<string, unknown>) => {});
+  const host = { store, event } as unknown as Parameters<typeof fittedDiff>[0];
+  const diff = await fittedDiff(host, ctx, project, task, 'review', []);
+  assert.ok(diff.includes(`+planned change\n+${planned}\n`));
+  assert.deepEqual(event.mock.calls.map(call => call.arguments.slice(1)), [[
+    'prompt-trimmed', 'The review was too big for one agent, so Foreman sent a short summary for 1 of 2 changed files instead of their full changes. The reviewer can still open those files.',
+    { step: 'review', summarised: 1, total: 2 },
+  ]]);
 });
 
 for (const step of ['fix', 'arbiter'] as const) {
@@ -82,12 +110,13 @@ for (const step of ['fix', 'arbiter'] as const) {
     };
     t.mock.method(store, 'readReviews', async () => [review]);
     const captured = new Error('Captured prompt');
+    const event = t.mock.fn(async (_id: string, _type: string, _text: string, _data: Record<string, unknown>) => {});
     let extra = '';
     if (step === 'fix') {
       task.worker = { epoch: 'test', spent_ms: 0, tokens: 0,
         pending_fix: { kind: 'review', gate: 'review', before_commit: stamp.commit, extra: history } };
       const host = {
-        store, task: async () => task, reviewHost: () => ({ troubleshootDirectories: async () => [] }),
+        store, task: async () => task, reviewHost: () => ({ event, troubleshootDirectories: async () => [] }),
         codingResult: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material = '') => {
           extra = material;
           throw captured;
@@ -97,7 +126,7 @@ for (const step of ['fix', 'arbiter'] as const) {
       assert.match(extra, /Diff against the base commit:\n/);
     } else {
       const host = {
-        store, agent: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material: string) => {
+        store, event, agent: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material: string) => {
           extra = material;
           throw captured;
         },
@@ -110,6 +139,11 @@ for (const step of ['fix', 'arbiter'] as const) {
     assert.match(extra, /\+planned change\n/);
     assert.match(extra, /app\/medium\.ts \+1 -0, full change left out/);
     assert.match(extra, /app\/large\.ts \+1 -0, full change left out/);
+    assert.equal(event.mock.callCount(), 1);
+    const [, type, text, data] = event.mock.calls[0].arguments;
+    assert.equal(type, 'prompt-trimmed');
+    assert.match(text, step === 'fix' ? /^The fix round / : /^The arbiter's check /);
+    assert.deepEqual(data, { step, summarised: 2, total: 4 });
     const prompt = await promptFor(store, project, task, step, extra);
     assert.ok(prompt.length + RESERVE_CHARS <= PROMPT_LIMIT_CHARS);
   });

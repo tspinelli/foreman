@@ -65,8 +65,10 @@ export function findingPaths(task: Task, project: Project, previous?: ReviewReco
   }) ?? [];
 }
 
-async function noteTrim(host: ReviewHost, ctx: Context, { summarised, total }: { summarised: number; total: number }) {
-  await host.event(ctx.id, 'prompt-trimmed', `The review was too big for one agent, so Foreman sent a short summary for ${summarised} of ${total} changed files instead of their full changes. The reviewer can still open those files.`, { summarised, total });
+export async function noteTrim(host: ReviewHost, ctx: Context, step: 'review' | 'security' | 'fix' | 'arbiter', { summarised, total }: { summarised: number; total: number }) {
+  const label = step === 'fix' ? 'fix round' : step === 'arbiter' ? "arbiter's check" : 'review';
+  const reader = step === 'fix' ? 'agent' : step === 'arbiter' ? 'arbiter' : 'reviewer';
+  await host.event(ctx.id, 'prompt-trimmed', `The ${label} was too big for one agent, so Foreman sent a short summary for ${summarised} of ${total} changed files instead of their full changes. The ${reader} can still open those files.`, { step, summarised, total });
 }
 
 export async function fittedDiff(host: ReviewHost, ctx: Context, project: Project, task: Task, step: Parameters<typeof promptFor>[3], extraRead: string[]) {
@@ -76,8 +78,9 @@ export async function fittedDiff(host: ReviewHost, ctx: Context, project: Projec
   const extra = await arbiterScope(host, task, step) + (step === 'review' && !task.decision ? reviewUpdates(task) : '');
   const prompt = await promptFor(host.store, project, task, step, extra, extraRead, undefined, 'fresh-session', signal);
   const previous = (await host.store.readReviews(task.id)).findLast(record => record.gate === step && !record.reused_from);
-  const fitted = fitReviewPrompt({ fixed: prompt.length + (ctx.reask?.text.length ?? 0), whole: diff, round: '', keep: findingPaths(task, project, previous), rounds: fixRounds(task) });
-  if (fitted.summarised && !ctx.reask) await noteTrim(host, ctx, fitted);
+  const keep = [...findingPaths(task, project, previous), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
+  const fitted = fitReviewPrompt({ fixed: prompt.length + (ctx.reask?.text.length ?? 0), whole: diff, round: '', keep, rounds: fixRounds(task) });
+  if (fitted.summarised && !ctx.reask) await noteTrim(host, ctx, step, fitted);
   return fitted.whole + extra;
 }
 
@@ -132,8 +135,10 @@ export async function arbitrate(host: ReviewHost, ctx: Context, project: Project
     const prompt = await promptFor(host.store, project, task, 'arbiter', '', [], undefined, undefined, ctx.controller.signal);
     const diff = await diffBetween(task, project, stamp.fork, ctx.controller.signal, stamp.commit);
     const keep = [...findingPaths(task, project, review), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
+    const fitted = fitPromptDiff(diff, extra.length + prompt.length, keep);
+    if (fitted.summarised) await noteTrim(host, ctx, 'arbiter', fitted);
     let answer;
-    try { answer = await host.agent(ctx, project, 'arbiter', cwd, extra + fitPromptDiff(diff, extra.length + prompt.length, keep).text); }
+    try { answer = await host.agent(ctx, project, 'arbiter', cwd, extra + fitted.text); }
     catch (error) { if (error instanceof Recheck) return; throw error; }
     const rulings = parseRulings(answer, review);
     const runs = await host.store.readRuns(task.id);
@@ -336,7 +341,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       finally {
         const after = await run();
         if (after?.process_started && after.run !== before?.run && after.independence !== 'fresh-session') {
-          await noteTrim(host, ctx, fitted);
+          await noteTrim(host, ctx, step, fitted);
           notedTrim = true;
         }
       }
@@ -374,7 +379,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       const heading = gate === 'report' ? '' : 'Diff against the base commit:\n';
       const whole = heading ? await diffBetween(task, project, stamp.fork, signal, stamp.commit) : '';
       const fixed = material.size + heading.length + guidance.length;
-      const keep = findingPaths(task, project, previous), rounds = fixRounds(task);
+      const keep = [...findingPaths(task, project, previous), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
+      const rounds = fixRounds(task);
       reviewerContext = () => {
         const fitted = fitReviewPrompt({ fixed: fixed + (ctx.reask?.text.length ?? 0), whole, round: roundDiff, keep, rounds });
         return { ...fitted, text: heading + fitted.whole + material.extra + guidance + fitted.round };

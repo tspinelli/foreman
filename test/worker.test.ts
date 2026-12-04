@@ -103,6 +103,17 @@ test('scenario: a review the provider rejects as too long stops with the too-lar
   assert.ok(runs.some(run => run.step === 'review' && run.agent === 'claude' && run.exit === 1));
 });
 
+test("scenario: a large review keeps the task's planned files whole and notes the trim once", async t => {
+  const f = await fixture(t, 'Fix answer.js review-trimmed', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, files: ['answer.js'], requested_gates: ['review'] }));
+  await f.start();
+  const ready = await f.state('ready');
+  const review = (await f.store.readReviews(ready.id)).find(record => record.step === 'review');
+  assert.equal(review?.result, 'passed');
+  const trims = (await f.store.readEvents(ready.id)).filter(event => event.type === 'prompt-trimmed');
+  assert.deepEqual(trims.map(event => event.data), [{ step: 'review', summarised: 1, total: 3 }]);
+});
+
 test('scenario: a plan check the provider rejects as too long uses the original plan', async t => {
   const f = await fixture(t, 'Fix answer.js approval-needed critic-prompt-too-long');
   await f.store.writeProject({ ...await f.store.getProject('trial'), plan_critic: true });

@@ -13,7 +13,7 @@ import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { firstLine, Interrupted } from './landing.ts';
-import { acceptRuling, applyRulings, arbitrate, findingPaths, taskPodReport } from './reviews.ts';
+import { acceptRuling, applyRulings, arbitrate, findingPaths, noteTrim, taskPodReport } from './reviews.ts';
 import { fitPromptDiff } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
 import { testRisks } from './test-risk.ts';
@@ -62,12 +62,15 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
         return;
       }
       const { signal } = ctx.controller;
-      const extraRead = await host.reviewHost().troubleshootDirectories(project);
+      const reviewHost = host.reviewHost();
+      const extraRead = await reviewHost.troubleshootDirectories(project);
       const prompt = await promptFor(host.store, project, task, 'fix', '', extraRead, undefined, undefined, signal);
       const diff = await diffBetween(task, project, await taskForkPoint(project, task, signal), signal);
       const keep = [...findingPaths(task, project, latest), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
       extra += '\nDiff against the base commit:\n';
-      extra += fitPromptDiff(diff, extra.length + prompt.length, keep).text;
+      const fitted = fitPromptDiff(diff, extra.length + prompt.length, keep);
+      if (fitted.summarised) await noteTrim(reviewHost, ctx, 'fix', fitted);
+      extra += fitted.text;
     }
     const result = await host.codingResult(ctx, project, 'fix', cwd, extra);
     await host.prepareTaskCopy(ctx, project, task);
