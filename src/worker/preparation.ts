@@ -1,3 +1,4 @@
+import { shellQuote as quote } from '../core/files.ts';
 import { linkReferences, shareFiles } from '../core/shared.ts';
 import { guardReferences } from './references.ts';
 import { stageCommand } from './stage-command.ts';
@@ -37,7 +38,6 @@ export function preparationErrorLine(error: unknown) {
 }
 const exists = (path: string) => lstat(path).then(() => true, () => false);
 import { isManaged } from './managed-paths.ts';
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** Never follow a project path through a symlink when preparing disposable files. */
 async function inside(root: string, path: string) {

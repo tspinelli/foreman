@@ -12,10 +12,6 @@ export function fallbackTitle(text: string) {
   return first.slice(0, 71).replace(/\s+\S*$/, '').slice(0, 70).trimEnd();
 }
 
-export function guessKind(text: string) {
-  return /\?$|^(what|why|how|which|can|could|does|is|should|where|when)\b|\b(look into|compare|find out|investigate|research)\b/i.test(text.trim()) ? 'research' : 'change';
-}
-
 export function parseBacklog(text: string) {
   const prefix = text.match(/^(?:backlog:[ \t]?|later\s)/i);
   return { text: text.slice(prefix?.[0].length ?? 0), backlog: Boolean(prefix) };

@@ -3,6 +3,7 @@ import { resolve, relative, basename, dirname, join, isAbsolute } from 'node:pat
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { shellQuote as quote } from './files.ts';
 import { ForemanError } from './types.ts';
 import { createServer } from 'node:net';
 const run = promisify(execFile);
@@ -162,7 +163,6 @@ export async function detectBuildGate(folder: string, inventory: string[], pkg: 
   const shared = tracked.filter(path => /\.xcodeproj\/xcshareddata\/xcschemes\/[^/]+\.xcscheme$/.test(path) && !path.split('/').includes('Pods') && path.startsWith(dirname(workspace) === '.' ? '' : dirname(workspace) + '/')).map(path => basename(path, '.xcscheme'));
   const candidates = [...new Set([schemes(String(pkg?.scripts?.ios ?? '')), scripts.flatMap(schemes), defaultScheme ? [defaultScheme] : schemes(just), shared].find(group => group.length) ?? [])];
   if (candidates.length !== 1) return choose('scheme');
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const derived = deps.expo || deps['react-native'] ? ' -derivedDataPath ios/build' : '';
   return { enabled: true, command: `xcodebuild -workspace ${quote(workspace)} -scheme ${quote(candidates[0])} -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'${derived} CODE_SIGNING_ALLOWED=NO build` };

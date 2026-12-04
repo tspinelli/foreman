@@ -38,17 +38,3 @@ export function watchAdmission(store: object, label: string, project: string | n
 export function machineJobs(store: object) {
   return [...jobs.get(store)?.values() ?? []].map(({ replay, ...job }) => ({ ...job, reason: schedulerWaitMessage(job.reason) }));
 }
-
-export function moveMachineJob(store: object, id: string) {
-  const entries = jobs.get(store);
-  const target = entries?.get(id);
-  if (!entries || !target?.waiting) return false;
-  for (const entry of entries.values()) {
-    if (entry === target || !entry.front) continue;
-    entry.front = false;
-    entry.replay(entry.reason);
-  }
-  target.front = true;
-  target.replay(target.reason);
-  return true;
-}

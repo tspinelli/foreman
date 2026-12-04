@@ -1,14 +1,13 @@
 import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { atomicWrite, component, missing, withLock } from '../core/files.ts';
+import { atomicWrite, component, missing, shellQuote as quote, withLock } from '../core/files.ts';
 import type { ForemanStore, Project } from '../core/index.ts';
 import { erase, insideRoot, measuredBytes, protectedOwner, type StorageItem } from './cleanup.ts';
 import { simulatorTarget } from './try-simulator.ts';
 
 export const cacheRetryMarker = 'Xcode reported a failed build with the compilation cache on, so Foreman built it once more with the cache off.';
 const preparingOrRunning = new Set<string>();
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 export async function simulatorCommand(command: string, project: Project, cwd: string) {
   if (/\{device\}|(?:^|[\s"'])--udid(?=$|[\s="';&|])|(?:^|[\s"'])-sdk(?:["']?\s+|=)["']?iphoneos[\d.]*\b|platform=iOS\b(?![ \t]+Simulator\b)/i.test(command)) return false;

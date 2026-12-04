@@ -4,19 +4,11 @@ import type { Gate } from '../core/index.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { sortFailures } from './snapshots.ts';
 
-function playwrightSummary(output: string, status: 'failed' | 'flaky' | 'interrupted'): string[] {
+function playwrightSummary(output: string, status: 'failed' | 'interrupted'): string[] {
   const section = new RegExp(`^[ \\t]*[1-9]\\d* ${status}[ \\t]*\\r?\\n((?:[ \\t]+[^\\r\\n]+:\\d+:\\d+ › [^\\r\\n]+(?:\\r?\\n|$))+)`, 'gm');
   const entries = [...output.matchAll(section)].at(-1)?.[1] ?? '';
   return [...new Set(entries.trim().split(/\r?\n/).filter(Boolean)
     .map(line => 'FAIL ' + line.trim().replace(/:\d+:\d+(?= › )/, '')))];
-}
-export function playwrightFlaky(output: string): string[] {
-  return playwrightSummary(stripVTControlCharacters(output), 'flaky');
-}
-export function baseKeys(output: string, roots: string[]) {
-  const problems = problemLines(output, roots);
-  const flaky = playwrightFlaky(output).filter(key => !problems.includes(key));
-  return { problems, flaky };
 }
 export function baseEnvironment(output: string, failing: number): string | undefined {
   if (failing < 5) return;

@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { ForemanError } from './types.ts';
 
+export const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+
 const locks = new Map<string, Promise<void>>();
 
 /** Shared across store instances in this process. Always lock before reading for an update. */

@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { ChatMessage, ForemanStore, Project, Task } from '../core/index.ts';
 import { buildBlockerKind } from './build-queue.ts';
 import { firstLine } from './landing.ts';
-import { typicalCheckMinutes } from './overlap.ts';
+
+// Typical check minutes measured Nov 22.
+const typicalCheckMinutes = 6;
 
 type Scope = 'task' | 'project';
 

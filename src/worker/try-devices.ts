@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { shellQuote } from '../core/files.ts';
 import { ForemanError, type Task } from '../core/index.ts';
 import { subscriptionEnvironment } from './runner.ts';
 
@@ -82,8 +83,6 @@ export class TryDevices {
 }
 
 interface DeviceTarget { device: true; id: string; name: string; model: string; status: string; pickable: boolean }
-
-const shellQuote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 
 export function deviceScript(template: string, devices: DeviceResults, xcrun: string) {
   const [first, ...others] = devices.filter(d => d.status === 'waiting').map(d => d.id);
