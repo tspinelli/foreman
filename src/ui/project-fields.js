@@ -1,6 +1,11 @@
 import { esc, store, pcOf, PROJECT_COLORS, jiraKeys, modelRuleFields, testFileLimits } from "./app.js";
 import { retentionField } from "./setup.js";
 
+function releaseTargetOptions(targets, selected) {
+  return '<option value="">Find it automatically</option>' + targets.map(({ name }) =>
+    `<option value="${esc(name)}"${name === selected ? " selected" : ""}>${esc(name)}</option>`).join("");
+}
+
 export function projectFieldGroups(pr, branches) {
   const base = branches?.length
     ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
@@ -50,6 +55,9 @@ export function projectFieldGroups(pr, branches) {
       <p id="pf-try-hint" class="hint">Use one line per target with these fields in order. Name | full command | optional faster command that loads code into an installed app | optional comma-separated native paths | optional clean build flag. Leave native paths empty to use detected defaults.
       Foreman fills {port} with a free local port. Use {device} in one full command and leave the faster command empty to build once and install on all selected devices.
       To offer a clean build, add its flag in the fifth field. Foreman puts the flag at {clean}, if present, or at the end of the command.</p></div>
+      ${pr.id ? `<div><label for="pf-release-target">Release build target</label>
+        <select id="pf-release-target" aria-describedby="pf-release-target-hint">${releaseTargetOptions(pr.try || [], pr.release_target)}</select>
+        <p class="hint" id="pf-release-target-hint">Choose the Try it target that builds and installs a release app. Find it automatically uses the first device or simulator command Foreman recognises as a release build.</p></div>` : ""}
       <div><label><input id="pf-screen-proof" type="checkbox" ${pr.screen_proof?.enabled ? "checked" : ""}> Prove simulator fixes with screenshots</label>
         <p class="hint">For a fix you reported on a device, Foreman can capture the screen before and after on your simulator.</p></div>
       <div><label for="pf-screen-proof-command">Screen proof command</label><input id="pf-screen-proof-command" class="path" value="${esc(pr.screen_proof?.command || "")}" aria-describedby="pf-screen-proof-hint">
@@ -87,9 +95,20 @@ export function projectFields(project, branches) {
     <section class="card form"><h2>Agents</h2>${fields.coder}${fields.rules}</section>${fields.connections}`;
 }
 
+function tryTargets(text) {
+  return text.split("\n").map(l => l.split("|").map(x => x.trim())).filter(x => x[0] && x[1])
+    .map(([name, full, fast, native, flag]) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native: native.split(",").map(x => x.trim()).filter(Boolean) } : {}), clean_flag: flag || undefined }));
+}
+
+export function syncReleaseTargets(form, selected) {
+  const picker = form.querySelector("#pf-release-target");
+  picker.innerHTML = releaseTargetOptions(tryTargets(form.querySelector("#pf-try").value), selected ?? picker.value);
+}
+
 export function readTryFields(v) {
   return {
-    try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast, native, flag]) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native: native.split(",").map(x => x.trim()).filter(Boolean) } : {}), clean_flag: flag || undefined })),
+    try: tryTargets(v("pf-try")),
+    release_target: document.getElementById("pf-release-target")?.value,
     screen_proof: { enabled: document.getElementById("pf-screen-proof").checked, command: v("pf-screen-proof-command") },
   };
 }

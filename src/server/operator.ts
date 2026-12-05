@@ -6,6 +6,7 @@ import { attemptStart, nextTry, operatorHiccup } from '../core/task-stop.ts';
 import { transitionStamp } from '../core/transitions.ts';
 import { git } from '../worker/git.ts';
 import { repairNames } from '../worker/build-errors.ts';
+import { refreshLaunchReason } from '../worker/launch-check.ts';
 import type { TryManager } from '../worker/try.ts';
 import { buildDetails, ProjectRepairBusy, repairBuild, stuckRecheck } from './builds.ts';
 
@@ -35,6 +36,7 @@ export class StuckOperator {
     this.running = true;
     try {
       for (const task of await this.store.listTasks()) {
+        if (task.state === 'ready' && !task.trying?.running) await refreshLaunchReason(this.store, task);
         if (task.state === 'stuck' && task.worktree && !task.trying?.running) await this.handle(task);
         else this.skipped.delete(task.id);
       }

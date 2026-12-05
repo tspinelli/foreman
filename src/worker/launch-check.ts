@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { setupSource } from '../core/repositories.ts';
 import { launchCheckText } from '../core/owner-asks.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
+import type { TryTarget } from '../core/types.ts';
 import { taskTree } from './build-copy.ts';
 import { testPath } from './config.ts';
 import { git } from './git.ts';
@@ -12,6 +13,10 @@ export { launchCheckText };
 export function appSource(path: string) {
   return !testPath(path) && !/(?:^|\/)__snapshots__\//i.test(path) && !/\.(?:snap|mdx?|txt|rst)$/i.test(path)
     && !/^(?:docs|\.foreman)\//i.test(path);
+}
+
+export function launchSources(project: Project, files: string[]) {
+  return files.filter(file => appSource(file) && appSource(join(project.subdir, file)));
 }
 
 export async function launchTargets(project: Project, cwd: string) {
@@ -41,6 +46,12 @@ export async function releaseTarget(project: Project, cwd: string, targets?: Awa
   }
 }
 
+export async function pickLaunchTarget(project: Project, cwd: string, targets: TryTarget[], earlier?: string) {
+  return targets.find(target => target.name === project.release_target)?.name
+    ?? await releaseTarget(project, cwd, targets)
+    ?? targets.find(target => target.name === earlier)?.name;
+}
+
 export function installEvidence(run: Pick<NonNullable<Task['trying']>, 'devices' | 'exit'>, simulatorInstalled?: 'release' | 'development' | 'missing' | 'unknown') {
   return run.devices ? run.devices.some(device => device.status === 'installed') : simulatorInstalled === 'release';
 }
@@ -65,22 +76,38 @@ interface LaunchHost<Context> { save(ctx: Context, update: (task: Task) => Task)
 
 export async function recordLaunchCheck<Context extends { controller: AbortController }>(host: LaunchHost<Context>, ctx: Context, project: Project, task: Task, files: string[], cwd: string) {
   if (task.state === 'landing') return;
-  const sources = files.filter(file => appSource(file) && appSource(join(project.subdir, file)));
+  const sources = launchSources(project, files);
   const targets = sources.length ? await launchTargets(project, cwd) : [];
   if (!targets.length && !task.launch_check) return;
-  const detected = await releaseTarget(project, cwd, targets);
+  const target = await pickLaunchTarget(project, cwd, targets, task.launch_check?.target);
   const tree = targets.length && task.launch_check?.installed_tree ? await currentLaunchTree(task, ctx.controller.signal) : undefined;
   await host.save(ctx, current => {
     const earlier = current.launch_check;
-    const target = detected ?? targets.find(target => target.name === earlier?.target)?.name;
     const keep = tree && earlier?.installed_tree === tree && earlier.target === target;
     return { ...current, launch_check: targets.length ? { ...(keep ? earlier : {}), target, files: sources } : undefined };
   });
 }
 
-export function needsLaunchInstall(task: Task, target: string, tree: string) {
+export function needsLaunchInstall(task: Task, target: string, tree?: string) {
   const check = task.launch_check;
-  return task.state === 'ready' && check?.target === target && (!check.confirmed_at || check.installed_tree !== tree);
+  return task.state === 'ready' && check?.target === target && (!check.confirmed_at || !tree || check.installed_tree !== tree);
+}
+
+export async function launchRequiresFullBuild(task: Task, target: string) {
+  if (task.state !== 'ready' || task.launch_check?.target !== target) return false;
+  return needsLaunchInstall(task, target, await currentLaunchTree(task));
+}
+
+export async function refreshLaunchReason(store: Pick<ForemanStore, 'updateTask'>, task: Task, tree?: string) {
+  const check = task.launch_check;
+  if (task.state !== 'ready' || !check?.confirmed_at || !check.installed_tree || task.needs_you_reason === launchCheckText) return task;
+  tree ??= await currentLaunchTree(task);
+  if (!tree || tree === check.installed_tree) return task;
+  return store.updateTask(task.id, current => {
+    if (current.state !== 'ready' || current.worktree !== task.worktree || current.launch_check?.confirmed_at !== check.confirmed_at ||
+        current.launch_check?.installed_tree !== check.installed_tree) return current;
+    return { ...current, needs_you_reason: launchCheckText };
+  });
 }
 
 export async function recordLaunchInstall(store: Pick<ForemanStore, 'updateTask' | 'appendEvent'>, id: string, target: string, tree: string, signal: AbortSignal) {
@@ -88,7 +115,14 @@ export async function recordLaunchInstall(store: Pick<ForemanStore, 'updateTask'
   await store.updateTask(id, async task => {
     if (signal.aborted || !needsLaunchInstall(task, target, tree) || await currentLaunchTree(task, signal) !== tree || signal.aborted) return task;
     installed_at = new Date().toISOString();
-    return { ...task, needs_you_reason: launchCheckText, launch_check: { ...task.launch_check!, installed_at, installed_tree: tree, confirmed_at: undefined } };
+    return { ...task, needs_you_reason: launchCheckText, launch_check: { ...task.launch_check!, installed_at, installed_tree: tree, confirmed_at: undefined, unknown_tree: undefined } };
   });
   if (installed_at) await store.appendEvent(id, { t: installed_at, type: 'release-build-installed', text: 'Try it installed the release build for this task.', data: { target, tree } });
+}
+
+export async function recordUnknownInstall(store: Pick<ForemanStore, 'updateTask'>, id: string, target: string, tree: string, signal: AbortSignal) {
+  await store.updateTask(id, async task => {
+    if (signal.aborted || !needsLaunchInstall(task, target, tree) || await currentLaunchTree(task, signal) !== tree || signal.aborted) return task;
+    return { ...task, launch_check: { ...task.launch_check!, unknown_tree: tree } };
+  });
 }

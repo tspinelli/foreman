@@ -2,7 +2,7 @@ import { view, store, patch, bind, trail, projectName, loadOverview, mountDiff, 
 import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
-import { projectFieldGroups } from "./project-fields.js";
+import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
 
 const sections = {
   basics: "Basics",
@@ -315,6 +315,7 @@ function bindProjectForm(form, read, write, feedback, project) {
       else input.value = value;
       if (focus && key === focus && (input.type !== "radio" || input.checked)) input.focus();
     }
+    if (keys.includes("pf-try")) syncReleaseTargets(form, keys.includes("pf-release-target") ? values.get("pf-release-target") : undefined);
     if (focus && model.test(focus)) form.querySelector("#mr-research-a").focus();
   };
   form.addEventListener("submit", e => e.preventDefault());
@@ -339,6 +340,7 @@ function bindProjectForm(form, read, write, feedback, project) {
     // The research picker also updates its companion controls on the document's change handler.
     const changed = () => {
       if (!form.isConnected) return;
+      if (input.id === "pf-try") syncReleaseTargets(form);
       const currentValues = controls(), next = read();
       const changes = projectChanges(observed, next);
       // Jira choices load independently. A change elsewhere must never write the workflow form.

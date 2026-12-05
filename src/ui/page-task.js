@@ -13,7 +13,7 @@ function launchCheckCard(task, view) {
   if (!view) return "";
   const { target, files } = task.launch_check;
   const choose = view.targets.length ? `<div class="form"><label for="launch-target">Release build target</label>
-    <p class="hint" id="launch-target-help">Choose the Try it target that installs a release build for this project.</p>
+    <p class="hint" id="launch-target-help">Choose the Try it target that installs a release build. Foreman remembers the first choice for this project. You can change it in Project settings.</p>
     <select id="launch-target" aria-describedby="launch-target-help">${view.targets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
     <div class="actions"><button type="button" id="launch-check-action" class="primary">Use this as the release build</button></div></div>`
     : '<p class="empty">No device or simulator targets are available. Check the Try it targets in Project settings.</p>';
@@ -22,8 +22,22 @@ function launchCheckCard(task, view) {
     <details class="adv" id="launch-check-files"><summary>Changed app files</summary><ul class="rows">${files.map(file => `<li><span class="sub"><code>${esc(file)}</code></span></li>`).join("")}</ul></details>
     ${view.installed ? `<p class="hint">Open the installed app and wait for it to get past the splash screen before confirming.</p>
       <div class="actions"><button type="button" class="primary" id="launch-check-action">Release build opened past the splash screen</button></div>`
-      : target ? `<p class="hint">Open <a href="#try-it">Try it</a> and build and install <strong>${esc(target)}</strong>. The launch confirmation appears after the install.</p>` : choose}
+      : target ? `<p class="hint">Open <a href="#try-it">Try it</a> and choose <strong>${esc(target)}</strong>. Foreman will do a full release build and install.</p>
+        ${view.unknown ? `<p class="hint">Foreman could not verify the install, so the confirmation button is hidden.
+          Foreman may be unable to find the app’s bundle identifier, find a matching simulator, or read the installed app.
+          Check the bundle identifier and use the simulator’s exact name as the Try it target name or pass it with <code>--device &quot;Simulator name&quot;</code>. You can also use a connected device.</p>`
+          : '<p class="hint">The launch confirmation appears after Foreman verifies the install.</p>'}` : choose}
     <p id="launch-check-error" class="hint inline-error" role="alert" hidden></p></section>`;
+}
+
+function launchBypassHint(task, actions) {
+  if (!["stuck", "decision"].includes(task.state) || !task.launch_check || task.launch_check.confirmed_at) return "";
+  if (actions.includes(' data-act="accept-anyway"')) return '<p class="hint">Accept anyway lands this without the release build launch check.</p>';
+  return actions.includes(' data-act="accept"') ? '<p class="hint">Accepting here lands this without the release build launch check.</p>' : "";
+}
+
+function quietLaunchAccept(scope, launchCheck) {
+  if (launchCheck) scope.querySelectorAll('button[data-act="accept"].primary').forEach(button => button.classList.replace("primary", "quiet"));
 }
 
 function reviewNotes(groups = {}) {
@@ -354,8 +368,11 @@ export const task = {
         stoppedActions: finishStop ? actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label }) : "",
       }) : "";
       const trySection = showingChanges ? "" : tryHtml(t, this.project);
-      const railActions = (task, options) =>
-        (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) ? "" : actionsHtml(task, { ...options, move: this.featureMove });
+      const railActions = (task, options) => {
+        if (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) return "";
+        const actions = actionsHtml(task, { ...options, move: this.featureMove });
+        return actions + launchBypassHint(task, actions);
+      };
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];
       const imageUrl = file => `/api/tasks/${encodeURIComponent(t.id)}/snapshot?file=${encodeURIComponent(file)}`;
@@ -500,6 +517,7 @@ export const task = {
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);
+      quietLaunchAccept(view, this.data.launch_check);
       // The diff lives outside the repainted region so comments and scroll survive live updates.
       const review = mergeReviewModule.syncMergeReview(document.getElementById("merge-diff-host"), t, api, mountDiff);
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);

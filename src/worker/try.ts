@@ -25,7 +25,7 @@ import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './
 import { admitLight } from './machine.ts';
 import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
 import { tryPhase, otherWork, waitPhase, prepareStep } from './try-progress.ts';
-import { installEvidence, needsLaunchInstall, newSimulatorRelease, recordLaunchInstall } from './launch-check.ts';
+import { installEvidence, launchRequiresFullBuild, needsLaunchInstall, newSimulatorRelease, recordLaunchInstall, recordUnknownInstall } from './launch-check.ts';
 export { nativeDefaults } from './build-copy.ts';
 type ReportPhase = (step: string, line: string) => Promise<void>;
 interface Trying {
@@ -256,10 +256,12 @@ export class TryManager {
         };
         const cwd = devices ? task.worktree : (await prepareTree(preparedTree)).cwd;
         const full = devices || own || input.force === true || input.mode === 'full';
-        const preview = full ? undefined : await this.#targetStatus(project, task, cwd, target);
+        const launchBuild = !full && await launchRequiresFullBuild(task, target.name);
+        const preview = full || launchBuild ? undefined : await this.#targetStatus(project, task, cwd, target);
         const mode = preview && (preview.status === 'ready' || preview.status === 'test') ? 'fast' : 'full';
         const testCopy = preview ? 'testCopy' in preview : !devices && !own && !await simulatorTarget(target, cwd);
         const reason = devices ? 'Building once and installing on the selected devices.' : own ? "Running your command in this task's copy of the code." :
+          launchBuild ? 'Building the full app for the release launch check.' :
           testCopy && mode === 'fast' ? 'Starting the test copy' : preview?.reason || 'Building the app because you asked for a full build.';
         const simulator = preview && 'simulator' in preview ? preview.simulator : undefined;
         const expo = preview && 'expo' in preview ? preview.expo : undefined;
@@ -480,6 +482,7 @@ export class TryManager {
           if (launchTree && !ctx.stopping && !failure) {
             const installedApp = target && await simulatorTarget(target, cwd);
             if (installEvidence(ctx.value, newSimulatorRelease(previousInstall, installedApp))) await recordLaunchInstall(this.store, ctx.id, ctx.value.target, launchTree, signal);
+            else if (installedApp?.installed === 'unknown') await recordUnknownInstall(this.store, ctx.id, ctx.value.target, launchTree, signal);
           }
           if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, Boolean(ctx.value.clean), fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });

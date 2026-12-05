@@ -908,17 +908,16 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         const [events, runs] = await stages.records(id);
         return send(res, { review_rounds: reviewView(events, runs) });
       }
-      const task = await store.getTask(match[1]);
+      const { task, launch_check } = await launchCheckView(store, await store.getTask(match[1]));
       const can_move_to_feature = !featureMoveProblem(task, taskStepRunning(task.id));
       const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key ?? '';
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
       const checks = view === null || view === 'checks';
       const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
-      const [{ events, runs, staged, landing_position }, reviews, features, launch_check] = await Promise.all([
+      const [{ events, runs, staged, landing_position }, reviews, features] = await Promise.all([
         stages.detail(task),
         history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
         task.feature || can_move_to_feature ? featuresFor(store, task.project) : [],
-        launchCheckView(store, task),
       ]);
       const projectTasks = can_move_to_feature && features.some(feature => feature.state === 'open') ? await store.listTasks(task.project) : [];
       const task_features = features.map(({ name, branch, state }) => ({

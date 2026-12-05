@@ -93,6 +93,7 @@ export interface Project {
   load_flaky?: { test: string; count: number; last: number; task: string }[];
   reference?: string[];
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
+  release_target?: string;
   screen_proof?: { enabled: boolean; command: string };
   prepare?: { generated_from?: Record<string, string[]>; packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
   build_gate?: { command: string; enabled: boolean };
@@ -232,7 +233,7 @@ export interface Task {
     pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; testCopy?: boolean; verification?: 'waiting' | 'confirmed' | 'failed'; confirmed_at?: string; launch_requested_at?: string; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;
-  launch_check?: { target?: string; files: string[]; installed_at?: string; installed_tree?: string; confirmed_at?: string };
+  launch_check?: { target?: string; files: string[]; installed_at?: string; installed_tree?: string; confirmed_at?: string; unknown_tree?: string };
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   test_updates?: (TestUpdate & { key: string })[];

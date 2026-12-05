@@ -6,9 +6,9 @@ import { ForemanError, type Project, type Task } from '../core/types.ts';
 import { featuresFor, featureFinish, type Feature } from '../core/features.ts';
 import { object, safeBranch } from '../core/validation.ts';
 import { readyReason } from '../core/transitions.ts';
-import { featureHead, git, resolveBase, ensureWorktree, workdir } from '../worker/git.ts';
+import { featureHead, git, resolveBase, ensureWorktree, workdir, changedFiles } from '../worker/git.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
-import { currentLaunchTree, launchTargets } from '../worker/launch-check.ts';
+import { currentLaunchTree, launchCheckText, launchSources, launchTargets, pickLaunchTarget, refreshLaunchReason } from '../worker/launch-check.ts';
 
 async function featureFile(store: ForemanStore, project: Project) {
   return store.path('features', project.id + '.json');
@@ -167,10 +167,22 @@ export async function taskTry(store: ForemanStore, trying: TryManager, id: strin
   return { targets, copy };
 }
 
-async function launchTargetNames(store: ForemanStore, task: Task) {
-  const project = await store.getProject(task.project);
+async function taskLaunchTargets(project: Project, task: Task) {
   const cwd = task.worktree && await workdir(task.worktree, project.subdir).catch(() => undefined);
-  return cwd ? (await launchTargets(project, cwd)).map(target => target.name) : [];
+  return { cwd, targets: cwd ? await launchTargets(project, cwd) : [] };
+}
+
+async function backfillLaunchCheck(store: ForemanStore, task: Task) {
+  if (task.kind || task.feature_work || !task.worktree) return task;
+  const project = await store.getProject(task.project);
+  if (!project.try?.length) return task;
+  const { cwd, targets } = await taskLaunchTargets(project, task);
+  if (!cwd || !targets.length) return task;
+  const files = launchSources(project, await changedFiles(task, project, AbortSignal.timeout(10_000)).catch(() => []));
+  if (!files.length) return task;
+  const target = await pickLaunchTarget(project, cwd, targets);
+  return store.updateTask(task.id, current => current.state === 'ready' && !current.launch_check && current.worktree === task.worktree
+    ? { ...current, needs_you_reason: launchCheckText, launch_check: { target, files } } : current);
 }
 
 async function releaseInstalled(task: Task) {
@@ -179,11 +191,26 @@ async function releaseInstalled(task: Task) {
 }
 
 export async function launchCheckView(store: ForemanStore, task: Task) {
+  if (task.state === 'ready' && !task.launch_check) task = await backfillLaunchCheck(store, task);
+  let targets: string[] = [];
+  if (task.state === 'ready' && task.launch_check && !task.launch_check.target) {
+    const project = await store.getProject(task.project);
+    targets = (await taskLaunchTargets(project, task)).targets.map(target => target.name);
+    const target = project.release_target;
+    if (target && targets.includes(target)) {
+      task = await store.updateTask(task.id, current => current.state === 'ready' && current.worktree === task.worktree && current.launch_check && !current.launch_check.target
+        ? { ...current, launch_check: { ...current.launch_check, target } } : current);
+    }
+  }
   const check = task.launch_check;
-  if (task.state !== 'ready' || !check) return;
-  const installed = await releaseInstalled(task);
-  if (installed && check.confirmed_at) return;
-  return { installed, targets: check.target ? [] : await launchTargetNames(store, task) };
+  if (task.state !== 'ready' || !check) return { task };
+  const tree = check.installed_tree || check.unknown_tree ? await currentLaunchTree(task) : undefined;
+  const installed = Boolean(tree && check.installed_tree === tree);
+  if (installed && check.confirmed_at) return { task };
+  if (tree && check.confirmed_at) task = await refreshLaunchReason(store, task, tree);
+  if (task.state !== 'ready' || !task.launch_check) return { task };
+  const unknown = Boolean(!installed && tree && check.unknown_tree === tree);
+  return { task, launch_check: { installed, targets: check.target ? [] : targets, ...(unknown ? { unknown } : {}) } };
 }
 
 async function updateLaunchCheck(store: ForemanStore, id: string, input: unknown) {
@@ -201,8 +228,14 @@ async function updateLaunchCheck(store: ForemanStore, id: string, input: unknown
       return { ...task, needs_you_reason: readyReason, launch_check: { ...check, confirmed_at: at } };
     }
     if (check.target) throw new ForemanError('This task already has a release build target.', 409);
-    if (!(await launchTargetNames(store, task)).includes(input.target)) throw new ForemanError('Choose one of this project’s device or simulator targets.');
-    return { ...task, launch_check: { ...check, target: input.target } };
+    const target = input.target;
+    return withLock(join(store.root, 'project-input'), async () => {
+      const project = await store.getProject(task.project);
+      const { targets } = await taskLaunchTargets(project, task);
+      if (!targets.some(option => option.name === target)) throw new ForemanError('Choose one of this project’s device or simulator targets.');
+      if (!project.release_target) await store.writeProject({ ...project, release_target: target });
+      return { ...task, launch_check: { ...check, target } };
+    });
   });
   if (confirmed) await store.appendEvent(id, { t: at, type: 'release-build-opened', text: 'You confirmed the release build opened past the splash screen.', data: {} });
   return { task };
