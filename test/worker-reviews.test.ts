@@ -162,7 +162,7 @@ test('a P1-only review keeps a P2 data-loss note without asking the reviewer', a
 
 test('scenario: imported task work stops the gate before a reviewer runs', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  const source = await f.store.createTask(f.task.project, { title: 'Other task', request: 'Add other.txt' });
+  const source = await f.store.createTask(f.task.project, { title: 'Other task', request: 'Add other.txt', backlog: true });
   const branch = 'foreman/' + source.id;
   await f.store.updateTask(source.id, task => ({ ...task, branch }));
   f.git('switch', '-qc', branch);
@@ -180,6 +180,7 @@ test('scenario: imported task work stops the gate before a reviewer runs', async
   assert.ok((await f.store.transition(task.id, 'retry')).ok);
   await f.state('ready');
   assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'code').length, runs.filter(r => r.step === 'code').length);
+  assert.deepEqual(await f.store.readRuns(source.id), []);
 });
 
 test('scenario: an observed Try it replay is saved as an owner check at Ready', async t => {
