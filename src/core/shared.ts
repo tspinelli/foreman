@@ -99,9 +99,19 @@ export async function withheldInTree(project: Project, tree: string, ref: string
 
 export const withheldBaseAdvice = "This file is tracked on the base branch itself, so it is not part of the task's commits. In your own checkout, run git rm --cached on it and commit, or stop sharing it, then start the task again.";
 export function withheldEditedAdvice(path: string, base: string) {
-  return `The task changed this file, but it is tracked on the base branch. In the task copy, restore the base version with git checkout ${shellQuote(base)} -- ${shellQuote(path)}, commit, then choose Try again.`;
+  return `The task changed this file, but it is tracked on the base branch. In the task copy, restore the base version with git checkout ${shellQuote(base)} -- ${shellQuote(':(top,literal)' + path)}, commit, then choose Try again.`;
 }
-export const withheldPushedHistoryAdvice = 'These commits are already pushed, so rewriting them changes a shared branch. The simpler fix is to start a new feature branch from the base, move the work there without that file, and cancel this one. If you do rewrite them, force-push the feature branch, then choose Try again.';
+export function withheldHistoryAdvice(branch: string, state: 'pushed' | 'partly' | 'local') {
+  const passwordAdvice = 'If the file holds a real password or key, change it, because the old commits still contain it.';
+  const move = 'start a new feature branch from the base, move the work there without that file, and cancel this task';
+  if (state === 'local') {
+    return `These commits are only in your local copy. Rewrite them so the file is absent from all of them, then choose Try again. Or ${move}. ${passwordAdvice}`;
+  }
+  const location = state === 'pushed'
+    ? `These commits are already pushed to origin/${branch}.`
+    : `Some of these commits are already pushed to origin/${branch} and some are only in your local copy.`;
+  return `${location} You can ${move}. Once the work has moved, delete ${branch} on the remote. Or rewrite the commits to remove the file, force-push the feature branch, and choose Try again. ${passwordAdvice}`;
+}
 
 // Ask Git about paths, never blobs. A deleted secret can still be recovered from a commit.
 export async function hasProtectedGitFiles(project: Project, tree = project.repo) {

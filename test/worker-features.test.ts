@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { transition } from '../src/core/transitions.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
+import { queueFeatureUpdates } from '../src/worker/feature-updates.ts';
 import { createFeature, featureAction } from '../src/server/features.ts';
 import { createServer } from '../src/server/app.ts';
 import { httpFetch, memoryAgent } from './http-fixture.ts';
@@ -242,8 +243,103 @@ test('scenario: feature landing stops when an earlier commit held a withheld sha
   assert.equal(update.state, 'stuck', update.needs_you_reason);
   assert.match(update.needs_you_reason, /^An earlier commit on this feature branch contains \.fake-withheld\.txt/);
   assert.match(update.needs_you_reason, /already pushed.*new feature branch/);
+  assert.ok(update.needs_you_reason.includes(`already pushed to origin/${branch}`));
+  assert.ok(update.needs_you_reason.includes(`cancel this task. Once the work has moved, delete ${branch} on the remote`));
+  assert.match(update.needs_you_reason, /password or key/);
   assert.equal(stuckReason(update.needs_you_reason).key, 'withheld-history');
   const ref = (name: string) => execFileSync('git', ['--git-dir', remote, 'rev-parse', name], { encoding: 'utf8' }).trim();
   assert.equal(ref('main'), base);
   assert.equal(ref(branch), tip);
+});
+
+test('scenario: feature Update gives history advice when the withheld shared file is still tracked', async t => {
+  const f = await fixture(t), file = 'assets/withheld-fixture.txt', remote = join(f.root, 'feature-origin.git');
+  await mkdir(join(f.repo, 'assets'));
+  await writeFile(join(f.repo, file), 'Base fixture\n');
+  await writeFile(join(f.repo, 'assets/.fake-shared.txt'), 'Shared fixture\n');
+  f.git('add', file); f.git('commit', '-qm', 'Track the base fixture');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  const project = { ...await f.store.getProject('trial'), base: 'main', share: ['assets'], share_agents: { [file]: false } };
+  await f.store.writeProject(project);
+  const branch = (await createFeature(f.store, project, 'Background Assets')).branch, copy = join(f.root, 'feature-copy');
+  f.git('worktree', 'add', '--detach', copy, 'HEAD');
+  await writeFile(join(copy, file), 'Feature fixture\n');
+  await writeFile(join(copy, 'answer.js'), 'export const answer = 42;\n');
+  f.git('-C', copy, 'commit', '-qam', 'Edit the withheld fixture');
+  f.git('-C', copy, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+  f.git('commit', '--allow-empty', '-qm', 'Advance the base'); f.git('push', '-q', 'origin', 'main');
+
+  assert.ok((await f.store.transition(f.task.id, 'cancel')).ok);
+  await f.start();
+  const update = await until(async () => (await f.store.listTasks('trial')).find(task =>
+    task.feature_work?.action === 'sync' && ['done', 'stuck'].includes(task.state)));
+  assert.equal(update.state, 'stuck', update.needs_you_reason);
+  assert.equal(stuckReason(update.needs_you_reason).key, 'withheld-tracked');
+  assert.ok(update.needs_you_reason.includes(`These commits are already pushed to origin/${branch}`));
+  assert.doesNotMatch(update.needs_you_reason, /restore the base version|The task changed this file/);
+});
+
+test('scenario: feature Update gives base advice when only the base changed a withheld shared file', async t => {
+  const f = await fixture(t), file = '.fake-withheld.txt', remote = join(f.root, 'feature-origin.git');
+  const baseCopy = join(f.root, 'base-copy'), featureCopy = join(f.root, 'feature-copy');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await writeFile(join(f.repo, file), 'Shared fixture\n');
+  f.git('worktree', 'add', '--detach', baseCopy, 'HEAD');
+  const baseGit = (...args: string[]) => f.git('-C', baseCopy, ...args);
+  await writeFile(join(baseCopy, file), 'Base fixture\n');
+  baseGit('add', '-f', file); baseGit('commit', '-qm', 'Track the withheld fixture on the base');
+  baseGit('push', '-q', 'origin', 'HEAD:main');
+  const project = { ...await f.store.getProject('trial'), base: 'main', share: [file], share_agents: { [file]: false } };
+  await f.store.writeProject(project);
+  const branch = (await createFeature(f.store, project, 'Background Assets')).branch;
+  f.git('worktree', 'add', '--detach', featureCopy, baseGit('rev-parse', 'HEAD'));
+  await writeFile(join(featureCopy, 'answer.js'), 'export const answer = 42;\n');
+  f.git('-C', featureCopy, 'commit', '-qam', 'Fix the answer on the feature');
+  f.git('-C', featureCopy, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+  await writeFile(join(baseCopy, file), 'Updated base fixture\n');
+  baseGit('commit', '-qam', 'Edit the withheld fixture on the base');
+  baseGit('push', '-q', 'origin', 'HEAD:main');
+
+  assert.ok((await f.store.transition(f.task.id, 'cancel')).ok);
+  await f.start();
+  const update = await until(async () => (await f.store.listTasks('trial')).find(task =>
+    task.feature_work?.action === 'sync' && ['done', 'stuck'].includes(task.state)));
+  assert.equal(update.state, 'stuck', update.needs_you_reason);
+  assert.equal(stuckReason(update.needs_you_reason).key, 'withheld-tracked');
+  assert.match(update.needs_you_reason, /tracked on the base branch itself.*git rm --cached/);
+  assert.doesNotMatch(update.needs_you_reason, /Rewrite them|new feature branch/);
+});
+
+test('scenario: feature landing distinguishes partly pushed withheld history', async t => {
+  const f = await fixture(t), file = '.fake-withheld.txt', remote = join(f.root, 'feature-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await writeFile(join(f.repo, file), 'Fixture only\n');
+  const project = { ...await f.store.getProject('trial'), base: 'main', share: [file], share_agents: { [file]: false } };
+  await f.store.writeProject(project);
+  const branch = (await createFeature(f.store, project, 'Background Assets')).branch, copy = join(f.root, 'feature-copy');
+  f.git('worktree', 'add', '--detach', copy, 'HEAD');
+  await writeFile(join(copy, file), 'Fixture only\n');
+  await writeFile(join(copy, 'answer.js'), 'export const answer = 42;\n');
+  f.git('-C', copy, 'add', '-f', file, 'answer.js'); f.git('-C', copy, 'commit', '-qm', 'Track the withheld fixture');
+  f.git('-C', copy, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+  f.git('commit', '--allow-empty', '-qm', 'Advance the base'); f.git('push', '-q', 'origin', 'main');
+
+  assert.ok((await f.store.transition(f.task.id, 'cancel')).ok);
+  await queueFeatureUpdates(f.store, [], await f.store.readSettings());
+  const update = (await f.store.listTasks('trial')).find(task => task.feature_work?.action === 'sync');
+  assert.ok(update?.worktree && update.branch);
+  f.git('worktree', 'add', '-qb', update.branch, update.worktree, update.base!);
+  f.git('-C', update.worktree, 'rm', '--', file); f.git('-C', update.worktree, 'commit', '-qm', 'Untrack the withheld fixture locally');
+  await f.start();
+  const stopped = await until(async () => {
+    const current = await f.store.getTask(update.id);
+    return ['done', 'stuck'].includes(current.state) && current;
+  });
+  assert.equal(stopped.state, 'stuck', stopped.needs_you_reason);
+  assert.equal(stuckReason(stopped.needs_you_reason).key, 'withheld-history');
+  assert.ok(stopped.needs_you_reason.includes(`Some of these commits are already pushed to origin/${branch} and some are only in your local copy`));
+  assert.doesNotMatch(stopped.needs_you_reason, /These commits are already pushed/);
 });

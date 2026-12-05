@@ -318,6 +318,7 @@ test('scenario: landing tells you to restore a base-tracked withheld file the ta
   const stopped = await f.state('stuck');
   assert.equal(stuckReason(stopped.needs_you_reason).key, 'withheld-tracked');
   assert.match(stopped.needs_you_reason, /tracked on the base branch.*restore the base version/);
+  assert.ok(stopped.needs_you_reason.includes(`':(top,literal)${file}'`));
   assert.doesNotMatch(stopped.needs_you_reason, /Remove it from the task's commits/);
 });
 

@@ -10,7 +10,7 @@ import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
 import { landedProjectMap } from './map-refresh.ts';
 import { appendLesson } from '../core/context.ts';
-import { oncePerRun, shareFiles, withheldBaseAdvice, withheldEditedAdvice, withheldInTaskHistory, withheldInTree, withheldPushedHistoryAdvice } from '../core/shared.ts';
+import { oncePerRun, shareFiles, withheldBaseAdvice, withheldEditedAdvice, withheldHistoryAdvice, withheldInTaskHistory, withheldInTree } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
 import { fullSuite, requiredGates } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
@@ -371,16 +371,42 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   };
   const secretsClear = async (fetched?: string) => {
     const run = (args: string[]) => git(task.worktree!, args, signal);
+    const parent = fetched ?? task.base!;
+    const historyAdvice = async (branch: string, path: string) => {
+      const pathspec = `:(literal)${path}`;
+      const history = await run(['--no-replace-objects', 'log', '--no-show-signature', '--full-history', '-z', '--format=%H %P', `${parent}..HEAD`, '--', pathspec]);
+      const commits: string[] = [];
+      for (const entry of history.split('\0').filter(Boolean)) {
+        const [commit, ...parents] = entry.split(' ');
+        // A combined diff lists the file only if the merge changed it relative to every parent.
+        if (parents.length > 1 && !await run(['--no-replace-objects', 'diff-tree', '-c', '-r', '--no-commit-id', '--name-only', '-z', '--no-renames',
+          '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', commit, '--', pathspec])) continue;
+        commits.push(commit);
+      }
+      if (!commits.length) return withheldBaseAdvice;
+      const remote = await run(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]).catch(error => {
+        if (error.message !== 'git rev-parse failed') throw error;
+        return '';
+      });
+      let pushed = 0;
+      if (remote) for (const commit of commits) {
+        const ancestor = await run(['--no-replace-objects', 'merge-base', '--is-ancestor', commit, remote]).then(() => true, error => {
+          if (error.message !== 'git --no-replace-objects failed') throw error;
+          return false;
+        });
+        if (ancestor) pushed++;
+      }
+      return withheldHistoryAdvice(branch, pushed === 0 ? 'local' : pushed === commits.length ? 'pushed' : 'partly');
+    };
     let squash: { head: string; tree: string; commit: string } | undefined;
     let scan;
     try {
-      const parent = fetched ?? task.base!;
       const [tracked] = await withheldInTree(project, task.worktree!, 'HEAD', signal, parent);
       if (tracked) {
         const path = join(project.subdir, tracked);
-        const onBase = await run(['--no-replace-objects', 'cat-file', '-e', `${parent}:${path}`]).then(() => true, () => false);
         let advice = "Remove it from the task's commits, then choose Try again.";
-        if (onBase) {
+        if (feature) advice = await historyAdvice(feature.branch, path);
+        else if (await run(['--no-replace-objects', 'cat-file', '-e', `${parent}:${path}`]).then(() => true, () => false)) {
           const changed = await run(['--no-replace-objects', 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
             '--ignore-submodules=none', parent, 'HEAD', '--', `:(literal)${path}`]);
           advice = changed ? withheldEditedAdvice(path, parent) : withheldBaseAdvice;
@@ -390,7 +416,8 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       }
       const [earlier] = await withheldInTaskHistory(project, task.worktree!, parent, signal);
       if (earlier && feature) {
-        await stop(`An earlier commit on this feature branch contains ${earlier}, which agents may not read. ${withheldPushedHistoryAdvice}`);
+        const advice = await historyAdvice(feature.branch, join(project.subdir, earlier));
+        await stop(`An earlier commit on this feature branch contains ${earlier}, which agents may not read. ${advice}`);
         return false;
       }
       if ((task.secrets?.sent_back || earlier) && !feature) {

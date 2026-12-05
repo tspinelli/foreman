@@ -18,7 +18,7 @@ import { TryManager } from '../src/worker/try.ts';
 import { prepareStep, waitPhase } from '../src/worker/try-progress.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { tryTargets } from '../src/core/validation.ts';
-import { oncePerRun, shareFiles, withheldInTaskHistory, withholdsSharedFiles } from '../src/core/shared.ts';
+import { oncePerRun, shareFiles, withheldInTaskHistory, withheldHistoryAdvice, withholdsSharedFiles } from '../src/core/shared.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 
 async function repoFixture(t: any, withEnv = true) {
@@ -150,6 +150,14 @@ test('agent sharing explains when a withheld shared file is tracked on the base'
     assert.equal(stuckReason(`Couldn't get the project ready: ${error.message}`).key, 'withheld-tracked');
     return true;
   });
+});
+
+test('withheld feature history advice identifies local commits', () => {
+  const advice = withheldHistoryAdvice('feature/background-assets', 'local');
+  assert.match(advice, /only in your local copy/);
+  assert.doesNotMatch(advice, /already pushed/);
+  assert.match(advice, /cancel this task/);
+  assert.match(advice, /password or key/);
 });
 
 test("agent sharing for a task rejects a withheld file committed after the task's fork point", async t => {
