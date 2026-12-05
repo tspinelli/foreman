@@ -363,6 +363,52 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     }
   });
 
+  await t.test('release page with a feature link puts the feature build first', async subtest => {
+    const path = '/p/ibird-react/release', branch = 'feature/species-navigation';
+    const endpoint = '/api/projects/ibird-react/release';
+    const cuts: { feature?: string }[] = [], notes: { feature?: string }[] = [];
+    const fetchPage = globalThis.fetch;
+    subtest.mock.method(globalThis, 'fetch', (url: string, options?: RequestInit) => {
+      if (url === endpoint + '/checks') return Promise.resolve(Response.json({ checks: [] }));
+      if (options?.method === 'POST' && [endpoint, endpoint + '/notes'].includes(url)) {
+        const body = JSON.parse(String(options.body));
+        (url.endsWith('/notes') ? notes : cuts).push(body);
+        return Promise.resolve(Response.json({ notes: 'Try the species list.', left_out: [] }));
+      }
+      return fetchPage(url, options);
+    });
+    function paintFrame() {
+      for (const [id, callback] of [...frames]) { frames.delete(id); callback(performance.now()); }
+    }
+    await open(path + '?feature=' + encodeURIComponent(branch));
+    paintFrame();
+    const feature = view.querySelector('#feature-builds')!;
+    assert.equal(view.querySelector('.card')?.id, 'feature-builds');
+    assert.equal(feature.querySelector('h2')?.textContent, 'Species navigation');
+    assert.equal(feature.nextElementSibling?.textContent, 'Or cut a build from main');
+    assert.equal(feature.querySelector('button.primary')?.textContent, 'Cut build 240 from ' + branch);
+    assert.equal(view.querySelectorAll('button.primary').length, 1);
+    assert.ok(notes.some(note => note.feature === branch));
+    const baseButton = () => view.querySelector('[data-release-start]')!;
+    assert.equal(baseButton().textContent, 'Cut build 240 from main');
+    assert.ok(!baseButton().hasAttribute('disabled'));
+    const page = shell.current;
+    assert.ok('releaseClick' in page && typeof page.releaseClick === 'function');
+    page.releaseClick(baseButton(), page);
+    paintFrame();
+    assert.equal(cuts.length, 0);
+    assert.match(view.textContent, /This cuts from main, not from Species navigation\./);
+    assert.equal(baseButton().textContent, 'Cut from main anyway');
+    page.releaseClick(baseButton(), page);
+    assert.equal(cuts.length, 1);
+    assert.ok(!Object.hasOwn(cuts[0], 'feature'));
+    await open(path);
+    assert.equal(view.querySelector('button.primary'), baseButton());
+    assert.equal(baseButton().textContent, 'Cut build 240 from main');
+    assert.match(view.textContent, /Cut build 240 from main.*Feature builds/s);
+    assert.match(view.textContent, /Build 239 went out from main with 0 tasks\./);
+  });
+
   await t.test('a late feature review does not redirect after leaving Finish feature', async subtest => {
     const { promise: requested, resolve: markRequested } = Promise.withResolvers<void>();
     const { promise: response, resolve: respond } = Promise.withResolvers<Response>();

@@ -11,7 +11,8 @@ export const release = {
   edits: new Map(),
   async load({ p }) {
     this.selectedStage = null; this.releaseRun = null;
-    this.selectedFeature = new URLSearchParams(location.search).get("feature");
+    this.leadFeature = new URLSearchParams(location.search).get("feature");
+    this.selectedFeature = this.leadFeature; this.lead = null; this.confirmBase = false;
     this.featureNotes = { branch: null, prefill: null, text: "", loading: false, error: "" };
     this.storage = null; this.storageRequest = null; this.storageError = null;
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
@@ -63,6 +64,12 @@ export const release = {
       if (this.releaseRun !== run) { this.releaseRun = run; this.selectedStage = null; }
       const wasRunning = this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running;
       this.data = data;
+      this.lead = data.features?.find(f => f.branch === this.leadFeature);
+      if (this.lead) this.selectedFeature = this.lead.branch;
+      else this.confirmBase = false;
+      const baseTry = document.getElementById("rel-base-try"), rel = document.getElementById("rel");
+      if (this.lead && rel.previousElementSibling === baseTry) rel.after(baseTry);
+      if (!this.lead && rel.nextElementSibling === baseTry) rel.before(baseTry);
       if (wasRunning && !data.state?.running && !data.feature_state?.running && !data.made?.running) void this.checkRelease();
       const released = data.state?.ok ? data.state.finished : undefined;
       const edit = this.edits.get(p);
@@ -88,7 +95,7 @@ export const release = {
     finally { this.storageRequest = null; this.paint(); }
   },
   async act(stop, anyway, feature) {
-    this.error = null; this.busy = true; this.paint();
+    this.error = null; this.busy = true; this.confirmBase = false; this.paint();
     try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : featuresModule.releaseFields(anyway, feature) }); } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
     this.busy = false; if (current === this) await this.refresh();
   },
@@ -119,10 +126,13 @@ export const release = {
     const failed = this.checks?.some(c => c.status === "fail");
     const warned = !failed && this.checks?.some(c => c.status === "warn");
     const unpushed = s?.ok && s.unpushed;
-    const cut = `<button class="primary" data-release-start="${warned ? "anyway" : ""}" ${this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed ? "disabled" : ""}>${this.busy ? "Starting…" : warned ? "Cut anyway" : "Cut"}</button>`;
+    const base = this.data.base || "the base branch";
+    const cut = featuresModule.baseCutButton(this, warned, this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed, esc);
+    const shipped = (s?.tasks?.length || 0) - (s?.skipped?.length || 0);
     const left = progress?.remaining_ms;
     const summary = `<section class="card stack"><h2>${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${live ? "in this release" : "ready to go out"}</h2>
-      <p class="hint" role="status">${live ? `Release in progress. ${left > 0 ? `About ${duration(left)} left.` : "Taking longer than usual."}` : `Usually about ${duration(progress.total_ms)} total. Foreman checks again when you cut.`}</p>
+      <p class="hint" role="status">${live ? `Cutting build ${esc(build || "(number unknown)")} from ${esc(live.branch || base)}. ${left > 0 ? `About ${duration(left)} left.` : "Taking longer than usual."}` : `Usually about ${duration(progress.total_ms)} total. Foreman checks again when you cut.`}</p>
+      ${!live && s?.ok ? `<p>Build ${esc(s.build || "(number unknown)")} went out from ${esc(s.branch || base)} with ${shipped} ${shipped === 1 ? "task" : "tasks"}.</p>` : ""}
       ${list}${live ? "" : `<div class="actions">${cut}</div>`}
       ${!live ? this.checksHtml(failed, warned) : ""}
       ${!live ? '<p class="hint">The release command must set the app’s build number to the exact value Foreman passes as <code>FOREMAN_BUILD</code> before uploading.</p>' : ""}
@@ -186,7 +196,9 @@ export const release = {
       ? `<p class="inline-error" role="alert">${esc(this.storageError)} Close and reopen this section to try again.</p>`
       : `<p class="hint" role="status">Loading storage…</p>`;
     const storage = `<section class="sheet"><details class="adv" id="release-storage"><summary>Kept on this Mac</summary>${kept}</details></section>`;
-    patch(el, `${summary}${railTitle ? `<h2>${esc(railTitle)}</h2>` : ""}${rail}${log}${preflight}${body}${history}${featuresModule.featureReleaseSection(this.data, this, failed, warned, esc)}${jira}${share}${storage}`);
+    const baseHtml = `${summary}${railTitle ? `<h2>${esc(railTitle)}</h2>` : ""}${rail}${log}${preflight}${body}${history}`;
+    const featureHtml = featuresModule.featureReleaseSection(this.data, this, failed, warned, esc);
+    patch(el, featuresModule.releaseOrder(this.lead, featureHtml, baseHtml, esc(base)) + jira + share + storage);
     bind(el.querySelector("[data-watch-release]"), "click", () => {
       const details = el.querySelector("#release-log");
       details.open = true;
@@ -244,5 +256,6 @@ function releaseClick(target, page) {
     go(`/p/${v.p}/chat`); return true;
   }
   const relStart = target.closest("[data-release-start]"), relStop = target.closest("[data-release-stop]");
+  if (relStart && featuresModule.confirmBaseCut(page)) return true;
   if (relStart || relStop) { page.act(Boolean(relStop), relStart?.dataset.releaseStart === "anyway"); return true; }
 }
