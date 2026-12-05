@@ -212,7 +212,11 @@ export function deviceProgress(devices: DeviceResults, step?: (text: string) => 
         if (device !== first) { device.status = 'installing'; step?.('Installing on ' + device.name); }
       }
       else if (marker[3] === '0') device.status = 'installed';
-      else { device.status = 'failed'; device.message = failure(device.name, recent, built); }
+      else {
+        device.status = 'failed';
+        device.message = first && device !== first && first.status === 'failed' && first.message === deviceBuildFailure(first.name)
+          ? deviceBuildFailure(device.name) : failure(device.name, recent, built);
+      }
       if (marker[2] === 'end') active = undefined;
     }
   };

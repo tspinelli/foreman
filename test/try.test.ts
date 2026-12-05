@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture } from './server-fixture.ts';
 import { confirmTaskBundle, simulatorStatus, simulatorTarget } from '../src/worker/try-simulator.ts';
-import { deviceProgress, deviceScript, TryDevices } from '../src/worker/try-devices.ts';
+import { buildFailureLine, deviceProgress, deviceScript, TryDevices } from '../src/worker/try-devices.ts';
 import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
 import { ForemanStore } from '../src/core/index.ts';
@@ -840,6 +840,13 @@ test('the build issue counter joins chunks and counts the final line only once',
   assert.deepEqual(issues, { warnings: 2, errors: 2 });
 });
 
+test('the issue counter bounds an unfinished line', () => {
+  const { issues, feed, flush } = buildIssueCounter();
+  feed('warning: ' + 'x'.repeat(10240));
+  flush();
+  assert.deepEqual(issues, { warnings: 0, errors: 0 });
+});
+
 test('a second device installs a reported app that predates the build', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-device-reuse-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -905,6 +912,30 @@ test('an early device output filter failure drains the build and preserves its s
   assert.match(result.stdout, /FOREMAN_DEVICE a end 37/);
   deviceProgress(devices)(result.stdout);
   assert.match(devices[1].message!, /could not confirm.*Tablet because the output filter failed/);
+});
+
+test('a compile failure survives an output filter failure for every device', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-device-filter-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'awk'), '#!/bin/sh\nIFS= read -r line\necho "$line"\nexit 42\n', { mode: 0o700 });
+  const devices: NonNullable<NonNullable<Task['trying']>['devices']> = [
+    { id: 'a', name: 'Phone', status: 'waiting' },
+    { id: 'b', name: 'Tablet', status: 'waiting' },
+  ];
+  const script = deviceScript("echo 'error: Missing expression'; echo '** BUILD FAILED **'; exit 65", devices, '/usr/bin/false');
+  const result = childProcess.spawnSync('/bin/sh', ['-c', script], {
+    cwd: root, env: { ...process.env, FOREMAN_BUILD_DIR: root, PATH: root + ':' + process.env.PATH },
+    encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /FOREMAN_BUILD_FILTER_FAILED/);
+  deviceProgress(devices)(result.stdout);
+  assert.deepEqual(devices.map(d => d.message), [
+    'Phone was not attempted because the build failed.',
+    'Tablet was not attempted because the build failed.',
+  ]);
+  assert.equal(buildFailureLine(result.stdout), 'error: Missing expression');
 });
 
 test('a failing device reports plainly while the other installs', async t => {

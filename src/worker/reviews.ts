@@ -66,7 +66,29 @@ export function findingPaths(task: Task, project: Project, previous?: ReviewReco
   }) ?? [];
 }
 
-export async function noteTrim(host: ReviewHost, ctx: Context, step: 'review' | 'security' | 'fix' | 'arbiter', { summarised, total }: { summarised: number; total: number }) {
+type Trim = { summarised: number; total: number };
+const freshTrim = new WeakMap<Context, Trim>();
+
+export async function noteTrimOnStart<T>(host: ReviewHost, ctx: Context, step: 'review' | 'security' | 'fix' | 'arbiter',
+  fitted: Trim, run: () => Promise<T>, onNoted?: () => void): Promise<T> {
+  freshTrim.delete(ctx);
+  const receiptStep = step === 'fix' ? 'code' : step;
+  const latest = () => host.store.readRuns(ctx.id).then(runs => runs.findLast(receipt =>
+    receipt.step === receiptStep || (receipt.step === 'chat' && receipt.chat_step === receiptStep)));
+  const before = await latest();
+  try { return await run(); }
+  finally {
+    const after = await latest();
+    const trim = after?.independence === 'fresh-session' ? freshTrim.get(ctx) : fitted;
+    freshTrim.delete(ctx);
+    if (after?.process_started && after.run !== before?.run && trim?.summarised) {
+      await noteTrim(host, ctx, step, trim);
+      onNoted?.();
+    }
+  }
+}
+
+async function noteTrim(host: ReviewHost, ctx: Context, step: 'review' | 'security' | 'fix' | 'arbiter', { summarised, total }: Trim) {
   const label = step === 'fix' ? 'fix round' : step === 'arbiter' ? "arbiter's check" : 'review';
   const reader = step === 'fix' ? 'agent' : step === 'arbiter' ? 'arbiter' : 'reviewer';
   await host.event(ctx.id, 'prompt-trimmed', `The ${label} was too big for one agent, so Foreman sent a short summary for ${summarised} of ${total} changed files instead of their full changes. The ${reader} can still open those files.`, { step, summarised, total });
@@ -81,7 +103,7 @@ export async function fittedDiff(host: ReviewHost, ctx: Context, project: Projec
   const previous = (await host.store.readReviews(task.id)).findLast(record => record.gate === step && !record.reused_from);
   const keep = [...findingPaths(task, project, previous), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
   const fitted = fitReviewPrompt({ fixed: prompt.length + (ctx.reask?.text.length ?? 0), whole: diff, round: '', keep, rounds: fixRounds(task) });
-  if (fitted.summarised && !ctx.reask) await noteTrim(host, ctx, step, fitted);
+  freshTrim.set(ctx, { summarised: fitted.summarised, total: fitted.total });
   return fitted.whole + extra;
 }
 
@@ -137,9 +159,8 @@ export async function arbitrate(host: ReviewHost, ctx: Context, project: Project
     const diff = await diffBetween(task, project, stamp.fork, ctx.controller.signal, stamp.commit);
     const keep = [...findingPaths(task, project, review), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
     const fitted = fitPromptDiff(diff, extra.length + prompt.length, keep);
-    if (fitted.summarised) await noteTrim(host, ctx, 'arbiter', fitted);
     let answer;
-    try { answer = await host.agent(ctx, project, 'arbiter', cwd, extra + fitted.text); }
+    try { answer = await noteTrimOnStart(host, ctx, 'arbiter', fitted, () => host.agent(ctx, project, 'arbiter', cwd, extra + fitted.text)); }
     catch (error) { if (error instanceof Recheck) return; throw error; }
     const rulings = parseRulings(answer, review);
     const runs = await host.store.readRuns(task.id);
@@ -335,17 +356,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     let notedTrim = false;
     const ask = async () => {
       const fitted = reviewerContext();
-      const run = () => host.store.readRuns(task.id).then(runs => runs.findLast(run => run.step === step));
-      if (!fitted.summarised || notedTrim) return host.agent(ctx, project, step, cwd, fitted.text);
-      const before = await run();
-      try { return await host.agent(ctx, project, step, cwd, fitted.text); }
-      finally {
-        const after = await run();
-        if (after?.process_started && after.run !== before?.run && after.independence !== 'fresh-session') {
-          await noteTrim(host, ctx, step, fitted);
-          notedTrim = true;
-        }
-      }
+      const run = () => host.agent(ctx, project, step, cwd, fitted.text);
+      return notedTrim ? run() : noteTrimOnStart(host, ctx, step, fitted, run, () => { notedTrim = true; });
     };
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
     const scanId = /^W-[0-9a-f]{6} /;

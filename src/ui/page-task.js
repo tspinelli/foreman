@@ -3,44 +3,11 @@ import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
 import { taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
-import { changeActionLabel, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
+import { acceptRows, launchCheckCard, quietLaunchAccept, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
-
-function launchCheckCard(task, view) {
-  if (!view) return "";
-  const { target, files } = task.launch_check;
-  const choose = view.targets.length ? `<div class="form"><label for="launch-target">Release build target</label>
-    <p class="hint" id="launch-target-help">Choose the Try it target that installs a release build. Foreman remembers the first choice for this project. You can change it in Project settings.</p>
-    <select id="launch-target" aria-describedby="launch-target-help">${view.targets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
-    <div class="actions"><button type="button" id="launch-check-action" class="primary">Use this as the release build</button></div></div>`
-    : '<p class="empty">No device or simulator targets are available. Check the Try it targets in Project settings.</p>';
-  return `<section class="card stack"><h2>Needs a release build launch check</h2>
-    <p class="hint">This task changes app code. A release build can crash at launch even when a debug build opens.</p>
-    <details class="adv" id="launch-check-files"><summary>Changed app files</summary><ul class="rows">${files.map(file => `<li><span class="sub"><code>${esc(file)}</code></span></li>`).join("")}</ul></details>
-    ${view.installed ? `<p class="hint">Open the installed app and wait for it to get past the splash screen before confirming.</p>
-      <div class="actions"><button type="button" class="primary" id="launch-check-action">Release build opened past the splash screen</button></div>`
-      : target ? `<p class="hint">Open <a href="#try-it">Try it</a> and choose <strong>${esc(target)}</strong>. Foreman will do a full release build and install.</p>
-        ${view.unknown ? `<p class="hint">Foreman could not verify the install, so the confirmation button is hidden.
-          Foreman may be unable to find the app’s bundle identifier, find a matching simulator, or read the installed app.
-          Check the bundle identifier and use the simulator’s exact name as the Try it target name or pass it with <code>--device &quot;Simulator name&quot;</code>. You can also use a connected device.</p>`
-          : '<p class="hint">The launch confirmation appears after Foreman verifies the install.</p>'}` : choose}
-    <p id="launch-check-error" class="hint inline-error" role="alert" hidden></p></section>`;
-}
-
-function launchBypassHint(task, actions) {
-  if (!["stuck", "decision"].includes(task.state) || !task.launch_check || task.launch_check.confirmed_at) return "";
-  if (actions.includes(' data-act="accept-anyway"')) return '<p class="hint">Accept anyway lands this without the release build launch check.</p>';
-  return actions.includes(' data-act="accept"') ? '<p class="hint">Accepting here lands this without the release build launch check.</p>' : "";
-}
-
-function acceptRow(task, actions) { return actions + launchBypassHint(task, actions); }
-
-function quietLaunchAccept(scope, launchCheck) {
-  if (launchCheck) scope.querySelectorAll('button[data-act="accept"].primary').forEach(button => button.classList.replace("primary", "quiet"));
-}
 
 function reviewNotes(groups = {}) {
   const rows = notes => `<ul class="rows">${notes.map(note => `<li><span class="sub">${esc(note.text)}</span></li>`).join("")}</ul>`;
@@ -365,14 +332,15 @@ export const task = {
       const finishOverview = featureReview && tab === "overview";
       const actionsBelow = changeActionsBelowDiff(tab, t) && !featureReview;
       const finishStop = finishOverview && t.state === "stuck" && !t.merge_review;
+      const rows = acceptRows(t, actionsHtml, { finishStop, mayBeFixed: this.buildDetails?.may_be_fixed, move: this.featureMove });
       const finish = finishOverview ? featureFinishHtml(featureReview, {
         project: t.project, projectName: projectName(t.project), dot: pdot(t.project), task: t, nextBuild: this.project?.release ? this.nextBuild : undefined,
-        stoppedActions: finishStop ? acceptRow(t, actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label })) : "",
+        stoppedActions: rows.stopped,
       }) : "";
       const trySection = showingChanges ? "" : tryHtml(t, this.project);
       const railActions = (task, options) => {
         if (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) return "";
-        return acceptRow(task, actionsHtml(task, { ...options, move: this.featureMove }));
+        return rows.rail(task, options);
       };
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];
@@ -408,7 +376,7 @@ export const task = {
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
-        ${launchCheckCard(t, this.data.launch_check)}
+        ${launchCheckCard(t, this.data.launch_check, esc)}
         ${finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
         ${pageCheck(t)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
@@ -514,7 +482,7 @@ export const task = {
       diffHost.hidden = !showingChanges;
       const changesActions = document.getElementById("change-actions");
       const controls = showingChanges
-        ? (actionsBelow ? unverifiedNote(t, esc) + acceptRow(t, actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel, move: this.featureMove })) : "") + tryHtml(t, this.project)
+        ? (actionsBelow ? unverifiedNote(t, esc) + rows.changes : "") + tryHtml(t, this.project)
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);

@@ -1,7 +1,61 @@
-import { view, current, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, routingRows } from "./app.js";
-import { api, esc, when, numberOptions, testFileLimits, timeOptions } from "./view-helpers.js";
+import { view, current, projectName, setupModule, loadOverview, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, routingRows } from "./app.js";
+import { api, esc, folderPath, when, numberOptions, testFileLimits, timeOptions } from "./view-helpers.js";
 import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
+
+function healthCard(health, openGroup) {
+  const buttons = { secrets: "Check secret files", remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
+  const hints = { secrets: "Lists secret files allowed in agent copies. Open Agent file access in Project settings to withhold one.", remote: "Checks whether each project can fetch and make a trial push to its remote.",
+    cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
+  const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
+  const waiting = items.filter(i => i.group === "waiting");
+  const timings = items.filter(i => i.group === "performance");
+  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + ", " : ""}${esc(i.title)}, <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
+    <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
+    ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
+    ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
+    ${i.storage ? setupModule.buildStorageHtml(i.project, i.storage, folderPath) : ""}
+    ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
+  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
+    ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
+    <details class="adv" id="health-waiting"><summary>Waiting on you (${waiting.length})</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
+    <details class="adv" id="health-performance"><summary>Server performance${timings.some(i => i.status === "warn") ? " (Warning)" : ""}</summary>${timings.length ? `<ul class="rows">${timings.map(row).join("")}</ul>` : '<p class="empty">Open the board to record its response time. CPU results appear after Foreman has been idle for a minute.</p>'}</details>
+    ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space", secrets: "Secret files" }).map(([key, name]) => {
+      const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
+      const checked = health?.checked?.[key] ?? health?.checked_at;
+      return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name}, ${labels[worst] || "No results"}${checked ? ", " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
+        <button type="button" class="quiet" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
+    }).join("")}<button type="button" data-health-check="">Check everything</button><p class="hint" role="status"></p></section>`;
+}
+document.addEventListener("click", async e => {
+  const button = e.target.closest("[data-health-check]");
+  if (!button) return;
+  const section = button.closest("section"), status = section.querySelector('[role="status"]');
+  const group = button.dataset.healthCheck;
+  const buttons = section.querySelectorAll("[data-health-check]");
+  buttons.forEach(b => { b.disabled = true; }); status.textContent = "Checking… this can take a minute.";
+  try {
+    const health = await api("/api/health/check" + (group ? "?group=" + encodeURIComponent(group) : ""), { method: "POST" });
+    if (section.isConnected) { current.data.health = health; section.outerHTML = healthCard(health, group); document.querySelector(`[data-health-check="${group}"]`)?.focus(); }
+    await loadOverview();
+  } catch (error) { status.textContent = "Check could not finish. Try again. " + error.message; }
+  finally { buttons.forEach(b => { b.disabled = false; }); }
+});
+
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest("#chat-notifications") || !("Notification" in window)) return;
+  try { await Notification.requestPermission(); } catch {}
+  const button = document.getElementById("chat-notifications");
+  if (!button) return;
+  const { label, tone, hint, canRequest } = notificationStatus();
+  button.hidden = !canRequest;
+  const status = document.getElementById("chat-notification-status");
+  status.className = "state" + tone;
+  status.textContent = label;
+  const message = document.getElementById("chat-notification-hint");
+  message.textContent = hint;
+  message.hidden = !hint;
+});
 
 const sections = {
   appearance: "Appearance and alerts",

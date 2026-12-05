@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { normalizeReview } from '../src/core/review-rounds.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
-import type { Project, ReviewRecord, Task } from '../src/core/types.ts';
+import type { Project, ReviewRecord, RunReceipt, Task } from '../src/core/types.ts';
 import { reviewFingerprint } from '../src/worker/git.ts';
 import type { Context } from '../src/worker/index.ts';
 import { agentError, fitDiff, fitReviewPrompt, planCheckFallback, PROMPT_LIMIT_CHARS, PromptTooLarge, RESERVE_CHARS } from '../src/worker/prompt-budget.ts';
 import { promptFor } from '../src/worker/prompts.ts';
-import { arbitrate, fittedDiff } from '../src/worker/reviews.ts';
+import { arbitrate, fittedDiff, noteTrimOnStart } from '../src/worker/reviews.ts';
 import { EventParser } from '../src/worker/runner.ts';
 import { fixGate } from '../src/worker/verify.ts';
 import { fixture } from './context-fixture.ts';
@@ -74,7 +74,17 @@ test('a fresh review keeps the full planned diff before other files and records 
   const ctx = { id: task.id, controller: new AbortController() } as Context;
   const event = t.mock.fn(async (_id: string, _type: string, _text: string, _data: Record<string, unknown>) => {});
   const host = { store, event } as unknown as Parameters<typeof fittedDiff>[0];
-  const diff = await fittedDiff(host, ctx, project, task, 'review', []);
+  const runs: RunReceipt[] = [];
+  t.mock.method(store, 'readRuns', async () => runs);
+  const fit = () => fittedDiff(host, ctx, project, task, 'review', []);
+  const original = { summarised: 0, total: 0 };
+  await noteTrimOnStart(host, ctx, 'review', original, fit);
+  assert.equal(event.mock.callCount(), 0);
+  const diff = await noteTrimOnStart(host, ctx, 'review', original, async () => {
+    const text = await fit();
+    runs.push({ run: 1, step: 'review', independence: 'fresh-session', process_started: task.created } as RunReceipt);
+    return text;
+  });
   assert.ok(diff.includes(`+planned change\n+${planned}\n`));
   assert.deepEqual(event.mock.calls.map(call => call.arguments.slice(1)), [[
     'prompt-trimmed', 'The review was too big for one agent, so Foreman sent a short summary for 1 of 2 changed files instead of their full changes. The reviewer can still open those files.',
@@ -112,28 +122,34 @@ for (const step of ['fix', 'arbiter'] as const) {
     const captured = new Error('Captured prompt');
     const event = t.mock.fn(async (_id: string, _type: string, _text: string, _data: Record<string, unknown>) => {});
     let extra = '';
+    const runs: RunReceipt[] = [];
+    t.mock.method(store, 'readRuns', async () => runs);
+    let started = false;
+    const capture = async (_ctx: Context, _project: Project, _step: string, _cwd: string, material = '') => {
+      extra = material;
+      if (started) {
+        const receipt = step === 'fix' ? { step: 'chat', chat_step: 'code' } : { step };
+        runs.push({ ...receipt, run: 1, process_started: task.created } as RunReceipt);
+      }
+      throw captured;
+    };
+    let run;
     if (step === 'fix') {
       task.worker = { epoch: 'test', spent_ms: 0, tokens: 0,
         pending_fix: { kind: 'review', gate: 'review', before_commit: stamp.commit, extra: history } };
       const host = {
-        store, task: async () => task, reviewHost: () => ({ event, troubleshootDirectories: async () => [] }),
-        codingResult: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material = '') => {
-          extra = material;
-          throw captured;
-        },
+        store, task: async () => task, reviewHost: () => ({ store, event, troubleshootDirectories: async () => [] }), codingResult: capture,
       } as unknown as Parameters<typeof fixGate>[0];
-      await assert.rejects(fixGate(host, ctx, project, cwd), captured);
-      assert.match(extra, /Diff against the base commit:\n/);
+      run = () => fixGate(host, ctx, project, cwd);
     } else {
-      const host = {
-        store, event, agent: async (_ctx: Context, _project: Project, _step: string, _cwd: string, material: string) => {
-          extra = material;
-          throw captured;
-        },
-      } as unknown as Parameters<typeof arbitrate>[0];
-      await assert.rejects(arbitrate(host, ctx, project, task, 'review', cwd, review), captured);
-      assert.match(extra, /Numbered open findings:\n1\. Fix the defect\.\nCurrent diff:\n/);
+      const host = { store, event, agent: capture } as unknown as Parameters<typeof arbitrate>[0];
+      run = () => arbitrate(host, ctx, project, task, 'review', cwd, review);
     }
+    await assert.rejects(run(), captured);
+    assert.equal(event.mock.callCount(), 0);
+    started = true;
+    await assert.rejects(run(), captured);
+    assert.match(extra, step === 'fix' ? /Diff against the base commit:\n/ : /Numbered open findings:\n1\. Fix the defect\.\nCurrent diff:\n/);
     assert.ok(extra.includes(history));
     assert.match(extra, /\+finding change\n/);
     assert.match(extra, /\+planned change\n/);

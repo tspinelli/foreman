@@ -29,7 +29,7 @@ export function buildIssueCounter() {
   let partial = '';
   const feed = (chunk: string) => {
     const lines = (partial + chunk).split(/[\r\n]/);
-    partial = lines.pop()!;
+    partial = lines.pop()!.slice(-8192);
     for (const raw of lines) {
       const line = stripVTControlCharacters(raw);
       if (/\bwarning:/i.test(line)) issues.warnings++;

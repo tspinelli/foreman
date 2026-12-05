@@ -13,7 +13,7 @@ import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { firstLine, Interrupted } from './landing.ts';
-import { acceptRuling, applyRulings, arbitrate, findingPaths, noteTrim, taskPodReport } from './reviews.ts';
+import { acceptRuling, applyRulings, arbitrate, findingPaths, noteTrimOnStart, taskPodReport } from './reviews.ts';
 import { fitPromptDiff } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
 import { testRisks } from './test-risk.ts';
@@ -53,6 +53,7 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       return { latest, corrected: original?.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') };
     };
     let extra = pending.extra;
+    let fitted: ReturnType<typeof fitPromptDiff> | undefined;
     if (pending.kind === 'review') {
       const { latest, corrected } = await reviewState();
       if (corrected) {
@@ -70,11 +71,11 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       const diff = await diffBetween(task, project, await taskForkPoint(project, task, signal), signal);
       const keep = [...findingPaths(task, project, latest), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
       extra += '\nDiff against the base commit:\n';
-      const fitted = fitPromptDiff(diff, extra.length + prompt.length, keep);
-      if (fitted.summarised) await noteTrim(reviewHost, ctx, 'fix', fitted);
+      fitted = fitPromptDiff(diff, extra.length + prompt.length, keep);
       extra += fitted.text;
     }
-    const result = await host.codingResult(ctx, project, 'fix', cwd, extra);
+    const run = () => host.codingResult(ctx, project, 'fix', cwd, extra);
+    const result = fitted?.summarised ? await noteTrimOnStart(host.reviewHost(), ctx, 'fix', fitted, run) : await run();
     await host.prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
     await recordWeakening(host, ctx, project, task, 'fix', pending);

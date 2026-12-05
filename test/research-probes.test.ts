@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { chmod, lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import test from 'node:test';
@@ -139,13 +138,48 @@ test("the probe shell's git can init a repository in a temp folder", async t => 
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const probeEnv = await probeGitEnvironment(cwd);
   const env = { ...process.env, ...probeEnv };
-  const tools = '/Library/Developer/CommandLineTools/usr/bin';
-  if (existsSync(join(tools, 'git'))) {
-    assert.equal(probeEnv.DEVELOPER_DIR, '/Library/Developer/CommandLineTools');
-    assert.equal(env.PATH!.split(delimiter)[0], tools);
-    assert.ok(env.PATH!.split(delimiter).every(isAbsolute));
+  const entries = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute);
+  const probeEntries = env.PATH.split(delimiter);
+  if (probeEntries[0] === join(cwd, 'bin')) {
+    assert.deepEqual(probeEntries.slice(1), entries);
+    assert.deepEqual(await readdir(join(cwd, 'bin')), ['git']);
+    const git = await readlink(join(cwd, 'bin/git'));
+    if (probeEnv.DEVELOPER_DIR) assert.equal(git, join(probeEnv.DEVELOPER_DIR, 'usr/bin/git'));
+    else assert.ok(entries.some(dir => git === join(dir, 'git')));
+  } else {
+    assert.equal(env.PATH, entries.join(delimiter));
+    assert.equal(probeEnv.DEVELOPER_DIR, undefined);
   }
   execFileSync('git', ['init', '-q'], { cwd, env });
+});
+
+test('probe git prefers PATH and exposes just git from the Xcode fallback', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'foreman-probe-path-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const path = '/usr/bin:relative:/opt/tools';
+  const absolutePath = '/usr/bin:/opt/tools';
+  const xcode = '/Applications/Xcode.app/Contents/Developer';
+  const available = new Set(['/opt/tools/git', '/usr/bin/git', join(xcode, 'usr/bin/git')]);
+  const exists = (file: string) => available.has(file);
+  const preferredDir = join(cwd, 'preferred');
+  const fallbackDir = join(cwd, 'fallback');
+  const missingDir = join(cwd, 'missing');
+  await Promise.all([preferredDir, fallbackDir, missingDir].map(dir => mkdir(dir)));
+  const preferred = await probeGitEnvironment(preferredDir, exists, path);
+  assert.equal(preferred.PATH, join(preferredDir, 'bin') + ':' + absolutePath);
+  assert.equal(preferred.DEVELOPER_DIR, undefined);
+  assert.deepEqual(await readdir(join(preferredDir, 'bin')), ['git']);
+  assert.equal(await readlink(join(preferredDir, 'bin/git')), '/opt/tools/git');
+  available.delete('/opt/tools/git');
+  const fallback = await probeGitEnvironment(fallbackDir, exists, path);
+  assert.equal(fallback.DEVELOPER_DIR, xcode);
+  assert.equal(fallback.PATH, join(fallbackDir, 'bin') + ':' + absolutePath);
+  assert.deepEqual(await readdir(join(fallbackDir, 'bin')), ['git']);
+  assert.equal(await readlink(join(fallbackDir, 'bin/git')), join(xcode, 'usr/bin/git'));
+  const missing = await probeGitEnvironment(missingDir, () => false, path);
+  assert.equal(missing.PATH, absolutePath);
+  assert.equal(missing.DEVELOPER_DIR, undefined);
+  await assert.rejects(lstat(join(missingDir, 'bin')), { code: 'ENOENT' });
 });
 
 async function webHandoff(notes: string, base = 'Base') {

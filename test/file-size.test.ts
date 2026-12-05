@@ -6,7 +6,7 @@ import test from 'node:test';
 const byteLimits: Record<string, number> = {
   'src/core/store.ts': 89768,
   'src/server/app.ts': 92061,
-  'src/ui/app.js': 140847,
+  'src/ui/app.js': 140425,
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 86498,
   'src/worker/index.ts': 133493,
@@ -37,7 +37,7 @@ const lineLimits: Record<string, [count: number, longest: number, limit?: number
   'src/server/setup.ts': [2, 603],
   'src/server/speed-hints.ts': [2, 520],
   'src/server/tuning.ts': [2, 1081],
-  'src/ui/app.js': [19, 1240],
+  'src/ui/app.js': [18, 1240],
   'src/ui/build-errors.js': [3, 638],
   'src/ui/chat.js': [1, 493],
   'src/ui/context-notes.js': [1, 456],

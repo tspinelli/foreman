@@ -44,3 +44,46 @@ export function landingPriorityControl(task, disabled = false) {
 export function changeActionsBelowDiff(tab, task) {
   return tab === "changes" && !["stuck", "decision"].includes(task.state);
 }
+
+export function launchCheckCard(task, view, esc) {
+  if (!view) return "";
+  const { target, files } = task.launch_check;
+  const choose = view.targets.length ? `<div class="form"><label for="launch-target">Release build target</label>
+    <p class="hint" id="launch-target-help">Choose the Try it target that installs a release build. Foreman remembers the first choice for this project. You can change it in Project settings.</p>
+    <select id="launch-target" aria-describedby="launch-target-help">${view.targets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
+    <div class="actions"><button type="button" id="launch-check-action" class="primary">Use this as the release build</button></div></div>`
+    : '<p class="empty">No device or simulator targets are available. Check the Try it targets in Project settings.</p>';
+  return `<section class="card stack"><h2>Needs a release build launch check</h2>
+    <p class="hint">This task changes app code. A release build can crash at launch even when a debug build opens.</p>
+    <details class="adv" id="launch-check-files"><summary>Changed app files</summary><ul class="rows">${files.map(file => `<li><span class="sub"><code>${esc(file)}</code></span></li>`).join("")}</ul></details>
+    ${view.installed ? `<p class="hint">Open the installed app and wait for it to get past the splash screen before confirming.</p>
+      <div class="actions"><button type="button" class="primary" id="launch-check-action">Release build opened past the splash screen</button></div>`
+      : target ? `<p class="hint">Open <a href="#try-it">Try it</a> and choose <strong>${esc(target)}</strong>. Foreman will do a full release build and install.</p>
+        ${view.unknown ? `<p class="hint">Foreman could not verify the install, so the confirmation button is hidden.
+          Foreman may be unable to find the app’s bundle identifier, find a matching simulator, or read the installed app.
+          Check the bundle identifier and use the simulator’s exact name as the Try it target name or pass it with <code>--device &quot;Simulator name&quot;</code>. You can also use a connected device.</p>`
+          : '<p class="hint">The launch confirmation appears after Foreman verifies the install.</p>'}` : choose}
+    <p id="launch-check-error" class="hint inline-error" role="alert" hidden></p></section>`;
+}
+
+export function launchBypassHint(task, actions) {
+  if (!["stuck", "decision"].includes(task.state) || !task.launch_check || task.launch_check.confirmed_at) return "";
+  if (actions.includes(' data-act="accept-anyway"')) return '<p class="hint">Accept anyway lands this without the release build launch check.</p>';
+  return actions.includes(' data-act="accept"') ? '<p class="hint">Accepting here lands this without the release build launch check.</p>' : "";
+}
+
+function acceptRow(task, actions) { return actions + launchBypassHint(task, actions); }
+
+export function quietLaunchAccept(scope, launchCheck) {
+  if (launchCheck) scope.querySelectorAll('button[data-act="accept"].primary').forEach(button => button.classList.replace("primary", "quiet"));
+}
+
+export function acceptRows(t, actionsHtml, { finishStop, mayBeFixed, move }) {
+  return {
+    get stopped() {
+      return finishStop ? acceptRow(t, actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label })) : "";
+    },
+    rail(task, options) { return acceptRow(task, actionsHtml(task, { ...options, move })); },
+    get changes() { return acceptRow(t, actionsHtml(t, { stagePart: "main", mayBeFixed, label: changeActionLabel, move })); },
+  };
+}

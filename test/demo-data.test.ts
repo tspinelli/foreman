@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { ForemanStore, states } from '../src/core/index.ts';
+import { ForemanStore, states, transition } from '../src/core/index.ts';
 import { pictureUpdateCommand } from '../src/server/picture-update.ts';
 import { currentLaunchTree } from '../src/worker/launch-check.ts';
 
@@ -99,6 +99,11 @@ test('default demo keeps its two projects and the update option works after size
   assert.equal(JSON.parse(await readFile(await updated.path('self-update.json'), 'utf8')).tasks.length, 2);
   assert.equal(await pictureUpdateCommand(await small.getProject('field-guide')), 'cd client && npm run test:visual:update');
   const tasks = await small.listTasks('ibird-react');
+  const stuck = tasks.find(task => task.title === 'Keep photo labels after the gallery reloads');
+  assert.ok(stuck && stuck.state === 'stuck');
+  assert.ok(stuck.launch_check?.files.length);
+  assert.ok(!stuck.launch_check.confirmed_at);
+  assert.equal(transition(stuck, 'accept-anyway').ok, true);
   const unknown = tasks.find(task => task.launch_check?.unknown_tree);
   assert.ok(unknown && unknown.launch_check?.target === 'iPhone');
   assert.equal(unknown.launch_check.unknown_tree, await currentLaunchTree(unknown));

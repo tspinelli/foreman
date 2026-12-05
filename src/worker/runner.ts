@@ -14,7 +14,7 @@ import { trackJob, type Job } from './job-needs.ts';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWriteStream, existsSync } from 'node:fs';
-import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { finished } from 'node:stream/promises';
 import { basename, delimiter, join, relative, resolve, isAbsolute } from 'node:path';
@@ -342,7 +342,7 @@ async function probeReadRoots(worktree: string, references: string[]) {
 }
 
 // Probe shells cannot read the owner's Git config, which would stop Git. Fixture repositories get the owner's name and email and no helpers.
-export async function probeGitEnvironment(folder: string) {
+export async function probeGitEnvironment(folder: string, exists: (file: string) => boolean = existsSync, path = process.env.PATH ?? '') {
   const lines: string[] = [];
   for (const key of ['name', 'email']) {
     const value = await promisify(execFile)('git', ['config', '--global', '--get', 'user.' + key], { cwd: folder, timeout: 2000, env: subscriptionEnvironment() })
@@ -351,13 +351,18 @@ export async function probeGitEnvironment(folder: string) {
   }
   const config = join(folder, 'gitconfig');
   await writeFile(config, lines.length ? `[user]\n${lines.join('\n')}\n` : '');
-  const developerDir = '/Library/Developer/CommandLineTools';
-  const tools = join(developerDir, 'usr/bin');
-  const toolchain = existsSync(join(tools, 'git')) ? {
-    DEVELOPER_DIR: developerDir,
-    PATH: [tools, ...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute)].join(delimiter),
-  } : {};
-  return { ...toolchain, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', NPM_CONFIG_USERCONFIG: '/dev/null' };
+  const entries = path.split(delimiter).filter(isAbsolute);
+  const pathGit = entries.find(dir => join(dir, 'git') !== '/usr/bin/git' && exists(join(dir, 'git')));
+  const developerDir = !pathGit && ['/Library/Developer/CommandLineTools', '/Applications/Xcode.app/Contents/Developer']
+    .find(dir => exists(join(dir, 'usr/bin/git')));
+  const git = pathGit ? join(pathGit, 'git') : developerDir && join(developerDir, 'usr/bin/git');
+  if (git) {
+    const bin = join(folder, 'bin');
+    await mkdir(bin);
+    await symlink(git, join(bin, 'git'));
+    entries.unshift(bin);
+  }
+  return { PATH: entries.join(delimiter), ...(developerDir ? { DEVELOPER_DIR: developerDir } : {}), GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', NPM_CONFIG_USERCONFIG: '/dev/null' };
 }
 
 async function executeAgent(options: {

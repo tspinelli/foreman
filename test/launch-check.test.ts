@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { acceptRows, changeActionLabel, launchBypassHint, launchCheckCard, quietLaunchAccept } from '../src/ui/page-task-changes.js';
+import { esc } from '../src/ui/view-helpers.js';
 import type { TryTarget } from '../src/core/types.ts';
 import { readyReason, transition } from '../src/core/transitions.ts';
 import { launchCheckView, taskTry } from '../src/server/features.ts';
@@ -28,12 +29,6 @@ async function readyApp(t: TestContext, targets: TryTarget[] = [simulator]) {
   const task = await store.updateTask(created.id, task => ({ ...task, state: 'ready', worktree: repo, needs_you_reason: readyReason }));
   return { ...setup, project, task };
 }
-
-const cardSource = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
-const { launchCheckCard, launchBypassHint, acceptRow, quietLaunchAccept } = runInNewContext(
-  cardSource.slice(cardSource.indexOf('function launchCheckCard'), cardSource.indexOf('function reviewNotes')) +
-  '\n({ launchCheckCard, launchBypassHint, acceptRow, quietLaunchAccept })', { esc: String },
-);
 
 test('launch checks count app source and exclude tests, snapshots, docs and Foreman files', () => {
   for (const file of ['src/features/userData/installationMarker.ts', 'ios/App.swift', 'package.json']) assert.ok(appSource(file), file);
@@ -127,7 +122,7 @@ test('the launch target requires a full build until the current tree is confirme
   assert.equal(await launchRequiresFullBuild(task, simulator.name), false);
   await writeFile(join(repo, 'startup.js'), 'export const version = 2;');
   assert.equal(await launchRequiresFullBuild(task, simulator.name), true);
-  assert.match(launchCheckCard(task, { targets: [] }), /full release build and install/);
+  assert.match(launchCheckCard(task, { targets: [] }, esc), /full release build and install/);
 });
 
 test('the operator restores a confirmed task’s board reason when its tree changes', async t => {
@@ -158,15 +153,23 @@ test('stuck and decision tasks explain Accept anyway when the launch check is un
   assert.equal(launchBypassHint({ state: 'ready', launch_check }, accept), '');
 });
 
-test('finish-stop, rail and Changes actions include the bypass hint only on Accept rows', () => {
+test('finish-stop, rail and Changes actions include the bypass hint only on Accept rows', t => {
   const task = { state: 'stuck', launch_check: { files: ['startup.js'] } };
   const accept = '<button data-act="accept-anyway">Accept anyway</button>';
   const retry = '<button data-act="retry">Retry</button>';
-  assert.equal(acceptRow(task, accept), accept + '<p class="hint">Accept anyway lands this without the release build launch check.</p>');
-  assert.equal(acceptRow(task, retry), retry);
-  assert.match(cardSource, /stoppedActions: finishStop \? acceptRow\(t, actionsHtml\(/);
-  assert.match(cardSource, /const railActions\b[^}]*return acceptRow\(task, actionsHtml\(/);
-  assert.match(cardSource, /const changesActions\b[^;]*;\s*const controls\b[^;]*acceptRow\(t, actionsHtml\(/);
+  const hint = '<p class="hint">Accept anyway lands this without the release build launch check.</p>';
+  const move = () => {};
+  for (const html of [accept, retry]) {
+    const actions = t.mock.fn((_task, _options) => html);
+    const rows = acceptRows(task, actions, { finishStop: true, mayBeFixed: true, move });
+    const expected = html === accept ? accept + hint : retry;
+    assert.deepEqual([rows.stopped, rows.rail(task, { stagePart: 'side' }), rows.changes], [expected, expected, expected]);
+    const [stop, rail, changes] = actions.mock.calls.map(call => call.arguments[1]);
+    assert.equal(stop.singlePrimary, true);
+    assert.equal(stop.label({ key: 'retry', label: 'Retry' }), 'Retry');
+    assert.deepEqual(rail, { stagePart: 'side', move });
+    assert.deepEqual(changes, { stagePart: 'main', mayBeFixed: true, label: changeActionLabel, move });
+  }
 });
 
 test('unknown simulator evidence explains the missing button for that tree only', async t => {
@@ -177,7 +180,7 @@ test('unknown simulator evidence explains the missing button for that tree only'
   await recordUnknownInstall(store, task.id, simulator.name, tree, new AbortController().signal);
   const unknown = await launchCheckView(store, await store.getTask(task.id));
   assert.deepEqual(unknown.launch_check, { installed: false, targets: [], unknown: true });
-  const html = launchCheckCard(unknown.task, unknown.launch_check);
+  const html = launchCheckCard(unknown.task, unknown.launch_check, esc);
   assert.match(html, /bundle identifier, find a matching simulator, or read the installed app/);
   assert.match(html, /simulator’s exact name.*--device.*connected device/);
   assert.doesNotMatch(html, /id="launch-check-action"/);
