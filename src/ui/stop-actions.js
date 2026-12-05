@@ -1,3 +1,9 @@
+export function retryNote(task) {
+  if ((task.feature_work?.action ?? task.feature_work) === "sync") {
+    return "Runs the merge and the full checks again. If they pass, Foreman lands the update by itself. There is nothing to accept.";
+  }
+}
+
 export function stopActions(t, buildBox) {
   if (t.secrets?.found?.length && t.needs_you_reason?.startsWith("Secrets found before landing:")) {
     const findings = t.secrets.found.map(({ file, line, rule }) => `${file} line ${line} (${rule})`).join("\n");

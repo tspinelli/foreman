@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { retryNote } from '../src/ui/stop-actions.js';
 import { mergeReviewHtml, mountMergeReview, syncMergeReview } from '../src/ui/page-merge-review.js';
 
 const task = { id: 'demo-0002', title: 'Add a retry button', merge_review: { incoming: 'first', checks: { passed: ['Type check', 'Related tests'] } }, state: 'stuck', needs_you: true };
@@ -90,7 +91,7 @@ test('the merge review offers manual resolution and the task then shows its fold
   const { actionsFor, actionsHtml, folderPath } = runInNewContext(
     take('function actionsFor(', 'function tryHtml(') + take('function actionsHtml(', 'function agentNote(') +
     helpers.slice(helpers.indexOf('function folderPath('), helpers.indexOf('\nfunction ', helpers.indexOf('function folderPath(') + 1)) + '\n({ actionsFor, actionsHtml, folderPath })',
-    { store, esc: String, current: {} },
+    { store, esc: String, current: {}, retryNote },
   );
   const review = mergeReviewHtml(task, actionsHtml);
   assert.match(review, /data-act="use-resolution"[^>]*>Approve this result and land/);

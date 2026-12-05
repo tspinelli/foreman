@@ -8,6 +8,7 @@ import type { Task, TaskEvent } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
 import { acceptMoveNote, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
+import { retryNote } from '../src/ui/stop-actions.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
@@ -19,6 +20,15 @@ import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { cacheUsage, deepReviewLabel } from '../src/ui/view-helpers.js';
+
+test('retryNote explains automatic landing for feature updates only', () => {
+  assert.equal(retryNote({ feature_work: { action: 'sync' } }),
+    'Runs the merge and the full checks again. If they pass, Foreman lands the update by itself. There is nothing to accept.');
+  assert.equal(retryNote({ feature_work: 'sync' }), retryNote({ feature_work: { action: 'sync' } }));
+  assert.equal(retryNote({ feature_work: 'finish' }), undefined);
+  assert.equal(retryNote({ feature_work: { action: 'merge' } }), undefined);
+  assert.equal(retryNote({}), undefined);
+});
 
 test('release rail shows the App Store and command stages with selectable status details', () => {
   const since = '2026-01-01T00:00:00.000Z';
@@ -248,7 +258,7 @@ test('a refused feature move keeps its destination, offers the exact fix and lea
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, buildBox: () => ({}),
+    esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, retryNote, buildBox: () => ({}),
     store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const handlers = new Map<string, (event?: any) => Promise<void>>();
@@ -358,7 +368,7 @@ test('task stops explain the failure or question and fill only a recommendation 
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    esc: String, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    esc: String, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const render = (task: any, reason: string, recommendation: object | null) => {
     const stop = taskStop(task, recommendation, reason);
@@ -730,6 +740,8 @@ test('board and project render statuses, actions and backlog from task summaries
   const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
   const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
+  const update = taskSummary({ ...task, id: 'demo-0005', title: 'Update Species navigation', state: 'stuck', updated: '2026-11-22',
+    needs_you_reason: 'Update checks failed.', feature_work: { action: 'sync', branch: 'species-navigation' } });
   for (const row of [needs, backlog, done]) {
     for (const key of ['request', 'plan', 'result', 'owner_notes']) assert.ok(!(key in row));
   }
@@ -751,11 +763,12 @@ test('board and project render statuses, actions and backlog from task summaries
     projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
+    'featuresModule = { showFeatures() {} };',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] } }).paint();',
   ].join('\n'), {
-    store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event, location: { hash: '' },
@@ -767,10 +780,11 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.match(html, /Finished task/);
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
-  assert.match(nodes.get('home')!.innerHTML, /Check the new header/);
+  assert.match(nodes.get('home')!.innerHTML, /Update checks failed/);
+  assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong> — Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /stuck-segment">Stuck, needs you/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);
-  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 1 stuck<\/p>/);
+  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
   const html = nodes.get('p-body')!.innerHTML;
   assert.match(html, /class="btn quiet" aria-label="Review plan for Approve the plan"/);
   assert.match(html, /href="\/p\/demo\/tickets">Open Backlog and Jira/);
@@ -914,7 +928,7 @@ test('live task changes update the shared overview without refreshing unrelated 
 
 test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { buildBox: () => ({}) });
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { retryNote, buildBox: () => ({}) });
   assert.deepEqual(Array.from(actionsFor({ state: 'done' }), (action: { key: string }) => action.key), ['reopen']);
   assert.equal(actionsFor({ state: 'done', unlanded: 2 })[0].key, 'land');
   assert.ok(actionsFor({ state: 'decision', branch: 'task', decision: { choices: [] } }).some((action: { key: string }) => action.key === 'finish-unlanded'));

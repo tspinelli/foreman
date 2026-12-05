@@ -431,9 +431,14 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     paintFrame();
     const base = view.querySelectorAll('#rel .card').find(card =>
       /tasks? (in this release|ready to go out)/.test(card.querySelector('h2')?.textContent ?? ''))!.textContent;
+    const baseRelease = view.querySelector('#rel')!.textContent;
     const baseDisabled = baseButton()?.hasAttribute('disabled');
     releasePatch = undefined; // Return to idle so reopening the page clears the build poll.
     await open(path);
+    assert.match(baseRelease, /Progress of the Species navigation build/);
+    assert.match(baseRelease, /Stop the Species navigation build/);
+    assert.match(baseRelease, /Species navigation build log/);
+    assert.match(baseRelease, /Wait for the Species navigation build to finish\. Then you can cut from main\./);
     assert.deepEqual({
       tryCardUnderBaseHeading: tryLabel?.startsWith('Try main as it is now') ?? false,
       showsCarriedCount: /Build 239 went out from main with 2 tasks\./.test(finished),

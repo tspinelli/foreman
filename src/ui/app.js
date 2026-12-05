@@ -5,7 +5,7 @@ import { readTryFields } from "./project-fields.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
-import { stopActions } from "./stop-actions.js";
+import { retryNote, stopActions } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
@@ -550,7 +550,7 @@ function actionsFor(t) {
     if (special) return special;
     const push = t.landing && t.needs_you_reason?.startsWith("The push was rejected:");
     const list = [
-      { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, hint: push && "Pushes the accepted work again. Nothing is coded again." },
+      { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, effect: retryNote(t), hint: push && "Pushes the accepted work again. Nothing is coded again." },
       { key: "retry-note", action: "retry", label: "Try again with a note", busy: "Starting again…", note: "What should it know this time?", send: "Try again with this note" },
     ];
     if (t.merge_review) {

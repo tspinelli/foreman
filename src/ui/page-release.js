@@ -115,6 +115,7 @@ export const release = {
     const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.jira_key)}: ${esc(t.title)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
     if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings?section=release">Add one under Try it and release in Project settings</a>.</p>${jira}`);
     const feature = this.data.feature_state;
+    const featureRun = feature?.running && !s?.running ? this.data.features?.find(f => f.branch === feature.branch)?.name || feature.branch : "";
     const live = s?.running ? s : feature?.running ? feature : null;
     const baseLive = this.lead && !s?.running ? null : live;
     const progress = feature?.running ? this.data.feature_progress : this.data.progress;
@@ -135,18 +136,19 @@ export const release = {
       <p class="hint" role="status">${baseLive ? `Cutting build ${esc(build || "(number unknown)")} from ${esc(baseLive.branch || base)}. ${left > 0 ? `About ${duration(left)} left.` : "Taking longer than usual."}` : `Usually about ${duration(this.data.progress.total_ms)} total. Foreman checks again when you cut.`}</p>
       ${!baseLive && s?.ok ? `<p>Build ${esc(s.build || "(number unknown)")} went out from ${esc(s.branch || base)} with ${shipped} ${shipped === 1 ? "task" : "tasks"}.</p>` : ""}
       ${list}${baseLive ? "" : `<div class="actions">${cut}</div>`}
+      ${!baseLive && featureRun ? `<p class="hint">Wait for the ${esc(featureRun)} build to finish. Then you can cut from ${esc(base)}.</p>` : ""}
       ${!baseLive ? this.checksHtml(failed, warned) : ""}
       ${!baseLive ? '<p class="hint">The release command must set the app’s build number to the exact value Foreman passes as <code>FOREMAN_BUILD</code> before uploading.</p>' : ""}
       ${!baseLive && s?.build_note ? `<p class="hint">${esc(s.build_note)}</p>` : ""}
       ${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}</section>`;
     const hasLog = Boolean(live || latest?.ok === false);
-    const log = hasLog ? `<details class="adv card" id="release-log"><summary>Build log</summary>
+    const log = hasLog ? `<details class="adv card" id="release-log"><summary>${featureRun ? `${esc(featureRun)} build log` : "Build log"}</summary>
       ${latest.output ? `<pre class="log" data-log="release"><code>${esc(latest.output)}</code></pre>` : '<p class="empty">Output will appear when the release command starts.</p>'}
       ${!live ? `<button data-release-ask>Ask an agent what went wrong</button><p class="hint">Opens a draft in project chat with the latest build output.</p>` : ""}</details>` : "";
-    const railTitle = !live && s?.ok ? `Progress of ${s.build ? "build " + s.build : "the previous release"}`
+    const railTitle = featureRun ? `Progress of the ${featureRun} build` : !live && s?.ok ? `Progress of ${s.build ? "build " + s.build : "the previous release"}`
       : !live && s?.ok === false ? "Last release failed" : "";
     const rail = releaseRail(progress, this.selectedStage, latest?.ok === false ? latest.result : live?.result,
-      hasLog ? `<button type="button" class="quiet" data-watch-release aria-controls="release-log">Watch the build</button>${live ? `<button type="button" class="quiet stage-failure" data-release-stop ${this.busy ? "disabled" : ""}>Stop release</button>` : ""}` : "", esc);
+      hasLog ? `<button type="button" class="quiet" data-watch-release aria-controls="release-log">Watch the build</button>${live ? `<button type="button" class="quiet stage-failure" data-release-stop ${this.busy ? "disabled" : ""}>${featureRun ? `Stop the ${esc(featureRun)} build` : "Stop release"}</button>` : ""}` : "", esc);
     const skipped = (s?.skipped || []).map(({ id, reason }) => `<p class="hint"><a href="/t/${esc(id)}">${tnum(id)}</a> is still waiting: ${reason === "no-commit" ? "Foreman had no recorded commit for it" : "its commit isn't in the released code yet"}.</p>`).join("");
     const previous = unpushed ? `<div class="card form"><h2>Push the previous version commit</h2><p>Build ${esc(s.build)} went out. Push its version commit before cutting again.</p><pre class="log"><code>${esc(s.unpushed)}</code></pre><button data-release-push ${this.busy ? "disabled" : ""}>Push it now</button></div>` : "";
     const body = `${previous}${skipped}${live ? "" : `<details class="adv card form" id="release-notes"><summary>What to test</summary><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
