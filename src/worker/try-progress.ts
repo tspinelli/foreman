@@ -1,4 +1,5 @@
 import { appendFile } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { runningProcesses } from './job-needs.ts';
 
@@ -12,15 +13,30 @@ export function otherWork(store: ForemanStore, selfId: string) {
   return [...new Set(runningProcesses(store).filter(job => job.task !== selfId).map(job => job.label))].slice(0, 3);
 }
 
-export function waitPhase(text: string, holder: string, others: string[]) {
-  // The current scheduler reports shared-folder blockers in the reason text.
-  const build = text.match(/\b(?:a build|the device build) for ([\w-]+)/i)?.[1]
-    ?? (holder === 'the Mac' ? undefined : holder);
-  if (build) return { step: 'Waiting for a build for ' + build, line: text };
+export function waitPhase(text: string, others: string[]) {
+  text = text.trim();
+  const build = text.match(/\b(?:a build|the device build) for ([\w-]+)/i)?.[1];
+  const waiting = text.match(/^Waiting (?:for (?!a free core\b|available resources\b)|its turn: ).+/i)?.[0];
+  const detail = others.length ? 'Other work running: ' + others.join(', ') + '.' : '';
   return {
-    step: 'Waiting because the Mac is busy',
-    line: others.length ? text + ' Other work running: ' + others.join(', ') + '.' : text,
+    step: build ? 'Waiting for a build for ' + build : waiting?.replace(/\.$/, '') ?? 'Waiting because the Mac is busy',
+    line: [text && text.replace(/[^.!?]$/, last => last + '.'), detail].filter(Boolean).join(' '),
   };
+}
+
+export function buildIssueCounter() {
+  const issues = { warnings: 0, errors: 0 };
+  let partial = '';
+  const feed = (chunk: string) => {
+    const lines = (partial + chunk).split(/[\r\n]/);
+    partial = lines.pop()!;
+    for (const raw of lines) {
+      const line = stripVTControlCharacters(raw);
+      if (/\bwarning:/i.test(line)) issues.warnings++;
+      if (/\berror:/i.test(line)) issues.errors++;
+    }
+  };
+  return { issues, feed, flush: () => feed('\n') };
 }
 
 export function prepareStep(text: string, current?: string) {

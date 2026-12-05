@@ -1,7 +1,7 @@
 import { idleSchedulerReading } from './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, symlink, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, symlink, realpath, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -15,7 +15,7 @@ import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
 import { ForemanStore } from '../src/core/index.ts';
 import { TryManager } from '../src/worker/try.ts';
-import { prepareStep, waitPhase } from '../src/worker/try-progress.ts';
+import { prepareStep, waitPhase, buildIssueCounter } from '../src/worker/try-progress.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { tryTargets } from '../src/core/validation.ts';
 import { oncePerRun, shareFiles, withheldInTaskHistory, withheldHistoryAdvice, withholdsSharedFiles } from '../src/core/shared.ts';
@@ -692,6 +692,34 @@ test('two devices install in turn with per-device progress', async t => {
   assert.deepEqual(calls.slice(2), [['devicectl', 'device', 'process', 'launch', '--device', 'a', 'test.demo']]);
 });
 
+test('a compile failure stays a build failure when a selected device is offline', async t => {
+  const f = await repoFixture(t, false);
+  const fake = await fakeDevices(t, [physical('a', 'Phone'), physical('b', 'Tablet', 'disconnected')], { a: false });
+  const store = await ForemanStore.open(join(f.root, 'data'), { watch: false, cache: join(f.root, 'cache') });
+  const manager = new TryManager(store, fake.detector);
+  try {
+    const settings = await store.readSettings();
+    await store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: join(f.root, 'worktrees') } });
+    const error = 'error: Missing expression';
+    const full = `echo '{device}: ${error}'; echo '** BUILD FAILED **'; exit 65`;
+    await store.writeProject({ ...f.project, share: [], try: [{ ...fake.template, full }] });
+    const task = await store.createTask(f.project.id, { title: 'Compile for selected devices', request: '' });
+    await store.updateTask(task.id, current => ({ ...current, state: 'ready', base: f.base, worktree: f.tree }));
+    await manager.start(task.id, { devices: ['b', 'a'] });
+    for (let i = 0; i < 1200 && (await store.getTask(task.id)).trying?.running; i++) await new Promise(r => setTimeout(r, 25));
+    const result = (await store.getTask(task.id)).trying!;
+    assert.equal(result.step, 'Build failed', result.output);
+    assert.equal(result.build_failure, 'a: ' + error);
+    assert.deepEqual(result.devices?.map(d => [d.status, d.message]), [
+      ['failed', 'Tablet is not reachable. Reconnect it and try again.'],
+      ['failed', 'Phone was not attempted because the build failed.'],
+    ]);
+  } finally {
+    try { await manager.close(); }
+    finally { store.close(); }
+  }
+});
+
 test('only a clean device install adds the flag and full runs record their build times', async t => {
   const f = await repoFixture(t);
   const fake = await fakeDevices(t, [physical('a', 'Phone')], { a: false });
@@ -778,13 +806,58 @@ test('a device install logs each phase before project setup finishes', async t =
 
 test('device progress names build blockers, competing work and preparation phases', () => {
   const buildWait = 'Waiting for a build for react-0160 to release its shared resources.';
-  assert.equal(waitPhase(buildWait, 'react-0160', []).step, 'Waiting for a build for react-0160');
-  assert.equal(waitPhase(buildWait, 'the Mac', []).step, 'Waiting for a build for react-0160');
-  const busy = waitPhase('Waiting for a free core (the Mac is busy)', 'the Mac', ['research for foreman-0470']);
+  const work = ['research for foreman-0470'];
+  assert.equal(waitPhase(buildWait, work).step, 'Waiting for a build for react-0160');
+  assert.match(waitPhase(buildWait, work).line, /Other work running: research for foreman-0470/);
+  const queued = waitPhase('Waiting for Try it to start for react-0160', work);
+  assert.equal(queued.step, 'Waiting for Try it to start for react-0160');
+  assert.match(queued.line, /Other work running: research for foreman-0470/);
+  const busy = waitPhase('Waiting for a free core (the Mac is busy)', work);
   assert.equal(busy.step, 'Waiting because the Mac is busy');
   assert.match(busy.line, /Other work running: research for foreman-0470/);
   assert.equal(prepareStep('node_modules is missing.\nForeman is repairing this copy once.'), 'Repairing the copy');
   assert.equal(prepareStep('Waiting for foreman-0001 to finish preparing its copy.'), 'Waiting for foreman-0001');
+});
+
+test('device progress distinguishes Expo build failures from install failures', () => {
+  const devices: NonNullable<NonNullable<Task['trying']>['devices']> = [{ id: 'a', name: 'Phone', status: 'waiting' }];
+  const progress = deviceProgress(devices);
+  const expoFailure = 'Failed to build iOS project. xcodebuild exited with error code 65.\n';
+  progress('FOREMAN_DEVICE a start\n' + expoFailure + 'FOREMAN_DEVICE a end 65\n');
+  assert.equal(devices[0].message, 'Phone was not attempted because the build failed.');
+  progress('FOREMAN_DEVICE a start\n** BUILD SUCCEEDED **\nThe device is locked.\n' + expoFailure + 'FOREMAN_DEVICE a end 65\n');
+  assert.equal(devices[0].message, 'Unlock Phone and try again.');
+});
+
+test('the build issue counter joins chunks and counts the final line only once', () => {
+  const { issues, feed, flush } = buildIssueCounter();
+  feed('file.swift: warn');
+  feed('ing: first warning\nerror: first error\r\nerror: second error\nwarning: final warning');
+  assert.deepEqual(issues, { warnings: 1, errors: 2 });
+  flush();
+  assert.deepEqual(issues, { warnings: 2, errors: 2 });
+  flush();
+  assert.deepEqual(issues, { warnings: 2, errors: 2 });
+});
+
+test('a second device installs a reported app that predates the build', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-device-reuse-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = join(root, 'Demo App.app');
+  await mkdir(app);
+  await writeFile(join(app, 'Info.plist'), '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.demo</string></dict></plist>');
+  await utimes(app, 1, 1);
+  const devices: NonNullable<NonNullable<Task['trying']>['devices']> = [
+    { id: 'a', name: 'Phone', status: 'waiting' },
+    { id: 'b', name: 'Tablet', status: 'waiting' },
+  ];
+  const script = deviceScript('printf "Installing %s\\n" "$PWD/Demo App.app"', devices, '/bin/echo');
+  const result = childProcess.spawnSync('/bin/sh', ['-c', script], {
+    cwd: root, env: { ...process.env, FOREMAN_BUILD_DIR: root }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout);
+  assert.ok(result.stdout.includes(`devicectl device install app --device b ${app}`));
 });
 
 test('a second device installs the app reported outside the usual build folders', async t => {

@@ -12,7 +12,7 @@ import { missing } from '../core/files.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
 import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
-import { TryDevices, deviceScript, deviceProgress, finishDevices, buildFailureLine } from './try-devices.ts';
+import { TryDevices, deviceScript, deviceProgress, finishDevices, buildFailureLine, deviceBuildFailure } from './try-devices.ts';
 import { tryPort } from '../core/repositories.ts';
 import { referenceFailure, startReferenceGuard } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
@@ -24,7 +24,7 @@ import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts'
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
 import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
-import { tryPhase, otherWork, waitPhase, prepareStep } from './try-progress.ts';
+import { tryPhase, otherWork, waitPhase, prepareStep, buildIssueCounter } from './try-progress.ts';
 import { installEvidence, launchRequiresFullBuild, needsLaunchInstall, newSimulatorRelease, recordLaunchInstall, recordUnknownInstall } from './launch-check.ts';
 export { nativeDefaults } from './build-copy.ts';
 type ReportPhase = (step: string, line: string) => Promise<void>;
@@ -144,7 +144,8 @@ export class TryManager {
   #save(ctx: Trying, event?: string) {
     const output = stripVTControlCharacters(ctx.buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '').split('\n').slice(-300).join('\n');
     ctx.value.output = output;
-    const value = { ...ctx.value, devices: ctx.value.devices?.map(d => ({ ...d })) };
+    const value = { ...ctx.value, devices: ctx.value.devices?.map(d => ({ ...d })),
+      issues: ctx.value.issues && { ...ctx.value.issues } };
     ctx.pending = ctx.pending.then(async () => {
       await this.store.updateTask(ctx.id, task => ({ ...task, trying: value }));
       if (event) await this.#event(ctx.id, event);
@@ -315,7 +316,8 @@ export class TryManager {
       if (!acceptingWait || signal.aborted || this.#commands.get(ctx.id) !== ctx) return;
       ctx.value.queued = true; ctx.value.waiting_for = holder; ctx.value.reason = text;
       if (ctx.value.devices) {
-        const notice = waitPhase(text, holder, otherWork(this.store, ctx.id));
+        const notice = waitPhase(text, otherWork(this.store, ctx.id));
+        ctx.value.reason = notice.line;
         await phase(notice.step, notice.line);
       } else await this.#save(ctx, text);
       waiting();
@@ -440,9 +442,13 @@ export class TryManager {
       let launched = Boolean(verification && !verification.command);
       let bundleOutput = '';
       ctx.value.step = 'Building';
+      const attemptedDevices = ctx.value.devices?.filter(d => d.status === 'waiting');
       const progress = ctx.value.devices && deviceProgress(ctx.value.devices, step => { ctx.value.step = step; });
+      const counter = ctx.value.devices && buildIssueCounter();
+      if (counter) ctx.value.issues = counter.issues;
       const output = (chunk: string) => {
         progress?.(chunk);
+        counter?.feed(chunk);
         if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed') {
           bundleOutput = (bundleOutput + chunk).slice(-8192);
           if ((!verification.command || ctx.value.verification === 'failed') &&
@@ -461,6 +467,7 @@ export class TryManager {
       child.on('error', error => output(error.message));
       ctx.done = new Promise<void>(resolve => child.once('close', code => {
         clearTimeout(ctx.timer); writer.end();
+        counter?.flush();
         if (verification) ctx.controller.abort();
         const exit = code ?? 1;
         ctx.value.running = false; ctx.value.exit = exit;
@@ -474,11 +481,13 @@ export class TryManager {
           const installed = ctx.value.devices?.filter(d => d.status === 'installed').length ?? 0;
           if (!ctx.stopping) {
             const ok = ctx.value.exit === 0 || installed > 0;
-            if (!ok && ctx.value.devices) ctx.value.build_failure = buildFailureLine(ctx.buffer);
+            if (!ok && attemptedDevices?.length && attemptedDevices.every(d => d.message === deviceBuildFailure(d.name)))
+              ctx.value.build_failure = buildFailureLine(ctx.buffer);
             await this.#recordBuild(ctx, ok ? 'ok' : 'failed');
           }
           const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
-          if (!ctx.stopping) ctx.value.step = ctx.value.exit === 0 ? 'Done' : 'Failed: ' + reason;
+          if (!ctx.stopping) ctx.value.step = ctx.value.exit === 0 ? 'Done'
+            : ctx.value.build_failure && !failure ? 'Build failed' : 'Failed: ' + reason;
           await this.#save(ctx);
           if (launchTree && !ctx.stopping && !failure) {
             const installedApp = target && await simulatorTarget(target, cwd);

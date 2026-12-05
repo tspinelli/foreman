@@ -132,7 +132,7 @@ failed=${devices.some(d => d.status === 'failed') ? 1 : 0}
 ${others.length ? `app=''
 reported=''
 if [ -f "$stamp.app" ]; then IFS= read -r reported < "$stamp.app"; fi
-if [ -d "$reported" ] && [ -n "$(find "$reported" -prune -newer "$stamp" -print)" ]; then
+if [ -d "$reported" ]; then
   app=$reported
 else
   newest=$stamp
@@ -173,10 +173,10 @@ export function buildFailureLine(output: string) {
   if (failure) return lines.find(line => /\berror:/i.test(line)) || failure;
 }
 
-function failure(name: string, output: string) {
+function failure(name: string, output: string, built: boolean) {
   if (output.includes('FOREMAN_BUILD_FILTER_FAILED')) return `Foreman could not confirm the build was ready to install on ${name} because the output filter failed. Open Watch the build for details.`;
-  if (output.includes('FOREMAN_BUILD_FAILED') || /^\s*\*\* BUILD FAILED \*\*\s*$/m.test(output)) return deviceBuildFailure(name);
   if (output.includes('FOREMAN_APP_MISSING')) return `Foreman could not find the built app to install on ${name}. It looked for the path reported by the build and checked Foreman’s build folder and ios/build. Open Watch the build for the search paths.`;
+  if (!built && (output.includes('FOREMAN_BUILD_FAILED') || buildFailureLine(output))) return deviceBuildFailure(name);
   if (/not trusted|untrusted|trust this|not paired|pairing.*(denied|required)/i.test(output)) return trust(name);
   if (/\blocked\b|DeviceLocked|passcodeRequired.*true/i.test(output)) return `Unlock ${name} and try again.`;
   if (/disconnect|not connected|not reachable|device.*(unavailable|not found)|no device.*found/i.test(output)) return `${name} disconnected during the install. Reconnect it and try again.`;
@@ -185,6 +185,7 @@ function failure(name: string, output: string) {
 
 export function deviceProgress(devices: DeviceResults, step?: (text: string) => void) {
   let partial = '', recent = '';
+  let built = false;
   let active: DeviceResults[number] | undefined;
   const first = devices.find(d => d.status === 'waiting');
   return (chunk: string) => {
@@ -195,6 +196,7 @@ export function deviceProgress(devices: DeviceResults, step?: (text: string) => 
       const marker = /^FOREMAN_DEVICE ([\w-]+) (start|end)\s*(\d*)$/.exec(line);
       if (!marker) {
         recent = (recent + '\n' + line).slice(-8192);
+        if (active && /\*\* BUILD SUCCEEDED \*\*|\bInstalling\s+\S.*\.app\s*$|devicectl device install app/i.test(line)) built = true;
         if (active && /\*\* BUILD SUCCEEDED \*\*|\binstalling(?:\s|…|\.|$)|devicectl device install app/i.test(line)) {
           active.status = 'installing'; step?.('Installing on ' + active.name);
         }
@@ -206,11 +208,11 @@ export function deviceProgress(devices: DeviceResults, step?: (text: string) => 
       const device = devices.find(d => d.id === marker[1]);
       if (!device) continue;
       if (marker[2] === 'start') {
-        active = device; recent = '';
+        active = device; recent = ''; built = false;
         if (device !== first) { device.status = 'installing'; step?.('Installing on ' + device.name); }
       }
       else if (marker[3] === '0') device.status = 'installed';
-      else { device.status = 'failed'; device.message = failure(device.name, recent); }
+      else { device.status = 'failed'; device.message = failure(device.name, recent, built); }
       if (marker[2] === 'end') active = undefined;
     }
   };

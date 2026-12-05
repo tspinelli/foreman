@@ -91,7 +91,9 @@ function buildLog(local, run, id, esc, webLinks) {
     local.logLimited = lines.length > 120;
     local.logHtml = webLinks(esc(lines.slice(-120).join("\n")));
   }
+  const issues = run.issues;
   return `<details class="adv" id="try-build-log" data-live><summary>Watch the build</summary>
+    ${issues ? `<p class="hint">${esc(issues.warnings)} warning${issues.warnings === 1 ? "" : "s"}, ${esc(issues.errors)} error${issues.errors === 1 ? "" : "s"}</p>` : ""}
     <p class="hint">${local.logLimited ? "Showing the last 120 lines. The full output is in the run's log file." : "Shows output from the current or last run."}
     ${run.log ? `<code>${esc(run.log)}</code>` : ""}</p><pre class="log" data-log="try-${id}"><code>${local.logHtml}</code></pre></details>`;
 }
@@ -163,6 +165,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled) {
   const names = run?.running && run.devices?.map(device => device.name);
   const activity = names?.length ? "Building for " + new Intl.ListFormat("en").format(names)
     : run?.running && run.target ? "Try it is running " + run.target : "A Try it action is running";
+  const again = run?.running && run.devices?.some(device => device.status === "installed") ? " again" : "";
   const canClean = Boolean(configured.clean_flag?.trim());
   const buildFailure = !run?.running && run?.devices && !run.clean && run.build_failure;
   const retryClean = buildFailure && canClean;
@@ -208,7 +211,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled) {
     <div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install${installDisabled}>${count
       ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
       ${canClean ? `<button class="${retryClean ? "primary" : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
-      ${active ? `<p class="hint" role="status">${esc(activity)}. You can install again when it finishes.</p>` : ""}
+      ${active ? `<p class="hint" role="status">${esc(activity)}. You can install${again} when it finishes.</p>` : ""}
       ${canClean ? "" : `<p class="hint">To offer a clean build, set the device target’s clean build flag in <a href="/p/${esc(encodeURIComponent(projectId))}/settings?section=release">Project settings</a>.</p>`}
       ${last ? `<p class="hint">Last install ${duration(last.ms)} (${last.clean ? "clean build" : "incremental"})${!last.clean && times.clean ? `, last clean build ${duration(times.clean.ms)}` : ""}.</p>` : ""}
     ${!active && local.installError ? `<p class="inline-error" role="alert">${esc(local.installError)}</p>` : ""}

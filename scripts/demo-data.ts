@@ -148,10 +148,12 @@ else {
       ['Remove the duplicate save button', 'The new toolbar already includes Save, so remove the extra action below the photo.'],
     ];
     const states = Object.keys(paths) as (keyof typeof paths)[];
-    const deviceRuns: Partial<Record<State, { step: string; output: string }>> = {
-      queued: { step: 'Waiting because the Mac is busy', output: 'Waiting for a free core (the Mac is busy). Other work running: research for ibird-0002.' },
+    const queuedReason = 'Waiting for a free core (the Mac is busy). Other work running: research for ibird-0002.';
+    type DemoDeviceRun = Pick<NonNullable<Task['trying']>, 'queued' | 'issues'> & { step: string; output: string; reason?: string };
+    const deviceRuns: Partial<Record<State, DemoDeviceRun>> = {
+      queued: { step: 'Waiting because the Mac is busy', output: queuedReason, queued: true, reason: queuedReason },
       checking: { step: 'Preparing the copy', output: "Making Foreman's build copy (first time, slower)." },
-      ready: { step: 'Building', output: 'Building for Demo iPhone and Demo iPad.' },
+      ready: { step: 'Building', output: 'Building for Demo iPhone and Demo iPad.', issues: { warnings: 3, errors: 0 } },
     };
     for (const [index, state] of states.entries()) {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
@@ -181,7 +183,7 @@ else {
       }
       const deviceRun = project === 'ibird-react' && deviceRuns[state];
       if (deviceRun) await store.updateTask(task.id, current => ({ ...current, trying: {
-        ...deviceRun, demo: true, mode: 'full', target: 'Phones', running: true, reason: deviceRun.step,
+        ...deviceRun, demo: true, mode: 'full', target: 'Phones', running: true, reason: deviceRun.reason ?? deviceRun.step,
         since: new Date(Date.now() - 120000).toISOString(),
         devices: [{ id: 'demo-iphone', name: 'Demo iPhone', status: 'waiting' }, { id: 'demo-ipad', name: 'Demo iPad', status: 'waiting' }],
       } }));

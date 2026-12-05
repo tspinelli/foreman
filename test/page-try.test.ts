@@ -33,6 +33,7 @@ test('the web Try it card shows startup, the wait reason and the test copy link'
 test('a device run shows its step, elapsed time, device states and bounded live log', () => {
   const task = { id: 'devices-1', state: 'ready', trying: { running: true, step: 'Installing on Phone', commit: '123456789',
     since: new Date().toISOString(), devices: [{ name: 'Phone', status: 'installing' }, { name: 'Tablet', status: 'waiting' }],
+    issues: { warnings: 3, errors: 1 },
     output: Array.from({ length: 121 }, (_, i) => `output line ${i}.`).join('\n'), log: '/copy/try.log' } };
   const render = () => tryHtml(task, { try: [{ name: 'Phone', full: '{device}' }], build_speed: { last: { ms: 120000 } } },
     { esc: String, webLinks, folderPath: String, pending: false });
@@ -44,6 +45,7 @@ test('a device run shows its step, elapsed time, device states and bounded live 
   assert.match(html, /Phone<\/strong>[^\n]*>installing</);
   assert.match(html, /Tablet<\/strong>[^\n]*>waiting</);
   assert.match(html, /data-live><summary>Watch the build/);
+  assert.match(html, /<p class="hint">3 warnings, 1 error<\/p>[\s\S]*<pre class="log"/);
   assert.doesNotMatch(html, /output line 0\./);
   assert.match(html, /Showing the last 120 lines/);
   assert.match(html, /output line 1\.[\s\S]*output line 120\./);
@@ -63,11 +65,14 @@ test('a running device install disables the install actions and names the device
   const button = { hasAttribute: (name: string) => name === 'data-try-install', dataset: { tryOne: 'phone' },
     closest: () => ({ dataset: { tryTask: task.id } }) };
   handleTryClick({ target: { closest: () => button } }, { api, current: { data: { task }, paint: () => {} } } as never);
-  const html = tryHtml(task, project, { esc: String, webLinks, folderPath: String, pending: false });
+  const render = () => tryHtml(task, project, { esc: String, webLinks, folderPath: String, pending: false });
+  const html = render();
   assert.equal(api.mock.callCount(), 1);
   assert.equal(html.match(/data-try-install[^>]*\bdisabled\b/g)?.length, 3);
-  assert.match(html, /<p class="hint" role="status">Building for Phone and Tablet\. You can install again when it finishes\.<\/p>/);
+  assert.match(html, /<p class="hint" role="status">Building for Phone and Tablet\. You can install when it finishes\.<\/p>/);
   assert.doesNotMatch(html, /inline-error/);
+  task.trying.devices[0].status = 'installed';
+  assert.match(render(), /You can install again when it finishes\./);
 });
 
 test('a stale Try it copy names both commits and offers to refresh', async t => {
