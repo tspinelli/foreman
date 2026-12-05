@@ -36,6 +36,8 @@ function launchBypassHint(task, actions) {
   return actions.includes(' data-act="accept"') ? '<p class="hint">Accepting here lands this without the release build launch check.</p>' : "";
 }
 
+function acceptRow(task, actions) { return actions + launchBypassHint(task, actions); }
+
 function quietLaunchAccept(scope, launchCheck) {
   if (launchCheck) scope.querySelectorAll('button[data-act="accept"].primary').forEach(button => button.classList.replace("primary", "quiet"));
 }
@@ -365,13 +367,12 @@ export const task = {
       const finishStop = finishOverview && t.state === "stuck" && !t.merge_review;
       const finish = finishOverview ? featureFinishHtml(featureReview, {
         project: t.project, projectName: projectName(t.project), dot: pdot(t.project), task: t, nextBuild: this.project?.release ? this.nextBuild : undefined,
-        stoppedActions: finishStop ? actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label }) : "",
+        stoppedActions: finishStop ? acceptRow(t, actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label })) : "",
       }) : "";
       const trySection = showingChanges ? "" : tryHtml(t, this.project);
       const railActions = (task, options) => {
         if (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) return "";
-        const actions = actionsHtml(task, { ...options, move: this.featureMove });
-        return actions + launchBypassHint(task, actions);
+        return acceptRow(task, actionsHtml(task, { ...options, move: this.featureMove }));
       };
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];
@@ -513,7 +514,7 @@ export const task = {
       diffHost.hidden = !showingChanges;
       const changesActions = document.getElementById("change-actions");
       const controls = showingChanges
-        ? (actionsBelow ? unverifiedNote(t, esc) + actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel, move: this.featureMove }) : "") + tryHtml(t, this.project)
+        ? (actionsBelow ? unverifiedNote(t, esc) + acceptRow(t, actionsHtml(t, { stagePart: "main", mayBeFixed: this.buildDetails?.may_be_fixed, label: changeActionLabel, move: this.featureMove })) : "") + tryHtml(t, this.project)
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);

@@ -277,6 +277,23 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   await until(async () => (await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
 });
 
+test('Try recovery preserves a pid-less demo run and fails an ordinary run without a command', async t => {
+  const { store, beforeClose } = await fixture(t);
+  const manager = new TryManager(store);
+  beforeClose(() => manager.close());
+  const task = await store.createTask('ibird-react', { title: 'Saved Try it run', request: '' });
+  const run: NonNullable<Task['trying']> = { running: true, step: 'Building', output: '', since: task.created,
+    target: 'Phones', mode: 'full', reason: 'Building for Demo iPhone.' };
+  await store.updateTask(task.id, current => ({ ...current, trying: { ...run, demo: true } }));
+  await manager.recover();
+  assert.deepEqual((await store.getTask(task.id)).trying, { ...run, demo: true });
+  await store.updateTask(task.id, current => ({ ...current, trying: run }));
+  await manager.recover();
+  const failed = (await store.getTask(task.id)).trying!;
+  assert.equal(failed.running, false);
+  assert.match(failed.step!, /^Failed: Foreman restarted/);
+});
+
 test('Try recovery adopts its live group and Stop terminates it', async t => {
   const f = await repoFixture(t), { store } = await fixture(t);
   const { TryManager } = await import('../src/worker/try.ts');

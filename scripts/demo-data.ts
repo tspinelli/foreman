@@ -86,7 +86,10 @@ else {
     await atomicWrite(await store.path('projects', 'ibird-react', 'release.json'), JSON.stringify({
       build: '239', ok: true, running: false, since: releasedAt, finished: releasedAt, tasks: [],
     }));
-    await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: '/private/tmp/foreman-demo-field-guide',
+    const fieldGuide = await mkdtemp(join(store.root, 'demo-field-guide-'));
+    await mkdir(join(fieldGuide, 'client'));
+    await writeFile(join(fieldGuide, 'client/package.json'), JSON.stringify({ scripts: { 'test:visual:update': 'playwright test --update-snapshots' } }));
+    await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: fieldGuide,
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.',
       disabled_skills: ['check-offline-reading'],
@@ -178,7 +181,7 @@ else {
       }
       const deviceRun = project === 'ibird-react' && deviceRuns[state];
       if (deviceRun) await store.updateTask(task.id, current => ({ ...current, trying: {
-        ...deviceRun, mode: 'full', target: 'Phones', running: true, reason: deviceRun.step,
+        ...deviceRun, demo: true, mode: 'full', target: 'Phones', running: true, reason: deviceRun.step,
         since: new Date(Date.now() - 120000).toISOString(),
         devices: [{ id: 'demo-iphone', name: 'Demo iPhone', status: 'waiting' }, { id: 'demo-ipad', name: 'Demo iPad', status: 'waiting' }],
       } }));
@@ -278,13 +281,30 @@ else {
       await store.writeNote('field-guide', note, content);
       await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
     }
-    for (const installed of [true, false]) {
-      const title = installed ? 'Check the installed photo labels at launch' : 'Choose a release build for the photo labels';
+    for (const [variant, title] of [
+      ['installed', 'Check the installed photo labels at launch'],
+      ['choose', 'Choose a release build for the photo labels'],
+      ['unknown', 'Verify the photo labels on the iPhone simulator'],
+    ]) {
       const task = await store.createTask('ibird-react', { title, request: 'Open the release build after updating the photo labels.' });
       const changes = await demoChanges(store.root, task.id);
-      const launch_check = { files: ['photo-label.js'], ...(installed ? { target: 'Phones', installed_at: task.updated,
-        installed_tree: execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: changes.worktree, encoding: 'utf8' }).trim() } : {}) };
+      const launch_check: NonNullable<Task['launch_check']> = { files: ['photo-label.js'] };
+      if (variant !== 'choose') {
+        const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: changes.worktree, encoding: 'utf8' }).trim();
+        if (variant === 'installed') Object.assign(launch_check, { target: 'Phones', installed_at: task.updated, installed_tree: tree });
+        else Object.assign(launch_check, { target: 'iPhone', unknown_tree: tree });
+      }
       await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: launchCheckText, launch_check }));
+    }
+    const stuck = await store.createTask('ibird-react', { title: 'Keep photo labels after the gallery reloads',
+      request: 'Keep the bird name and view angle available after reloading the gallery.' });
+    const changes = await demoChanges(store.root, stuck.id);
+    const detail = 'The photo label loses the view angle after a reload.';
+    await store.updateTask(stuck.id, current => ({ ...current, ...changes, launch_check: { files: ['photo-label.js'] },
+      gates: [{ key: 'tests', name: 'Tests', why: 'Check the gallery labels', status: 'failed', rounds: 2, detail }] }));
+    for (const action of paths.stuck) {
+      const result = await store.transition(stuck.id, action, action === 'stuck' ? 'Tests still fails after two fix attempts: ' + detail : undefined);
+      if (!result.ok) throw new Error(result.error.message);
     }
     const pictures = await store.createTask('field-guide', { title: 'Refresh the saved visual-test pictures',
       request: 'Update the pictures that the visual tests compare against.' });
@@ -314,7 +334,7 @@ else {
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
     if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
-    else console.log(`Created ${states.length + 8 + updateCount} demo tasks across two projects in ${store.root}.`);
+    else console.log(`Created ${states.length + 10 + updateCount} demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
 }

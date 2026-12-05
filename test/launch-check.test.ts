@@ -30,9 +30,9 @@ async function readyApp(t: TestContext, targets: TryTarget[] = [simulator]) {
 }
 
 const cardSource = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
-const { launchCheckCard, launchBypassHint, quietLaunchAccept } = runInNewContext(
+const { launchCheckCard, launchBypassHint, acceptRow, quietLaunchAccept } = runInNewContext(
   cardSource.slice(cardSource.indexOf('function launchCheckCard'), cardSource.indexOf('function reviewNotes')) +
-  '\n({ launchCheckCard, launchBypassHint, quietLaunchAccept })', { esc: String },
+  '\n({ launchCheckCard, launchBypassHint, acceptRow, quietLaunchAccept })', { esc: String },
 );
 
 test('launch checks count app source and exclude tests, snapshots, docs and Foreman files', () => {
@@ -106,6 +106,17 @@ test('Ready launch checks require target selection, install evidence and confirm
   assert.deepEqual((await store.getTask(task.id)).launch_check, { target: 'Phones', files: ['startup.js'] });
 });
 
+test('an installed card without a target or project preference skips target discovery', async t => {
+  const { store, project, task } = await readyApp(t);
+  const tree = await currentLaunchTree(task);
+  assert.ok(tree);
+  t.mock.method(store, 'getProject', async () => ({
+    ...project, get try() { return assert.fail('The installed card looked up Try it targets'); },
+  }));
+  const view = await launchCheckView(store, { ...task, launch_check: { files: ['startup.js'], installed_tree: tree } });
+  assert.deepEqual(view.launch_check, { installed: true, targets: [] });
+});
+
 test('the launch target requires a full build until the current tree is confirmed', async t => {
   const { repo, task } = await readyApp(t);
   task.launch_check = { target: simulator.name, files: ['startup.js'] };
@@ -145,6 +156,17 @@ test('stuck and decision tasks explain Accept anyway when the launch check is un
     assert.equal(launchBypassHint({ state, launch_check: { ...launch_check, confirmed_at: 'confirmed' } }, acceptAnyway), '');
   }
   assert.equal(launchBypassHint({ state: 'ready', launch_check }, accept), '');
+});
+
+test('finish-stop, rail and Changes actions include the bypass hint only on Accept rows', () => {
+  const task = { state: 'stuck', launch_check: { files: ['startup.js'] } };
+  const accept = '<button data-act="accept-anyway">Accept anyway</button>';
+  const retry = '<button data-act="retry">Retry</button>';
+  assert.equal(acceptRow(task, accept), accept + '<p class="hint">Accept anyway lands this without the release build launch check.</p>');
+  assert.equal(acceptRow(task, retry), retry);
+  assert.match(cardSource, /stoppedActions: finishStop \? acceptRow\(t, actionsHtml\(/);
+  assert.match(cardSource, /const railActions\b[^}]*return acceptRow\(task, actionsHtml\(/);
+  assert.match(cardSource, /const changesActions\b[^;]*;\s*const controls\b[^;]*acceptRow\(t, actionsHtml\(/);
 });
 
 test('unknown simulator evidence explains the missing button for that tree only', async t => {

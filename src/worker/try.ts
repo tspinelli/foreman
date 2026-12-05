@@ -76,6 +76,7 @@ export class TryManager {
   async recover(): Promise<void> {
     for (const task of await this.store.listTasks()) if (task.trying?.running) {
       const value = task.trying;
+      if (value.demo && value.pid === undefined) continue;
       if (value.queued) {
         finishDevices(value.devices, 'The queued run was cancelled when Foreman restarted. Try again.');
         await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the run started.', running: false, queued: false, waiting_for: undefined, reason: 'The waiting command was cancelled when Foreman restarted. Press Try again.' } }));

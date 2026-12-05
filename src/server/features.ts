@@ -195,8 +195,10 @@ export async function launchCheckView(store: ForemanStore, task: Task) {
   let targets: string[] = [];
   if (task.state === 'ready' && task.launch_check && !task.launch_check.target) {
     const project = await store.getProject(task.project);
-    targets = (await taskLaunchTargets(project, task)).targets.map(target => target.name);
     const target = project.release_target;
+    if (!target && await releaseInstalled(task))
+      return task.launch_check.confirmed_at ? { task } : { task, launch_check: { installed: true, targets } };
+    targets = (await taskLaunchTargets(project, task)).targets.map(target => target.name);
     if (target && targets.includes(target)) {
       task = await store.updateTask(task.id, current => current.state === 'ready' && current.worktree === task.worktree && current.launch_check && !current.launch_check.target
         ? { ...current, launch_check: { ...current.launch_check, target } } : current);

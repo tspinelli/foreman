@@ -7,6 +7,8 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ForemanStore, states } from '../src/core/index.ts';
+import { pictureUpdateCommand } from '../src/server/picture-update.ts';
+import { currentLaunchTree } from '../src/worker/launch-check.ts';
 
 async function seed(t: TestContext, args: string[], size = '') {
   const root = await mkdtemp(join(tmpdir(), 'foreman-demo-seed-'));
@@ -95,4 +97,10 @@ test('default demo keeps its two projects and the update option works after size
   const updated = await seed(t, ['--size=small', '--update=2'], 'large');
   for (const store of [small, updated]) assert.deepEqual(new Set((await store.listProjects()).map(p => p.id)), new Set(['ibird-react', 'field-guide']));
   assert.equal(JSON.parse(await readFile(await updated.path('self-update.json'), 'utf8')).tasks.length, 2);
+  assert.equal(await pictureUpdateCommand(await small.getProject('field-guide')), 'cd client && npm run test:visual:update');
+  const tasks = await small.listTasks('ibird-react');
+  const unknown = tasks.find(task => task.launch_check?.unknown_tree);
+  assert.ok(unknown && unknown.launch_check?.target === 'iPhone');
+  assert.equal(unknown.launch_check.unknown_tree, await currentLaunchTree(unknown));
+  assert.deepEqual(tasks.filter(task => task.trying?.running && task.trying.demo).map(task => task.state).sort(), ['checking', 'queued', 'ready']);
 });
