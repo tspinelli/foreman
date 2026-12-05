@@ -188,6 +188,34 @@ test("agent sharing for a task rejects a withheld file committed after the task'
   assert.equal(git('show', 'HEAD:app.json'), '{"task":true}');
 });
 
+test('withheld task history skips base-only changes brought in by a merge', async t => {
+  const f = await repoFixture(t, false), file = 'db/withheld-fixture.txt';
+  const mergeOnly = 'db/withheld-merge-fixture.txt';
+  const project = { ...f.project, subdir: 'assets', share: ['db'], share_agents: { [file]: false, [mergeOnly]: false } };
+  const path = join(project.subdir, file);
+  const git = (tree: string, ...args: string[]) => f.git('-C', tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', ...args);
+  await writeFile(join(f.repo, path), 'Base fixture\n');
+  git(f.repo, 'add', path);
+  git(f.repo, 'commit', '-qm', 'Track shared fixture on base');
+  git(f.tree, 'merge', '--ff-only', 'main');
+  await writeFile(join(f.tree, 'app.json'), '{"task":true}');
+  git(f.tree, 'commit', '-qam', 'Change app in task');
+  await writeFile(join(f.repo, path), 'New base fixture\n');
+  git(f.repo, 'commit', '-qam', 'Edit shared fixture on base');
+  const base = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.tree, 'merge', '--no-edit', base);
+  const scanHistory = () => withheldInTaskHistory(project, f.tree, base, AbortSignal.timeout(20000));
+  assert.deepEqual(await scanHistory(), []);
+  const mergePath = join(project.subdir, mergeOnly);
+  await writeFile(join(f.tree, mergePath), 'Merge fixture\n');
+  git(f.tree, 'add', mergePath);
+  git(f.tree, 'commit', '--amend', '--no-edit');
+  assert.deepEqual(await scanHistory(), [mergeOnly]);
+  await writeFile(join(f.tree, path), 'Task fixture\n');
+  git(f.tree, 'commit', '-qam', 'Edit shared fixture in task');
+  assert.deepEqual((await scanHistory()).sort(), [file, mergeOnly]);
+});
+
 test('missing shared input events are recorded once across callbacks for the same run', async t => {
   const f = await repoFixture(t, false), project = { ...f.project, share: ['.env'] };
   const run = {}, events: string[] = [];

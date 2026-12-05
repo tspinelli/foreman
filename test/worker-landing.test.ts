@@ -300,6 +300,27 @@ test('scenario: landing preserves base files that are withheld from agents but n
   assert.equal(f.git('diff', '--name-only', base, done.landed_commit), 'answer.js');
 });
 
+test('scenario: landing tells you to restore a base-tracked withheld file the task edited', async t => {
+  const f = await fixture(t), file = 'assets/.env.example';
+  await mkdir(join(f.repo, 'assets'));
+  await writeFile(join(f.repo, file), 'Base fixture\n');
+  await writeFile(join(f.repo, 'assets/.fake-shared.txt'), 'Shared fixture\n');
+  f.git('add', file);
+  f.git('commit', '-qm', 'Track shared fixture on the base');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['assets'] });
+  const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  await writeFile(join(worktree, file), 'Task fixture\n');
+  f.git('-C', worktree, 'commit', '-qam', 'Edit the withheld fixture');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  const stopped = await f.state('stuck');
+  assert.equal(stuckReason(stopped.needs_you_reason).key, 'withheld-tracked');
+  assert.match(stopped.needs_you_reason, /tracked on the base branch.*restore the base version/);
+  assert.doesNotMatch(stopped.needs_you_reason, /Remove it from the task's commits/);
+});
+
 for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as const) test(`scenario: landing batch ${mode}`, async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git'), runs = join(f.root, 'check-runs');

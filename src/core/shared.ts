@@ -84,7 +84,7 @@ async function withheldGitPaths(project: Project, tree: string, args: string[], 
 
 export function withheldInTaskHistory(project: Project, tree: string, from: string, signal: AbortSignal) {
   return withheldGitPaths(project, tree, ['log', '--no-show-signature', '--format=', '--name-only', '-z', '--no-renames',
-    '--full-history', '--diff-merges=first-parent', `${from}..HEAD`], signal);
+    '--full-history', '--diff-merges=combined', `${from}..HEAD`], signal);
 }
 
 export async function withheldInTree(project: Project, tree: string, ref: string, signal: AbortSignal, base = ref) {
@@ -98,6 +98,10 @@ export async function withheldInTree(project: Project, tree: string, ref: string
 }
 
 export const withheldBaseAdvice = "This file is tracked on the base branch itself, so it is not part of the task's commits. In your own checkout, run git rm --cached on it and commit, or stop sharing it, then start the task again.";
+export function withheldEditedAdvice(path: string, base: string) {
+  return `The task changed this file, but it is tracked on the base branch. In the task copy, restore the base version with git checkout ${shellQuote(base)} -- ${shellQuote(path)}, commit, then choose Try again.`;
+}
+export const withheldPushedHistoryAdvice = 'These commits are already pushed, so rewriting them changes a shared branch. The simpler fix is to start a new feature branch from the base, move the work there without that file, and cancel this one. If you do rewrite them, force-push the feature branch, then choose Try again.';
 
 // Ask Git about paths, never blobs. A deleted secret can still be recovered from a commit.
 export async function hasProtectedGitFiles(project: Project, tree = project.repo) {

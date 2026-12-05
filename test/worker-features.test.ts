@@ -241,6 +241,7 @@ test('scenario: feature landing stops when an earlier commit held a withheld sha
     task.feature_work?.action === 'sync' && ['done', 'stuck'].includes(task.state)));
   assert.equal(update.state, 'stuck', update.needs_you_reason);
   assert.match(update.needs_you_reason, /^An earlier commit on this feature branch contains \.fake-withheld\.txt/);
+  assert.match(update.needs_you_reason, /already pushed.*new feature branch/);
   assert.equal(stuckReason(update.needs_you_reason).key, 'withheld-history');
   const ref = (name: string) => execFileSync('git', ['--git-dir', remote, 'rev-parse', name], { encoding: 'utf8' }).trim();
   assert.equal(ref('main'), base);

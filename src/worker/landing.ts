@@ -10,7 +10,7 @@ import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
 import { landedProjectMap } from './map-refresh.ts';
 import { appendLesson } from '../core/context.ts';
-import { oncePerRun, shareFiles, withheldBaseAdvice, withheldInTaskHistory, withheldInTree } from '../core/shared.ts';
+import { oncePerRun, shareFiles, withheldBaseAdvice, withheldEditedAdvice, withheldInTaskHistory, withheldInTree, withheldPushedHistoryAdvice } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
 import { fullSuite, requiredGates } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
@@ -377,14 +377,20 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       const parent = fetched ?? task.base!;
       const [tracked] = await withheldInTree(project, task.worktree!, 'HEAD', signal, parent);
       if (tracked) {
-        const advice = (await withheldInTree(project, task.worktree!, parent, signal)).includes(tracked) ? withheldBaseAdvice
-          : "Remove it from the task's commits, then choose Try again.";
+        const path = join(project.subdir, tracked);
+        const onBase = await run(['--no-replace-objects', 'cat-file', '-e', `${parent}:${path}`]).then(() => true, () => false);
+        let advice = "Remove it from the task's commits, then choose Try again.";
+        if (onBase) {
+          const changed = await run(['--no-replace-objects', 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
+            '--ignore-submodules=none', parent, 'HEAD', '--', `:(literal)${path}`]);
+          advice = changed ? withheldEditedAdvice(path, parent) : withheldBaseAdvice;
+        }
         await stop(`A withheld shared file is tracked in the task copy: ${tracked}. Agents may not read it. ${advice}`);
         return false;
       }
       const [earlier] = await withheldInTaskHistory(project, task.worktree!, parent, signal);
       if (earlier && feature) {
-        await stop(`An earlier commit on this feature branch contains ${earlier}, which agents may not read. Rewrite those commits so the file is absent from all of them, then choose Try again.`);
+        await stop(`An earlier commit on this feature branch contains ${earlier}, which agents may not read. ${withheldPushedHistoryAdvice}`);
         return false;
       }
       if ((task.secrets?.sent_back || earlier) && !feature) {
