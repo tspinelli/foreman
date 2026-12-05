@@ -1,3 +1,15 @@
+// A refresh verb followed in the same sentence by visual-test pictures or picture baselines, never plain "screenshots" or "unit snapshots".
+const PICTURES_TASK = /\b(?:refresh|updat|regenerat|re-?record|retak)\w*(?:\s+[^\s.;:!?]+){0,6}?\s+(?:visual(?:[- ](?:tests?|regression|baseline))?[- ](?:pictures|screenshots|snapshots|images|baselines?)|(?:screenshot|snapshot|picture|image)[- ]baselines?|baseline[- ](?:pictures|screenshots|snapshots|images))\b/i;
+
+export function picturesTask(text) {
+  return PICTURES_TASK.test(text);
+}
+
+export function picturesStep(command) {
+  const run = command || "the project's visual tests with their update option";
+  return `Refreshing visual-test pictures is your step. Agents are not allowed to run the picture generator, so a task for it stops and waits for you. Run ${run} in your own copy of the project, check the new pictures, then commit them.`;
+}
+
 export function taskStop(task, recommendation, status) {
   if (!["stuck", "decision"].includes(task.state)) return null;
   const failed = task.gates?.find(check => check.status === "failed");

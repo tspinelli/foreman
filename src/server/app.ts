@@ -1,4 +1,5 @@
 import { savePageCheckVerdict } from './page-check.ts';
+import { pictureUpdateCommand } from './picture-update.ts';
 import { machinePage } from './machine-page.ts';
 import { batteryNotice } from '../worker/power-watch.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
@@ -654,11 +655,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       };
       if (view === 'branches') return send(res, { branches: await branchesFor() });
       if (view === 'project') {
-        const [rows, local_base, features, research] = await Promise.all([
-          projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project), researchOptions(store),
+        const [rows, local_base, features, research, picture_update] = await Promise.all([
+          projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project), researchOptions(store), pictureUpdateCommand(project),
         ]);
         return send(res, { project: { name: project.name, base: project.base, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira },
-          ...rows, local_base, features, ...research });
+          ...rows, local_base, features, ...research, picture_update });
       }
       const [branches, share_access, local_base, build_speed, shared, taskRows, next_build, features] = await Promise.all([
         view === 'settings' ? undefined : branchesFor().catch(() => []),
@@ -914,10 +915,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
       const checks = view === null || view === 'checks';
       const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
-      const [{ events, runs, staged, landing_position }, reviews, features] = await Promise.all([
+      const [{ events, runs, staged, landing_position }, reviews, features, picture_update] = await Promise.all([
         stages.detail(task),
         history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
         task.feature || can_move_to_feature ? featuresFor(store, task.project) : [],
+        ['stuck', 'decision'].includes(task.state) ? store.getProject(task.project).then(pictureUpdateCommand) : undefined,
       ]);
       const projectTasks = can_move_to_feature && features.some(feature => feature.state === 'open') ? await store.listTasks(task.project) : [];
       const task_features = features.map(({ name, branch, state }) => ({
@@ -962,7 +964,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           }
         }
       }
-      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews, launch_check, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews,
+        launch_check, picture_update, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

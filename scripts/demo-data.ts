@@ -286,6 +286,20 @@ else {
         installed_tree: execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: changes.worktree, encoding: 'utf8' }).trim() } : {}) };
       await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: launchCheckText, launch_check }));
     }
+    const pictures = await store.createTask('field-guide', { title: 'Refresh the saved visual-test pictures',
+      request: 'Update the pictures that the visual tests compare against.' });
+    await store.updateTask(pictures.id, current => ({ ...current, decision: {
+      headline: 'The saved visual-test pictures need your review.',
+      report: 'Review and save the updated pictures in your own copy of Field Guide.',
+      choices: [
+        { label: 'Use the refreshed pictures', effect: 'Close the task after you save the new pictures.', action: 'none' },
+        { label: 'Keep the current pictures', effect: 'Close the task with the existing pictures.', action: 'none' },
+      ],
+    } }));
+    for (const action of [...paths.running, 'decide'] as const) {
+      const result = await store.transition(pictures.id, action);
+      if (!result.ok) throw new Error(result.error.message);
+    }
     if (large) await seedAtlas(store);
     if (updateCount) {
       const tasks = [];
@@ -300,7 +314,7 @@ else {
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
     if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
-    else console.log(`Created ${states.length + 4} demo tasks across two projects in ${store.root}.`);
+    else console.log(`Created ${states.length + 8 + updateCount} demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
 }

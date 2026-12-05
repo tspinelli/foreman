@@ -15,7 +15,7 @@ import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
 import { bindStageRail, compactStageRail, duration, mergeReady, mergeReadyHeadline, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
-import { taskStop } from '../src/ui/page-task-stop.js';
+import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
@@ -210,13 +210,14 @@ test('the running stage card shows one headline, a live line, one timing and qui
 
 test('the task top card places the feature picker beside the other side actions', () => {
   const empty = () => '';
-  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[], merge_review?: object) => {
+  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[], merge_review?: object, title?: string) => {
     const data = {
       task: {
-        id: 'trial-0001', state, current_stage: 'Plan', feature, also_read, merge_review,
+        id: 'trial-0001', state, current_stage: 'Plan', feature, also_read, merge_review, title,
         stages: [{ name: 'Plan', state: 'waiting on you', label: 'Waiting for plan approval', waiting_ms: 5370 * 60000 }],
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
+      picture_update: 'cd client && npm run test:visual:update',
       latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : [],
     };
     return taskTop({ data, featureMove }, {
@@ -244,6 +245,11 @@ test('the task top card places the feature picker beside the other side actions'
   const merge = render(undefined, undefined, 'stuck', undefined, { checks: { passed: ['Tests'] } });
   assert.match(merge, /data-stage-state="wait"[\s\S]*Merge ready for your review[\s\S]*href="#merge-review">Merge review/);
   assert.doesNotMatch(merge, /This may be fixed now/);
+  const pictures = render(undefined, undefined, 'decision', undefined, undefined, 'Refresh the visual-test pictures');
+  assert.match(pictures, /Refreshing visual-test pictures is your step.*cd client && npm run test:visual:update.*Then close this task/);
+  for (const title of ['Update search layout; screenshots attached', 'Update unit snapshots'])
+    assert.doesNotMatch(render(undefined, undefined, 'decision', undefined, undefined, title), /your step/);
+  assert.equal(picturesTask('Refresh the Data Integrity visual-test pictures'), true);
 });
 
 test('a refused feature move keeps its destination, offers the exact fix and leaves Accept enabled', async () => {
@@ -963,7 +969,7 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   const also = { value: 'other', checked: false };
   const requestBodies: string[] = [];
   let submit: (event: { preventDefault(): void }) => Promise<void>;
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options',
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-pictures-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options',
     'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review', 'c-second-field', 'c-second-opinion',
     'c-also-field', 'c-backlog', 'c-after-sum', 'c-links'].map(id => [id, {
     value: '', textContent: '', placeholder: '', checked: false, hidden: ['c-extra', 'c-deep-field', 'c-second-field'].includes(id),
@@ -986,14 +992,21 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh(', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
     document: { getElementById: (id: string) => id === 'composer' ? form : fields[id] },
     sessionStorage: { getItem: () => draft, removeItem() {} },
+    picturesTask, picturesStep,
     featuresModule: { taskBranchFields: () => ({}), resetTaskBranches() {} },
     api: (_url: string, { body }: { body: object }) => requestBodies.push(JSON.stringify(body)),
   });
-  wire.call({ files: [] });
+  wire.call({ files: [], data: { picture_update: 'cd client && npm run test:visual:update' } });
   assert.equal(fields['c-extra'].hidden, true);
   composerEvents.get('c-title-focus')!();
   assert.equal(fields['c-extra'].hidden, false);
   assert.equal(expanded, 'true');
+  fields['c-title'].value = 'Refresh the saved visual-test pictures';
+  composerEvents.get('c-title-input')!();
+  assert.equal(fields['c-pictures-hint'].hidden, false);
+  assert.match(fields['c-pictures-hint'].textContent, /your step.*cd client && npm run test:visual:update/);
+  kind = 'research'; listeners.get(kind)!();
+  assert.equal(fields['c-pictures-hint'].hidden, true);
   fields['c-title'].value = 'Keep this draft';
   composerEvents.get('c-close-click')!();
   assert.equal(fields['c-extra'].hidden, true);
@@ -1014,6 +1027,7 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(fields['c-lane-field'].hidden, true);
   assert.equal(fields['c-deep-field'].hidden, false);
   assert.match(fields['c-kind-hint'].textContent, /never changes code/);
+  assert.match(fields['c-kind-hint'].textContent, /cannot open local ports, start a browser or simulator, build or install.*Try it.*Change task/);
   const deepReview = fields['c-deep-review'], secondField = fields['c-second-field'], secondOpinion = fields['c-second-opinion'];
   const changeDeepReview = composerEvents.get('c-deep-review-change')!;
   deepReview.checked = true;

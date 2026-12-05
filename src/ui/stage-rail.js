@@ -1,4 +1,4 @@
-import { taskStop } from "./page-task-stop.js";
+import { picturesStep, picturesTask, taskStop } from "./page-task-stop.js";
 import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
 import { api } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
@@ -284,6 +284,8 @@ export function taskTop(page, {
   const stageReason = t.state === "stuck" ? ((!reviewingMerge && buildDetails?.may_be_fixed?.reason) || (manualMerge ? statusSentence(t) : t.needs_you_reason) || statusSentence(t)).replace("Review it below, then choose Use this resolution or I'll resolve it myself", "Open Merge review below to choose what happens next")
     : t.state === "decision" ? statusSentence(t) : "";
   const stop = taskStop(t, data.recommendation, reviewingMerge ? mergeReadyHeadline : stageReason);
+  if (stop && t.kind !== "research" && !t.gates?.some(check => check.status === "failed") && picturesTask(t.title + " " + t.request))
+    stop.explanation = picturesStep(data.picture_update) + " Then close this task.";
   if (reviewingMerge || t.merge_review && data.recommendation?.key === "use-resolution") delete stop.hint;
   if (reviewingMerge) {
     stop.explanation = stageReason;

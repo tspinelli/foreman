@@ -1,5 +1,6 @@
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow } from "./app.js";
 import { compactStageRail } from "./stage-rail.js";
+import { picturesStep, picturesTask } from "./page-task-stop.js";
 import { imagePreview } from "./ui-helpers.js";
 import { esc, api, section, deepReviewLabel, tokens } from "./view-helpers.js";
 
@@ -13,6 +14,7 @@ function projectComposer(branchOptions, otherProjects) {
     <div id="c-extra" class="stack" hidden>
       <fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
       <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p>
+      <p class="hint" id="c-pictures-hint" hidden></p>
       <div id="c-deep-field" hidden><label class="pick"><input type="checkbox" id="c-deep-review" aria-describedby="c-deep-hint"> Deep review</label>
         <p class="hint" id="c-deep-hint">Use the strongest available model for a thorough review.</p></div>
       <div id="c-second-field" hidden><label class="pick"><input type="checkbox" id="c-second-opinion" aria-describedby="c-second-hint"> Second opinion</label>
@@ -147,6 +149,13 @@ export const project = {
         after.querySelector("summary").focus();
       });
       const researchSelected = () => form.querySelector('input[name="c-kind"]:checked').value === "research";
+      const details = document.getElementById("c-req"), pictures = document.getElementById("c-pictures-hint");
+      const updatePictures = this.updatePictures = () => {
+        pictures.hidden = researchSelected() || !picturesTask(title.value + " " + details.value);
+        if (!pictures.hidden) pictures.textContent = picturesStep(this.data?.picture_update);
+      };
+      title.addEventListener("input", updatePictures);
+      details.addEventListener("input", updatePictures);
       const deepReview = document.getElementById("c-deep-review");
       const secondOpinion = document.getElementById("c-second-opinion");
       const secondField = document.getElementById("c-second-field");
@@ -163,7 +172,10 @@ export const project = {
         form.querySelector('label[for="c-title"]').textContent = research ? "Question" : "New task";
         document.getElementById("c-title").placeholder = research ? "What would you like to find out?" : "What needs doing?";
         document.getElementById("c-req").placeholder = research ? "Add context or anything you'd like investigated. Paste or drop screenshots here." : "What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here.";
-        document.getElementById("c-kind-hint").textContent = research ? "Get a report with sources and suggested next steps. Research never changes code." : "Describe what should change and how you will check it.";
+        document.getElementById("c-kind-hint").textContent = research
+          ? "Get a report with sources and suggested next steps. Research never changes code. It cannot open local ports, start a browser or simulator, build or install. To see the app running, use Try it on a task. To measure or change something, add a Change task instead."
+          : "Describe what should change and how you will check it.";
+        updatePictures();
         document.getElementById("c-go").textContent = research ? "Start research" : "Add task";
       };
       form.querySelectorAll('input[name="c-kind"]').forEach(input => input.addEventListener("change", updateKind));
@@ -257,7 +269,10 @@ export const project = {
         else this.error = e.message;
       }
       if (this.projectRequest !== request || current !== this) return;
-      if (!partial && !this.error) this.updateSecondOpinion();
+      if (!partial && !this.error) {
+        this.updateSecondOpinion();
+        this.updatePictures();
+      }
       this.paint();
       if (!partial && this.data?.project.release && !this.error) void this.refreshRelease(releaseRequest);
     },

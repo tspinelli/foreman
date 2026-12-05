@@ -172,6 +172,9 @@ export function acceptMoveNote(task, move) {
   return "";
 }
 
+/** @param {{task: {id: string, feature?: string}, can_move_to_feature: boolean, task_features?: {name: string, branch: string, open: boolean}[]}} data
+ * @param {(text: string) => string} esc
+ * @param {any} [move] */
 export function taskFeatureControls({ task, task_features = [], can_move_to_feature }, esc, move) {
   const destinations = task_features.filter(feature => feature.open && feature.branch !== task.feature);
   if (task.feature) destinations.unshift({ name: "Project base", branch: "" });
