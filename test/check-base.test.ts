@@ -42,13 +42,29 @@ test('retrying absorbed work accepts a fast-forward only through the reported im
   const task = { id: 'trial-0001', project: project.id, base, worktree } as Task;
   const signal = AbortSignal.timeout(20000);
   const stop = `This task's branch also contains work from foreman/other-task: ${imported.slice(0, 12)} Other task work.`;
+  const taskBranches = ['foreman/other-task'];
 
   git('checkout', '--detach', '-q');
   git('branch', '-f', 'main', imported);
-  assert.deepEqual(await latestTaskBase(project, task, signal, worktree, stop), { name: 'main', commit: imported });
+  assert.deepEqual(await latestTaskBase(project, task, signal, worktree, stop, taskBranches), { name: 'main', commit: imported });
 
   git('branch', '-f', 'foreman/other-task', head);
   git('branch', imported.slice(0, 12), head);
   git('branch', '-f', 'main', head);
-  await assert.rejects(latestTaskBase(project, task, signal, worktree, stop), /now points at this task's own work/);
+  await assert.rejects(latestTaskBase(project, task, signal, worktree, stop, taskBranches), /now points at this task's own work/);
+});
+
+test('an unowned branch named by an absorbed-work stop cannot authorize a moved base', async t => {
+  const { root, git, store } = await fixture(t);
+  const project = await store.getProject('trial');
+  const base = git('rev-parse', 'HEAD'), worktree = join(root, 'trial-0001');
+  git('worktree', 'add', '-qb', 'foreman/trial-0001', worktree);
+  git('-C', worktree, 'commit', '--allow-empty', '-qm', 'Unreviewed work');
+  const head = git('-C', worktree, 'rev-parse', 'HEAD');
+  git('branch', 'foreman/fake', head);
+  git('checkout', '--detach', '-q');
+  git('branch', '-f', 'main', head);
+  const task = { id: 'trial-0001', project: project.id, base, worktree } as Task;
+  const stop = `This task's branch also contains work from foreman/fake: ${head.slice(0, 12)} Unreviewed work.`;
+  await assert.rejects(latestTaskBase(project, task, AbortSignal.timeout(20000), worktree, stop, ['foreman/real']), /now points at this task's own work/);
 });

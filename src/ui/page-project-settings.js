@@ -20,11 +20,14 @@ function panel(id, body) {
     <h2 id="settings-title-${id}">${sections[id]}</h2>${body}</section>`;
 }
 
-function projectPanels(project, branches, path) {
+function projectPanels(project, branches, path, lfs) {
   const fields = projectFieldGroups(project, branches);
   const card = body => `<div class="card form">${body}</div>`;
   return [
     panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong></div><div class="setting-control prose actions flush project-folder">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button><p class="hint">Open this project’s folder on this Mac.</p></div></div>
+      ${lfs ? `<div class="setting-row"><div><strong>Large files (Git LFS)</strong></div><div class="setting-control prose">
+        <p class="hint">${esc(lfs.message)}</p><code>${esc(lfs.fix)}</code>
+        <p class="hint">After changing .gitattributes, open Settings, expand Remotes under Health check and choose Check remotes.</p></div></div>` : ""}
       ${fields.basics}`)),
     panel("checks", card(`${fields.tests}<details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
       <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>
@@ -63,16 +66,17 @@ export const projectSettings = {
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
       const root = document.getElementById("pe");
       const url = `/api/projects/${encodeURIComponent(p)}`;
-      const [data, branchInfo] = await Promise.all([
-        api(url + "?view=settings"), api(url + "?view=branches").catch(() => null),
+      const [data, branchInfo, health] = await Promise.all([
+        api(url + "?view=settings"), api(url + "?view=branches").catch(() => null), api("/api/health").catch(() => null),
       ]);
       if (!root.isConnected) return;
       const project = { ...data.project, share_access: data.share_access, shared_rules_default: data.shared_rules_default };
       const branches = branchInfo?.branches?.length ? [...new Set([project.base, ...branchInfo.branches].filter(Boolean))] : undefined;
       const path = project.repo + (project.subdir ? "/" + project.subdir : "");
+      const lfs = health?.items?.find(item => item.id === `lfs-${p}`);
       root.className = "settings-layout";
       root.innerHTML = `${settingsNav(sections, "Project settings sections")}
-        <form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path)}</form>`;
+        <form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path, lfs)}</form>`;
       mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
       const form = root.querySelector("#pf");
       layoutSettingRows(form);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir, symlink, utimes } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, symlink, utimes, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveTarget, terminalFolderAllowed } from '../src/server/folders.ts';
@@ -316,8 +316,13 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   await writeFile(join(chatTree, 'new.txt'), 'New chat file\n');
   await store.writeChatSession('ibird-react', { worktree: chatTree, branch: 'foreman/chat-1', base: 'main', title: 'Fix heading', request: 'Fix the heading.' });
   assert.equal((await json('/api/projects/ibird-react/chat')).data.changes, true);
+  const chatHelper = join(dir, 'chat-helper'), marker = join(dir, 'chat-helper-ran');
+  await writeFile(chatHelper, '#!/bin/sh\ntouch ../chat-helper-ran\n', { mode: 0o755 });
+  for (const key of ['core.fsmonitor', 'diff.external']) await git('-C', chatTree, 'config', key, chatHelper);
   const chatDiff = (await json('/api/projects/ibird-react/chat/diff?full=1')).data;
   assert.match(chatDiff.diff, /Chat edit/); assert.match(chatDiff.diff, /New chat file/); assert.match(chatDiff.head, /^[a-f0-9]{40}$/);
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
+  for (const key of ['core.fsmonitor', 'diff.external']) await git('-C', chatTree, 'config', '--unset', key);
   const adopted = (await json('/api/projects/ibird-react/chat/task', 'POST', { title: 'Adopt the chat' })).data.task;
   assert.equal(adopted.state, 'checking'); assert.equal(adopted.branch, 'foreman/chat-1');
   assert.equal((await json('/api/projects/ibird-react/chat')).data.messages.length, 0);

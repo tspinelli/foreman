@@ -1,12 +1,17 @@
-import type { Project, Task } from '../core/index.ts';
+import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { git, resolveBase } from './git.ts';
 import type { Context } from './index.ts';
 import { firstLine, resumeMerge, type MergeHost } from './landing.ts';
 
-async function isLandedImport(run: (args: string[]) => Promise<string>, base: string, signal: AbortSignal, stop?: string) {
+export async function projectTaskBranches(store: ForemanStore, projectId: string, taskId: string) {
+  return (await store.listTasks(projectId)).flatMap(task => task.id !== taskId && task.branch ? [task.branch] : []);
+}
+
+async function isLandedImport(run: (args: string[]) => Promise<string>, base: string, signal: AbortSignal, taskBranches: string[], stop?: string) {
   const imported = stop?.match(/^This task's branch also contains work from (foreman\/\S+): ([0-9a-f]{12}) /);
   if (!imported) return false;
   const [, source, prefix] = imported;
+  if (!taskBranches.includes(source)) return false;
   // Resolve the reported object by hash so moving a branch cannot extend the exception.
   const commit = await run(['rev-parse', `--disambiguate=${prefix}`]);
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return false;
@@ -20,7 +25,7 @@ async function isLandedImport(run: (args: string[]) => Promise<string>, base: st
   }
 }
 
-export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo, previousStop?: string) {
+export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo, previousStop?: string, taskBranches: string[] = []) {
   const base = task.feature ? { name: task.feature, commit: '' } : await resolveBase(project.repo, signal, project.base);
   const run = (args: string[]) => git(cwd, args, signal);
   const remotes = (await run(['remote'])).split('\n').filter(Boolean);
@@ -31,7 +36,7 @@ export async function latestTaskBase(project: Project, task: Task, signal: Abort
     if (cwd !== project.repo && recorded.length && !recorded.includes(base.commit) &&
       !await run(['rev-list', '-1', base.commit, '--not', 'HEAD']) &&
       await run(['rev-list', '-1', base.commit, '--not', ...recorded]) &&
-      !await isLandedImport(run, base.commit, signal, previousStop)) {
+      !await isLandedImport(run, base.commit, signal, taskBranches, previousStop)) {
       throw new Error(`The local base branch ${base.name} now points at this task's own work. Point the branch back to its previous commit in your checkout and choose Try again.`);
     }
     return base;
@@ -115,7 +120,8 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
     if (stop?.type === 'stuck') previousStop = stop.text;
   }
   const signal = ctx.controller.signal, cwd = task.worktree!;
-  const latest = await latestTaskBase(project, task, signal, cwd, previousStop);
+  const taskBranches = previousStop ? await projectTaskBranches(host.store, project.id, task.id) : [];
+  const latest = await latestTaskBase(project, task, signal, cwd, previousStop, taskBranches);
   if (!resuming && latest.commit === task.base) {
     await host.event(ctx.id, 'check-base-current', `The task copy is already based on the latest ${latest.name}.`);
     return latest.commit;

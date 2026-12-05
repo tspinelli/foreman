@@ -8,9 +8,10 @@ import { promisify } from 'node:util';
 import { mkdtemp, rm, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { atomicWrite, textFile } from '../core/files.ts';
+import { atomicWrite, shellQuote, textFile } from '../core/files.ts';
 import type { Agent, ForemanStore, Project, Settings } from '../core/index.ts';
 import { buildStorage, derivedDataRoot, worktreeRoot } from '../worker/cleanup.ts';
+import { git, resolveBase } from '../worker/git.ts';
 import { modelCatalog } from '../core/models.ts';
 import { retryModels } from '../worker/config.ts';
 import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
@@ -94,6 +95,18 @@ export async function remoteCheck(p: Project): Promise<Item> {
     const output = detail((error.killed ? 'Connection timed out.\n' : '') + (error.stderr || error.message));
     return { ...item, ...classifyGitError(output, /^[\w./-]+$/.test(remote) ? remote : "'" + remote.replaceAll("'", "'\\''") + "'"), detail: output };
   }
+}
+
+async function lfsCheck(project: Project): Promise<Item | undefined> {
+  const signal = AbortSignal.timeout(20000);
+  const assignment = String.raw`^[[:space:]]*("[^"\\]*(\\.[^"\\]*)*"|[^#[:space:]"][^[:space:]]*)[[:space:]]+([^[:space:]]+[[:space:]]+)*filter=lfs([[:space:]]|$)`;
+  try {
+    await git(project.repo, ['grep', '-q', '-E', assignment, 'HEAD', '--', ':(glob)**/.gitattributes'], signal);
+    const base = project.base || (await resolveBase(project.repo, signal)).name;
+    return { group: 'remote', id: 'lfs-' + project.id, project: project.id, title: project.name + ' large files (Git LFS)', status: 'warn',
+      message: 'Foreman pushes without Git hooks, so it does not upload Git LFS files. After Foreman lands work, run this command from the project repository.',
+      fix: 'git lfs push --all origin ' + (/^[\w./-]+$/.test(base) ? base : shellQuote(base)) };
+  } catch { return undefined; }
 }
 
 async function command(agent: string, args: string[], cwd: string, slot?: BuildRelease) {
@@ -261,7 +274,11 @@ export class HealthCheck {
       }
     }
     if (!group || group === 'remote') {
-      for (const project of projects) items.push(await remoteCheck(project));
+      for (const project of projects) {
+        items.push(await remoteCheck(project));
+        const lfs = await lfsCheck(project);
+        if (lfs) items.push(lfs);
+      }
     }
     if (!group || group === 'cli') {
       const settings = await this.store.readSettings();

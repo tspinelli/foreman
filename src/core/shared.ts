@@ -7,7 +7,7 @@ import { git, ignored } from './repositories.ts';
 import { ForemanError } from './types.ts';
 import type { Project, Task } from './types.ts';
 import { agentsMayRead, looksSecret, secretPatterns, withheldPaths } from './secrets.ts';
-import { atomicWrite, withLock } from './files.ts';
+import { atomicWrite, shellQuote, withLock } from './files.ts';
 import type { ForemanStore } from './store.ts';
 import { assertReferences, referencePath, referenceRoot, relativeReferencePath, walkReference, within } from '../worker/references.ts';
 import { git as workerGit } from '../worker/git.ts';
@@ -340,8 +340,19 @@ export function oncePerRun(run: object, event: (text: string) => Promise<void>):
   };
 }
 
-async function removeWithheldFile(file: string, target: string, tracked?: Set<string>) {
-  if (tracked?.has(file)) throw new ForemanError('A withheld shared file is tracked in the task copy: ' + file);
+async function removeWithheldFile(file: string, target: string, root: string, tracked?: Set<string>, task?: SharedTaskBase) {
+  if (tracked?.has(file)) {
+    const pathspec = ':(literal)' + file;
+    const signal = AbortSignal.timeout(20000);
+    const history = await workerGit(root, ['--no-replace-objects', 'rev-list', '-1', '--full-history',
+      task?.base ? `${task.base}..HEAD` : 'HEAD', '--', pathspec], signal).catch(() => undefined);
+    const stagedOnly = history === '' && await workerGit(root, ['--no-replace-objects', '--literal-pathspecs', 'ls-tree', 'HEAD', '--', file], signal)
+      .then(tree => !tree, () => false);
+    const action = stagedOnly
+      ? `In the task copy's project folder run git rm --cached -- ${shellQuote(pathspec)}, then choose Try again.`
+      : 'Rewrite the task commits so this file is absent from every commit that would land, then choose Try again.';
+    throw new ForemanError(`A withheld shared file is tracked in the task copy: ${file}. Agents may not read it, so it cannot be part of this task. ${action}`);
+  }
   return unlink(target).then(() => true, error => { if (!absent(error)) throw error; return false; });
 }
 
@@ -393,7 +404,7 @@ export async function shareFiles(project: Project, destination: string, event: (
     if (tracked && (entry.missing || entry.directory)) {
       for await (const { file, leftover } of withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache)) {
         await noLinks(targetRoot, leftover);
-        if (await removeWithheldFile(file, leftover, tracked)) await event(`Removed ${file} from the task copy because agents may not read it.`);
+        if (await removeWithheldFile(file, leftover, targetRoot, tracked, cache.task)) await event(`Removed ${file} from the task copy because agents may not read it.`);
       }
     }
     if (entry.missing) continue;
@@ -405,7 +416,7 @@ export async function shareFiles(project: Project, destination: string, event: (
       const source = resolve(sourceRoot, file), target = resolve(targetRoot, file);
       await noLinks(sourceRoot, source); await noLinks(targetRoot, target);
       if (forAgent && !agentsMayRead(project, file)) {
-        await removeWithheldFile(file, target, tracked);
+        await removeWithheldFile(file, target, targetRoot, tracked, cache.task);
         continue;
       }
       try { await lstat(target); continue; } catch (error) { if (!absent(error)) throw error; }

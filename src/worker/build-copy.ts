@@ -6,7 +6,7 @@ import { atomicWrite, withLock } from '../core/index.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { looksSecret } from '../core/secrets.ts';
 import { shareFiles } from '../core/shared.ts';
-import { changedFilesFrom, git, workdir } from './git.ts';
+import { changedFilesFrom, GIT_PINS, git, workdir } from './git.ts';
 import { jobScope } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
@@ -37,7 +37,7 @@ export async function buildCopyPath(store: ForemanStore, project: Project) {
 export async function taskTree(root: string, signal: AbortSignal) {
   const temporary = await mkdtemp(join(tmpdir(), 'foreman-tree-'));
   const run = async (args: string[]) => {
-    const result = await runProcess('git', args, { cwd: root, signal, env: { ...subscriptionEnvironment(), GIT_INDEX_FILE: join(temporary, 'index') } });
+    const result = await runProcess('git', [...GIT_PINS, ...args], { cwd: root, signal, env: { ...subscriptionEnvironment(), GIT_INDEX_FILE: join(temporary, 'index') } });
     if (result.exit) throw new Error('Could not snapshot the task tree: ' + result.output);
     return result.output.trim();
   };

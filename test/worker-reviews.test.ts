@@ -162,7 +162,10 @@ test('a P1-only review keeps a P2 data-loss note without asking the reviewer', a
 
 test('scenario: imported task work stops the gate before a reviewer runs', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  f.git('switch', '-qc', 'foreman/other-task');
+  const source = await f.store.createTask(f.task.project, { title: 'Other task', request: 'Add other.txt' });
+  const branch = 'foreman/' + source.id;
+  await f.store.updateTask(source.id, task => ({ ...task, branch }));
+  f.git('switch', '-qc', branch);
   await writeFile(join(f.repo, 'other.txt'), 'Another task');
   f.git('add', 'other.txt'); f.git('commit', '-qm', 'Other task work');
   f.git('branch', 'foreman/' + f.task.id); f.git('switch', '-q', 'main');
@@ -173,7 +176,7 @@ test('scenario: imported task work stops the gate before a reviewer runs', async
   assert.equal((await f.store.readReviews(task.id)).length, 0);
   const runs = await f.store.readRuns(task.id);
   assert.ok(!runs.some(r => r.step === 'review' || r.step === 'security'));
-  f.git('merge', '--ff-only', 'foreman/other-task');
+  f.git('merge', '--ff-only', branch);
   assert.ok((await f.store.transition(task.id, 'retry')).ok);
   await f.state('ready');
   assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'code').length, runs.filter(r => r.step === 'code').length);

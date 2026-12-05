@@ -20,9 +20,9 @@ async function branchFixture(t: TestContext) {
     return git('rev-parse', 'HEAD');
   };
   const signal = AbortSignal.timeout(20000);
-  const check = async () => {
+  const check = async (taskBranches?: string[]) => {
     const stamp = await reviewFingerprint(task, project.base, signal);
-    await checkAbsorbedWork(task, stamp, stamp.commit, signal);
+    await checkAbsorbedWork(task, stamp, stamp.commit, signal, taskBranches);
   };
   return { repo, store, project, task, branch, git, original, commit, check, signal };
 }
@@ -118,17 +118,33 @@ for (const source of ['merged task', 'copied task', 'copied base']) {
     if (source === 'merged task') f.git('merge', '-q', '--no-edit', branch);
     else f.git('cherry-pick', foreign);
     const candidate = source === 'merged task' ? foreign : f.git('rev-parse', 'HEAD');
-    await assert.rejects(f.check, (e: Error) => {
+    await assert.rejects(() => f.check(['foreman/other-task']), (e: Error) => {
       assert.ok(e.message.startsWith("This task's branch also contains work from " + branch));
       assert.ok(e.message.includes(candidate.slice(0, 12) + ' foreign'));
       assert.match(e.message, /current base main/);
       assert.match(e.message, /reviewer would judge/);
       assert.match(e.message, /Remove .*Try again/);
       if (source === 'copied base') assert.match(e.message, /same patch is already on/);
+      else assert.match(e.message, /Check that foreman\/other-task is the branch of a real Foreman task/);
       return true;
     });
   });
 }
+
+test('review refuses to suggest landing absorbed work from an unowned Foreman branch', async t => {
+  const f = await branchFixture(t);
+  await f.commit('own');
+  f.git('switch', '-qc', 'foreman/fake', f.original);
+  const foreign = await f.commit('foreign');
+  f.git('switch', '-q', f.branch);
+  f.git('cherry-pick', foreign);
+  await assert.rejects(() => f.check(['foreman/real']), (error: Error) => {
+    assert.match(error.message, /^This task's branch also contains work from foreman\/fake:/);
+    assert.match(error.message, /foreman\/fake is not the branch of any Foreman task in this project/);
+    assert.doesNotMatch(error.message, /land it on/);
+    return true;
+  });
+});
 
 test('Copy from branch approves the recorded patches while other imports still stop review', async t => {
   const f = await branchFixture(t);

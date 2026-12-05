@@ -19,6 +19,7 @@ import { prepareStep, waitPhase } from '../src/worker/try-progress.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { tryTargets } from '../src/core/validation.ts';
 import { oncePerRun, shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
 
 async function repoFixture(t: any, withEnv = true) {
   const root = await mkdtemp(join(tmpdir(), 'foreman-try-'));
@@ -128,19 +129,44 @@ test('agent sharing rejects a tracked leftover from a missing shared input', asy
   await shareFiles(project, f.tree);
   await rm(join(f.repo, file));
   execFileSync('git', ['-C', f.tree, 'add', '-f', file]);
-  await assert.rejects(shareFiles(project, f.tree, undefined, true), /A withheld shared file is tracked in the task copy: assets\/db\/birds\.db/);
+  await assert.rejects(shareFiles(project, f.tree, undefined, true), (error: Error) => {
+    assert.match(error.message, /^A withheld shared file is tracked in the task copy: assets\/db\/birds\.db/);
+    assert.match(error.message, /git rm --cached -- .*assets\/db\/birds\.db.*, then choose Try again/);
+    assert.equal(stuckReason(`Couldn't get the project ready: ${error.message}`).key, 'withheld-tracked');
+    return true;
+  });
 });
 
 test("agent sharing for a task rejects a withheld file committed after the task's fork point", async t => {
   const f = await repoFixture(t, false);
   const project = { ...f.project, base: 'main', share: ['assets/db'] };
   const file = 'assets/db/.env.local';
+  const git = (...args: string[]) => f.git('-C', f.tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', ...args);
   await writeFile(join(f.tree, file), 'dummy fixture');
-  f.git('-C', f.tree, 'add', '-f', file);
-  f.git('-C', f.tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Add shared leftover');
-  assert.equal(await withholdsSharedFiles(project, f.tree, {}), true);
-  await assert.rejects(shareFiles(project, f.tree, undefined, {}),
-    /A withheld shared file is tracked in the task copy: assets\/db\/\.env\.local/);
+  await writeFile(join(f.tree, 'app.json'), '{"task":true}');
+  git('add', '-f', '--', file, 'app.json');
+  git('commit', '-qm', 'Add shared leftover and task change');
+  const withheldBlob = git('rev-parse', `HEAD:${file}`);
+  git('rm', '--cached', '--', file);
+  git('commit', '-qm', 'Drop the shared file from the tip');
+  git('add', '-f', '--', file);
+  const task = { base: f.base };
+  assert.equal(await withholdsSharedFiles(project, f.tree, task), true);
+  assert.match(git('rev-list', '--objects', 'HEAD'), new RegExp(withheldBlob));
+  await assert.rejects(shareFiles(project, f.tree, undefined, task), (error: Error) => {
+    assert.match(error.message, /^A withheld shared file is tracked in the task copy: assets\/db\/\.env\.local/);
+    assert.match(error.message, /Rewrite the task commits so this file is absent from every commit that would land, then choose Try again/);
+    assert.doesNotMatch(error.message, /git rm --cached/);
+    return true;
+  });
+
+  git('reset', '--soft', f.base);
+  git('rm', '--cached', '--', file);
+  git('commit', '-qm', 'Keep the task change only');
+  await shareFiles(project, f.tree, undefined, task);
+  git('merge-base', '--is-ancestor', f.base, 'HEAD');
+  assert.doesNotMatch(git('rev-list', '--objects', 'HEAD'), new RegExp(withheldBlob));
+  assert.equal(git('show', 'HEAD:app.json'), '{"task":true}');
 });
 
 test('missing shared input events are recorded once across callbacks for the same run', async t => {

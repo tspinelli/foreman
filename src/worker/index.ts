@@ -48,7 +48,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
-import { blockedGitRead, testRunHandOver, runAgent, runProcess, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { blockedGitRead, testRunHandOver, runAgent, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
@@ -68,7 +68,7 @@ import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArb
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
-import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles } from './git.ts';
+import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
 class MissingProvider extends Error {}
@@ -1604,10 +1604,10 @@ export async function projectChatDiff(store: ForemanStore, id: string, full = fa
   const head = await git(session.worktree, ['rev-parse', 'HEAD'], signal);
   let output = '';
   const args = ['--no-ext-diff', '--no-textconv', '--no-color', ...(full ? ['-U100000'] : [])];
-  const tracked = await runProcess('git', ['diff', ...args, session.base, '--'], { cwd: session.worktree, signal, stdout: chunk => { output += chunk; } });
+  const tracked = await streamGit(session.worktree, ['diff', ...args, session.base, '--'], signal, chunk => { output += chunk; });
   if (tracked.exit) throw new Error(tracked.output);
   for (const file of (await git(session.worktree, ['ls-files', '--others', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean)) {
-    const result = await runProcess('git', ['diff', '--no-index', ...args, '--', '/dev/null', file], { cwd: session.worktree, signal, stdout: chunk => { output += chunk; } });
+    const result = await streamGit(session.worktree, ['diff', '--no-index', ...args, '--', '/dev/null', file], signal, chunk => { output += chunk; });
     if (result.exit > 1) throw new Error(result.output);
   }
   return { diff: output, head };

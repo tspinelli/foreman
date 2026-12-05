@@ -35,6 +35,23 @@ test('remote check uses the base branch and preserves a useful git error', async
   assert.match((await summary(store)).health?.line ?? '', /Health: 1 failure — Trial remote/);
 });
 
+test('remote health warns about Git LFS only for a committed filter assignment', async t => {
+  const { store, repo, git } = await fixture(t);
+  const attributes = join(repo, '.gitattributes');
+  const health = new HealthCheck(store, { enabled: false, idle: async () => true });
+  await writeFile(attributes, '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  git('add', '.gitattributes'); git('commit', '-qm', 'Track binaries with LFS');
+  const item = (await health.check('remote')).items.find(item => item.id === 'lfs-trial');
+  assert.equal(item?.status, 'warn');
+  assert.equal(item?.fix, 'git lfs push --all origin main');
+
+  await writeFile(attributes, ' # *.bin filter=lfs\n*.zip filter=lfsx\n*.bin -filter=lfs\n"file filter=lfs name" text\n');
+  await writeFile(join(repo, 'example.gitattributes'), '*.bin filter=lfs\n');
+  git('add', 'example.gitattributes');
+  git('commit', '-qam', 'Remove LFS assignments');
+  assert.ok(!(await health.check('remote')).items.some(item => item.id === 'lfs-trial'));
+});
+
 test('saving a passing health result refreshes the board without a task change', async t => {
   const { store, json, fetch, base, beforeClose } = await serverFixture(t, () => ({ workerEnabled: false }));
   const path = await store.path('health.json');

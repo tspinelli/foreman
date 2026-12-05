@@ -8,12 +8,18 @@ import type { Project, Task } from '../core/index.ts';
 import { jobScope, type Job } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
+export const GIT_PINS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] as const;
+
+export function streamGit(cwd: string, args: string[], signal: AbortSignal, stdout: (chunk: string) => void) {
+  return runProcess('git', [...GIT_PINS, ...args], { cwd, signal, stdout });
+}
+
 export async function git(repo: string, args: string[], signal: AbortSignal, timeout = 20000, input?: string): Promise<string> {
   let stdout = '';
   let pushOutput = '';
   const fullOutput = args.includes('-z') || args[0] === 'rev-list' || args[0] === 'for-each-ref';
   const combined = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
-  const command = ['-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args];
+  const command = ['-C', repo, ...GIT_PINS, ...args];
   const result = await runProcess('git', command, { cwd: repo, signal: combined, input, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stderr: chunk => { if (args[0] === 'push') pushOutput += chunk; }, stdout: chunk => { if (args[0] === 'push') pushOutput += chunk; stdout = fullOutput ? stdout + chunk : (stdout + chunk).slice(-262144); } });
   if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();
@@ -86,7 +92,8 @@ export async function forkPoint(cwd: string, head: string, baseName: string | un
 
 /** Stream each range through Git so binary patches and large histories stay out of JS memory. */
 async function patchIds(repo: string, revisions: string[], signal: AbortSignal) {
-  const script = 'git log --format="commit %H" --no-merges --patch --binary --no-renames --no-ext-diff --no-textconv --no-color "$@" -- | git patch-id --stable';
+  const command = 'git ' + GIT_PINS.join(' ');
+  const script = `${command} log --format="commit %H" --no-merges --patch --binary --no-renames --no-ext-diff --no-textconv --no-color "$@" -- | ${command} patch-id --stable`;
   let output = '';
   const result = await runProcess('/bin/bash', ['-o', 'pipefail', '-c', script, 'patch-ids', ...revisions], {
     cwd: repo, signal, stdout: chunk => { output += chunk; },
@@ -95,7 +102,7 @@ async function patchIds(repo: string, revisions: string[], signal: AbortSignal) 
   return output.trim().split('\n').filter(Boolean).map(line => line.split(' '));
 }
 
-export async function checkAbsorbedWork(task: Task, range: Awaited<ReturnType<typeof reviewRange>>, head: string, signal: AbortSignal) {
+export async function checkAbsorbedWork(task: Task, range: Awaited<ReturnType<typeof reviewRange>>, head: string, signal: AbortSignal, taskBranches?: string[]) {
   if (range.fork === head) return;
   const repo = task.worktree!;
   const run = (args: string[]) => git(repo, args, signal);
@@ -110,9 +117,14 @@ export async function checkAbsorbedWork(task: Task, range: Awaited<ReturnType<ty
   }
   const fail = async (source: string, sha: string, onBase = false) => {
     const subject = await run(['show', '-s', '--format=%s', sha]);
+    const opening = `This task's branch also contains work from ${source}: ${sha.slice(0, 12)} ${subject}.`;
+    if (!onBase && taskBranches && !taskBranches.includes(source)) {
+      throw new TaskRangeError(`${opening} ${source} is not the branch of any Foreman task in this project. Do not land that branch. Remove its work from this task, then choose Try again.`);
+    }
     const reason = onBase ? `The same patch is already on the current base ${range.name}.` : `That commit or its patch comes from another task and is outside the current base ${range.name}.`;
     const action = onBase ? 'Remove the duplicate commit' : `Remove the imported work from this task or land it on ${range.name} first`;
-    throw new TaskRangeError(`This task's branch also contains work from ${source}: ${sha.slice(0, 12)} ${subject}. ${reason} A reviewer would judge that work as part of this task. ${action}, then choose Try again.`);
+    const reminder = !onBase && taskBranches ? ` Check that ${source} is the branch of a real Foreman task in this project before landing it.` : '';
+    throw new TaskRangeError(`${opening} ${reason} A reviewer would judge that work as part of this task. ${action}, then choose Try again.${reminder}`);
   };
   const sources = new Map<string, string[]>();
   const refs = await run(['for-each-ref', '--format=%(refname:strip=2) %(objectname)', ...range.tips.map(tip => '--no-merged=' + tip), 'refs/heads/foreman/']);
@@ -249,7 +261,7 @@ export async function unlandedFiles(repo: string, base: string, task: Task, sign
 export async function snapshot(task: Task, signal: AbortSignal): Promise<string> {
   const hash = createHash('sha256');
   hash.update(await git(task.worktree!, ['rev-parse', 'HEAD'], signal));
-  const result = await runProcess('git', ['diff', 'HEAD', '--binary', '--'], { cwd: task.worktree!, signal, stdout: chunk => { hash.update(chunk); } });
+  const result = await streamGit(task.worktree!, ['diff', '--no-ext-diff', 'HEAD', '--binary', '--'], signal, chunk => { hash.update(chunk); });
   if (result.exit) throw new Error(result.output);
   const files = await git(task.worktree!, ['ls-files', '--others', '--exclude-standard', '-z'], signal);
   for (const file of files.split('\0').filter(Boolean)) {
@@ -266,8 +278,8 @@ export async function reviewFingerprint(task: Task, baseName: string | undefined
   const range = await reviewRange(repo, baseName, signal, commit, task.feature);
   const tree = await git(repo, ['rev-parse', commit + '^{tree}'], signal);
   const hash = createHash('sha256').update(range.fork + '\0' + tree + '\0');
-  const result = await runProcess('git', ['diff', '--no-ext-diff', '--binary', range.fork, commit, '--'], {
-    cwd: repo, signal, stdout: chunk => { hash.update(chunk); },
+  const result = await streamGit(repo, ['diff', '--no-ext-diff', '--binary', range.fork, commit, '--'], signal, chunk => {
+    hash.update(chunk);
   });
   if (result.exit) throw new Error(result.output);
   const clean = !(await git(repo, ['status', '--porcelain', '--untracked-files=all'], signal));
@@ -283,7 +295,7 @@ export async function diffBetween(task: Task, project: Project, from: string, si
   const access = { ...project, share_agents };
   const excluded = paths.split('\0').filter(path => path && !agentsMayRead(access, path)).map(path => ':(exclude,literal)' + path);
   let output = '';
-  const result = await runProcess('git', ['diff', '--no-ext-diff', '--no-textconv', ...(zeroContext ? ['--unified=0'] : []), from, to, '--', ...excluded], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
+  const result = await streamGit(task.worktree!, ['diff', '--no-ext-diff', '--no-textconv', ...(zeroContext ? ['--unified=0'] : []), from, to, '--', ...excluded], signal, chunk => { output += chunk; });
   if (result.exit) throw new Error(result.output);
   return output;
 }
@@ -323,7 +335,7 @@ export async function reviewRoundChanges(task: Task, project: Project, previous:
 export async function diff(task: Task, baseName: string | undefined, signal: AbortSignal): Promise<string> {
   const from = await forkPoint(task.worktree!, 'HEAD', baseName, signal, task.feature);
   let output = '';
-  const result = await runProcess('git', ['diff', from, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
+  const result = await streamGit(task.worktree!, ['diff', '--no-ext-diff', from, '--'], signal, chunk => { output += chunk; });
   if (result.exit) throw new Error(result.output);
   return output;
 }

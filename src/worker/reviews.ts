@@ -10,6 +10,7 @@ import { modelCatalog } from '../core/models.ts';
 import { describedDefect, fixReviewInstructions } from '../core/review-finish-line.ts';
 import { classify, formatFindings, missingTestVerdict, normalizeReview, type ReviewFinding } from '../core/review-rounds.ts';
 import { taskCategory } from '../core/task-kinds.ts';
+import { projectTaskBranches } from './check-base.ts';
 import { assignTrialArm, modelRule, reviewRule } from './config.ts';
 import { changedFilesFrom, checkAbsorbedWork, diffBetween, forkPoint, git, reviewFingerprint, reviewRoundChanges } from './git.ts';
 import type { Context } from './index.ts';
@@ -302,7 +303,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     await host.saveRemainingChanges(ctx, task);
     const signal = ctx.controller.signal;
     const stamp = await reviewFingerprint(task, project.base, signal);
-    if (gate !== 'report') await checkAbsorbedWork(task, stamp, stamp.commit, signal);
+    if (gate !== 'report') await checkAbsorbedWork(task, stamp, stamp.commit, signal, await projectTaskBranches(host.store, project.id, task.id));
     if (!stamp.clean) throw new Error('The worktree changed before review.');
     task = await assignTrialArm(host.store, await host.store.getProject(project.id), task, 'review');
     if (gate === 'review' && task.test_updates?.length) {
