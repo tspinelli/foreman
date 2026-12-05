@@ -965,9 +965,9 @@ html { overflow-anchor: none; }
   &[data-check-status="failed"] { background: var(--bad); color: var(--bad-ink); }
 }
 .stage-failure { color: var(--bad-ink); white-space: pre-line; }
-#rel { overflow-wrap: anywhere; }
+:is(#rel, #rel-lead) { overflow-wrap: anywhere; }
 #rel .stage-label, [data-plan-rail] .stage-label, .stage-button[data-stage-stop] .stage-label { white-space: normal; }
-#rel button[data-release-stop] { color: var(--bad-ink); }
+:is(#rel, #rel-lead) button[data-release-stop] { color: var(--bad-ink); }
 .task-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); }
 
 .plan-approval { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); align-items: start; }

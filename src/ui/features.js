@@ -228,7 +228,7 @@ export function bindTaskFeature(root, bind, api, id, setMove, move) {
 }
 
 export function releaseOrder(lead, featureHtml, baseHtml, base) {
-  return lead ? `${featureHtml}<h2>Or cut a build from ${base}</h2>${baseHtml}` : baseHtml + featureHtml;
+  return lead ? [`${featureHtml}<h2>Or cut a build from ${base}</h2>`, baseHtml] : ["", baseHtml + featureHtml];
 }
 
 export function baseCutButton(page, warned, disabled, esc) {

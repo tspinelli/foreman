@@ -368,12 +368,18 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const endpoint = '/api/projects/ibird-react/release';
     const cuts: { feature?: string }[] = [], notes: { feature?: string }[] = [];
     const fetchPage = globalThis.fetch;
+    let releasePatch: ((data: any) => object) | undefined;
     subtest.mock.method(globalThis, 'fetch', (url: string, options?: RequestInit) => {
+      if (url === '/api/projects/ibird-react/base-try') return Promise.resolve(Response.json({ targets: ['iPhone'], branch: 'main' }));
       if (url === endpoint + '/checks') return Promise.resolve(Response.json({ checks: [] }));
       if (options?.method === 'POST' && [endpoint, endpoint + '/notes'].includes(url)) {
         const body = JSON.parse(String(options.body));
         (url.endsWith('/notes') ? notes : cuts).push(body);
         return Promise.resolve(Response.json({ notes: 'Try the species list.', left_out: [] }));
+      }
+      if (url === endpoint && releasePatch) {
+        const patch = releasePatch;
+        return fetchPage(url, options).then(async response => Response.json(patch(await response.json())));
       }
       return fetchPage(url, options);
     });
@@ -386,6 +392,9 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.equal(view.querySelector('.card')?.id, 'feature-builds');
     assert.equal(feature.querySelector('h2')?.textContent, 'Species navigation');
     assert.equal(feature.nextElementSibling?.textContent, 'Or cut a build from main');
+    const sections = view.querySelectorAll('h2, .card');
+    const nextCard = sections[sections.indexOf(feature.nextElementSibling!) + 1];
+    const tryLabel = nextCard?.querySelector('[data-base-try]')?.textContent;
     assert.equal(feature.querySelector('button.primary')?.textContent, 'Cut build 240 from ' + branch);
     assert.equal(view.querySelectorAll('button.primary').length, 1);
     assert.ok(notes.some(note => note.feature === branch));
@@ -402,11 +411,36 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     page.releaseClick(baseButton(), page);
     assert.equal(cuts.length, 1);
     assert.ok(!Object.hasOwn(cuts[0], 'feature'));
+    await setImmediate();
     await open(path);
     assert.equal(view.querySelector('button.primary'), baseButton());
     assert.equal(baseButton().textContent, 'Cut build 240 from main');
     assert.match(view.textContent, /Cut build 240 from main.*Feature builds/s);
     assert.match(view.textContent, /Build 239 went out from main with 0 tasks\./);
+
+    releasePatch = data => ({ ...data, state: { ...data.state, carried: ['a', 'b'], tasks: ['a', 'b', 'c'], skipped: [] } });
+    await open(path + '?feature=' + encodeURIComponent(branch));
+    paintFrame();
+    const finished = view.querySelector('#rel')!.textContent;
+    assert.ok(!baseButton().hasAttribute('disabled'));
+    releasePatch = data => ({ ...data, feature_progress: data.progress,
+      feature_state: { running: true, build: '240', branch, tasks: [] } });
+    const activeRelease = shell.current;
+    assert.ok('refresh' in activeRelease && typeof activeRelease.refresh === 'function');
+    await activeRelease.refresh();
+    paintFrame();
+    const base = view.querySelectorAll('#rel .card').find(card =>
+      /tasks? (in this release|ready to go out)/.test(card.querySelector('h2')?.textContent ?? ''))!.textContent;
+    const baseDisabled = baseButton()?.hasAttribute('disabled');
+    releasePatch = undefined; // Return to idle so reopening the page clears the build poll.
+    await open(path);
+    assert.deepEqual({
+      tryCardUnderBaseHeading: tryLabel?.startsWith('Try main as it is now') ?? false,
+      showsCarriedCount: /Build 239 went out from main with 2 tasks\./.test(finished),
+      showsBaseReadyCount: /tasks? ready to go out/.test(base),
+      showsFeatureRunInBase: /Cutting build|in this release/.test(base),
+      baseCutDisabled: baseDisabled,
+    }, { tryCardUnderBaseHeading: true, showsCarriedCount: true, showsBaseReadyCount: true, showsFeatureRunInBase: false, baseCutDisabled: true });
   });
 
   await t.test('a late feature review does not redirect after leaving Finish feature', async subtest => {
