@@ -126,6 +126,58 @@ test('scenario: a plan check the provider rejects as too long uses the original 
   assert.ok((await f.store.readRuns(task.id)).some(run => run.step === 'critic' && run.exit === 1));
 });
 
+for (const failure of ['sent-back', 'missing-answer', 'invalid-areas']) test('scenario: task planning recovers from ' + failure, async t => {
+  const f = await fixture(t);
+  const sentBack = failure === 'sent-back';
+  const draft = { outcome: 'code', size: 'medium', files: ['answer.js'], steps: ['code', 'check'], plan_markdown: 'Original plan.', done_when: 'The answer test passes.' };
+  const invalid = failure === 'invalid-areas' ? { ...draft, areas: { 'another.js': ['Change the answer'] } } : 'No structured answer.';
+  const reason = failure === 'invalid-areas' ? 'The planner returned invalid file areas.' : 'The agent finished without the structured answer Foreman asked for.';
+  const answers = sentBack ? [draft, invalid, invalid, { ...draft, plan_markdown: 'Replacement plan.' }] : [invalid, invalid];
+  const stub = join(f.root, 'plan-answers.mjs');
+  await writeFile(stub, `import ${JSON.stringify(new URL('./fixtures/provider-status.mjs', import.meta.url).href)};
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+if (process.argv.includes('--help') || process.argv.includes('models')) process.exit(0);
+const prompt = readFileSync(0, 'utf8');
+const counter = ${JSON.stringify(join(f.root, 'plan-calls'))};
+const call = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
+writeFileSync(counter, String(call + 1));
+const answers = ${JSON.stringify(answers)};
+if (!prompt.includes('FOREMAN_STEP: plan') || call >= answers.length) throw new Error('Unexpected agent call.');
+if (call === ${sentBack ? 2 : 1} && !prompt.includes(${JSON.stringify(reason)})) throw new Error('The retry did not explain the rejected answer.');
+const result = typeof answers[call] === 'string' ? answers[call] : JSON.stringify(answers[call]);
+if (process.argv.includes('-p')) {
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 'plan-fixture', usage: {}, is_error: false }));
+} else {
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: result } }));
+  console.log(JSON.stringify({ type: 'turn.completed', usage: {} }));
+}
+`);
+  const settings = await f.store.readSettings();
+  const cli = { command: process.execPath, args: [stub] };
+  await f.store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { claude: cli, codex: cli } } });
+  const worker = await f.start();
+  const settled = () => until(async () => !worker.live().active.includes(f.task.id));
+  if (sentBack) {
+    assert.match((await f.state('plan-ready')).plan, /Original plan/);
+    await settled();
+    assert.ok((await f.store.transition(f.task.id, 'change-plan', 'Revise the plan')).ok);
+  }
+  const stuck = await f.state('stuck');
+  await settled();
+  assert.ok(stuck.needs_you_reason.includes(reason), stuck.needs_you_reason);
+  const events = () => f.store.readEvents(f.task.id);
+  assert.equal((await events()).filter(event => event.type === 'plan-retry').length, 1);
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), Array(sentBack ? 3 : 2).fill('plan'));
+  if (sentBack) {
+    assert.match(stuck.plan, /Original plan/);
+    assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+    assert.match((await f.state('plan-ready')).plan, /Replacement plan/);
+    await settled();
+    assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), Array(4).fill('plan'));
+    assert.ok(!(await events()).some(event => event.type === 'run-started'));
+  }
+});
+
 test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {
   const { saveProposal } = await import('../src/core/proposals.ts');
   const { store, task, start } = await fixture(t);

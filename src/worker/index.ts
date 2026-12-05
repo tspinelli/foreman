@@ -14,7 +14,7 @@ import { arbitrationChoice } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
 import { transition } from '../core/transitions.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts';
+import { plannedCategory, taskCategory } from '../core/task-kinds.ts';
 import { answerApprovedDecision } from './approved-decision.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
@@ -69,8 +69,10 @@ import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
-import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan } from '../core/validation.ts';
+import { planFindings, object, batchPlan } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
+import { dependencyIds, planSentBack, planWithRetry, validatePlan } from './plan-answer.ts';
+export { validatePlan };
 class MissingProvider extends Error {}
 async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
   try { return await runAgent({ ...options, costStore: store }); }
@@ -82,27 +84,6 @@ async function runAvailableAgent(store: ForemanStore, settings: Settings, option
   }
 }
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
-function dependencyIds(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
-}
-export function validatePlan(value: any) {
-  if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
-  if (value.depends_on !== undefined && !dependencyIds(value.depends_on)) throw new Error('The planner returned invalid task dependencies.');
-  if (value.category !== undefined && !isCategory(value.category)) throw new Error('The planner returned an unknown task category.');
-  if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
-  if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
-  if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
-  if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
-  if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
-  if (!plannedAreas(value.areas, value.files)) throw new Error('The planner returned invalid file areas.');
-  if (!['code', 'decision', 'research', 'staged'].includes(value.outcome)) throw new Error('The planner must choose a task outcome.');
-  // "staged" means only: a report and decision first, then code. A planner that splits code work into several steps means a code plan; its steps are already in the plan text.
-  if (value.outcome === 'staged' && Array.isArray(value.stages) && value.stages.length && value.stages.every((stage: any) => object(stage) && typeof stage.what === 'string' && stage.what.trim())) {
-    if (value.stages.every((stage: any) => stage.outcome === 'code')) { value.outcome = 'code'; delete value.stages; }
-    else if (value.stages.length > 2 && value.stages[0].outcome === 'decision' && value.stages.slice(1).every((stage: any) => stage.outcome === 'code')) value.stages = [value.stages[0], { outcome: 'code', what: value.stages.slice(1).map((stage: any) => stage.what.trim()).join('\n') }];
-  }
-  if (value.outcome === 'staged' && !(Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()))) throw new Error('The planner returned invalid stages.');
-}
 
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
 class NeedsDecision extends Error {
@@ -857,8 +838,8 @@ export class Worker {
       await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
     }
     if (task.state === 'inbox') task = await this.#move(ctx, task.lane === 'fast' ? 'quick' : 'start-planning');
-    // A task that got stuck before it had a plan plans again when retried.
-    if (task.state === 'queued' && !task.worker?.result && !task.worker?.landing_fix && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'queued' && !task.worker?.result && !task.worker?.landing_fix &&
+        (!task.plan.trim() || task.replan || planSentBack(await this.store.readEvents(ctx.id)))) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
       // Plan against the same clean worktree the coder will use, never the owner's own checkout
       // (which can hold uncommitted work the task branch won't have).
@@ -871,13 +852,15 @@ export class Worker {
       task = await this.#freshStart(ctx, project, task);
       task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
-      let value = await this.#agent(ctx, project, 'plan', cwd, task.plan_problem ? JSON.stringify(task.plan_problem) : '');
+      const plan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
+        reason => this.#event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }));
+      let value = await plan(task.plan_problem ? JSON.stringify(task.plan_problem) : '');
       while (value?.questions !== undefined && value?.wrong_project === undefined) {
         if (!Array.isArray(value.questions) || !value.questions.length || value.questions.length > 4 || !value.questions.every((question: unknown) => typeof question === 'string' && question.trim())) throw new Error('The agent did not return one to four questions.');
         await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
         if ((await this.#move(ctx, 'ask')).state !== 'planning') return;
         const prior = (await this.store.readEvents(ctx.id)).findLast(event => event.type === 'ask-default');
-        value = await this.#agent(ctx, project, 'plan', cwd, 'You asked these before; the owner answered: ' + prior?.data.answer);
+        value = await plan('You asked these before; the owner answered: ' + prior?.data.answer);
       }
       const mismatch = projectMismatch(value);
       if (mismatch) {
@@ -885,7 +868,6 @@ export class Worker {
         await this.#move(ctx, 'stuck', mismatchReason(mismatch)); return;
       }
       if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
-      validatePlan(value);
       let findings: NonNullable<Task['plan_findings']> = [];
       const attempts = await planAttempts(this.store, task, ctx.controller.signal);
       let sameScope = false;

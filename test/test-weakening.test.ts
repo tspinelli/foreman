@@ -72,7 +72,7 @@ test('new tests outside configured checks are noted in the changes and result', 
   f.git('add', '.'); f.git('commit', '-qm', 'Configure test suites');
   f.git('switch', '-qc', 'task-copy');
   for (const dir of ['test', 'src/legacy', 'src/__tests__']) await mkdir(join(f.repo, dir), { recursive: true });
-  const files = ['test/a.test.ts', 'src/x.ui.test.tsx', 'src/legacy/old.ui.test.tsx', 'src/__tests__/purge.test.ts'];
+  const files = ['test/a.test.ts', 'src/x.ui.test.tsx', 'src/legacy/old.ui.test.tsx', 'src/__tests__/notePurgeClock.test.ts'];
   for (const file of files) await write(file, "test('new coverage', () => assert.ok(true));\n");
   f.git('add', '-N', ...files);
 
@@ -101,6 +101,12 @@ test('new tests outside configured checks are noted in the changes and result', 
   const direct = await scan();
   assert.equal(direct.find(risk => risk.file === files[3])?.kind, 'Test file added');
   assert.deepEqual(direct.filter(risk => risk.kind === unrunKind).map(risk => risk.file), [files[2]]);
+
+  await write('package.json', JSON.stringify({ scripts: {
+    'test:user-data': `run_user_data_test() { node --import tsx --import ./x.cjs "$@"; }; node --test ${files[0]} && run_user_data_test "${files[3]}"`,
+  } }));
+  const wrapped = await testRisks(task, { ...project, checks: ['npm run test:user-data'] }, new AbortController().signal);
+  assert.deepEqual(wrapped.filter(risk => risk.kind === unrunKind).map(risk => risk.file), [files[2]]);
 
   await write('vitest.local.ts', "export default { test: { include: ['src/**/*.test.ts?(x)'], exclude: ['src/legacy/**'] } };\n");
   const vitest = await testRisks(task, { ...project, gates: {},

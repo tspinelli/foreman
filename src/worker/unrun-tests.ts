@@ -60,13 +60,18 @@ export async function unrunTests(worktree: string, project: Project, commands: s
     return manifests.get(dir)!;
   };
   const seen = new Set<string>();
-  const check = async (command: string, dir: string) => {
-    const key = JSON.stringify([dir, command]);
+  const check = async (command: string, dir: string, functionArgs?: string[]) => {
+    const key = JSON.stringify([dir, command, functionArgs]);
     if (seen.has(key)) return;
     seen.add(key);
-    for (const part of command.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"';&|\n])+/g) ?? []) {
+    const functions = new Map<string, string>();
+    const parts = /[ \t]*(?:function[ \t]+([a-zA-Z_]\w*)(?:[ \t]*\(\))?|([a-zA-Z_]\w*)[ \t]*\(\))\s*\{((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"'])*?)[;\n]\s*\}|(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"';&|\n])+/g;
+    for (const [part, named, declared, body] of command.matchAll(parts)) {
+      if (body !== undefined) { functions.set(named ?? declared, body); continue; }
       const [tool, ...args] = (part.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s'"])+/g) ?? [])
-        .map(word => word.replace(quoted, unquote));
+        .flatMap(word => functionArgs && /^(?:\$[@*]|"\$[@*]")$/.test(word) ? functionArgs : [word.replace(quoted, unquote)]);
+      const functionBody = functionArgs ? undefined : functions.get(tool);
+      if (functionBody !== undefined) { await check(functionBody, dir, args); continue; }
       if (tool === 'cd' && args[0]) { dir = join(dir, args[0]); continue; }
       const runner = tool === 'npx' || tool === 'npm' && args[0] === 'exec';
       if (/^(?:npm|pnpm|yarn|bun)$/.test(tool) && !runner) {
