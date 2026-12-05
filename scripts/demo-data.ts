@@ -11,6 +11,7 @@ import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
 import { scanFinding } from '../src/worker/test-weakening.ts';
 import { unrunAdvice, unrunKind, unrunNote } from '../src/worker/unrun-tests.ts';
+import { launchCheckText } from '../src/core/owner-asks.ts';
 
 // Give the ready demo task a local diff without consulting any real project checkout.
 async function demoChanges(root: string, taskId: string) {
@@ -277,6 +278,14 @@ else {
       await store.writeNote('field-guide', note, content);
       await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
     }
+    for (const installed of [true, false]) {
+      const title = installed ? 'Check the installed photo labels at launch' : 'Choose a release build for the photo labels';
+      const task = await store.createTask('ibird-react', { title, request: 'Open the release build after updating the photo labels.' });
+      const changes = await demoChanges(store.root, task.id);
+      const launch_check = { files: ['photo-label.js'], ...(installed ? { target: 'Phones', installed_at: task.updated,
+        installed_tree: execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: changes.worktree, encoding: 'utf8' }).trim() } : {}) };
+      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: launchCheckText, launch_check }));
+    }
     if (large) await seedAtlas(store);
     if (updateCount) {
       const tasks = [];
@@ -291,7 +300,7 @@ else {
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
     if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
-    else console.log(`Created ${states.length + 2} demo tasks across two projects in ${store.root}.`);
+    else console.log(`Created ${states.length + 4} demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
 }

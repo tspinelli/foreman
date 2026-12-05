@@ -4,9 +4,11 @@ import { atomicWrite, withLock } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { ForemanError, type Project, type Task } from '../core/types.ts';
 import { featuresFor, featureFinish, type Feature } from '../core/features.ts';
-import { safeBranch } from '../core/validation.ts';
-import { featureHead, git, resolveBase, ensureWorktree } from '../worker/git.ts';
+import { object, safeBranch } from '../core/validation.ts';
+import { readyReason } from '../core/transitions.ts';
+import { featureHead, git, resolveBase, ensureWorktree, workdir } from '../worker/git.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
+import { currentLaunchTree, launchTargets } from '../worker/launch-check.ts';
 
 async function featureFile(store: ForemanStore, project: Project) {
   return store.path('features', project.id + '.json');
@@ -157,11 +159,53 @@ export async function tryCopyState(project: Project, task: Task) {
 
 export async function taskTry(store: ForemanStore, trying: TryManager, id: string, action?: string, input?: any, recheck = false) {
   if (action === 'stop') return { task: await trying.stop(id) };
+  if (action === 'launch-check') return updateLaunchCheck(store, id, input);
   if (input !== undefined && action !== 'refresh') return { task: await trying.start(id, input) };
   const task = await store.getTask(id), project = await store.getProject(task.project);
   if (action === 'refresh') return refreshTryCopy(store, project, task);
   const [targets, copy] = await Promise.all([trying.targets(id, recheck), tryCopyState(project, task)]);
   return { targets, copy };
+}
+
+async function launchTargetNames(store: ForemanStore, task: Task) {
+  const project = await store.getProject(task.project);
+  const cwd = task.worktree && await workdir(task.worktree, project.subdir).catch(() => undefined);
+  return cwd ? (await launchTargets(project, cwd)).map(target => target.name) : [];
+}
+
+async function releaseInstalled(task: Task) {
+  const check = task.launch_check;
+  return Boolean(check?.installed_tree && check.installed_tree === await currentLaunchTree(task));
+}
+
+export async function launchCheckView(store: ForemanStore, task: Task) {
+  const check = task.launch_check;
+  if (task.state !== 'ready' || !check) return;
+  const installed = await releaseInstalled(task);
+  if (installed && check.confirmed_at) return;
+  return { installed, targets: check.target ? [] : await launchTargetNames(store, task) };
+}
+
+async function updateLaunchCheck(store: ForemanStore, id: string, input: unknown) {
+  if (!object(input) || (input.confirm === true ? input.target !== undefined : typeof input.target !== 'string' || input.confirm !== undefined))
+    throw new ForemanError('Choose a release build target or confirm that the app opened.');
+  const at = new Date().toISOString();
+  let confirmed = false;
+  const task = await store.updateTask(id, async task => {
+    const check = task.launch_check;
+    if (task.state !== 'ready' || !check) throw new ForemanError('Open a Ready task that needs a release build launch check.', 409);
+    if (input.confirm === true) {
+      if (!await releaseInstalled(task)) throw new ForemanError('Install the release build for the current code with Try it, then open the app and confirm.', 409);
+      if (check.confirmed_at) return task;
+      confirmed = true;
+      return { ...task, needs_you_reason: readyReason, launch_check: { ...check, confirmed_at: at } };
+    }
+    if (check.target) throw new ForemanError('This task already has a release build target.', 409);
+    if (!(await launchTargetNames(store, task)).includes(input.target)) throw new ForemanError('Choose one of this project’s device or simulator targets.');
+    return { ...task, launch_check: { ...check, target: input.target } };
+  });
+  if (confirmed) await store.appendEvent(id, { t: at, type: 'release-build-opened', text: 'You confirmed the release build opened past the splash screen.', data: {} });
+  return { task };
 }
 
 export async function refreshTryCopy(store: ForemanStore, project: Project, task: Task) {

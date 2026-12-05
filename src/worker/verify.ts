@@ -20,6 +20,7 @@ import { testRisks } from './test-risk.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
+import { recordLaunchCheck } from './launch-check.ts';
 export { unrunNote } from './unrun-tests.ts';
 
 interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildCommand'> {
@@ -204,6 +205,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
       if (!pending.length) {
         if (!measured) await recordChangeSize(host, ctx, project, task);
+        await recordLaunchCheck(host, ctx, project, task, files, cwd);
         return;
       }
       const gateHost = { store: host.store, releasing: host.releasing, gateSave: host.gateSave, event: host.event, runReview: host.runReview, shell: host.shell, runCheck: host.runCheck, stopScreenshots: host.stopScreenshots, baselineProblems: host.baselineProblems, confirmProblems: host.confirmProblems, updateScreenshots: host.updateScreenshots, buildCommand };

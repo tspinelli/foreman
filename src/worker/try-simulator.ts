@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
@@ -43,12 +43,13 @@ export async function expoCommand(fast: string, cwd: string) {
   return args + ' --dev-client';
 }
 
-export async function simulatorTarget(target: TryTarget, cwd: string, listDevices = simctl) {
+export async function simulatorTarget(target: TryTarget, cwd: string, listDevices: typeof simctl | false = simctl) {
   const command = await resolveCommand(target.full, cwd);
   const explicit = command.match(/(?:--device\s+|run-ios-device\.sh\s+)["']([^"']+)["']/)?.[1]
     ?? (target.fast && (await resolveCommand(target.fast, cwd)).match(/(?:^|\s)["']((?:iPhone|iPad)[^"']*)["']/i)?.[1]);
   const name = explicit || target.name;
   if (!explicit && !/\b(?:iphone|ipad|simulator|sim)\b/i.test(target.name.replaceAll('-', ' ')) && !/\b(?:expo run:ios|iphonesimulator|simctl)\b/.test(command)) return;
+  if (!listDevices) return { installed: 'unknown' as const };
   try {
     const ios = await readdir(join(cwd, 'ios')).catch(() => []);
     const ids = new Set<string>();
@@ -88,7 +89,8 @@ export async function simulatorTarget(target: TryTarget, cwd: string, listDevice
         const schemes: string[] = (info.CFBundleURLTypes ?? []).flatMap((type: { CFBundleURLSchemes?: string[] }) => type.CFBundleURLSchemes ?? []);
         const scheme = schemes.find(value => /^exp\+[\w.-]+$/.test(value))
           ?? (files.includes('EXDevLauncher.bundle') ? schemes.find(value => /^[a-z][\w+.-]*$/i.test(value)) : undefined);
-        return { installed: embedded || !scheme ? 'release' as const : 'development' as const, scheme, device, bundle };
+        const identity = await stat(app).then(info => `${app}:${info.ino}:${info.ctimeMs}`, () => undefined);
+        return { installed: embedded || !scheme ? 'release' as const : 'development' as const, scheme, device, bundle, identity };
       }
     }
     return { installed: 'missing' as const };

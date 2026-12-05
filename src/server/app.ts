@@ -3,7 +3,7 @@ import { machinePage } from './machine-page.ts';
 import { batteryNotice } from '../worker/power-watch.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
-import { taskTry, baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
+import { taskTry, baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview, launchCheckView } from './features.ts';
 import { recentStopRecommendation, reopenedRequest } from './rework.ts';
 import { reviewView, taskSummary } from './task-summary.ts';
 import { taskActivity, TaskStages } from './task-stages.ts';
@@ -869,7 +869,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       }
       return send(res, { command });
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(?:\/(stop|refresh))?$/))) {
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(?:\/(stop|refresh|launch-check))?$/))) {
       if (method === 'GET' && !match[2] || method === 'POST') {
         const input = method === 'POST' ? await body(req) : undefined;
         if (input && changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
@@ -914,10 +914,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
       const checks = view === null || view === 'checks';
       const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
-      const [{ events, runs, staged, landing_position }, reviews, features] = await Promise.all([
+      const [{ events, runs, staged, landing_position }, reviews, features, launch_check] = await Promise.all([
         stages.detail(task),
         history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
         task.feature || can_move_to_feature ? featuresFor(store, task.project) : [],
+        launchCheckView(store, task),
       ]);
       const projectTasks = can_move_to_feature && features.some(feature => feature.state === 'open') ? await store.listTasks(task.project) : [];
       const task_features = features.map(({ name, branch, state }) => ({
@@ -962,7 +963,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           }
         }
       }
-      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews, launch_check, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

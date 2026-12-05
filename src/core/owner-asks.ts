@@ -17,6 +17,8 @@ export const defaults = {
   },
 } as const;
 export const featureReviewDefault = 'Wait for Accept on the checked feature diff.';
+export const launchCheckDefault = 'Wait at Ready for a release-type Try it install and your launch confirmation.';
+export const launchCheckText = 'Needs a release build launch check';
 export type AskKind = keyof typeof defaults;
 export const askActions = Object.keys(defaults) as AskKind[];
 export const ownerResponses: Action[] = ['answer', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'choose', 'resolve-myself', 'use-resolution', 'accept-anyway'];

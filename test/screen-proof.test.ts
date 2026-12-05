@@ -51,7 +51,7 @@ async function fixture(t: TestContext, version = '2.12.0') {
   const reached: string[] = [];
   const services: Omit<Services, 'run'> = {
     simulator: async () => ({ installed: 'development', device: { udid, name: 'iPhone Simulator', dataPath: '', state: 'Shutdown' },
-      scheme: 'exp+demo', bundle: 'app.example' }),
+      scheme: 'exp+demo', bundle: 'app.example', identity: undefined }),
     native: async () => undefined,
     nonce: () => 'fixture',
     slot: async (_store, _project, _id, _signal, work) => work(Object.assign(async () => {}, { token: 'test' })),

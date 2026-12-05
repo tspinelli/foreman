@@ -3,6 +3,7 @@ import { featuresFor, featureFinish, featureMoveProblem, featureWaiters, checkFe
 import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
 import { baseHead } from '../worker/git.ts';
+import { currentLaunchTree } from '../worker/launch-check.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { deepReviewConfig } from '../worker/config.ts';
 import { sharedRules } from './rules.ts';
@@ -821,7 +822,8 @@ export class ForemanStore {
           note = questions.map(question => `Question: ${question}`).join('\n') + `\nAnswer: ${note.trim()}`;
         }
       }
-      let result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
+      const launchTree = action === 'accept' && task.state === 'ready' && task.launch_check?.confirmed_at ? await currentLaunchTree(task) : undefined;
+      let result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, { ...input, launchTree });
       if (!result.ok) return result;
       if (action === 'stuck') {
         result = taskStop(task, result, guard?.epoch && task.worker && !input.remove_after ? await this.readEvents(id) : undefined);

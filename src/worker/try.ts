@@ -25,6 +25,7 @@ import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './
 import { admitLight } from './machine.ts';
 import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
 import { tryPhase, otherWork, waitPhase, prepareStep } from './try-progress.ts';
+import { installEvidence, needsLaunchInstall, newSimulatorRelease, recordLaunchInstall } from './launch-check.ts';
 export { nativeDefaults } from './build-copy.ts';
 type ReportPhase = (step: string, line: string) => Promise<void>;
 interface Trying {
@@ -421,6 +422,9 @@ export class TryManager {
       if (cache.reason) await this.#event(ctx.id, cache.reason);
       signal.throwIfAborted();
       const references = await startReferenceGuard(project);
+      const launchTree = snapshot && needsLaunchInstall(task, ctx.value.target, snapshot.tree) ? snapshot.tree : undefined;
+      const previousInstall = launchTree && target ? await simulatorTarget(target, cwd) : undefined;
+      signal.throwIfAborted();
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
@@ -473,6 +477,10 @@ export class TryManager {
           const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
           if (!ctx.stopping) ctx.value.step = ctx.value.exit === 0 ? 'Done' : 'Failed: ' + reason;
           await this.#save(ctx);
+          if (launchTree && !ctx.stopping && !failure) {
+            const installedApp = target && await simulatorTarget(target, cwd);
+            if (installEvidence(ctx.value, newSimulatorRelease(previousInstall, installedApp))) await recordLaunchInstall(this.store, ctx.id, ctx.value.target, launchTree, signal);
+          }
           if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, Boolean(ctx.value.clean), fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping && ctx.value.devices) {
