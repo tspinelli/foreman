@@ -74,6 +74,31 @@ export async function fileAccess(project: Project) {
   return [...paths].sort().map(path => ({ path, readable: agentsMayRead(project, path) }));
 }
 
+async function withheldGitPaths(project: Project, tree: string, args: string[], signal: AbortSignal): Promise<string[]> {
+  const paths = [...new Set((project.share ?? []).map(path => join(project.subdir, path)))];
+  if (!paths.length) return [];
+  const output = await workerGit(tree, ['--no-replace-objects', '--literal-pathspecs', ...args, '--', ...paths], signal);
+  return [...new Set(output.split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file)))]
+    .filter(file => !agentsMayRead(project, file));
+}
+
+export function withheldInTaskHistory(project: Project, tree: string, from: string, signal: AbortSignal) {
+  return withheldGitPaths(project, tree, ['log', '--no-show-signature', '--format=', '--name-only', '-z', '--no-renames',
+    '--full-history', '--diff-merges=first-parent', `${from}..HEAD`], signal);
+}
+
+export async function withheldInTree(project: Project, tree: string, ref: string, signal: AbortSignal, base = ref) {
+  const paths = await withheldGitPaths(project, tree, ['ls-tree', '-r', '--name-only', '-z', ref], signal);
+  const shared = new Set(project.share?.map(path => join('.', path)));
+  if (paths.every(path => shared.has(path))) return paths;
+  // Unchanged base files inside a shared folder are repository files, like during preparation.
+  const changed = new Set(ref === base ? [] : await withheldGitPaths(project, tree,
+    ['diff-tree', '-r', '--no-commit-id', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', base, ref], signal));
+  return paths.filter(path => shared.has(path) || changed.has(path));
+}
+
+export const withheldBaseAdvice = "This file is tracked on the base branch itself, so it is not part of the task's commits. In your own checkout, run git rm --cached on it and commit, or stop sharing it, then start the task again.";
+
 // Ask Git about paths, never blobs. A deleted secret can still be recovered from a commit.
 export async function hasProtectedGitFiles(project: Project, tree = project.repo) {
   const paths = secretPatterns.flatMap(name => [`:(icase,glob)**/${name}`, `:(icase,glob)**/${name}/**`]);
@@ -348,9 +373,13 @@ async function removeWithheldFile(file: string, target: string, root: string, tr
       task?.base ? `${task.base}..HEAD` : 'HEAD', '--', pathspec], signal).catch(() => undefined);
     const stagedOnly = history === '' && await workerGit(root, ['--no-replace-objects', '--literal-pathspecs', 'ls-tree', 'HEAD', '--', file], signal)
       .then(tree => !tree, () => false);
+    const trackedOnBase = !stagedOnly && history === '' && task?.base &&
+      await workerGit(root, ['--no-replace-objects', '--literal-pathspecs', 'ls-tree', task.base, '--', file], signal).catch(() => '');
     const action = stagedOnly
       ? `In the task copy's project folder run git rm --cached -- ${shellQuote(pathspec)}, then choose Try again.`
-      : 'Rewrite the task commits so this file is absent from every commit that would land, then choose Try again.';
+      : trackedOnBase
+        ? withheldBaseAdvice
+        : 'Rewrite the task commits so this file is absent from every commit that would land, then choose Try again.';
     throw new ForemanError(`A withheld shared file is tracked in the task copy: ${file}. Agents may not read it, so it cannot be part of this task. ${action}`);
   }
   return unlink(target).then(() => true, error => { if (!absent(error)) throw error; return false; });

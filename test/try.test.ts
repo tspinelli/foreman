@@ -18,7 +18,7 @@ import { TryManager } from '../src/worker/try.ts';
 import { prepareStep, waitPhase } from '../src/worker/try-progress.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { tryTargets } from '../src/core/validation.ts';
-import { oncePerRun, shareFiles, withholdsSharedFiles } from '../src/core/shared.ts';
+import { oncePerRun, shareFiles, withheldInTaskHistory, withholdsSharedFiles } from '../src/core/shared.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 
 async function repoFixture(t: any, withEnv = true) {
@@ -137,11 +137,28 @@ test('agent sharing rejects a tracked leftover from a missing shared input', asy
   });
 });
 
+test('agent sharing explains when a withheld shared file is tracked on the base', async t => {
+  const f = await repoFixture(t, false), file = 'assets/db/birds.db';
+  const project = { ...f.project, share: [file], share_agents: { [file]: false } };
+  await shareFiles(project, f.tree);
+  f.git('-C', f.tree, 'add', '-f', file);
+  f.git('-C', f.tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture base tracks shared file');
+  const base = f.git('-C', f.tree, 'rev-parse', 'HEAD');
+  await assert.rejects(shareFiles(project, f.tree, undefined, { base }), (error: Error) => {
+    assert.match(error.message, /This file is tracked on the base branch itself/);
+    assert.doesNotMatch(error.message, /Rewrite the task commits/);
+    assert.equal(stuckReason(`Couldn't get the project ready: ${error.message}`).key, 'withheld-tracked');
+    return true;
+  });
+});
+
 test("agent sharing for a task rejects a withheld file committed after the task's fork point", async t => {
   const f = await repoFixture(t, false);
   const project = { ...f.project, base: 'main', share: ['assets/db'] };
   const file = 'assets/db/.env.local';
   const git = (...args: string[]) => f.git('-C', f.tree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', ...args);
+  const scanHistory = () => withheldInTaskHistory({ ...project, subdir: 'assets', share: ['db'] }, f.tree, f.base, AbortSignal.timeout(20000));
+  assert.deepEqual(await scanHistory(), []);
   await writeFile(join(f.tree, file), 'dummy fixture');
   await writeFile(join(f.tree, 'app.json'), '{"task":true}');
   git('add', '-f', '--', file, 'app.json');
@@ -149,6 +166,7 @@ test("agent sharing for a task rejects a withheld file committed after the task'
   const withheldBlob = git('rev-parse', `HEAD:${file}`);
   git('rm', '--cached', '--', file);
   git('commit', '-qm', 'Drop the shared file from the tip');
+  assert.deepEqual(await scanHistory(), ['db/.env.local']);
   git('add', '-f', '--', file);
   const task = { base: f.base };
   assert.equal(await withholdsSharedFiles(project, f.tree, task), true);
@@ -163,6 +181,7 @@ test("agent sharing for a task rejects a withheld file committed after the task'
   git('reset', '--soft', f.base);
   git('rm', '--cached', '--', file);
   git('commit', '-qm', 'Keep the task change only');
+  assert.deepEqual(await scanHistory(), []);
   await shareFiles(project, f.tree, undefined, task);
   git('merge-base', '--is-ancestor', f.base, 'HEAD');
   assert.doesNotMatch(git('rev-list', '--objects', 'HEAD'), new RegExp(withheldBlob));

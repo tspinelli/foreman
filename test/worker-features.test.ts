@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { transition } from '../src/core/transitions.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { createFeature, featureAction } from '../src/server/features.ts';
 import { createServer } from '../src/server/app.ts';
@@ -212,4 +213,36 @@ test('scenario: a feature merges newer base work, checks it and finishes as one 
   assert.equal(f.git('show', '-s', '--format=%B', 'origin/main'), message + '\n\nForeman task ' + review.id);
   assert.equal(f.git('rev-parse', 'origin/' + branch), update.landed_commit);
   assert.equal(f.git('rev-parse', 'HEAD'), base);
+});
+
+test('scenario: feature landing stops when an earlier commit held a withheld shared file', async t => {
+  const f = await fixture(t), file = '.fake-withheld.txt';
+  const remote = join(f.root, 'feature-origin.git'), copy = join(f.root, 'feature-copy');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await writeFile(join(f.repo, file), 'Fixture only\n');
+  const project = { ...await f.store.getProject('trial'), base: 'main', share: [file], share_agents: { [file]: false } };
+  await f.store.writeProject(project);
+  const branch = (await createFeature(f.store, project, 'Background Assets')).branch;
+  f.git('worktree', 'add', '--detach', copy, 'HEAD');
+  const git = (...args: string[]) => f.git('-C', copy, ...args);
+  await writeFile(join(copy, 'answer.js'), 'export const answer = 42;\n');
+  await writeFile(join(copy, file), 'Fixture only\n');
+  git('add', '-f', file, 'answer.js'); git('commit', '-qm', 'Track the withheld fixture');
+  git('rm', '--cached', file); git('commit', '-qm', 'Untrack the withheld fixture');
+  git('push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+  const tip = git('rev-parse', 'HEAD');
+  f.git('commit', '--allow-empty', '-qm', 'Advance the base'); f.git('push', '-q', 'origin', 'main');
+  const base = f.git('rev-parse', 'HEAD');
+
+  assert.ok((await f.store.transition(f.task.id, 'cancel')).ok);
+  await f.start();
+  const update = await until(async () => (await f.store.listTasks('trial')).find(task =>
+    task.feature_work?.action === 'sync' && ['done', 'stuck'].includes(task.state)));
+  assert.equal(update.state, 'stuck', update.needs_you_reason);
+  assert.match(update.needs_you_reason, /^An earlier commit on this feature branch contains \.fake-withheld\.txt/);
+  assert.equal(stuckReason(update.needs_you_reason).key, 'withheld-history');
+  const ref = (name: string) => execFileSync('git', ['--git-dir', remote, 'rev-parse', name], { encoding: 'utf8' }).trim();
+  assert.equal(ref('main'), base);
+  assert.equal(ref(branch), tip);
 });

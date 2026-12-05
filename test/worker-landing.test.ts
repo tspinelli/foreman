@@ -255,6 +255,51 @@ for (const withRemote of [true, false]) test(`scenario: removing a flagged value
   if (withRemote) assert.equal(f.git('rev-parse', 'origin/main'), done.landed_commit);
 });
 
+test('scenario: a withheld shared file committed then untracked lands as one clean commit', async t => {
+  const f = await fixture(t, 'Fix answer.js', true), file = '.fake-withheld.txt';
+  await writeFile(join(f.repo, file), 'Fixture only\n');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: [file], share_agents: { [file]: false } });
+  await f.start();
+  const ready = await f.state('ready');
+  const git = (...args: string[]) => f.git('-C', ready.worktree, ...args);
+  await writeFile(join(ready.worktree, file), 'Fixture only\n');
+  git('add', '-f', file);
+  git('commit', '-qm', 'Track the withheld fixture');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const stopped = await until(async () => {
+    const task = await f.store.getTask(ready.id);
+    return ['stuck', 'done'].includes(task.state) && task;
+  });
+  assert.equal(stopped.state, 'stuck', stopped.needs_you_reason);
+  assert.equal(stuckReason(stopped.needs_you_reason).key, 'withheld-tracked');
+
+  git('rm', '--cached', file);
+  git('commit', '-qm', 'Untrack the withheld fixture');
+  assert.ok((await f.store.transition(ready.id, 'retry')).ok);
+  const done = await f.state('done');
+  assert.equal(f.git('rev-list', `${ready.base}..${done.landed_commit}`), done.landed_commit);
+  assert.equal(f.git('diff', '--name-only', ready.base, done.landed_commit), 'answer.js');
+  assert.equal(f.git('log', '--all', '--format=%H', '--', file), '');
+});
+
+test('scenario: landing preserves base files that are withheld from agents but not shared', async t => {
+  const f = await fixture(t), file = 'private-fixture.txt', nested = 'assets/.env.example';
+  await mkdir(join(f.repo, 'assets'));
+  for (const path of [file, nested, 'assets/.fake-shared.txt']) await writeFile(join(f.repo, path), 'Fixture only\n');
+  f.git('add', file, nested);
+  f.git('commit', '-qm', 'Track project fixtures on the base');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['assets'], share_agents: { [file]: false } });
+  const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
+  f.git('-C', worktree, 'commit', '-qam', 'Fix answer');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  const done = await f.state('done');
+  assert.equal(f.git('diff', '--name-only', base, done.landed_commit), 'answer.js');
+});
+
 for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as const) test(`scenario: landing batch ${mode}`, async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git'), runs = join(f.root, 'check-runs');

@@ -102,10 +102,15 @@ async function lfsCheck(project: Project): Promise<Item | undefined> {
   const assignment = String.raw`^[[:space:]]*("[^"\\]*(\\.[^"\\]*)*"|[^#[:space:]"][^[:space:]]*)[[:space:]]+([^[:space:]]+[[:space:]]+)*filter=lfs([[:space:]]|$)`;
   try {
     await git(project.repo, ['grep', '-q', '-E', assignment, 'HEAD', '--', ':(glob)**/.gitattributes'], signal);
+    const remotes = (await git(project.repo, ['remote'], signal)).split('\n').filter(Boolean);
+    if (!remotes.length) return undefined;
     const base = project.base || (await resolveBase(project.repo, signal)).name;
+    const configured = await git(project.repo, ['config', '--get', 'branch.' + base + '.remote'], signal).catch(() => '');
+    const remote = remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes[0];
+    const quote = (name: string) => /^[\w./-]+$/.test(name) ? name : shellQuote(name);
     return { group: 'remote', id: 'lfs-' + project.id, project: project.id, title: project.name + ' large files (Git LFS)', status: 'warn',
       message: 'Foreman pushes without Git hooks, so it does not upload Git LFS files. After Foreman lands work, run this command from the project repository.',
-      fix: 'git lfs push --all origin ' + (/^[\w./-]+$/.test(base) ? base : shellQuote(base)) };
+      fix: `git lfs push --all ${quote(remote)} ${quote(base)}` };
   } catch { return undefined; }
 }
 

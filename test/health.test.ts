@@ -36,14 +36,20 @@ test('remote check uses the base branch and preserves a useful git error', async
 });
 
 test('remote health warns about Git LFS only for a committed filter assignment', async t => {
-  const { store, repo, git } = await fixture(t);
+  const { store, root, repo, git } = await fixture(t);
   const attributes = join(repo, '.gitattributes');
   const health = new HealthCheck(store, { enabled: false, idle: async () => true });
   await writeFile(attributes, '*.bin filter=lfs diff=lfs merge=lfs -text\n');
   git('add', '.gitattributes'); git('commit', '-qm', 'Track binaries with LFS');
+  assert.ok(!(await health.check('remote')).items.some(item => item.id === 'lfs-trial'));
+  const remote = join(root, 'lfs-remote.git');
+  execFileSync('git', ['init', '--bare', '-q', '-b', 'main', remote]);
+  git('remote', 'add', 'origin', remote);
+  git('remote', 'add', 'upstream', remote);
+  git('push', '-qu', 'upstream', 'main');
   const item = (await health.check('remote')).items.find(item => item.id === 'lfs-trial');
   assert.equal(item?.status, 'warn');
-  assert.equal(item?.fix, 'git lfs push --all origin main');
+  assert.equal(item?.fix, 'git lfs push --all upstream main');
 
   await writeFile(attributes, ' # *.bin filter=lfs\n*.zip filter=lfsx\n*.bin -filter=lfs\n"file filter=lfs name" text\n');
   await writeFile(join(repo, 'example.gitattributes'), '*.bin filter=lfs\n');

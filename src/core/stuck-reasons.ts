@@ -8,6 +8,7 @@ export const checkSetupStop = 'This check cannot pass on the base either:';
 
 const reasons: [RegExp, string, string][] = [
   [/A withheld shared file is tracked in the task copy:/i, 'withheld-tracked', 'Task copy tracks a file agents may not read'],
+  [/^An earlier commit on this feature branch contains /i, 'withheld-history', 'Feature history contains a file agents may not read'],
   [/The local base branch .* now points at this task's own work/, 'base-self', "Base branch was moved onto the task's own work"],
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
   [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],

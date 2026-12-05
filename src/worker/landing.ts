@@ -10,7 +10,7 @@ import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
 import { landedProjectMap } from './map-refresh.ts';
 import { appendLesson } from '../core/context.ts';
-import { oncePerRun, shareFiles } from '../core/shared.ts';
+import { oncePerRun, shareFiles, withheldBaseAdvice, withheldInTaskHistory, withheldInTree } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
 import { fullSuite, requiredGates } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
@@ -162,6 +162,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     }
 
     const members: { task: Task; source: string; commit: string; secrets: Gate }[] = [];
+    if ((await withheldInTree(project, copy, fetched, signal)).length) return false;
     await run(['reset', '--hard', fetched]);
     for (const task of queue.slice(0, limit)) {
       if (!batchEligible(task) || host.recovering.has(task.id) || (task.id !== first.id && host.active.has(task.id)) || host.chats.has(`task:${task.id}`)) break;
@@ -169,6 +170,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       const from = (args: string[]) => git(task.worktree!, args, signal);
       if (await from(['status', '--porcelain']) || await from(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) break;
       const source = await from(['rev-parse', 'HEAD']);
+      if ((await withheldInTree(project, task.worktree!, source, signal, fetched)).length) break;
       const scan = await scanLandingSecrets(host.store, task, source, signal, fetched).catch(() => undefined);
       signal.throwIfAborted();
       if (!scan || scan.findings?.length) break;
@@ -372,9 +374,21 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     let squash: { head: string; tree: string; commit: string } | undefined;
     let scan;
     try {
-      if (task.secrets?.sent_back && !feature) {
+      const parent = fetched ?? task.base!;
+      const [tracked] = await withheldInTree(project, task.worktree!, 'HEAD', signal, parent);
+      if (tracked) {
+        const advice = (await withheldInTree(project, task.worktree!, parent, signal)).includes(tracked) ? withheldBaseAdvice
+          : "Remove it from the task's commits, then choose Try again.";
+        await stop(`A withheld shared file is tracked in the task copy: ${tracked}. Agents may not read it. ${advice}`);
+        return false;
+      }
+      const [earlier] = await withheldInTaskHistory(project, task.worktree!, parent, signal);
+      if (earlier && feature) {
+        await stop(`An earlier commit on this feature branch contains ${earlier}, which agents may not read. Rewrite those commits so the file is absent from all of them, then choose Try again.`);
+        return false;
+      }
+      if ((task.secrets?.sent_back || earlier) && !feature) {
         // Scan the tree that will land so a deletion can clear a finding from discarded commits.
-        const parent = fetched ?? task.base!;
         const head = await run(['rev-parse', 'HEAD']);
         await run(['merge-base', '--is-ancestor', parent, head]);
         const tree = await run(['rev-parse', head + '^{tree}']);
@@ -572,7 +586,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         const scanned = await secretsClear(fetched);
         if (!scanned) return;
         if (!syncing) {
-          if (task.gates?.some(g => g.key === 'secrets' && g.status === 'passed') &&
+          if ((scanned.tree || task.gates?.some(g => g.key === 'secrets' && g.status === 'passed')) &&
               await run(['write-tree']) !== (scanned.tree ?? await run(['rev-parse', 'HEAD^{tree}']))) {
             await stop('The task copy has staged changes outside the secrets scan. Commit them in the working folder, then choose Try again.');
             return;

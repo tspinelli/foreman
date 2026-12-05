@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildNumber, checkAbsorbedWork, diff, diffBetween, git as workerGit, nextBuild, reviewFingerprint, snapshot } from '../src/worker/git.ts';
+import { changedFilesPrompt } from '../src/worker/runner.ts';
 import { taskTree } from '../src/worker/build-copy.ts';
 import { fixture } from './context-fixture.ts';
 
@@ -54,6 +55,8 @@ test('Foreman Git commands skip hooks and fsmonitor in the owner checkout and ta
   git('config', 'core.fsmonitor', monitor);
 
   const signal = AbortSignal.timeout(20000);
+  await writeFile(join(chat, 'pending.txt'), 'Pending change\n');
+  assert.match(await changedFilesPrompt(chat, [], signal), /"pending\.txt"/);
   await workerGit(chat, ['status', '--short'], signal);
   await workerGit(chat, ['push', remote, 'HEAD:refs/heads/main'], signal);
   await workerGit(repo, ['worktree', 'add', landing, 'landing'], signal);

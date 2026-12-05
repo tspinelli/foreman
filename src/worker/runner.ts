@@ -279,8 +279,8 @@ export function testRunHandOver(answer: { sandbox_blocked?: { what?: unknown; wh
   if (command.test(what) || verification.test(what)) return { summary: `The agent's sandbox refused its own test run (${what.trim()}: ${why.trim()}). Foreman's checks run the tests.`, how_to_test: '', learned: [] };
 }
 
-async function changedFilesPrompt(root: string, withheld: string[], signal: AbortSignal) {
-  const status = await promisify(execFile)('git', ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'],
+export async function changedFilesPrompt(root: string, withheld: string[], signal: AbortSignal) {
+  const status = await promisify(execFile)('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'],
     { cwd: root, signal, timeout: 2000, env: subscriptionEnvironment() }).catch(() => undefined);
   if (!status) return '';
   const files = status.stdout.split('\0').filter(Boolean).map(entry => entry.slice(3))
