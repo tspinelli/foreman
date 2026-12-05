@@ -9,6 +9,8 @@ import { propose } from '../src/core/proposals.ts';
 import { renderResearch } from '../src/core/research.ts';
 import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
+import { scanFinding } from '../src/worker/test-weakening.ts';
+import { unrunAdvice, unrunKind, unrunNote } from '../src/worker/unrun-tests.ts';
 
 // Give the ready demo task a local diff without consulting any real project checkout.
 async function demoChanges(root: string, taskId: string) {
@@ -24,18 +26,25 @@ async function demoChanges(root: string, taskId: string) {
   git('update-ref', 'refs/heads/Develop', base);
   await writeFile(file, code("[photo.bird, photo.angle].filter(Boolean).join(', ')"));
   await writeFile(join(worktree, 'photo-label.test.js'), "import assert from 'node:assert/strict';\nimport { photoLabel } from './photo-label.js';\n\nassert.equal(photoLabel({ bird: 'Heron', angle: 'side view' }), 'Heron, side view');\n");
-  git('add', 'photo-label.js', 'photo-label.test.js');
+  const plainLabelTest = 'photo-label-plain.test.js';
+  await writeFile(join(worktree, plainLabelTest), "import assert from 'node:assert/strict';\nimport { photoLabel } from './photo-label.js';\n\nassert.equal(photoLabel({ bird: 'Heron' }), 'Heron');\n");
+  git('add', 'photo-label.js', 'photo-label.test.js', plainLabelTest);
   const head = git('commit-tree', git('write-tree'), '-p', base, '-m', 'Describe the photo angle');
   const branch = 'foreman/' + taskId;
   git('update-ref', 'refs/heads/' + branch, head);
   git('symbolic-ref', 'HEAD', 'refs/heads/' + branch);
-  return { worktree, base, branch, change_report: {
+  const test_weakening = [
+    { ...scanFinding('photo-label.test.js', 'Test file added', "assert.equal(photoLabel({ bird: 'Heron', angle: 'side view' }), 'Heron, side view');"), blocking: false },
+    { ...scanFinding(plainLabelTest, unrunKind, "assert.equal(photoLabel({ bird: 'Heron' }), 'Heron');"), blocking: false, excused: unrunAdvice },
+  ];
+  return { worktree, base, branch, test_weakening, change_report: {
     plain_words: 'Screen readers now announce the bird name and the view angle together. Photos without an angle still announce the bird name.',
     file_reasons: [
       { file: 'photo-label.js', reason: 'Include the view angle in the spoken photo label.' },
       { file: 'photo-label.test.js', reason: 'Check that the label includes both the bird name and the angle.' },
+      { file: plainLabelTest, reason: 'Check that photos without an angle still announce the bird name.' },
     ],
-    tests_added: 1, outside_request: '',
+    tests_added: 2, outside_request: '',
   } };
 }
 
@@ -155,7 +164,8 @@ else {
             + (state === 'stuck' ? '\n\nFiles: `src/ui/downloads.ts`, `src/core/offline-cache.ts`, `test/downloads.test.ts`.'
               : state === 'done' || state === 'running' || state === 'ready' ? '\n\nFiles: `src/ui/guide.ts`, `test/guide.test.ts`.' : ''),
         result: state === 'ready' || state === 'done'
-          ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `' + (changes?.base ?? 'main') + '`\nWorktree: `' + (changes?.worktree ?? '/private/tmp/foreman-demo-worktrees/' + task.id) + '`'
+          ? 'Updated the existing screen and checked the requested behavior.' + unrunNote({ test_weakening: changes?.test_weakening })
+            + '\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `' + (changes?.base ?? 'main') + '`\nWorktree: `' + (changes?.worktree ?? '/private/tmp/foreman-demo-worktrees/' + task.id) + '`'
           : state === 'stuck' ? 'The first check found a failing layout assertion. Retry will continue with a fresh agent session.' : '',
         owner_notes: state === 'stuck' ? 'Please keep the existing download when retrying.' : '',
         ...(state === 'stuck' ? { gates: [{ key: 'tests', name: 'Tests', status: 'failed' as const,

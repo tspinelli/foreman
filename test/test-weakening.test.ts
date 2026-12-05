@@ -59,6 +59,56 @@ test('a weakened test moved across files has no revert line evidence', () => {
   assert.equal(findings[0].removedLines, undefined);
 });
 
+test('new tests outside configured checks are noted in the changes and result', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main',
+    checks: ['npm run test:unit', 'npm run lint'], gates: { tests_full: 'npx jest' } };
+  const write = (file: string, text: string) => writeFile(join(f.repo, file), text);
+  const wire = (extra = '') => write('package.json', JSON.stringify({
+    scripts: { 'test:unit': 'node --test test/a.test.ts' + extra, lint: 'eslint src' },
+  }));
+  await wire();
+  await write('jest.config.js', "export default { testMatch: ['**/*.ui.test.tsx'], testPathIgnorePatterns: ['/src/legacy/'] };\n");
+  f.git('add', '.'); f.git('commit', '-qm', 'Configure test suites');
+  f.git('switch', '-qc', 'task-copy');
+  for (const dir of ['test', 'src/legacy', 'src/__tests__']) await mkdir(join(f.repo, dir), { recursive: true });
+  const files = ['test/a.test.ts', 'src/x.ui.test.tsx', 'src/legacy/old.ui.test.tsx', 'src/__tests__/purge.test.ts'];
+  for (const file of files) await write(file, "test('new coverage', () => assert.ok(true));\n");
+  f.git('add', '-N', ...files);
+
+  const task = { ...f.task, worktree: f.repo };
+  const scan = () => testRisks(task, project, new AbortController().signal);
+  const risks = await scan();
+  const unrunKind = 'Test file not run by any check';
+  const advice = 'No configured check or test script runs this file. It only ran if someone ran it by hand. Add it to a check script or to the test runner\'s file list.';
+  const entries = new Map(risks.map(risk => [risk.file, risk]));
+  for (const file of files.slice(0, 2)) assert.equal(entries.get(file)?.kind, 'Test file added', file);
+  for (const file of files.slice(2)) {
+    assert.equal(entries.get(file)?.kind, unrunKind, file);
+    assert.equal(entries.get(file)?.blocking, false, file);
+    assert.equal(entries.get(file)?.excused, advice, file);
+  }
+  const { unrunNote } = await import('../src/worker/verify.ts');
+  assert.equal(unrunNote({ ...task, test_weakening: risks }),
+    `\n\nNot run by any check:\n\n- \`${files[3]}\`\n- \`${files[2]}\`\n\n${advice}`);
+
+  await wire(' ' + files[3]);
+  const rewired = await scan();
+  assert.equal(rewired.find(risk => risk.file === files[3])?.kind, 'Test file added');
+  assert.deepEqual(rewired.filter(risk => risk.kind === unrunKind).map(risk => risk.file), [files[2]]);
+
+  await wire(` && node --import tsx ${files[3]} ${files[2]}`);
+  const direct = await scan();
+  assert.equal(direct.find(risk => risk.file === files[3])?.kind, 'Test file added');
+  assert.deepEqual(direct.filter(risk => risk.kind === unrunKind).map(risk => risk.file), [files[2]]);
+
+  await write('vitest.local.ts', "export default { test: { include: ['src/**/*.test.ts?(x)'], exclude: ['src/legacy/**'] } };\n");
+  const vitest = await testRisks(task, { ...project, gates: {},
+    checks: ['node --test --test-concurrency=2 test/*.test.ts && npm exec -- vitest run -c vitest.local.ts | tee test.log'],
+  }, new AbortController().signal);
+  assert.deepEqual(vitest.filter(risk => risk.kind === unrunKind).map(risk => risk.file), [files[2]]);
+});
+
 test('a verified revert excuses only tests and assertions added on its base', async t => {
   const f = await fixture(t);
   const project = { ...await f.store.getProject('trial'), base: 'main' };

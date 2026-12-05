@@ -8,11 +8,13 @@ import { scanModule } from './related-tests.ts';
 import { attributeToRevert } from './revert-attribution.ts';
 import { testTexts } from './test-updates.ts';
 import { blocks, waivedRisk, fixedPrefix, fixtureFile, scanFinding, testFile, weakenedTests } from './test-weakening.ts';
+import { unrunAdvice, unrunKind, unrunTests } from './unrun-tests.ts';
 
 function checkTargets(project: Project) {
   const scripts = new Map<string, string[]>(), paths = new Map<string, string>();
-  for (const command of [...project.checks, project.gates?.types, project.gates?.lint, project.gates?.tests, project.gates?.tests_full, project.build_gate?.command]) {
-    if (!command) continue;
+  const commands = [...project.checks, project.gates?.types, project.gates?.lint, project.gates?.tests, project.gates?.tests_full, project.build_gate?.command]
+    .filter((command): command is string => !!command);
+  for (const command of commands) {
     let dir = project.subdir;
     for (const part of command.split(/&&|\|\||[;|\n]/)) {
       const words = (part.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? []).map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
@@ -31,12 +33,12 @@ function checkTargets(project: Project) {
       }
     }
   }
-  return { scripts, paths };
+  return { scripts, paths, commands };
 }
 
 export async function testRisks(task: Task, project: Project, signal: AbortSignal) {
   const patch = await diff(task, project.base, signal);
-  const { scripts, paths } = checkTargets(project);
+  const { scripts, paths, commands } = checkTargets(project);
   const readable = (file: string) => agentsMayRead(project, file) && agentsMayRead(project, relative(project.subdir || '.', file)) && !file.endsWith('docs/agent-handoff.md');
   const findings = weakenedTests(patch, scripts);
   const deleted = new Set<string>(), changed = new Set<string>();
@@ -55,6 +57,11 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       const kind = fixtureFile.test(file) ? 'Fixture changed' : renamed ? 'Test file moved' : /^new file mode /m.test(section) ? 'Test file added' : 'Tests updated';
       findings.push(scanFinding(file, kind, line));
     }
+  }
+  const added = findings.filter(f => f.kind === 'Test file added' && /\.[cm]?[jt]sx?$/i.test(f.file));
+  if (added.length) {
+    const unrun = await unrunTests(task.worktree!, project, commands, added.map(f => f.file), readable);
+    for (const f of added) if (unrun.has(f.file)) Object.assign(f, scanFinding(f.file, unrunKind, f.line), { excused: unrunAdvice });
   }
   const removals = findings.filter(f => ['Test removed', 'Test file renamed out of test paths', 'Fewer assertions'].includes(f.kind));
   const plan = task.plan.split('\n').filter(line => /\b(?:remove|delete|drop|retire)\b/i.test(line) && !/\b(?:not|never|don['’]t|keep)\b/i.test(line));

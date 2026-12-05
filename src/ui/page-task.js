@@ -432,7 +432,7 @@ export const task = {
           ${[true, false].map(blocking => {
             const rows = t.test_weakening.filter(f => (f.blocking ?? (!f.excused && f.kind !== "Inline rule disabled")) === blocking);
             return rows.length ? `<h3>${blocking ? "Blocks landing until fixed or you waive it" : "Noted, does not block"}</h3>
-              <p class="hint">${blocking ? "Check the lines below. Fix the change or waive the finding in review." : "Read these changes for context. They need no action."}</p>
+              <p class="hint">${blocking ? "Check the lines below. Fix the change or waive the finding in review." : "Read these changes for context. They do not stop landing."}</p>
               <ul class="rows">${rows.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)}, ${esc(f.file)}${f.lineNumber ? ":" + esc(f.lineNumber) : ""}<br><code>${esc(f.line)}</code>${f.waived ? "<br>You waived this finding." : f.excused ? "<br>" + esc(f.excused) : ""}</span></li>`).join("")}</ul>` : "";
           }).join("")}</details></section>` : ""}
           ${screenshots.length ? `<section class="card"><details class="adv" id="snapshot-updates" open><summary>Foreman updated ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}</summary>

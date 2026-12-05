@@ -20,6 +20,7 @@ import { testRisks } from './test-risk.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
+export { unrunNote } from './unrun-tests.ts';
 
 interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildCommand'> {
   gateOutcomes(task: Task): string;

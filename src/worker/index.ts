@@ -1,5 +1,5 @@
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
-import { fixGate, checkLane, recordWeakening, verify } from './verify.ts';
+import { fixGate, checkLane, recordWeakening, verify, unrunNote } from './verify.ts';
 import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
 import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
@@ -1079,7 +1079,7 @@ export class Worker {
     if (check || task.page_check) await this.#save(ctx, t => savePageCheck(t, check));
     const screen_proof = await runScreenProof(this.store, project, task, ctx.controller.signal);
     if (screen_proof || task.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}${unrunNote(task)}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     if (check) await this.#event(ctx.id, 'page-check', check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
     await this.#move(ctx, 'ready');
   }
