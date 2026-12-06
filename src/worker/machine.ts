@@ -123,18 +123,19 @@ export async function readMachine(fresh = false): Promise<Reading> {
 function cpuBusy(r: Reading) {
   return (r.cpuPercent ?? 0) >= (r.recentHighLoad ? corroboratedCpuPercent : busyCpuPercent);
 }
-export function overloaded(r: Reading) {
+export function memoryPressureBusy(r: Pick<Reading, 'pressure' | 'freePercent'>) {
   // Swap in use is not a signal on macOS: swap files grow on demand and stay full long after the pressure has passed.
   // Memory counts as busy when the system says critical, or says warn while little memory is actually free.
-  return cpuBusy(r) || r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
+  return r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
 }
+export function overloaded(r: Reading) { return cpuBusy(r) || memoryPressureBusy(r); }
 export function busyReason(r: Reading) {
   const metrics = [];
   if (r.cpuPercent !== undefined) metrics.push(`CPU ${Math.round(r.cpuPercent)}% in use`);
   if (r.recentHighLoad && cpuBusy(r) && (r.cpuPercent ?? 0) < busyCpuPercent)
     metrics.push(`load ${Number(r.load[0].toFixed(1))} on ${r.cores} cores`);
   if (r.freePercent !== undefined) metrics.push(`${r.freePercent}% of memory free`);
-  if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
+  if (r.pressure && memoryPressureBusy(r)) metrics.push(`${r.pressure} memory pressure`);
   if (r.topProcess) metrics.push(`top process: ${r.topProcess.name}`);
   return `The Mac is busy (${metrics.join(', ')}); starting when it calms down`;
 }

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ForemanStore } from '../core/store.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { jobNeeds, type Job, type processUsage } from './job-needs.ts';
+import { memoryPressureBusy } from './machine.ts';
 import { readMachineReading } from './machine-readings.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
@@ -254,11 +255,13 @@ async function machineBudget(store: ForemanStore): Promise<SchedulerBudget> {
   return budgetFromReading(await readMachineReading(store, true, undefined, 2000));
 }
 
-export function budgetFromReading(reading: Pick<Awaited<ReturnType<typeof readMachineReading>>, 'pressure' | 'allowed'>): SchedulerBudget {
+export function budgetFromReading(reading: Pick<Awaited<ReturnType<typeof readMachineReading>>, 'pressure' | 'freePercent' | 'allowed'>): SchedulerBudget {
+  const held = memoryPressureBusy(reading);
+  const smallBudget = held && reading.pressure === 'warn';
   return {
-    cores: reading.pressure === 'warn' ? 2 : reading.allowed.cores,
-    memory: reading.pressure === 'warn' ? 2 : reading.allowed.memoryBytes / 1024 ** 3,
-    ...(reading.pressure !== 'normal' && { hold: 'The Mac is busy (' + reading.pressure + ' memory pressure).' }),
+    cores: smallBudget ? 2 : reading.allowed.cores,
+    memory: smallBudget ? 2 : reading.allowed.memoryBytes / 1024 ** 3,
+    ...(held && { hold: 'The Mac is busy (' + reading.pressure + ' memory pressure).' }),
     ...(reading.pressure === 'critical' && { criticalHold: 'The Mac is busy (critical memory pressure).' }),
   };
 }

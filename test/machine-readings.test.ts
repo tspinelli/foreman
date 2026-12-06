@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { Settings } from '../src/core/types.ts';
 import type { Reading } from '../src/worker/machine.ts';
+import { budgetFromReading } from '../src/worker/scheduler-admission.ts';
+import { scheduleJobs } from '../src/worker/scheduler.ts';
 import { readMachineReading } from '../src/worker/machine-readings.ts';
 
 test('machine readings split usage, reserve capacity and retain recent samples at the job cadence', async t => {
@@ -22,11 +24,12 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   let hidIdle = 299_999_999_999;
   let pressure: Reading['pressure'] = 'normal';
   let freePercent = 80;
+  let memory = 1_000_000_000;
   let commands = 0;
   const probes = {
     pid: 10,
     now: () => at,
-    readMachine: async () => ({ cores: 8, memory: 1_000_000_000, load: [0, 0, 0], cpuPercent: 25, pressure, freePercent }),
+    readMachine: async () => ({ cores: 8, memory, load: [0, 0, 0], cpuPercent: 25, pressure, freePercent }),
     freeDisk: async (path: string) => { assert.equal(path, root); return 123_456; },
     command: async (path: string, _args: string[], probePids: Set<number>) => {
       commands++;
@@ -69,20 +72,32 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   at++;
   freePercent = 24;
   assert.deepEqual((await readMachineReading(store, true, probes)).allowed, { cores: 0, memoryBytes: active.memory.jobs });
+  at += 5000;
+  pressure = 'warn';
+  freePercent = 51;
+  memory = 34 * 1024 ** 3;
+  const warning = await readMachineReading(store, true, probes);
+  const budget = budgetFromReading(warning);
+  assert.deepEqual(scheduleJobs(budget, [], [{ id: 'check', cores: 3, memory: 4, rank: 2, queuedAt: at }], at),
+    [{ id: 'check', start: true }]);
+  assert.equal(warning.allowed.memoryBytes, warning.memory.jobs + Math.floor(memory * 16 / 100));
+
   for (const expected of ['warn', 'critical'] as const) {
     at += 5000;
     pressure = expected;
-    freePercent = 80;
+    freePercent = expected === 'warn' ? 24 : 51;
     const busy = await readMachineReading(store, true, probes);
     assert.equal(busy.pressure, expected);
+    assert.equal(budgetFromReading(busy).hold, `The Mac is busy (${expected} memory pressure).`);
     assert.deepEqual(busy.allowed, { cores: 0, memoryBytes: busy.memory.jobs });
   }
   const rows = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(rows.map(row => row.pressure), ['normal', 'normal', 'normal', 'warn', 'critical']);
+  assert.deepEqual(rows.map(row => row.pressure), ['normal', 'normal', 'normal', 'warn', 'warn', 'critical']);
 
   at = active.at + 24 * 60 * 60 * 1000 + 60_000;
   hidIdle = 0;
   pressure = 'normal';
+  freePercent = 80;
   const recent = await readMachineReading(store, true, probes);
   assert.equal(recent.ownerActive, true);
   assert.equal(recent.allowed.cores, 2.5);

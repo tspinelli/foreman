@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
-import { readMachine } from './machine.ts';
+import { memoryPressureBusy, readMachine } from './machine.ts';
 import { machineJobs } from './machine-jobs.ts';
 import { defaultCoresShareWhileActive } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -14,6 +14,7 @@ type Reading = {
   cores: Usage;
   memory: Usage;
   pressure: Pressure;
+  freePercent?: number;
   freeDiskBytes: number;
   ownerActive: boolean;
   allowed: { cores: number; memoryBytes: number };
@@ -122,14 +123,14 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const { freePercent: availablePercent = 0, pressure = 'critical' } = machine;
     const idleTimes = [...hid.matchAll(/"HIDIdleTime"\s*=\s*(\d+)/g)];
     const ownerActive = !idleTimes.length || idleTimes.some(match => Number(match[1]) < 300e9);
-    // Reserve at least 25% of RAM as a buffer. A snapshot cannot predict future pressure.
-    const memoryHeadroom = pressure === 'normal' && availablePercent <= 100
-      ? Math.max(0, Math.floor(machine.memory * (availablePercent - 25) / 100)) : 0;
+    const reservePercent = pressure === 'warn' ? 35 : 25;
+    const memoryHeadroom = !memoryPressureBusy({ pressure, freePercent: machine.freePercent }) && availablePercent <= 100
+      ? Math.max(0, Math.floor(machine.memory * (availablePercent - reservePercent) / 100)) : 0;
     const settings = await store.readSettings?.().catch(() => undefined);
     const share = ownerActive ? settings?.cores_share_while_active ?? defaultCoresShareWhileActive : 0.9;
     const coresForJobs = Math.max(0, logicalCores * share - cores.other - cores.server);
     const reading: Reading = {
-      at, logicalCores, cores, memory, pressure, freeDiskBytes, ownerActive,
+      at, logicalCores, cores, memory, pressure, freePercent: machine.freePercent, freeDiskBytes, ownerActive,
       waiting: [...new Set(machineJobs(store).filter(job => job.waiting).map(job => job.reason))],
       ...(settings && { limits: { test_files_at_once: settings.test_files_at_once ?? null } }),
       allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },
