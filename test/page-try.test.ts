@@ -251,3 +251,11 @@ test('the locked device row can install just that device and displays its progre
   await refreshed.promise;
   assert.match(render(), /data-key="device-phone"[^]*?>installing<[^]*?Copying app[^]*?data-try-one="phone"[^>]*disabled>Install[^]*?<\/ul>\s*<p class="hint" role="status"><strong>Installing on Phone/);
 });
+
+test('a device launch check puts the install controls ahead of the simulator rows', () => {
+  const project = { try: [{ name: 'Simulator', full: 'just sim' }, { name: 'Phones', full: 'just device {device}' }] };
+  const task = { id: 'device-launch', state: 'ready', launch_check: { target: 'Phones' } };
+  const html = tryHtml(task, project, helpers);
+  assert.match(html, /id="try-devices"[^]*?Simulator builds here do not count for the launch check[^]*?data-key="target-Simulator"/);
+  assert.match(tryHtml({ ...task, launch_check: undefined }, project, helpers), /data-key="target-Simulator"[^]*?id="try-devices"/);
+});

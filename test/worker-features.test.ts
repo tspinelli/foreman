@@ -198,6 +198,8 @@ test('scenario: a feature merges newer base work, checks it and finishes as one 
   });
   assert.equal(reviewed.state, 'ready', reviewed.needs_you_reason);
   assert.equal(reviewed.feature_work.reviewed_base, base);
+  assert.match(reviewed.feature_work.suggested_message, /^Background Assets: answer fix/);
+  assert.ok(reviewed.feature_work.suggestion_tried);
   assert.deepEqual(reviewed.feature_work.checks, [{ name: 'Project check 1', passed: true }]);
   f.git('fetch', '-q', 'origin', 'main');
   assert.equal(f.git('rev-parse', 'origin/main'), base);
@@ -214,6 +216,40 @@ test('scenario: a feature merges newer base work, checks it and finishes as one 
   assert.equal(f.git('show', '-s', '--format=%B', 'origin/main'), message + '\n\nForeman task ' + review.id);
   assert.equal(f.git('rev-parse', 'origin/' + branch), update.landed_commit);
   assert.equal(f.git('rev-parse', 'HEAD'), base);
+});
+
+test('scenario: a failed feature message suggestion falls back and is not tried again on recheck', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const remote = join(f.root, 'feature-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote);
+  f.git('push', '-q', '-u', 'origin', 'main');
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const { branch } = await createFeature(f.store, project, 'Background Assets');
+  await f.store.editTask(f.task.id, { feature: branch });
+  await f.store.updateTask(f.task.id, task => ({ ...task, title: 'feature-message-fails' }));
+  await f.start();
+  await f.state('ready');
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.state('done');
+  const { task: review } = await featureAction(f.store, project, branch, 'finish');
+  assert.ok(review);
+  const reviewed = () => until(async () => {
+    const task = await f.store.getTask(review.id);
+    assert.notEqual(task.state, 'stuck', task.needs_you_reason);
+    return task.state === 'ready' && task;
+  });
+  const first = await reviewed();
+  const tried = first.feature_work.suggestion_tried;
+  assert.ok(tried);
+  assert.equal(first.feature_work.suggested_message, undefined);
+  f.git('commit', '--allow-empty', '-qm', 'New base work');
+  f.git('push', '-q', 'origin', 'main');
+  assert.ok((await f.store.transition(review.id, 'accept', undefined, undefined, { feature_message: 'Owner edit' })).ok);
+  const again = await reviewed();
+  assert.equal(again.feature_work.reviewed_base, f.git('rev-parse', 'HEAD'));
+  assert.equal(again.feature_work.suggestion_tried, tried);
+  assert.equal(again.feature_work.suggested_message, undefined);
 });
 
 test('scenario: feature landing stops when an earlier commit held a withheld shared file', async t => {

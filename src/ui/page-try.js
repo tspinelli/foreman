@@ -1,3 +1,5 @@
+import { launchWaitingCard } from "./page-task-changes.js";
+
 const state = new Map();
 const statusWords = {
   ready: ["Ready", "good"],
@@ -157,7 +159,7 @@ function targetRow(target, info, run, project, local, disabled, esc) {
     ${details ? `<div class="sub">${details}</div>` : ""}</li>`;
 }
 
-function connectedDevices(local, run, project, projectId, esc, disabled) {
+function connectedDevices(local, run, project, projectId, esc, disabled, launchCheck) {
   const configured = deviceTarget(project);
   if (!configured) return "";
   const active = run?.running || local.busy;
@@ -208,7 +210,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled) {
       ${run.running ? elapsedSpan(run.since, esc) : ""}
       ${run.running && estimate ? `This usually takes about ${duration(estimate.ms)}.` : ""}
       ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>` : ""}</p>` : ""}
-    <div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install${installDisabled}>${count
+    <div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install${installDisabled}>${count && !launchCheck
       ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
       ${canClean ? `<button class="${retryClean ? "primary" : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
       ${active ? `<p class="hint" role="status">${esc(activity)}. You can install${again} when it finishes.</p>` : ""}
@@ -226,6 +228,9 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const targets = (project?.try || []).filter(t => !t.full?.includes("{device}"));
   const statuses = new Map((local.targets || []).filter(t => !t.device).map(target => [target.name, target]));
   const disabled = local.busy || pending ? "disabled" : "";
+  const check = task.launch_check;
+  const deviceFirst = task.state === "ready" && check?.target && check.target === deviceTarget(project)?.name;
+  const devices = connectedDevices(local, run, project, task.project, esc, disabled, deviceFirst);
   const steps = task.check_steps || [];
   const prefix = /^(On your screen:\s*)?(On a test copy \(Try it\)\s*[:,]\s*)?/;
   const first = steps[0]?.match(prefix)[0];
@@ -233,13 +238,16 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const hint = shared ? (shared.includes("(Try it)") ? "On a test copy" : "On your screen") + ": tick each item after you check it." : "Tick each item after checking it on the target.";
   return `<section id="try-it" data-try-task="${id}" class="stack">
     <h2>Try it</h2>
+    ${launchWaitingCard(task.launch_waiting, esc)}
     ${task.feature_work?.action === "try" && task.base ? `<p class="hint">Branch commit <code>${esc(task.base.slice(0, 8))}</code></p>` : ""}
     ${local.copy?.behind ? `<div class="card"><strong>${esc(local.copy.branch)} has newer commits (${esc(local.copy.latest.slice(0, 8))}) than this Try it copy (${esc(local.copy.commit.slice(0, 8))}).</strong>
       <p class="hint">Refresh to open a Try it copy at the latest commit.</p><button class="quiet" data-try-refresh ${disabled}>Refresh the copy</button></div>` : ""}
+    ${deviceFirst ? devices : ""}
+    ${deviceFirst && targets.length ? '<p class="hint">Simulator builds here do not count for the launch check.</p>' : ""}
     ${targets.length ? `<div class="card">${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
       <ul class="rows flat cols">${targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc)).join("")}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
     ${run?.running && (run.devices || !targets.some(t => t.name === run.target)) ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
-    ${connectedDevices(local, run, project, task.project, esc, disabled)}
+    ${deviceFirst ? "" : devices}
     ${buildLog(local, run, id, esc, webLinks)}
     ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
     ${steps.length || task.watch_for?.length ? `<div class="card"><h3>What to check</h3><p class="hint">${hint}</p>

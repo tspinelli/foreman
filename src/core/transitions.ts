@@ -101,7 +101,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   const launch = task.launch_check;
   if (action === 'accept' && task.state === 'ready' && launch && (!launch.confirmed_at || !input.launchTree || launch.installed_tree !== input.launchTree))
-    return { ok: false, error: { code: 'INVALID_ACTION', message: 'Install the release build with Try it, open it past the splash screen, then press “Release build opened past the splash screen” on the task.' } };
+    return { ok: false, error: { code: 'INVALID_ACTION', message: 'This task needs a release build launch check. Install it on your device from this page (Connected devices, then Install on selected devices), open the app, then confirm on the launch check card.' } };
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith(landingCheckStop) ? task.landing?.failed_check ?? task.worker?.landing_fix : undefined;
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
   const retryTests = ['retry', 'more-budget'].includes(action) && task.needs_you_reason.startsWith(testsBudgetStop);

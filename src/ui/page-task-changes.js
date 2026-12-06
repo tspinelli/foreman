@@ -45,9 +45,17 @@ export function changeActionsBelowDiff(tab, task) {
   return tab === "changes" && !["stuck", "decision"].includes(task.state);
 }
 
-export function launchCheckCard(task, view, esc) {
+export function launchWaitingCard(waiting, esc) {
+  if (!waiting?.length) return "";
+  return `<section class="card stack"><h2>Waiting for a launch check</h2>
+    <p class="hint">Open each story and install from its page to complete its launch check.</p>
+    <ul class="rows">${waiting.map(story => `<li><a href="/t/${encodeURIComponent(story.id)}">${esc(story.title)}</a></li>`).join("")}</ul></section>`;
+}
+
+export function launchCheckCard(task, view, esc, project) {
   if (!view) return "";
   const { target, files } = task.launch_check;
+  const device = project?.try?.some(t => t.name === target && t.full?.includes("{device}"));
   const choose = view.targets.length ? `<div class="form"><label for="launch-target">Release build target</label>
     <p class="hint" id="launch-target-help">Choose the Try it target that installs a release build. Foreman remembers the first choice for this project. You can change it in Project settings.</p>
     <select id="launch-target" aria-describedby="launch-target-help">${view.targets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
@@ -56,9 +64,13 @@ export function launchCheckCard(task, view, esc) {
   return `<section class="card stack"><h2>Needs a release build launch check</h2>
     <p class="hint">This task changes app code. A release build can crash at launch even when a debug build opens.</p>
     <details class="adv" id="launch-check-files"><summary>Changed app files</summary><ul class="rows">${files.map(file => `<li><span class="sub"><code>${esc(file)}</code></span></li>`).join("")}</ul></details>
+    ${view.other_installs?.map(install => `<p class="hint">The last install on ${esc(install.device)} was from <a href="/t/${encodeURIComponent(install.task)}">${esc(install.title)}</a>. Installs from other pages do not count for this task’s check. Install from this page.</p>`).join("") || ""}
+    ${view.outdated ? '<p class="hint">The last install from this page was older code. Install again.</p>' : ""}
     ${view.installed ? `<p class="hint">Open the installed app and wait for it to get past the splash screen before confirming.</p>
       <div class="actions"><button type="button" class="primary" id="launch-check-action">Release build opened past the splash screen</button></div>`
-      : target ? `<p class="hint">Open <a href="#try-it">Try it</a> and choose <strong>${esc(target)}</strong>. Foreman will do a full release build and install.</p>
+      : device ? `<p class="hint">Under Connected devices, tick your phone and press Install on selected devices. When it shows installed, open the app. The confirm button then appears on this card.</p>
+        <a href="#try-devices">Go to Connected devices</a>`
+      : target ? `<p class="hint">In <a href="#try-it">Try it</a>, start the build in the <strong>${esc(target)}</strong> row. Foreman will do a full release build and install.</p>
         ${view.unknown ? `<p class="hint">Foreman could not verify the install, so the confirmation button is hidden.
           Foreman may be unable to find the app’s bundle identifier, find a matching simulator, or read the installed app.
           Check the bundle identifier and use the simulator’s exact name as the Try it target name or pass it with <code>--device &quot;Simulator name&quot;</code>. You can also use a connected device.</p>`

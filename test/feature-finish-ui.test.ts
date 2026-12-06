@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { featureFinishHtml } from '../src/ui/page-feature-finish.js';
+import { bindFeatureFinish, featureFinishHtml } from '../src/ui/page-feature-finish.js';
 
 const story = { id: 'trial-0001', title: 'Offline maps', state: 'done', accepted: true };
-const review = { name: 'Offline mode', current: true, base: 'main', state: 'open', stories: [story] };
+const review = { branch: 'feature/offline-mode', name: 'Offline mode', current: true, base: 'main', state: 'open', stories: [story] };
 const task = { state: 'ready', title: 'Finish Offline mode', request: story.id + ' ' + story.title,
   feature_work: { reviewed_base: 'checked', checks: [{ name: 'Full test suite', passed: true }] } };
 const project = { project: 'trial', projectName: 'Trial', dot: '' };
@@ -40,4 +40,92 @@ test('a checked feature can land when the base head is unavailable', () => {
   const html = featureFinishHtml({ ...review, current: undefined }, { ...project, task });
   assert.match(html, /value="land">Land on main/);
   assert.doesNotMatch(html, /value="recheck"|Up to date with main/);
+});
+
+const suggestion = 'Offline mode: keep downloaded maps available\n\n- Maps: restore saved regions';
+const render = (work = {}, stories = [story]) => featureFinishHtml({ ...review, stories }, {
+  ...project, nextBuild: undefined, task: { ...task, request: stories.map(s => s.title).join('\n'), feature_work: { ...task.feature_work, ...work } },
+});
+const box = (html: string) => html.match(/<textarea id="feature-message"[^>]*>([^]*?)<\/textarea>/)?.[1];
+
+test('a long finish request starts with a short one-line message and keeps the story list', () => {
+  const title = 'Download and restore offline maps '.repeat(4);
+  const html = render({}, Array.from({ length: 60 }, (_, i) => ({ ...story, title: title + i })));
+  const value = box(html)!;
+  assert.ok(value.length <= 4000 && !value.includes('\n'));
+  assert.match(value, /Offline mode.*60 accepted stories/);
+  assert.ok(html.includes(title + 59));
+  assert.match(html, /No suggestion was ready/);
+});
+
+test('the suggested message is editable and a saved owner message takes precedence', () => {
+  assert.equal(box(render({ suggested_message: suggestion })), suggestion);
+  assert.equal(box(render({ suggested_message: suggestion, commit_message: 'Owner wording' })), 'Owner wording');
+});
+
+test('an oversized saved message stays available to copy outside the editable box', () => {
+  const saved = 'x'.repeat(5000);
+  const html = render({ suggested_message: suggestion, commit_message: saved });
+  assert.equal(box(html), suggestion);
+  assert.match(html, /<details class="adv[^"]*"[^>]*><summary>Saved message, 5000 characters/);
+  assert.ok(html.includes(saved));
+  assert.match(html, /saved message is longer than 4,000 characters/i);
+});
+
+function finishForm() {
+  const error = { textContent: '' }, counter = { textContent: '' };
+  let field = { value: '', focus() {}, oninput() {} };
+  const form = { querySelector: () => error, elements: { namedItem: (name: string) => name === 'land_first' ? { checked: false } : null },
+    onsubmit(_event: object) {} };
+  const root = { querySelector: (selector: string) => ({
+    '#feature-finish-form': form, '#feature-message': field, '#feature-message-count': counter,
+  })[selector] };
+  const paint = (kept?: string) => {
+    field = { ...field, value: kept ?? box(render())! };
+    bindFeatureFinish(root, { ...project, review, task: { ...task, id: 'trial-0002' }, go() {}, refresh() {} });
+    return field;
+  };
+  const land = () => form.onsubmit({ preventDefault() {}, submitter: { value: 'land' } });
+  return { paint, land, error, counter };
+}
+
+test('an oversized restored draft shows its length and Land sends nothing', t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => Response.json({}));
+  const ui = finishForm();
+  ui.paint('x'.repeat(4001));
+  assert.match(ui.counter.textContent, /too long \(4001 of 4000 characters\)/);
+  ui.land();
+  assert.equal(ui.error.textContent, 'The message is too long (4001 of 4000 characters).');
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('after a repaint Land sends the text in the current box', t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => Response.json({}));
+  const ui = finishForm();
+  ui.paint();
+  const field = ui.paint();
+  field.value = 'Latest edit';
+  field.oninput();
+  ui.land();
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, '/api/tasks/trial-0002/actions/accept');
+  assert.equal(JSON.parse(String(options?.body)).feature_message, 'Latest edit');
+  assert.equal(ui.counter.textContent, '11 of 4000 characters');
+});
+
+test('research reports and cancelled tasks are explained outside both story counts', () => {
+  const html = featureFinishHtml({ ...review, stories: [story, { ...story, kind: 'research', accepted: false },
+    { ...story, state: 'cancelled', accepted: false }] }, { ...project, task, nextBuild: undefined });
+  assert.match(html, /1 of 1 stories accepted/);
+  assert.match(html, /Stories accepted<\/dt><dd>1 of 1/);
+  assert.match(html, /2 research reports and cancelled tasks are not counted/i);
+});
+
+test('preparation explains waiting and Ready puts the editor inside the form above Land', () => {
+  const preparing = featureFinishHtml(review, { ...project, nextBuild: undefined, task: { ...task, state: 'landing', feature_work: {} } });
+  assert.match(preparing, /Nothing to do\. Foreman is checking the combined result and will then ask you to land it on main/);
+  assert.match(preparing, /Not yet[^]*?project[^]*?checks keep running/i);
+  assert.match(render(), /Offline mode lands as ONE commit on main\. The separate story commits stay on the feature branch/);
+  assert.match(render(), /<form [^>]+>(?:(?!<\/form>|<details)[^])*<textarea id="feature-message"[^]*?<button [^>]+value="land"/);
 });

@@ -337,7 +337,7 @@ export const task = {
         project: t.project, projectName: projectName(t.project), dot: pdot(t.project), task: t, nextBuild: this.project?.release ? this.nextBuild : undefined,
         stoppedActions: rows.stopped,
       }) : "";
-      const trySection = showingChanges ? "" : tryHtml(t, this.project);
+      const trySection = tryHtml({ ...t, launch_waiting: this.data.launch_waiting, launch_check: this.data.launch_check && t.launch_check }, this.project);
       const railActions = (task, options) => {
         if (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) return "";
         return rows.rail(task, options);
@@ -376,8 +376,8 @@ export const task = {
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
-        ${launchCheckCard(t, this.data.launch_check, esc)}
-        ${finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
+        ${launchCheckCard(t, this.data.launch_check, esc, this.project)}
+        ${showingChanges ? "" : finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
         ${pageCheck(t)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
@@ -482,7 +482,7 @@ export const task = {
       diffHost.hidden = !showingChanges;
       const changesActions = document.getElementById("change-actions");
       const controls = showingChanges
-        ? (actionsBelow ? unverifiedNote(t, esc) + rows.changes : "") + tryHtml(t, this.project)
+        ? (actionsBelow ? unverifiedNote(t, esc) + rows.changes : "") + trySection
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);

@@ -204,7 +204,8 @@ export interface Task {
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; merged_base?: string; worktree?: string;
   feature?: string;
-  feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string; commit_message?: string; checked_at?: string; checks?: { name: string; passed: boolean }[] };
+  feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string; commit_message?: string;
+    suggested_message?: string; suggestion_tried?: string; checked_at?: string; checks?: { name: string; passed: boolean }[] };
   from_branch?: string;
   from_branch_copied?: { branch: string; head: string; commits: number };
   unlanded?: number; stopping?: true;

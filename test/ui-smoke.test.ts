@@ -488,10 +488,10 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       releaseCard.querySelectorAll('[data-state]').map(segment => segment.getAttribute('title')?.split(', ')[0]),
       ['Checks', 'Run the release command', 'Out'],
     );
-    const featureCard = view.querySelector('#feature-list')!;
+    const featureCard = view.querySelector('#feature-list [data-key="feature/species-navigation"]')!;
     assert.match(featureCard.textContent, /Species navigation/);
-    assert.match(featureCard.textContent, /2 stories/);
-    assert.equal(featureCard.querySelectorAll('[data-state]').length, 2);
+    assert.match(featureCard.textContent, /3 stories/);
+    assert.equal(featureCard.querySelectorAll('[data-state]').length, 3);
     assert.ok(view.querySelector('#c-feature [value="feature/species-navigation"]'));
     assert.match(featureCard.textContent, /Try the feature.*Finish feature/s);
     assert.match(view.querySelector('#p-body')!.textContent, /Needs you.*In motion/s);

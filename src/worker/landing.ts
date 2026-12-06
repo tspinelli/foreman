@@ -1,3 +1,4 @@
+import { suggestFeatureMessage } from './feature-message.ts';
 import { landingCheckStop, movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
@@ -607,8 +608,10 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           const tree = await run(['rev-parse', 'HEAD^{tree}']);
           if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');
           if (feature.reviewed_base !== fetched || feature.reviewed_tree !== tree || changes) {
+            const draft = feature.suggestion_tried ? undefined : await suggestFeatureMessage(host.store, project, task, signal);
             await host.save(ctx, current => ({ ...current,
-              feature_work: { ...feature, reviewed_base: fetched, reviewed_tree: tree, checks: featureChecks, checked_at: new Date().toISOString() },
+              feature_work: { ...feature, ...(draft && { suggested_message: draft.message, suggestion_tried: draft.tried }),
+                reviewed_base: fetched, reviewed_tree: tree, checks: featureChecks, checked_at: new Date().toISOString() },
               base: fetched, merged_base: undefined, landed_commit: undefined,
               result: 'Full checks passed. Review the complete diff and the stories listed in the request, then Accept to land one commit on ' + base + '.'
             }));

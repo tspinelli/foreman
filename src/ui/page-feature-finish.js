@@ -7,7 +7,9 @@ const projectLink = id => "/p/" + encodeURIComponent(id);
 
 export function featureFinishHtml(review, { project, projectName, dot, task, nextBuild, stoppedActions = "" }) {
   const { name, stories, base, current, featureMoved, size } = review;
-  const accepted = stories.filter(story => story.accepted).length;
+  const counted = stories.filter(story => story.kind !== "research" && story.state !== "cancelled");
+  const excluded = stories.length - counted.length;
+  const accepted = counted.filter(story => story.accepted).length;
   const pending = stories.find(story => !story.accepted && !["done", "cancelled"].includes(story.state));
   const work = task?.feature_work;
   const checks = work?.checks;
@@ -27,20 +29,26 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
     : current === false && !running ? `The base, ${base}, moved. Update the feature and run the checks again.`
     : task?.state === "ready" && !work?.reviewed_base ? "Check the combined result before landing."
     : "";
+  const landing = task?.state === "landing" && work?.reviewed_base && !task.landing?.checks_pending;
   const heading = done ? undone ? name + " was undone" : `${name} landed as one commit on ${base || "the base"}`
     : ready ? name + " is ready to land as one commit"
-    : running ? "Preparing " + name + " to land" : "Finish " + name;
+    : landing ? "Foreman is landing " + name : running ? "Preparing " + name + " to land" : "Finish " + name;
   const stages = [
     ["Stories", eligible || done ? "done" : "waiting on you"],
     ["Update", done || current === true ? "done" : current === false ? "waiting on you" : "not started"],
-    ["Checks", stopped ? "stuck" : running ? "in progress" : work?.reviewed_base || done ? "done" : "not started"],
+    ["Checks", stopped ? "stuck" : running && !landing ? "in progress" : work?.reviewed_base || done ? "done" : "not started"],
     ["Review", done ? "done" : ready ? "waiting on you" : "not started"],
-    ["Land", done ? "done" : running && work?.reviewed_base ? "in progress" : "not started"],
+    ["Land", done ? "done" : landing ? "in progress" : "not started"],
   ].map(([name, state]) => ({ name, state }));
   const checkedAt = work?.checked_at && new Date(work.checked_at).toLocaleString();
   const checkSummary = checks?.length ? `${passed} of ${checks.length} checks passed${checkedAt ? " on " + checkedAt : ""}`
     : checks ? "No checks were configured for the combined result" : work?.reviewed_base ? "Combined checks passed" : "Combined checks pending";
-  const message = work?.commit_message || (task && task.title + "\n\n" + task.request);
+  const saved = work?.commit_message, oversized = saved?.length > 4000;
+  const suggestion = work?.suggested_message;
+  const fallback = `${name}: One commit for the ${name} feature with ${accepted} accepted ${accepted === 1 ? "story" : "stories"}. The separate story commits stay on ${review.branch}.`;
+  const message = (!oversized && saved) || (suggestion?.length <= 600 && suggestion) || fallback.slice(0, 4000);
+  const hint = !oversized && saved ? "Your saved message. Edit it as you like." : message === suggestion
+    ? "Suggested from the accepted stories. Edit it as you like." : "No suggestion was ready, so the box starts with a short message. Edit it as you like.";
   const back = projectLink(project);
   let action = "";
   if (ready) action = `<button class="primary" type="submit" value="land">Land on ${esc(base)}</button>`;
@@ -59,13 +67,19 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
       ${review.age ? `<span class="hint">Kept apart for ${esc(duration(Math.max(0, Date.now() - Date.parse(review.age))))}</span>` : ""}</p>
     <h1>${esc(heading)}</h1>
     ${compactStageRail(stages, esc)}
-    <p>${accepted} of ${stories.length} stories accepted. ${esc(checkSummary)}.${current === true && !done ? ` Up to date with ${esc(base)}.` : ""}</p>
+    <p>${accepted} of ${counted.length} stories accepted. ${esc(checkSummary)}.${current === true && !done ? ` Up to date with ${esc(base)}.` : ""}</p>
+    ${excluded ? `<p class="hint">${excluded} research reports and cancelled tasks are not counted.</p>` : ""}
+    ${task?.state === "landing" && !landing ? `<p role="status">Nothing to do. Foreman is checking the combined result and will then ask you to land it on ${esc(base)}.</p>` : ""}
     ${reason ? `<p class="${stopped ? "stage-failure" : "stage-decision"}" role="status">${esc(reason)}</p>` : ""}
     <form id="feature-finish-form" class="stack">
+      ${ready ? `<p>${esc(name)} lands as ONE commit on ${esc(base)}. The separate story commits stay on the feature branch.</p>` : ""}
+      ${task?.state === "ready" && eligible && !featureMoved ? `<label for="feature-message">Message for the one commit</label>
+        <textarea id="feature-message" name="message" data-keep="feature-message" aria-describedby="feature-message-hint feature-message-count" rows="4">${esc(message)}</textarea>
+        <p class="hint" id="feature-message-hint">${hint}</p><p class="hint" id="feature-message-count">${message.length} of 4000 characters</p>` : ""}
       <div class="actions">${action}${ready ? landingPriorityControl(task) : ""}
         ${!task && !closed ? '<button class="quiet" type="submit" value="try">Try the whole feature</button>'
           : ["ready", "stuck"].includes(task?.state) ? '<button class="quiet" type="button" data-feature-try>Try the whole feature</button>' : ""}
-        ${done || cancelled ? "" : `<a href="${back}">Not yet</a>`}
+        ${done || cancelled ? "" : `<a href="${back}">Not yet</a><span class="hint">Return to the project.${running && !landing ? " The checks keep running." : ""}</span>`}
         ${task?.state === "ready" && !featureMoved ? '<button class="quiet board-failed" type="button" data-feature-cancel>Cancel review</button>' : ""}
       </div>
       <p class="inline-error" role="alert"></p>
@@ -73,7 +87,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
     ${stoppedActions}
   </section>
   <dl class="grid project-summaries feature-figures">
-    <div class="card project-summary"><dt>Stories accepted</dt><dd>${accepted} of ${stories.length}</dd></div>
+    <div class="card project-summary"><dt>Stories accepted</dt><dd>${accepted} of ${counted.length}</dd></div>
     <div class="card project-summary"><dt>Size</dt><dd>${size ? `${size.files} files, +${size.added} lines, −${size.removed} lines` : "Size unavailable"}</dd></div>
     <div class="card project-summary"><dt>Checks on the whole</dt><dd>${checks?.length ? `${passed} of ${checks.length}` : esc(checkSummary)}
       ${checks?.length ? `<details class="adv"><summary>Check names and results</summary><ul class="rows">${checks.map(check => `<li>${esc(check.name)} — ${check.passed ? "Passed" : "Failed"}</li>`).join("")}</ul></details>` : ""}</dd></div>
@@ -84,11 +98,9 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
       : '<p class="empty">No stories yet. Add a story from the project page.</p>'}
     ${task ? '<button class="quiet" type="button" data-tab="changes">View combined changes</button>' : '<p class="hint">The combined changes appear after Foreman prepares the feature review.</p>'}
   </details>
-  ${task ? `<details class="adv card" id="feature-commit"><summary>Commit message</summary>
-    ${task.state === "ready" ? `<label for="feature-message">Message for the one commit</label>
-      <textarea id="feature-message" name="message" form="feature-finish-form" data-keep="feature-message" aria-describedby="feature-message-hint" rows="4" maxlength="4000">${esc(message)}</textarea>
-      <p class="hint" id="feature-message-hint">Foreman uses this message when you land the feature.</p>` : `<p class="stage-stop-detail">${esc(message)}</p>`}
-  </details>` : ""}
+  ${oversized || (saved && task.state !== "ready") ? `<details class="adv card" id="feature-commit"><summary>${oversized ? "Saved message, " + saved.length + " characters" : "Commit message"}</summary>
+    ${oversized ? '<p class="hint">The saved message is longer than 4,000 characters, so the box starts with a shorter one. Copy from the saved message if you want parts of it.</p>' : ""}
+    <p class="stage-stop-detail">${esc(saved)}</p></details>` : ""}
   <details class="adv card"><summary>If it goes wrong</summary>
     <p>Undo the feature reverses all its changes together. Foreman keeps the feature branch on the remote for at least 30 days.</p>
     ${done && !undone ? '<button class="quiet" type="button" data-feature-undo>Show Undo the feature</button>' : ""}
@@ -100,6 +112,16 @@ export function bindFeatureFinish(root, { project, review, task, go, refresh }) 
   if (!form) return;
   let pending = false;
   const status = form.querySelector('[role="alert"]');
+  const field = root.querySelector("#feature-message"), counter = root.querySelector("#feature-message-count");
+  const tooLong = length => `The message is too long (${length} of 4000 characters).`;
+  if (field && counter) {
+    const count = () => {
+      const n = field.value.length;
+      counter.textContent = n > 4000 ? tooLong(n) : n + " of 4000 characters";
+    };
+    field.oninput = () => { count(); status.textContent = ""; };
+    count();
+  }
   const submit = async (action, button) => {
     if (pending) return;
     const story = review.stories.find(item => !item.accepted && !["done", "cancelled"].includes(item.state));
@@ -110,10 +132,13 @@ export function bindFeatureFinish(root, { project, review, task, go, refresh }) 
     status.textContent = "";
     try {
       if (task) {
-        const message = form.elements.namedItem("message")?.value;
+        const message = root.querySelector("#feature-message")?.value;
+        if ((action === "land" || action === "recheck") && message?.length > 4000) {
+          root.querySelector("#feature-message")?.focus();
+          throw new Error(tooLong(message.length));
+        }
         if (action === "land" && !message?.trim()) {
-          root.querySelector("#feature-commit").open = true;
-          root.querySelector("#feature-message").focus();
+          root.querySelector("#feature-message")?.focus();
           throw new Error("Enter a commit message before landing.");
         }
         await api(`/api/tasks/${encodeURIComponent(task.id)}/actions/${action === "cancel" ? "cancel" : "accept"}`, {

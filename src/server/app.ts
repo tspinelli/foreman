@@ -909,7 +909,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         const [events, runs] = await stages.records(id);
         return send(res, { review_rounds: reviewView(events, runs) });
       }
-      const { task, launch_check } = await launchCheckView(store, await store.getTask(match[1]));
+      const { task, launch_check, launch_waiting } = await launchCheckView(store, await store.getTask(match[1]));
       const can_move_to_feature = !featureMoveProblem(task, taskStepRunning(task.id));
       const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key ?? '';
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
@@ -965,7 +965,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         }
       }
       return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews,
-        launch_check, picture_update, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+        launch_check, launch_waiting, picture_update, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

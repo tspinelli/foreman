@@ -115,6 +115,9 @@ if (prompt.startsWith('Probe background sleep')) {
   sleeper.unref();
   done(sleeper.pid);
   if (prompt.includes('and wait')) setTimeout(() => {}, 30000);
+} else if (step === 'feature_message') {
+  if (prompt.includes('feature-message-fails')) process.exit(1);
+  done({ subject: 'Background Assets: answer fix', lines: ['Answer: fixed'] });
 } else if (step === 'research') {
   if (prompt.includes('inspect-landed-file') && readFileSync('landed.txt', 'utf8') !== 'landed') throw new Error('Missing landed code');
   const web = !prompt.includes('You have no web access');

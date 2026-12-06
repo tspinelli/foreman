@@ -190,7 +190,29 @@ async function releaseInstalled(task: Task) {
   return Boolean(check?.installed_tree && check.installed_tree === await currentLaunchTree(task));
 }
 
+async function otherDeviceInstalls(store: ForemanStore, task: Task) {
+  const own = Date.parse(task.launch_check?.installed_at ?? '') || 0;
+  const runs = await store.listTaskSummaries(task.project, other => other.id !== task.id && other.trying?.devices?.length
+    ? { task: other.id, title: other.title, since: Date.parse(other.trying.since), devices: other.trying.devices } : undefined);
+  const latest = new Map<string, { since: number; task: string; title: string; device: string }>();
+  for (const run of runs) {
+    if (!run || !(run.since > own)) continue;
+    for (const device of run.devices) {
+      if (device.status === 'installed' && run.since > (latest.get(device.id)?.since ?? 0))
+        latest.set(device.id, { since: run.since, task: run.task, title: run.title, device: device.name });
+    }
+  }
+  return [...latest.values()].map(({ task, title, device }) => ({ task, title, device }));
+}
+
 export async function launchCheckView(store: ForemanStore, task: Task) {
+  if (task.feature_work?.action === 'try' && task.feature_work.branch.startsWith('feature/')) {
+    const branch = task.feature_work.branch;
+    const waiting = (await store.listTaskSummaries(task.project, story =>
+      story.feature === branch && story.state === 'ready' && story.launch_check && !story.launch_check.confirmed_at
+        ? { id: story.id, title: story.title } : undefined)).filter(story => story !== undefined);
+    return waiting.length ? { task, launch_waiting: waiting } : { task };
+  }
   if (task.state === 'ready' && !task.launch_check) task = await backfillLaunchCheck(store, task);
   let targets: string[] = [];
   if (task.state === 'ready' && task.launch_check && !task.launch_check.target) {
@@ -212,7 +234,11 @@ export async function launchCheckView(store: ForemanStore, task: Task) {
   if (tree && check.confirmed_at) task = await refreshLaunchReason(store, task, tree);
   if (task.state !== 'ready' || !task.launch_check) return { task };
   const unknown = Boolean(!installed && tree && check.unknown_tree === tree);
-  return { task, launch_check: { installed, targets: check.target ? [] : targets, ...(unknown ? { unknown } : {}) } };
+  const outdated = tree && check.installed_tree && !installed;
+  const device = !installed && check.target && (await store.getProject(task.project)).try?.some(t => t.name === check.target && t.full.includes('{device}'));
+  const other_installs = device ? await otherDeviceInstalls(store, task) : [];
+  return { task, launch_check: { installed, targets: check.target ? [] : targets, ...(unknown ? { unknown } : {}),
+    ...(outdated ? { outdated: true } : {}), ...(other_installs.length ? { other_installs } : {}) } };
 }
 
 async function updateLaunchCheck(store: ForemanStore, id: string, input: unknown) {
@@ -355,6 +381,6 @@ export async function featureReview(store: ForemanStore, project: Project, branc
     name: feature.name, branch, base, current, featureMoved, age, size, state: feature.state,
     finish: finish?.id, sync: sync?.id, syncState: sync?.state, syncReason: sync?.needs_you_reason,
     build: build && accepted.every(story => story.build === build) ? build : undefined,
-    stories: stories.map(story => ({ id: story.id, title: story.title, state: story.state, accepted: acceptedStory(story) })),
+    stories: stories.map(story => ({ id: story.id, title: story.title, state: story.state, kind: story.outcome === 'research' ? 'research' : story.kind, accepted: acceptedStory(story) })),
   };
 }

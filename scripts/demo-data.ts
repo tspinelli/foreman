@@ -79,8 +79,14 @@ else {
     await store.writeProject({ ...(await store.getProject('ibird-react')),
       repo: '/private/tmp/foreman-demo-ibird-react', base: 'main', release: 'true' });
     const speciesFeature = 'feature/species-navigation';
+    const finishFeatures = [
+      { name: 'iCloud fixes', branch: 'feature/icloud-fixes' },
+      { name: 'Offline labels', branch: 'feature/offline-labels' },
+      { name: 'Guide downloads', branch: 'feature/guide-downloads' },
+    ];
     await atomicWrite(await store.path('features', 'ibird-react.json'), JSON.stringify([
       { name: 'Species navigation', branch: speciesFeature, start: '0'.repeat(40), state: 'open' },
+      ...finishFeatures.map(feature => ({ ...feature, start: '0'.repeat(40), state: 'open' })),
     ]));
     const releasedAt = new Date(Date.now() - 86400000).toISOString();
     await atomicWrite(await store.path('projects', 'ibird-react', 'release.json'), JSON.stringify({
@@ -322,6 +328,56 @@ else {
       const result = await store.transition(pictures.id, action);
       if (!result.ok) throw new Error(result.error.message);
     }
+    for (const { name, branch } of finishFeatures) {
+      const cloud = name === 'iCloud fixes', checking = name === 'Guide downloads';
+      const areas = ['species notes', 'sync progress', 'restored observations'];
+      const conditions = ['the app reopens', 'the network returns', 'iCloud reconnects', 'a download resumes', 'the account changes'];
+      const devices = ['iPhone', 'iPad', 'a second device'];
+      const titles = Array.from({ length: cloud ? 45 : 1 }, (_, i) => cloud
+        ? `Keep ${areas[i % 3]} available when ${conditions[Math.floor(i / 3) % 5]} on ${devices[Math.floor(i / 15)]} after an interrupted iCloud update`
+        : checking ? 'Resume interrupted guide downloads' : 'Show bird labels in offline guides');
+      const first = await store.createTask(bird.id, { title: titles[0], request: titles[0], feature: branch }, task =>
+        ({ ...task, state: 'done', landed_commit: '1'.padStart(40, '0') }));
+      const requests = [first.id + ' ' + first.title];
+      // Like the Atlas seed, write the long story list without rescanning the board for each task number.
+      const { request: firstRequest, plan, result, owner_notes, attachments, ...header } = first;
+      const prefix = first.id.slice(0, -4), number = Number(first.id.slice(-4));
+      for (const [i, title] of titles.slice(1).entries()) {
+        const id = prefix + String(number + i + 1).padStart(4, '0');
+        const dir = await store.path('projects', bird.id, 'tasks', id + '-icloud-story');
+        const record = { ...header, id, title, landed_commit: (i + 2).toString(16).padStart(40, '0') };
+        await atomicWrite(join(dir, 'task.md'), markdown(record, taskBody({ request: title, plan, result, owner_notes })));
+        await atomicWrite(join(dir, 'events.jsonl'), JSON.stringify({ t: first.created, type: 'created', text: 'Created the task.', data: {} }) + '\n');
+        requests.push(id + ' ' + title);
+      }
+      if (cloud) {
+        for (const area of ['Notes', 'Restore']) {
+          await store.createTask(bird.id, { title: area + ' sync research', request: 'Review the sync behaviour.', kind: 'research', feature: branch },
+            task => ({ ...task, state: 'done' }));
+          await store.createTask(bird.id, { title: area + ' prototype', request: 'Explore another approach.', feature: branch },
+            task => ({ ...task, state: 'cancelled' }));
+        }
+      }
+      const request = requests.join('\n');
+      await store.createTask(bird.id, { title: 'Finish ' + name, request }, task => ({ ...task, state: checking ? 'landing' : 'ready',
+        needs_you: !checking, needs_you_reason: checking ? '' : 'Review the combined feature and its commit message.',
+        feature_work: { branch, action: 'finish', ...(checking ? {} : { reviewed_base: '0'.repeat(40), suggestion_tried: now,
+          checked_at: now, checks: [{ name: 'Full test suite', passed: true }] }),
+          ...(cloud ? { commit_message: request, suggested_message: 'iCloud fixes: notes, sync and restore hardening\n\n- Notes: keep edits after reconnecting.\n- Sync: resume interrupted updates.\n- Restore: retain observations across devices.' } : {}) },
+        ...(checking ? { landing: { checks_pending: true } } : {}),
+      }));
+    }
+    const species = await store.createTask(bird.id, { title: 'Species navigation', request: 'Keep the selected species visible after launch.', feature: speciesFeature });
+    const speciesCopy = await demoChanges(await store.path('cache'), species.id);
+    await store.updateTask(species.id, task => ({ ...task, worktree: speciesCopy.worktree, branch: speciesCopy.branch, base: speciesCopy.base,
+      state: 'ready', needs_you: true, needs_you_reason: launchCheckText, launch_check: { target: 'Phones', files: ['photo-label.js'] } }));
+    for (const [device, title, since] of [['Demo iPhone', 'Try Species navigation', earlier], ['Demo iPad', 'Check the guide on iPad', now]]) {
+      await store.createTask(bird.id, { title, request: 'Open the guide on ' + device + '.' }, task => ({ ...task, state: 'ready',
+        ...(device === 'Demo iPhone' ? { feature_work: { action: 'try', branch: speciesFeature }, base: speciesCopy.base } : {}),
+        trying: { demo: true, target: 'Phones', mode: 'full', since, running: false, exit: 0, reason: 'Installed', output: '',
+          devices: [{ id: device.toLowerCase().replace(' ', '-'), name: device, status: 'installed' }] },
+      }));
+    }
     if (large) await seedAtlas(store);
     if (updateCount) {
       const tasks = [];
@@ -336,7 +392,7 @@ else {
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
     if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
-    else console.log(`Created ${states.length + 10 + updateCount} demo tasks across two projects in ${store.root}.`);
+    else console.log(`Created demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
 }
