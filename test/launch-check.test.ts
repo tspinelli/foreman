@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { unlink, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { acceptRows, changeActionLabel, launchBypassHint, launchCheckCard, launchWaitingCard, quietLaunchAccept } from '../src/ui/page-task-changes.js';
+import { acceptRows, changeActionLabel, launchCheckCard, launchWaitingCard } from '../src/ui/page-task-changes.js';
 import { esc } from '../src/ui/view-helpers.js';
 import type { TryTarget } from '../src/core/types.ts';
 import { readyReason, transition } from '../src/core/transitions.ts';
@@ -59,8 +59,23 @@ test('launch evidence comes from an installed device or a fresh release app on t
   assert.equal(newSimulatorRelease(before, { ...before, identity: 'new app' }), 'release');
 });
 
+test('Accept is never held back by an optional launch check', async t => {
+  const { store, task } = await readyApp(t);
+  await store.updateTask(task.id, current => ({ ...current, state: 'checking',
+    launch_check: { target: simulator.name, files: ['startup.js'] } }));
+  const ready = await store.transition(task.id, 'ready');
+  assert.ok(ready.ok);
+  assert.equal(ready.task.needs_you_reason, readyReason);
+  assert.equal(transition(ready.task, 'accept').ok, true);
+  const legacy = await store.updateTask(task.id, current => ({ ...current, needs_you_reason: launchCheckText }));
+  assert.equal((await launchCheckView(store, legacy)).task.needs_you_reason, readyReason);
+  assert.equal((await store.getTask(task.id)).needs_you_reason, readyReason);
+  await store.updateTask(task.id, current => ({ ...current, needs_you_reason: launchCheckText }));
+  assert.equal((await store.transition(task.id, 'accept')).ok, true);
+});
+
 test('Ready launch checks require target selection, install evidence and confirmation for the current tree', async t => {
-  const { repo, store } = await fixture(t);
+  const { repo, git, store } = await fixture(t);
   const project = { ...await store.getProject('trial'), try: [phones, web] };
   await store.writeProject(project);
   let task = await store.createTask(project.id, { title: 'Change startup', request: 'Update the app startup code.' });
@@ -72,33 +87,36 @@ test('Ready launch checks require target selection, install evidence and confirm
   await recordLaunchCheck(host, ctx, project, task, ['startup.js'], repo);
   const ready = await store.transition(task.id, 'ready');
   assert.ok(ready.ok);
-  assert.equal(ready.task.needs_you_reason, launchCheckText);
+  assert.equal(ready.task.needs_you_reason, readyReason);
   assert.deepEqual((await launchCheckView(store, ready.task)).launch_check, { installed: false, targets: ['Phones'] });
-  const refusal = transition(ready.task, 'accept');
-  assert.ok(!refusal.ok);
-  assert.equal(refusal.error.message, "This task needs a release build launch check. Install it on your device from this page (Connected devices, then Install on selected devices), open the app, then confirm on the launch check card.");
+  assert.equal(transition(ready.task, 'accept').ok, true);
   const update = (input: unknown) => taskTry(store, {} as TryManager, task.id, 'launch-check', input);
   await assert.rejects(update({ target: 'Web' }), /device or simulator/);
   await update({ target: 'Phones' });
   await assert.rejects(update({ confirm: true }), /Install the release build/);
   const tree = await currentLaunchTree(ready.task);
   assert.ok(tree);
-  await recordLaunchInstall(store, task.id, 'Phones', tree, ctx.controller.signal);
-  assert.equal((await store.transition(task.id, 'accept')).ok, false);
+  await recordLaunchInstall(store, task.id, 'Phones', tree, ctx.controller.signal, ['Demo iPhone']);
   await update({ confirm: true });
   task = await store.getTask(task.id);
   assert.equal(task.needs_you_reason, readyReason);
-  assert.equal(transition(task, 'accept', undefined, { launchTree: tree }).ok, true);
+  const confirmed = (await launchCheckView(store, task)).launch_check;
+  assert.deepEqual(confirmed, { installed: true, targets: [], confirmed: true,
+    installed_at: task.launch_check?.installed_at, installed_on: ['Demo iPhone'] });
+  assert.match(launchCheckCard(task, confirmed, esc, project), /Installed on Demo iPhone at .+, confirmed\./);
+  await recordLaunchInstall(store, task.id, 'Phones', tree, ctx.controller.signal, ['Demo iPad']);
+  const reinstalled = await store.getTask(task.id);
+  assert.equal(reinstalled.launch_check?.confirmed_at, undefined);
+  assert.deepEqual(reinstalled.launch_check?.installed_on, ['Demo iPad']);
   await writeFile(join(repo, 'startup.js'), 'export const version = 2;');
+  git('add', 'startup.js');
+  git('commit', '-qm', 'Change startup code');
   const reopened = await launchCheckView(store, task);
-  assert.equal(reopened.task.needs_you_reason, launchCheckText);
+  assert.equal(reopened.task.needs_you_reason, readyReason);
   assert.deepEqual(reopened.launch_check, { installed: false, targets: [], outdated: true });
   assert.match(launchCheckCard(task, reopened.launch_check, esc, project), /last install from this page was older code. Install again/);
-  assert.equal((await store.transition(task.id, 'accept')).ok, false);
-  await unlink(join(repo, 'startup.js'));
   assert.equal((await store.transition(task.id, 'accept')).ok, true);
   await store.updateTask(task.id, task => ({ ...task, state: 'checking', landing: undefined }));
-  await writeFile(join(repo, 'startup.js'), 'export const version = 2;');
   task = await store.getTask(task.id);
   await recordLaunchCheck(host, ctx, project, task, ['startup.js'], repo);
   assert.deepEqual((await store.getTask(task.id)).launch_check, { target: 'Phones', files: ['startup.js'] });
@@ -122,7 +140,7 @@ test('the launch target requires a full build until the current tree is confirme
   assert.equal(await launchRequiresFullBuild(task, web.name), false);
   task.launch_check.installed_tree = await currentLaunchTree(task);
   task.launch_check.confirmed_at = new Date().toISOString();
-  assert.equal(await launchRequiresFullBuild(task, simulator.name), false);
+  assert.equal(await launchRequiresFullBuild(task, simulator.name), true);
   await writeFile(join(repo, 'startup.js'), 'export const version = 2;');
   assert.equal(await launchRequiresFullBuild(task, simulator.name), true);
   assert.match(launchCheckCard(task, { targets: [] }, esc), /full release build and install/);
@@ -132,41 +150,24 @@ test('the operator restores a confirmed task’s board reason when its tree chan
   const { repo, store, task } = await readyApp(t);
   const launch_check = { target: simulator.name, files: ['startup.js'], installed_tree: await currentLaunchTree(task), confirmed_at: new Date().toISOString() };
   assert.ok(launch_check.installed_tree);
-  await store.updateTask(task.id, current => ({ ...current, launch_check }));
+  await store.updateTask(task.id, current => ({ ...current, launch_check, needs_you_reason: launchCheckText }));
   const operator = new StuckOperator(store, {} as TryManager);
   await operator.tick();
   assert.equal((await store.getTask(task.id)).needs_you_reason, readyReason);
   await writeFile(join(repo, 'startup.js'), 'export const version = 2;');
   await operator.tick();
-  assert.equal((await store.getTask(task.id)).needs_you_reason, launchCheckText);
-});
-
-test('stuck and decision tasks explain Accept anyway when the launch check is unconfirmed', () => {
-  const launch_check = { files: ['startup.js'] };
-  const acceptAnyway = '<button data-act="accept-anyway">Accept anyway</button>';
-  const accept = '<button data-act="accept">Accept the earlier work</button>';
-  const stuck = { state: 'stuck', launch_check };
-  assert.match(launchBypassHint(stuck, acceptAnyway), /Accept anyway lands this without the release build launch check/);
-  assert.match(launchBypassHint(stuck, accept), /Accepting here lands this without the release build launch check/);
-  assert.equal(launchBypassHint(stuck, '<button data-act="more-budget">Give it more time</button>'), '');
-  assert.equal(launchBypassHint({ state: 'decision', launch_check }, '<button data-act="choose-0">Continue</button>'), '');
-  for (const state of ['stuck', 'decision']) {
-    assert.equal(launchBypassHint({ state, launch_check: { ...launch_check, confirmed_at: 'confirmed' } }, acceptAnyway), '');
-  }
-  assert.equal(launchBypassHint({ state: 'ready', launch_check }, accept), '');
+  assert.equal((await store.getTask(task.id)).needs_you_reason, readyReason);
 });
 
 test('finish-stop, rail and Changes actions include the bypass hint only on Accept rows', t => {
   const task = { state: 'stuck', launch_check: { files: ['startup.js'] } };
   const accept = '<button data-act="accept-anyway">Accept anyway</button>';
   const retry = '<button data-act="retry">Retry</button>';
-  const hint = '<p class="hint">Accept anyway lands this without the release build launch check.</p>';
   const move = () => {};
   for (const html of [accept, retry]) {
     const actions = t.mock.fn((_task, _options) => html);
     const rows = acceptRows(task, actions, { finishStop: true, mayBeFixed: true, move });
-    const expected = html === accept ? accept + hint : retry;
-    assert.deepEqual([rows.stopped, rows.rail(task, { stagePart: 'side' }), rows.changes], [expected, expected, expected]);
+    assert.deepEqual([rows.stopped, rows.rail(task, { stagePart: 'side' }), rows.changes], [html, html, html]);
     const [stop, rail, changes] = actions.mock.calls.map(call => call.arguments[1]);
     assert.equal(stop.singlePrimary, true);
     assert.equal(stop.label({ key: 'retry', label: 'Retry' }), 'Retry');
@@ -191,18 +192,6 @@ test('unknown simulator evidence explains the missing button for that tree only'
   assert.deepEqual((await launchCheckView(store, unknown.task)).launch_check, { installed: false, targets: [] });
 });
 
-test('an open launch card makes the task’s Accept buttons quiet', () => {
-  const changes: string[][] = [];
-  const scope = { querySelectorAll(selector: string) {
-    assert.equal(selector, 'button[data-act="accept"].primary');
-    return [{ classList: { replace: (...classes: string[]) => changes.push(classes) } }];
-  } };
-  quietLaunchAccept(scope, undefined);
-  assert.deepEqual(changes, []);
-  quietLaunchAccept(scope, { installed: false, targets: [] });
-  assert.deepEqual(changes, [['primary', 'quiet']]);
-});
-
 test('opening an older Ready task records a launch check for changed app files', async t => {
   const { repo, git, store, task } = await readyApp(t);
   await writeFile(join(repo, 'base.txt'), 'Edited notes');
@@ -210,7 +199,7 @@ test('opening an older Ready task records a launch check for changed app files',
   await writeFile(join(repo, 'startup.js'), 'export const version = 2;');
   git('add', '-N', 'startup.js');
   const opened = await launchCheckView(store, task);
-  assert.equal(opened.task.needs_you_reason, launchCheckText);
+  assert.equal(opened.task.needs_you_reason, readyReason);
   assert.deepEqual(opened.task.launch_check, { target: simulator.name, files: ['startup.js'] });
   assert.deepEqual(opened.launch_check, { installed: false, targets: [] });
   assert.deepEqual((await store.getTask(task.id)).launch_check, opened.task.launch_check);
@@ -267,7 +256,7 @@ test('a device launch check links the controls and reports each device’s lates
   const view = (await launchCheckView(store, ready)).launch_check;
   assert.deepEqual(view?.other_installs?.map(i => i.task).sort(), [phone.id, pad.id].sort());
   const html = launchCheckCard(ready, view, esc, project);
-  assert.match(html, /Under Connected devices, tick your phone and press Install on selected devices/);
+  assert.match(html, /under Connected devices, tick your phone and press Install on selected devices/);
   assert.match(html, /href="#try-devices"/);
   assert.ok(html.includes('last install on Demo iPhone was from <a href="/t/' + phone.id + '">Try Species navigation</a>'));
   assert.doesNotMatch(html, /does not include|id="launch-check-action"/);
@@ -284,6 +273,6 @@ test('feature Try links only its ready stories waiting for launch confirmation',
   const view = await launchCheckView(store, copy);
   assert.deepEqual(view.launch_waiting, [{ id: ready.id, title: ready.title }]);
   assert.ok(launchWaitingCard(view.launch_waiting, esc).includes('href="/t/' + ready.id + '"'));
-  await store.updateTask(ready.id, item => ({ ...item, launch_check: { ...item.launch_check!, confirmed_at: item.updated } }));
+  await store.updateTask(ready.id, item => ({ ...item, launch_check: { ...item.launch_check!, installed_at: item.updated } }));
   assert.equal((await launchCheckView(store, copy)).launch_waiting, undefined);
 });

@@ -256,6 +256,6 @@ test('a device launch check puts the install controls ahead of the simulator row
   const project = { try: [{ name: 'Simulator', full: 'just sim' }, { name: 'Phones', full: 'just device {device}' }] };
   const task = { id: 'device-launch', state: 'ready', launch_check: { target: 'Phones' } };
   const html = tryHtml(task, project, helpers);
-  assert.match(html, /id="try-devices"[^]*?Simulator builds here do not count for the launch check[^]*?data-key="target-Simulator"/);
+  assert.match(html, /id="try-devices"[^]*?Simulator builds here do not install the release build on your phone[^]*?data-key="target-Simulator"/);
   assert.match(tryHtml({ ...task, launch_check: undefined }, project, helpers), /data-key="target-Simulator"[^]*?id="try-devices"/);
 });

@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { setupSource } from '../core/repositories.ts';
 import { launchCheckText } from '../core/owner-asks.ts';
+import { readyReason } from '../core/transitions.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
 import { taskTree } from './build-copy.ts';
@@ -88,41 +89,33 @@ export async function recordLaunchCheck<Context extends { controller: AbortContr
   });
 }
 
-export function needsLaunchInstall(task: Task, target: string, tree?: string) {
-  const check = task.launch_check;
-  return task.state === 'ready' && check?.target === target && (!check.confirmed_at || !tree || check.installed_tree !== tree);
+export function needsLaunchInstall(task: Task, target: string) {
+  return task.state === 'ready' && task.launch_check?.target === target;
 }
 
-export async function launchRequiresFullBuild(task: Task, target: string) {
-  if (task.state !== 'ready' || task.launch_check?.target !== target) return false;
-  return needsLaunchInstall(task, target, await currentLaunchTree(task));
+export function launchRequiresFullBuild(task: Task, target: string) {
+  return needsLaunchInstall(task, target);
 }
 
-export async function refreshLaunchReason(store: Pick<ForemanStore, 'updateTask'>, task: Task, tree?: string) {
-  const check = task.launch_check;
-  if (task.state !== 'ready' || !check?.confirmed_at || !check.installed_tree || task.needs_you_reason === launchCheckText) return task;
-  tree ??= await currentLaunchTree(task);
-  if (!tree || tree === check.installed_tree) return task;
-  return store.updateTask(task.id, current => {
-    if (current.state !== 'ready' || current.worktree !== task.worktree || current.launch_check?.confirmed_at !== check.confirmed_at ||
-        current.launch_check?.installed_tree !== check.installed_tree) return current;
-    return { ...current, needs_you_reason: launchCheckText };
-  });
+export async function refreshLaunchReason(store: Pick<ForemanStore, 'updateTask'>, task: Task) {
+  if (task.state !== 'ready' || task.needs_you_reason !== launchCheckText) return task;
+  return store.updateTask(task.id, current => current.state === 'ready' && current.needs_you_reason === launchCheckText
+    ? { ...current, needs_you_reason: readyReason } : current);
 }
 
-export async function recordLaunchInstall(store: Pick<ForemanStore, 'updateTask' | 'appendEvent'>, id: string, target: string, tree: string, signal: AbortSignal) {
+export async function recordLaunchInstall(store: Pick<ForemanStore, 'updateTask' | 'appendEvent'>, id: string, target: string, tree: string, signal: AbortSignal, installed_on?: string[]) {
   let installed_at: string | undefined;
   await store.updateTask(id, async task => {
-    if (signal.aborted || !needsLaunchInstall(task, target, tree) || await currentLaunchTree(task, signal) !== tree || signal.aborted) return task;
+    if (signal.aborted || !needsLaunchInstall(task, target) || await currentLaunchTree(task, signal) !== tree || signal.aborted) return task;
     installed_at = new Date().toISOString();
-    return { ...task, needs_you_reason: launchCheckText, launch_check: { ...task.launch_check!, installed_at, installed_tree: tree, confirmed_at: undefined, unknown_tree: undefined } };
+    return { ...task, launch_check: { ...task.launch_check!, installed_at, installed_on, installed_tree: tree, confirmed_at: undefined, unknown_tree: undefined } };
   });
   if (installed_at) await store.appendEvent(id, { t: installed_at, type: 'release-build-installed', text: 'Try it installed the release build for this task.', data: { target, tree } });
 }
 
 export async function recordUnknownInstall(store: Pick<ForemanStore, 'updateTask'>, id: string, target: string, tree: string, signal: AbortSignal) {
   await store.updateTask(id, async task => {
-    if (signal.aborted || !needsLaunchInstall(task, target, tree) || await currentLaunchTree(task, signal) !== tree || signal.aborted) return task;
+    if (signal.aborted || !needsLaunchInstall(task, target) || await currentLaunchTree(task, signal) !== tree || signal.aborted) return task;
     return { ...task, launch_check: { ...task.launch_check!, unknown_tree: tree } };
   });
 }

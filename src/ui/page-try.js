@@ -243,7 +243,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
     ${local.copy?.behind ? `<div class="card"><strong>${esc(local.copy.branch)} has newer commits (${esc(local.copy.latest.slice(0, 8))}) than this Try it copy (${esc(local.copy.commit.slice(0, 8))}).</strong>
       <p class="hint">Refresh to open a Try it copy at the latest commit.</p><button class="quiet" data-try-refresh ${disabled}>Refresh the copy</button></div>` : ""}
     ${deviceFirst ? devices : ""}
-    ${deviceFirst && targets.length ? '<p class="hint">Simulator builds here do not count for the launch check.</p>' : ""}
+    ${deviceFirst && targets.length ? '<p class="hint">Simulator builds here do not install the release build on your phone.</p>' : ""}
     ${targets.length ? `<div class="card">${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
       <ul class="rows flat cols">${targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc)).join("")}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
     ${run?.running && (run.devices || !targets.some(t => t.name === run.target)) ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}

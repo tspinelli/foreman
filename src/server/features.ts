@@ -182,7 +182,7 @@ async function backfillLaunchCheck(store: ForemanStore, task: Task) {
   if (!files.length) return task;
   const target = await pickLaunchTarget(project, cwd, targets);
   return store.updateTask(task.id, current => current.state === 'ready' && !current.launch_check && current.worktree === task.worktree
-    ? { ...current, needs_you_reason: launchCheckText, launch_check: { target, files } } : current);
+    ? { ...current, launch_check: { target, files } } : current);
 }
 
 async function releaseInstalled(task: Task) {
@@ -206,10 +206,11 @@ async function otherDeviceInstalls(store: ForemanStore, task: Task) {
 }
 
 export async function launchCheckView(store: ForemanStore, task: Task) {
+  task = await refreshLaunchReason(store, task);
   if (task.feature_work?.action === 'try' && task.feature_work.branch.startsWith('feature/')) {
     const branch = task.feature_work.branch;
     const waiting = (await store.listTaskSummaries(task.project, story =>
-      story.feature === branch && story.state === 'ready' && story.launch_check && !story.launch_check.confirmed_at
+      story.feature === branch && story.state === 'ready' && story.launch_check && !story.launch_check.installed_at
         ? { id: story.id, title: story.title } : undefined)).filter(story => story !== undefined);
     return waiting.length ? { task, launch_waiting: waiting } : { task };
   }
@@ -218,9 +219,8 @@ export async function launchCheckView(store: ForemanStore, task: Task) {
   if (task.state === 'ready' && task.launch_check && !task.launch_check.target) {
     const project = await store.getProject(task.project);
     const target = project.release_target;
-    if (!target && await releaseInstalled(task))
-      return task.launch_check.confirmed_at ? { task } : { task, launch_check: { installed: true, targets } };
-    targets = (await taskLaunchTargets(project, task)).targets.map(target => target.name);
+    if (target || !await releaseInstalled(task))
+      targets = (await taskLaunchTargets(project, task)).targets.map(target => target.name);
     if (target && targets.includes(target)) {
       task = await store.updateTask(task.id, current => current.state === 'ready' && current.worktree === task.worktree && current.launch_check && !current.launch_check.target
         ? { ...current, launch_check: { ...current.launch_check, target } } : current);
@@ -230,14 +230,12 @@ export async function launchCheckView(store: ForemanStore, task: Task) {
   if (task.state !== 'ready' || !check) return { task };
   const tree = check.installed_tree || check.unknown_tree ? await currentLaunchTree(task) : undefined;
   const installed = Boolean(tree && check.installed_tree === tree);
-  if (installed && check.confirmed_at) return { task };
-  if (tree && check.confirmed_at) task = await refreshLaunchReason(store, task, tree);
-  if (task.state !== 'ready' || !task.launch_check) return { task };
   const unknown = Boolean(!installed && tree && check.unknown_tree === tree);
   const outdated = tree && check.installed_tree && !installed;
   const device = !installed && check.target && (await store.getProject(task.project)).try?.some(t => t.name === check.target && t.full.includes('{device}'));
   const other_installs = device ? await otherDeviceInstalls(store, task) : [];
   return { task, launch_check: { installed, targets: check.target ? [] : targets, ...(unknown ? { unknown } : {}),
+    ...(installed && check.confirmed_at ? { confirmed: true, installed_at: check.installed_at, installed_on: check.installed_on } : {}),
     ...(outdated ? { outdated: true } : {}), ...(other_installs.length ? { other_installs } : {}) } };
 }
 
@@ -248,12 +246,13 @@ async function updateLaunchCheck(store: ForemanStore, id: string, input: unknown
   let confirmed = false;
   const task = await store.updateTask(id, async task => {
     const check = task.launch_check;
-    if (task.state !== 'ready' || !check) throw new ForemanError('Open a Ready task that needs a release build launch check.', 409);
+    if (task.state !== 'ready' || !check) throw new ForemanError('Open a Ready task with a release build card.', 409);
     if (input.confirm === true) {
       if (!await releaseInstalled(task)) throw new ForemanError('Install the release build for the current code with Try it, then open the app and confirm.', 409);
       if (check.confirmed_at) return task;
       confirmed = true;
-      return { ...task, needs_you_reason: readyReason, launch_check: { ...check, confirmed_at: at } };
+      return { ...task, needs_you_reason: task.needs_you_reason === launchCheckText ? readyReason : task.needs_you_reason,
+        launch_check: { ...check, confirmed_at: at } };
     }
     if (check.target) throw new ForemanError('This task already has a release build target.', 409);
     const target = input.target;

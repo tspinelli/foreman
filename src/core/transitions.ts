@@ -1,5 +1,5 @@
 import { hiccup, landingCheckStop, retryLandingCheck } from './task-stop.ts';
-import { featureReviewDefault, launchCheckDefault, launchCheckText } from './owner-asks.ts';
+import { featureReviewDefault } from './owner-asks.ts';
 import { checkSetupStop, secretsStop, stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
@@ -57,7 +57,7 @@ const copy: Record<Action, string> = {
 };
 
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
-export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string; launchTree?: string } = {}): TransitionResult {
+export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string } = {}): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
   const secretsFound = task.state === 'stuck' && task.needs_you_reason.startsWith(secretsStop) ? task.secrets?.found ?? [] : [];
   const secretsStopped = secretsFound.length > 0;
@@ -99,9 +99,6 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (state === 'ready' && !task.kind && task.gates?.some(g => !['passed', 'skipped'].includes(g.status) && !(resolvedLanding && g.status === 'overridden'))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
-  const launch = task.launch_check;
-  if (action === 'accept' && task.state === 'ready' && launch && (!launch.confirmed_at || !input.launchTree || launch.installed_tree !== input.launchTree))
-    return { ok: false, error: { code: 'INVALID_ACTION', message: 'This task needs a release build launch check. Install it on your device from this page (Connected devices, then Install on selected devices), open the app, then confirm on the launch check card.' } };
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith(landingCheckStop) ? task.landing?.failed_check ?? task.worker?.landing_fix : undefined;
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
   const retryTests = ['retry', 'more-budget'].includes(action) && task.needs_you_reason.startsWith(testsBudgetStop);
@@ -114,7 +111,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
-  const reason = state === 'ready' && launch && !launch.confirmed_at ? launchCheckText : resolvedFiles?.length
+  const reason = resolvedFiles?.length
     ? `The latest base also changed ${resolvedFiles.join(', ')}, which this task changed too. Both changes were merged and the checks passed. Review the merged ${resolvedFiles.length === 1 ? 'file' : 'files'} and accept again to land it.`
     : state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.feature_work?.action === 'finish' ? featureReviewDefault : task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
   const reviewGate = action === 'choose' ? task.decision?.gate : undefined;
@@ -219,7 +216,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     : copy['accept-anyway'];
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? accepted : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.')  : retryTests && action === 'more-budget' ? 'Gave the Tests gate 45 more minutes and queued another try.' : copy[action];
-  return { ok: true, task: updated, event: { t: now, type: eventType, text: reason === launchCheckText ? launchCheckDefault : closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith(landingCheckStop) ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
+  return { ok: true, task: updated, event: { t: now, type: eventType, text: closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith(landingCheckStop) ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 
 /** Identifies the last saved state change, independent of worker checkpoint/activity writes. */

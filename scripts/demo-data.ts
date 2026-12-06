@@ -11,7 +11,7 @@ import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
 import { scanFinding } from '../src/worker/test-weakening.ts';
 import { unrunAdvice, unrunKind, unrunNote } from '../src/worker/unrun-tests.ts';
-import { launchCheckText } from '../src/core/owner-asks.ts';
+import { readyReason } from '../src/core/transitions.ts';
 
 // Give the ready demo task a local diff without consulting any real project checkout.
 async function demoChanges(root: string, taskId: string) {
@@ -293,16 +293,18 @@ else {
       ['installed', 'Check the installed photo labels at launch'],
       ['choose', 'Choose a release build for the photo labels'],
       ['unknown', 'Verify the photo labels on the iPhone simulator'],
+      ['confirmed', 'Review confirmed photo labels on Demo iPhone'],
     ]) {
       const task = await store.createTask('ibird-react', { title, request: 'Open the release build after updating the photo labels.' });
-      const changes = await demoChanges(store.root, task.id);
+      const changes = await demoChanges(await store.path('cache'), task.id);
       const launch_check: NonNullable<Task['launch_check']> = { files: ['photo-label.js'] };
       if (variant !== 'choose') {
         const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: changes.worktree, encoding: 'utf8' }).trim();
-        if (variant === 'installed') Object.assign(launch_check, { target: 'Phones', installed_at: task.updated, installed_tree: tree });
-        else Object.assign(launch_check, { target: 'iPhone', unknown_tree: tree });
+        if (variant === 'unknown') Object.assign(launch_check, { target: 'iPhone', unknown_tree: tree });
+        else Object.assign(launch_check, { target: 'Phones', installed_at: task.updated, installed_tree: tree });
+        if (variant === 'confirmed') Object.assign(launch_check, { installed_on: ['Demo iPhone'], confirmed_at: task.updated });
       }
-      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: launchCheckText, launch_check }));
+      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: readyReason, launch_check }));
     }
     const stuck = await store.createTask('ibird-react', { title: 'Keep photo labels after the gallery reloads',
       request: 'Keep the bird name and view angle available after reloading the gallery.' });
@@ -370,7 +372,7 @@ else {
     const species = await store.createTask(bird.id, { title: 'Species navigation', request: 'Keep the selected species visible after launch.', feature: speciesFeature });
     const speciesCopy = await demoChanges(await store.path('cache'), species.id);
     await store.updateTask(species.id, task => ({ ...task, worktree: speciesCopy.worktree, branch: speciesCopy.branch, base: speciesCopy.base,
-      state: 'ready', needs_you: true, needs_you_reason: launchCheckText, launch_check: { target: 'Phones', files: ['photo-label.js'] } }));
+      state: 'ready', needs_you: true, needs_you_reason: readyReason, launch_check: { target: 'Phones', files: ['photo-label.js'] } }));
     for (const [device, title, since] of [['Demo iPhone', 'Try Species navigation', earlier], ['Demo iPad', 'Check the guide on iPad', now]]) {
       await store.createTask(bird.id, { title, request: 'Open the guide on ' + device + '.' }, task => ({ ...task, state: 'ready',
         ...(device === 'Demo iPhone' ? { feature_work: { action: 'try', branch: speciesFeature }, base: speciesCopy.base } : {}),

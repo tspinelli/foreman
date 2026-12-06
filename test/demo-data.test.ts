@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ForemanStore, states, transition } from '../src/core/index.ts';
 import { pictureUpdateCommand } from '../src/server/picture-update.ts';
-import { currentLaunchTree } from '../src/worker/launch-check.ts';
+import { currentLaunchTree, launchCheckText } from '../src/worker/launch-check.ts';
 
 async function seed(t: TestContext, args: string[], size = '') {
   const root = await mkdtemp(join(tmpdir(), 'foreman-demo-seed-'));
@@ -99,6 +99,7 @@ test('default demo keeps its two projects and the update option works after size
   assert.equal(JSON.parse(await readFile(await updated.path('self-update.json'), 'utf8')).tasks.length, 2);
   assert.equal(await pictureUpdateCommand(await small.getProject('field-guide')), 'cd client && npm run test:visual:update');
   const tasks = await small.listTasks('ibird-react');
+  assert.ok(tasks.every(task => task.needs_you_reason !== launchCheckText));
   const stuck = tasks.find(task => task.title === 'Keep photo labels after the gallery reloads');
   assert.ok(stuck && stuck.state === 'stuck');
   assert.ok(stuck.launch_check?.files.length);

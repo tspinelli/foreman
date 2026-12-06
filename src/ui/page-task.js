@@ -3,7 +3,7 @@ import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
 import { taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
-import { acceptRows, launchCheckCard, quietLaunchAccept, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
+import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
@@ -486,7 +486,6 @@ export const task = {
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);
-      quietLaunchAccept(view, this.data.launch_check);
       // The diff lives outside the repainted region so comments and scroll survive live updates.
       const review = mergeReviewModule.syncMergeReview(document.getElementById("merge-diff-host"), t, api, mountDiff);
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);

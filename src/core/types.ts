@@ -235,7 +235,7 @@ export interface Task {
     pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; testCopy?: boolean; verification?: 'waiting' | 'confirmed' | 'failed'; confirmed_at?: string; launch_requested_at?: string; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;
-  launch_check?: { target?: string; files: string[]; installed_at?: string; installed_tree?: string; confirmed_at?: string; unknown_tree?: string };
+  launch_check?: { target?: string; files: string[]; installed_at?: string; installed_on?: string[]; installed_tree?: string; confirmed_at?: string; unknown_tree?: string };
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   test_updates?: (TestUpdate & { key: string })[];
