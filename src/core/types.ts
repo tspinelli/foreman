@@ -94,6 +94,7 @@ export interface Project {
   reference?: string[];
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
   release_target?: string;
+  release_launch_command?: string;
   screen_proof?: { enabled: boolean; command: string };
   prepare?: { generated_from?: Record<string, string[]>; packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
   build_gate?: { command: string; enabled: boolean };

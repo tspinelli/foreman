@@ -76,6 +76,15 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
       gate.querySelector('[data-build-detection]').textContent = detected ? 'Use the detected command to save it as the compile command.' : 'Foreman could not detect a compile command. Enter one to turn the gate on.';
       if (info.build_gate_ms != null) gate.querySelector('[data-build-time]').textContent = `The last gate build took ${buildTime(info.build_gate_ms)}. Turn this off if it costs more than it saves.`;
     }
+    const launch = host.closest('form')?.querySelector('[data-release-launch]');
+    if (launch && info.release_launch) {
+      const { command, reason } = info.release_launch;
+      const button = launch.querySelector('button');
+      button.disabled = !command;
+      button.onclick = () => apply(launch.querySelector('#pf-release-launch-command'), command);
+      launch.querySelector('[data-release-launch-detection]').textContent = command ? `Detected command: ${command}`
+        : `Foreman could not work out a release simulator build: ${reason} Enter a command, or leave this empty and the launch check is skipped.`;
+    }
     const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
     out.innerHTML = `<h3>What Foreman prepares before each task</h3><ul class="rows"><li><span class="t">Package folders</span><span class="sub"><code>${esc(info.packages.join(', ') || 'None detected')}</code></span></li>${info.pods.length ? `<li><span class="t">CocoaPods folders</span><span class="sub"><code>${esc(info.pods.join(', '))}</code></span></li>` : ''}${info.generated.length ? `<li><span class="t">Generated output</span><span class="sub"><code>${esc(info.generated.join(', '))}</code></span></li>` : ''}${info.pods.length || info.generated.length ? `<li><span class="t">Native inputs</span><span class="sub"><code>${esc(info.native.join(', '))}</code></span></li>` : ''}</ul><p class="hint">Foreman installs these once and reuses them across task copies. Unused ones are removed after 14 days. Change folders and commands under <a href="#pf-adv">Prepare a task copy</a>.</p><div class="form" data-disk-use><h3>Disk use</h3><ul class="rows"><li><span class="t">Build folder</span><span class="actions flush"><button type="button" class="quiet" data-open-folder="${esc(project)}" data-folder="build">Open in Finder</button></span><span class="sub">${folderPath(info.build_dir, { terminal: false })}</span></li><li><span class="hint">Prepared files: ${size(info.bytes)}. Build folder: ${size(info.build_bytes)}. Build copy: ${size(info.copy_bytes || 0)}.${info.last_full_build_ms != null ? ` Last full build took ${Math.max(1, Math.round(info.last_full_build_ms / 60000))} min.` : ''}</span><span class="actions flush"><button type="button" class="quiet" data-clear-prepared="${esc(project)}">Clear prepared files</button><button type="button" class="quiet" data-clear-build="${esc(project)}">Clear this project’s build folder</button></span></li></ul></div>`;
     out.querySelector('a[href="#pf-adv"]').onclick = event => {
@@ -98,8 +107,11 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
     }
     api(`/api/projects/${encodeURIComponent(project)}/release/storage`).then(storage => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', buildStorageHtml(project, storage.builds, folderPath)); }).catch(() => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', '<p class="hint">Storage could not be measured. Reopen project settings to try again.</p>'); });
   }).catch(() => {
-    const hint = host.closest('form')?.querySelector('[data-build-detection]');
+    const form = host.closest('form');
+    const hint = form?.querySelector('[data-build-detection]');
     if (hint) hint.textContent = 'Foreman could not check for a compile command. Reopen Project settings to try again, or enter a command below.';
+    const launchHint = form?.querySelector('[data-release-launch-detection]');
+    if (launchHint) launchHint.textContent = 'Foreman could not look for a release simulator build command. Reopen Project settings to try again, or enter a command below.';
   });
   const out = host.querySelector('[data-setup-result]');
   let busy = false;

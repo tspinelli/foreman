@@ -5,12 +5,29 @@ import { ForemanError } from '../core/index.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { repoCheck, setupInventory, ignored } from '../core/repositories.ts';
 import { sharePath } from '../core/shared.ts';
+import { inspectPreparation, preparationStorage } from '../worker/preparation.ts';
+import { releaseLaunchBuild } from '../worker/release-launch.ts';
 import { runAgent } from '../worker/runner.ts';
 import { oneShotRule } from '../worker/providers.ts';
+import { nativeDefaults } from '../worker/try.ts';
+import { speedHints } from './speed-hints.ts';
 
 const text = (value: unknown, cap = 2000) => typeof value === 'string' ? value.trim().slice(0, cap) : '';
 const strings = (value: unknown) => Array.isArray(value) ? value.filter(v => typeof v === 'string').slice(0, 30).map(v => text(v, 1000)).filter(Boolean) : [];
 const unsafe = /(?:^|[^a-z])(?:deploy(?:ment)?|publish|upload|push|release)(?:[^a-z]|$)/i;
+
+export async function projectPreparation(store: ForemanStore, id: string) {
+  const project = await store.getProject(id);
+  const cwd = join(project.repo, project.subdir);
+  const suggestion = (await repoCheck(cwd)).suggestion;
+  const latest = (await store.listTasks(project.id)).flatMap(task => task.build_runs ?? []).sort((a, b) => b.at.localeCompare(a.at))[0];
+  const release_launch = await releaseLaunchBuild({ ...project, release_launch_command: undefined }, cwd);
+  return {
+    build_gate_suggestion: suggestion?.build_gate, test_files: suggestion?.test_files, build_gate_ms: latest?.ms, release_launch,
+    ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project),
+    try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms,
+  };
+}
 
 /** One plan-model turn in the owner's repo, with read-only tools. Only usage is recorded. */
 export async function draftSetup(store: ForemanStore, input: any, projectId?: string) {

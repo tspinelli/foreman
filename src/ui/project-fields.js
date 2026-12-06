@@ -23,7 +23,14 @@ export function projectFieldGroups(pr, branches) {
       ${pr.id ? '<div class="actions flush"><button type="button" class="quiet" disabled>Use the detected command</button></div><p class="hint" data-build-detection role="status">Looking for a simulator compile command…</p>' : ""}
       <div><label for="pf-build-command">Simulator compile command</label><input id="pf-build-command" class="path" type="text" value="${esc(pr.build_gate?.command || "")}" aria-describedby="pf-build-command-hint"><p class="hint" id="pf-build-command-hint">Use a command that compiles without signing, installing or launching the app.</p></div>
       <p class="hint" data-build-time></p>
-    </div></details>`,
+    </div></details>
+    ${pr.id ? `<details class="adv" data-release-launch><summary>Release build launch check</summary><div class="form">
+      <div class="actions flush"><button type="button" class="quiet" disabled>Use the detected command</button></div>
+      <p class="hint prose" data-release-launch-detection role="status">Looking for a release simulator build command…</p>
+      <div><label for="pf-release-launch-command">Release simulator build command</label>
+        <input id="pf-release-launch-command" class="path" type="text" value="${esc(pr.release_launch_command || "")}" placeholder="Use the detected command" aria-describedby="pf-release-launch-hint">
+        <p class="hint" id="pf-release-launch-hint">Foreman uses this to build a release copy of the app for a simulator it owns. Leave empty to use the detected command. The command must not sign, install or launch the app.</p></div>
+    </div></details>` : ""}`,
     critic: `<div><label><input type="checkbox" id="pf-plan-critic" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>`,
     research: `<label><input type="checkbox" id="pf-research-web" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label><p class="hint">Allow research agents to consult online sources.</p>
     ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}
@@ -109,6 +116,7 @@ export function readTryFields(v) {
   return {
     try: tryTargets(v("pf-try")),
     release_target: document.getElementById("pf-release-target")?.value,
+    release_launch_command: document.getElementById("pf-release-launch-command")?.value.trim(),
     screen_proof: { enabled: document.getElementById("pf-screen-proof").checked, command: v("pf-screen-proof-command") },
   };
 }

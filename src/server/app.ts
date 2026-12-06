@@ -34,7 +34,6 @@ import { safeBranch, taskCreationInput } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts, taskBuildSettings } from './builds.ts';
 import { buildSpeed, buildTimes } from '../worker/build-copy.ts';
-import { speedHints } from './speed-hints.ts';
 import { StuckOperator } from './operator.ts';
 import { buildStorage, CleanupSweep, preparedPruneReport, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
@@ -87,10 +86,9 @@ import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
 import { draftReleaseNotes } from './release-notes.ts';
-import { draftSetup } from './setup.ts';
+import { draftSetup, projectPreparation } from './setup.ts';
 import { buildDetails, diagnoseBuild, repairBuild, finishAgentBuild } from './builds.ts';
-import { buildDirectoryPath, inspectPreparation, preparationStorage, clearPrepared } from '../worker/preparation.ts';
-import { nativeDefaults } from '../worker/try.ts';
+import { buildDirectoryPath, preparationStorage, clearPrepared } from '../worker/preparation.ts';
 import { fileHash } from '../core/skill-files.ts';
 import { fetchSkill } from './skill-link.ts';
 import { evaluateContext, readEvaluation, proposeEvaluated, evaluatedFiles } from './context-evaluation.ts';
@@ -540,12 +538,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/push$/)) && method === 'POST') return send(res, { state: await releases.pushNow(match[1], (await body(req)).feature) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]);
-      const suggestion = (await repoCheck(join(project.repo, project.subdir))).suggestion;
-      const latest = (await store.listTasks(project.id)).flatMap(task => task.build_runs ?? []).sort((a, b) => b.at.localeCompare(a.at))[0];
-      return send(res, { build_gate_suggestion: suggestion?.build_gate, test_files: suggestion?.test_files, build_gate_ms: latest?.ms, ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
-    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') return send(res, await projectPreparation(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/open-folder$/)) && method === 'POST') {
       const project = await store.getProject(match[1]);
       const { folder } = await body(req);

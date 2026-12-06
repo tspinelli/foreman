@@ -148,6 +148,10 @@ export function validateProjectInput(candidate: Project) {
   if (candidate.release_target === '') delete candidate.release_target;
   if (candidate.release_target !== undefined && (!tryTargets(candidate.try) || !candidate.try?.some(target => target.name === candidate.release_target)))
     throw new ForemanError('Choose a release build target from the Try it list.');
+  if (candidate.release_launch_command !== undefined) {
+    string(candidate.release_launch_command, 'release simulator build command');
+    if (!candidate.release_launch_command.trim()) delete candidate.release_launch_command;
+  }
   if (candidate.task_prefix === '') delete candidate.task_prefix;
   if (candidate.task_prefix !== undefined && !taskPrefix(candidate.task_prefix)) throw new ForemanError('Use lowercase letters and digits only for the task prefix.');
 }
@@ -165,6 +169,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.release_target === undefined || typeof value.release_target === 'string', 'release build target');
+  validFile(value.release_launch_command === undefined || typeof value.release_launch_command === 'string', 'release simulator build command');
   validFile(value.reference === undefined || strings(value.reference), 'reference paths');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   validFile(value.test_isolation === undefined || Array.isArray(value.test_isolation) && value.test_isolation.every((entry: any) =>
