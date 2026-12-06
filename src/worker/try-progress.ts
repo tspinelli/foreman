@@ -27,16 +27,32 @@ export function waitPhase(text: string, others: string[]) {
 export function buildIssueCounter() {
   const issues = { warnings: 0, errors: 0 };
   let partial = '';
+  let reported = false;
   const feed = (chunk: string) => {
     const lines = (partial + chunk).split(/[\r\n]/);
     partial = lines.pop()!.slice(-8192);
     for (const raw of lines) {
       const line = stripVTControlCharacters(raw);
-      if (/\bwarning:/i.test(line)) issues.warnings++;
-      if (/\berror:/i.test(line)) issues.errors++;
+      const summary = line.match(/^\s*(?:›\s*)?(\d+) error\(s\), and (\d+) warning\(s\)\s*$/);
+      if (summary) {
+        issues.errors = Number(summary[1]);
+        issues.warnings = Number(summary[2]);
+        reported = true;
+      } else if (!reported) {
+        if (/^\s*⚠️?\s/.test(line)) issues.warnings++;
+        else if (/^\s*❌\s/.test(line)) issues.errors++;
+        else {
+          if (/\bwarning:/i.test(line)) issues.warnings++;
+          if (/\berror:/i.test(line)) issues.errors++;
+        }
+      }
     }
   };
-  return { issues, feed, flush: () => feed('\n') };
+  return {
+    get issues() { return reported || issues.warnings || issues.errors ? issues : undefined; },
+    feed,
+    flush: () => feed('\n'),
+  };
 }
 
 export function prepareStep(text: string, current?: string) {

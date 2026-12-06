@@ -445,10 +445,10 @@ export class TryManager {
       const attemptedDevices = ctx.value.devices?.filter(d => d.status === 'waiting');
       const progress = ctx.value.devices && deviceProgress(ctx.value.devices, step => { ctx.value.step = step; });
       const counter = ctx.value.devices && buildIssueCounter();
-      if (counter) ctx.value.issues = counter.issues;
       const output = (chunk: string) => {
         progress?.(chunk);
         counter?.feed(chunk);
+        if (counter) ctx.value.issues = counter.issues;
         if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed') {
           bundleOutput = (bundleOutput + chunk).slice(-8192);
           if ((!verification.command || ctx.value.verification === 'failed') &&
@@ -468,6 +468,7 @@ export class TryManager {
       ctx.done = new Promise<void>(resolve => child.once('close', code => {
         clearTimeout(ctx.timer); writer.end();
         counter?.flush();
+        if (counter) ctx.value.issues = counter.issues;
         if (verification) ctx.controller.abort();
         const exit = code ?? 1;
         ctx.value.running = false; ctx.value.exit = exit;

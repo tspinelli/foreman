@@ -830,21 +830,39 @@ test('device progress distinguishes Expo build failures from install failures', 
 });
 
 test('the build issue counter joins chunks and counts the final line only once', () => {
-  const { issues, feed, flush } = buildIssueCounter();
+  const counter = buildIssueCounter();
+  const { feed, flush } = counter;
   feed('file.swift: warn');
   feed('ing: first warning\nerror: first error\r\nerror: second error\nwarning: final warning');
-  assert.deepEqual(issues, { warnings: 1, errors: 2 });
+  assert.deepEqual(counter.issues, { warnings: 1, errors: 2 });
   flush();
-  assert.deepEqual(issues, { warnings: 2, errors: 2 });
+  assert.deepEqual(counter.issues, { warnings: 2, errors: 2 });
   flush();
-  assert.deepEqual(issues, { warnings: 2, errors: 2 });
+  assert.deepEqual(counter.issues, { warnings: 2, errors: 2 });
+});
+
+test('the build issue counter estimates Expo diagnostics and uses the reported totals', () => {
+  const counter = buildIssueCounter();
+  counter.feed('› Compiling iBird\n');
+  assert.equal(counter.issues, undefined);
+  // From the react-0186 device build.
+  counter.feed('\x1b[33m⚠️  block pointer is missing a nullability type specifier (_Nonnull, _Nullable, or _Null_unspecified)\x1b[0m\n');
+  counter.feed('❌  example Expo diagnostic\n❌  error: another Expo diagnostic\nfile.swift: warning: raw diagnostic\n');
+  assert.deepEqual(counter.issues, { warnings: 2, errors: 2 });
+  counter.feed('› 0 error(s), and 1012 warning(s)');
+  counter.flush();
+  counter.feed('warning: a message after the summary\n');
+  assert.deepEqual(counter.issues, { warnings: 1012, errors: 0 });
+  counter.feed('› 0 error(s), and 0 warning(s)\n');
+  assert.deepEqual(counter.issues, { warnings: 0, errors: 0 });
 });
 
 test('the issue counter bounds an unfinished line', () => {
-  const { issues, feed, flush } = buildIssueCounter();
+  const counter = buildIssueCounter();
+  const { feed, flush } = counter;
   feed('warning: ' + 'x'.repeat(10240));
   flush();
-  assert.deepEqual(issues, { warnings: 0, errors: 0 });
+  assert.equal(counter.issues, undefined);
 });
 
 test('a second device installs a reported app that predates the build', async t => {
