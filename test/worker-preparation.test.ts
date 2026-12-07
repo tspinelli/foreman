@@ -92,7 +92,8 @@ cp Podfile.lock Pods/Manifest.lock
   } });
   await f.start();
   const planned = await f.state('plan-ready');
-  assert.match(planned.plan, /Native dependencies[\s\S]*PostHog 3\.92\.7/);
+  assert.match(planned.plan, /Native dependencies[\s\S]*PostHog: 3\.92\.7 → 3\.98\.1/);
+  assert.doesNotMatch(planned.plan, /### ios\/Podfile\.lock/);
   await f.store.transition(f.task.id, 'approve');
   const ready = await f.state('ready');
   assert.equal(await ownerCount(f), 1);

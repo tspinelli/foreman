@@ -188,7 +188,7 @@ if (prompt.startsWith('Probe background sleep')) {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
-  if (request.includes('ibird-0039')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Upgrade the PostHog package.', done_when: 'The dependency check passes.' }); process.exit(0); }
+  if (request.includes('ibird-0039')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Upgrade the PostHog package.\n\n## Native dependencies\n\n- PostHog: 3.92.7 → 3.98.1, required by the upgraded package.', done_when: 'The dependency check passes.' }); process.exit(0); }
   if (request.includes('ibird-0038')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Bump Expo in package.json.', done_when: 'The dependency bump passes checks.' }); process.exit(0); }
   if (request.includes('foreman-0134')) { done({ outcome: 'decision', size: 'small', steps: [], plan_markdown: 'Return the pilot report.', done_when: 'The owner has four pilot choices.' }); process.exit(0); }
   const dependency = request.match(/report-dependency ([a-z0-9]+-\d{4})/);

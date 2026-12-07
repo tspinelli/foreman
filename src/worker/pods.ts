@@ -29,7 +29,7 @@ export function parseLock(text: string) {
     specs.push({ name, owner: pkg ? `${pkg} (${name})` : name, dependencies: Array.isArray(dependencies) ? dependencies.filter((d): d is string => typeof d === 'string').map(requirement) : [] });
   }
   const direct = Array.isArray(data?.DEPENDENCIES) ? (data.DEPENDENCIES as unknown[]).filter((d): d is string => typeof d === 'string').map(requirement) : [];
-  return { versions, specs, direct };
+  return { versions, specs, direct, sources: data?.['EXTERNAL SOURCES'] };
 }
 
 function literals(text: string) {
@@ -242,11 +242,60 @@ export function podConflict(output: string, facts: Pick<Awaited<ReturnType<typeo
 }
 export const withoutGemNoise = (text: string) => text.replace(/^\s*Ignoring [^\n]+ because its extensions are not built[^\n]*(?:\n|$)/gm, '');
 
+function packageDependencies(text: string): Record<string, unknown> {
+  try {
+    const pkg = JSON.parse(text);
+    return { ...pkg.devDependencies, ...pkg.optionalDependencies, ...pkg.dependencies };
+  } catch { return {}; }
+}
+
 export async function gitPodChanges(run: (args: string[]) => Promise<string>, from: string, to: string) {
   const files = (await run(['diff', '--name-only', '--no-ext-diff', '--no-textconv', '--no-renames', '-z', from, to, '--', ':(glob)**/Podfile.lock'])).split('\0').filter(Boolean);
   const read = (ref: string, path: string) => run(['show', '-z', `${ref}:${path}`]).catch(() => '');
-  return (await Promise.all(files.map(async path => {
+  const locks = await Promise.all(files.map(async path => {
     const [before, after] = await Promise.all([read(from, path), read(to, path)]);
-    return podChanges(before, after).map(change => ({ ...change, path }));
-  }))).flat();
+    return { path, after, changes: podChanges(before, after) };
+  }));
+  const hasAdditions = locks.some(({ changes }) => changes.some(change => !change.from));
+  const changedFiles = hasAdditions ? (await run([
+    'diff', '--name-only', '--no-ext-diff', '--no-textconv', '--no-renames', '-z', from, to,
+    '--', ':(glob)**/package.json', ':(glob)**/*.podspec', ':(glob)**/*.podspec.json',
+  ])).split('\0').filter(Boolean) : [];
+  const podspecs = new Set<string>();
+  const newRequirements = new Map<string, Set<string>>();
+  const packagePaths: string[] = [];
+  await Promise.all(changedFiles.map(async path => {
+    const [before, after] = await Promise.all([read(from, path), read(to, path)]);
+    if (path.endsWith('/package.json') || path === 'package.json') {
+      const previous = packageDependencies(before);
+      for (const [name, version] of Object.entries(packageDependencies(after))) {
+        if (Object.hasOwn(previous, name) || typeof version !== 'string') continue;
+        packagePaths.push(join(dirname(path), 'node_modules', name));
+        if (version.startsWith('file:')) packagePaths.push(join(dirname(path), version.slice(5)));
+      }
+    } else {
+      const spec = parseSpec(after, path);
+      if (!spec) return;
+      const previous = parseSpec(before, path);
+      if (previous?.name !== spec.name) podspecs.add(spec.name);
+      const dependencies = newRequirements.get(spec.name) ?? new Set<string>();
+      for (const { name } of spec.dependencies) {
+        if (!previous?.dependencies.some(dep => dep.name === name)) dependencies.add(rootPod(name));
+      }
+      newRequirements.set(spec.name, dependencies);
+    }
+  }));
+  return locks.flatMap(({ path, after, changes }) => {
+    const { sources, specs } = parseLock(after);
+    return changes.map(change => {
+      const name = rootPod(change.pod);
+      const source = sources?.[name]?.[':path'] ?? sources?.[name]?.[':podspec'];
+      const location = typeof source === 'string' ? join(dirname(path), source) : undefined;
+      const fromPackage = location && packagePaths.some(pkg => location === pkg || location.startsWith(pkg + '/'));
+      const fromPodspec = podspecs.has(name) || specs.some(spec =>
+        newRequirements.get(rootPod(spec.name))?.has(name) && spec.dependencies.some(dep => rootPod(dep.name) === name));
+      const why = !change.from && (fromPodspec || fromPackage) ? 'added by this task' : change.why;
+      return { ...change, path, why };
+    });
+  });
 }

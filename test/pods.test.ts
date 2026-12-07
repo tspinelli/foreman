@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { intersects, parseLock, parsePodfile, podChanges, podConflict, podModel, podsToMove, satisfies } from '../src/worker/pods.ts';
+import { gitPodChanges, intersects, parseLock, parsePodfile, podChanges, podConflict, podModel, podReport, podsToMove, satisfies } from '../src/worker/pods.ts';
 
 const fixture = (name: string) => readFile(new URL('./fixtures/pods/' + name, import.meta.url), 'utf8');
 
@@ -28,6 +28,46 @@ test('reports version changes with lockfile evidence and flags moves without it'
   const changes = podChanges(await fixture('Podfile.lock.before'), await fixture('Podfile.lock.after'));
   assert.match(changes.find(c => c.pod === 'PostHog')?.why ?? '', /posthog-react-native .* requires ~> 3\.98\.1/);
   assert.equal(changes.find(c => c.pod === 'posthog-react-native')?.why, undefined);
+});
+
+test('credits pods added by task manifests and still flags unexplained moves', async () => {
+  const before: Partial<Record<string, string>> = {
+    'ios/Podfile.lock': 'PODS: [Moved (1), Stable (1)]',
+    'modules/new/NewSpec.podspec': "s.name = 'NewSpec'",
+    'package.json': '{}',
+  };
+  const after: Partial<Record<string, string>> = {
+    'ios/Podfile.lock': `PODS:
+  - Moved (2)
+  - Stable (1)
+  - LocalModule (1)
+  - NewSpec (1):
+    - SpecDependency
+  - SpecDependency (1)
+  - OtherSpec (1)
+  - Unrelated (1)
+EXTERNAL SOURCES:
+  LocalModule:
+    :path: ../modules/local/ios
+`,
+    'package.json': '{"dependencies":{"local-module":"file:modules/local"}}',
+    'modules/new/NewSpec.podspec': "s.name = 'NewSpec'\ns.dependency 'SpecDependency'",
+    'modules/other/OtherSpec.podspec': "s.name = 'OtherSpec'",
+  };
+  const run = async (args: string[]) => {
+    if (args[0] === 'diff') return args.at(-1)?.endsWith('Podfile.lock') ? 'ios/Podfile.lock\0' : Object.keys(after).slice(1).join('\0');
+    const [ref, file] = args[2].split(':');
+    const value = (ref === 'before' ? before : after)[file];
+    if (value === undefined) throw new Error('Missing file');
+    return value;
+  };
+  const changes = await gitPodChanges(run, 'before', 'after');
+  assert.deepEqual(changes.map(c => [c.pod, c.why]), [
+    ['LocalModule', 'added by this task'], ['Moved', undefined],
+    ['NewSpec', undefined], ['OtherSpec', 'added by this task'],
+    ['SpecDependency', 'added by this task'], ['Unrelated', undefined],
+  ]);
+  assert.match(podReport(changes), /Flag for the owner: no reason was found for Moved, NewSpec, Unrelated\.$/);
 });
 
 test('classifies CocoaPods conflicts from evidence', async () => {
