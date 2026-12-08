@@ -40,6 +40,7 @@ export interface ReleaseState {
   build: string;
   sent_build?: string;
   build_note?: string;
+  notes?: string;
   tasks: string[];
   carried?: string[];
   skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[];
@@ -289,7 +290,7 @@ export class ReleaseManager {
       if (task.landed_commit) commits[taskId] = task.landed_commit;
       else if (task.branch) try { commits[taskId] = await git(project.repo, ['rev-parse', '--verify', `refs/heads/${task.branch}^{commit}`], signal()); } catch {}
     }
-    const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '',
+    const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '', notes: notes.trim(),
       branch: feature?.branch ?? project.base, ...(feature ? { feature: feature.name } : {}),
       sent_build: this.#sentBuild(last)?.toString(),
       ...(!feature && { earlier_builds: releasedBuilds(previous) }), tasks, commits, output: 'Getting a clean copy of ' + (feature?.branch ?? project.base) + '…' };

@@ -366,7 +366,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   await t.test('release page with a feature link puts the feature build first', async subtest => {
     const path = '/p/ibird-react/release', branch = 'feature/species-navigation';
     const endpoint = '/api/projects/ibird-react/release';
-    const cuts: { feature?: string }[] = [], notes: { feature?: string }[] = [];
+    const cuts: { feature?: string; notes?: string }[] = [], notes: { feature?: string }[] = [];
     const fetchPage = globalThis.fetch;
     let releasePatch: ((data: any) => object) | undefined;
     subtest.mock.method(globalThis, 'fetch', (url: string, options?: RequestInit) => {
@@ -408,8 +408,14 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.equal(cuts.length, 0);
     assert.match(view.textContent, /This cuts from main, not from Species navigation\./);
     assert.equal(baseButton().textContent, 'Cut from main anyway');
+    const editor = view.querySelector('#rel-notes')!;
+    assert.equal(editor.closest('details'), null);
+    assert.equal(editor.closest('#release-notes')?.nextElementSibling, baseButton().parentNode);
+    editor.value = 'Try <photos> in the species list.';
+    (editor as Element & { oninput: () => void }).oninput();
     page.releaseClick(baseButton(), page);
     assert.equal(cuts.length, 1);
+    assert.equal(cuts[0].notes, editor.value);
     assert.ok(!Object.hasOwn(cuts[0], 'feature'));
     await setImmediate();
     await open(path);
@@ -424,7 +430,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const finished = view.querySelector('#rel')!.textContent;
     assert.ok(!baseButton().hasAttribute('disabled'));
     releasePatch = data => ({ ...data, feature_progress: data.progress,
-      feature_state: { running: true, build: '240', branch, tasks: [] } });
+      feature_state: { running: true, build: '240', branch, tasks: [], command_started: '2026-12-08', output: 'Building' } });
     const activeRelease = shell.current;
     assert.ok('refresh' in activeRelease && typeof activeRelease.refresh === 'function');
     await activeRelease.refresh();
@@ -433,6 +439,17 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       /tasks? (in this release|ready to go out)/.test(card.querySelector('h2')?.textContent ?? ''))!.textContent;
     const baseRelease = view.querySelector('#rel')!.textContent;
     const baseDisabled = baseButton()?.hasAttribute('disabled');
+    assert.ok(view.querySelector('[data-watch-release]'));
+    releasePatch = data => ({ ...data, state: { running: true, build: '240', tasks: [],
+      output: 'Needs more of the Mac than is free', notes: cuts[0].notes } });
+    await activeRelease.refresh();
+    paintFrame();
+    const stop = view.querySelector('#rel [data-release-stop]')!;
+    assert.equal(stop.textContent, 'Stop release');
+    assert.ok(!stop.hasAttribute('disabled'));
+    assert.equal(view.querySelector('[data-watch-release]'), null);
+    assert.equal(view.querySelector('#rel-notes'), null);
+    assert.equal(view.querySelector('#rel .source-text')?.textContent, 'Try &lt;photos&gt; in the species list.');
     releasePatch = undefined; // Return to idle so reopening the page clears the build poll.
     await open(path);
     assert.match(baseRelease, /Progress of the Species navigation build/);
