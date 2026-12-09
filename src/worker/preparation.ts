@@ -24,6 +24,10 @@ export class PreparationError extends ForemanError {
   constructor(message: string) { super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED'); }
 }
 export class MergePreparationError extends PreparationError {}
+class PodNetworkError extends PreparationError {
+  constructor() { super('The network dropped during pod install. Check the connection and press Try again.'); }
+}
+const podNetworkFailure = /could not resolve host|unable to access|timed out|connection reset|no prebuilt artifacts found, reverting to building from source/i;
 const preparingTasks = new Map<string, string>();
 export function preparationErrorLine(error: unknown) {
   if (!(error instanceof PreparationError)) return firstLine(error);
@@ -33,7 +37,10 @@ export function preparationErrorLine(error: unknown) {
   const detail = lines.find(line => line.startsWith('[!]')) ??
     lines.find(line => /^(?:npm (?:err!|error)|error\b|fatal:)|\bcommand (?:failed|not found)\b/i.test(line));
   const manifest = lines.find(line => line.includes('Pods/Manifest.lock'));
-  if (mismatch) return [mismatch, detail ?? manifest].filter(Boolean).map(firstLine).join('. ');
+  if (mismatch) {
+    const extra = detail ?? manifest;
+    return mismatch.replace(/[.!]+$/, '') + (extra ? '. ' + firstLine(extra) : '');
+  }
   const command = lines.find(line => !line.startsWith("This task's") && !line.startsWith('Foreman tried') && !line.startsWith('CocoaPods changed tracked files'));
   return firstLine(detail ?? command ?? manifest ?? error);
 }
@@ -222,16 +229,32 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
   await mkdir(dirname(logFile), { recursive: true });
   const log = async (text: string, waitKind?: WaitKind) => { await appendFile(logFile, text + '\n'); if (options.taskId) await store.activity(options.taskId, text, true, waitKind); await options.log?.(text); };
   const save = async (error?: string) => { if (options.taskId) await store.updateTask(options.taskId, task => ({ ...task, preparation: { log: logFile, key, ...(error ? { error } : {}) } })); };
-  const shell = async (command: string, cwd: string) => {
+  const shell = async (command: string, cwd: string, explainPods?: (error: PreparationError) => ReturnType<typeof podConflict>) => {
     await log(`$ cd ${quote(cwd)} && ${command}`);
     let outputWrites = Promise.resolve();
-    const output = (text: string) => { outputWrites = outputWrites.then(() => appendFile(logFile, text)); };
+    let networkFailed = false;
+    const output = () => {
+      let tail = '';
+      return (text: string) => {
+        if (explainPods && !networkFailed) {
+          const chunk = tail + text;
+          networkFailed = podNetworkFailure.test(chunk);
+          tail = chunk.slice(-128);
+        }
+        outputWrites = outputWrites.then(() => appendFile(logFile, text));
+      };
+    };
     const result = await guardReferences(project, () => stageCommand(store, options.kind === 'try-owner' ? undefined : options.taskId, command, {
       cwd, signal, job: { store, project: project.id, kind: 'install', rank: options.kind === 'try-owner' ? 0 : 3 },
-      slot: options.slot ?? release, stdout: output, stderr: output,
+      slot: options.slot ?? release, stdout: output(), stderr: output(),
       env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' },
     })).finally(() => outputWrites);
     if (signal.aborted) throw signal.reason;
+    if (networkFailed) {
+      // A Git download can report the same DNS error as the CocoaPods spec server.
+      const specOutput = result.output.replace(/^fatal: unable to access[^\n]*$/gim, '');
+      if (!result.exit || explainPods?.(new PreparationError(specOutput))?.kind !== 'cdn') throw new PodNetworkError();
+    }
     if (result.exit) throw new PreparationError(withoutGemNoise(result.output).trim() || `Preparation exited with status ${result.exit}.`);
   };
   let release: BuildRelease | undefined;
@@ -383,19 +406,22 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
             if (names.length) affected.add(lockPath);
             const update = (project.prepare as { pod_update_command?: string } | undefined)?.pod_update_command ?? 'pod update';
             const explain = (error: PreparationError) => podConflict(error.message, facts);
+            const podShell = (command: string) => shell(command, podRoot, explain);
+            const retryDelay = () => delay(options.podRetryMs ?? 5000, undefined, { signal });
+            const retryLimit = 2;
             const withRepo = async (command: string) => {
               for (let attempt = 0; ; attempt++) {
-                try { await shell(command, podRoot); return; }
+                try { await podShell(command); return; }
                 catch (error) {
-                  if (!(error instanceof PreparationError) || explain(error)?.kind !== 'cdn' || attempt === 2) throw error;
+                  if (!(error instanceof PreparationError) || explain(error)?.kind !== 'cdn' || attempt === retryLimit) throw error;
                   await log('The CocoaPods spec server could not be reached. Retrying.');
-                  await delay(options.podRetryMs ?? 5000, undefined, { signal });
+                  await retryDelay();
                 }
               }
             };
             const updatePods = async (pods: string[]) => {
               const command = update + ' ' + pods.map(quote).join(' ');
-              try { await shell(command + ' --no-repo-update', podRoot); }
+              try { await podShell(command + ' --no-repo-update'); }
               catch (error) {
                 if (!(error instanceof PreparationError)) throw error;
                 const kind = explain(error)?.kind;
@@ -403,70 +429,80 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                 await withRepo(command);
               }
             };
-            let installed = false;
-            try {
-              if (names.length) {
-                await log('Updating only ' + names.join(', ') + '. Current requirements: ' + facts.model
-                  .filter(pod => names.includes(pod.name.split('/')[0]) && pod.version)
-                  .map(pod => `${pod.name} locked at ${pod.version}, ${pod.requiredBy.map(r => `${r.owner} requires ${r.range}`).join(', ')}`).join('; '));
-                await updatePods(names);
-              } else {
-                const install = project.prepare?.pod_command ?? 'pod install';
-                try { await shell(install, podRoot); }
-                catch (error) {
-                  if (!(error instanceof PreparationError) || !(missingLocalSpecs.test(error.message) || explain(error)?.kind === 'cdn')) throw error;
-                  await withRepo(/\bpod install$/.test(install.trim()) ? install + ' --repo-update' : install);
-                }
-              }
-              installed = true;
-            } catch (error) {
-              let failure: unknown = error;
-              const updated = new Set(names);
-              while (failure instanceof PreparationError && updated.size < 8) {
-                const kind = explain(failure)?.kind;
-                if (kind === 'deployment' || kind === 'ranges' || kind === 'cdn') break;
-                const pod = /could not find compatible versions for pod "([\w+.\/-]+)":\s+In snapshot \(Podfile\.lock\)/i.exec(failure.message)?.[1]?.split('/')[0];
-                if (!pod || !validPod(pod) || updated.has(pod)) break;
-                updated.add(pod);
-                await log(`CocoaPods reported a lockfile conflict for ${pod}. Updating only ${[...updated].join(', ')}.`);
-                try { await updatePods([...updated]); installed = true; break; }
-                catch (next) { failure = next; }
-              }
-              if (!installed) {
-                const problem = failure instanceof PreparationError && explain(failure);
-                throw problem ? new PreparationError(problem.message) : failure;
-              }
-            }
-            finally {
-              for (const [file, snapshot] of snapshots) {
-                const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
-                const rewritten = stat?.isFile() ? await readFile(path) : undefined;
-                if (rewritten && snapshot.bytes.equals(rewritten)) continue;
-                if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file)) || affected.has(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
-                  const path = join(folder, file);
-                  accepted.set(path, snapshot.bytes);
-                  await log(affected.has(path) ? `Updating ${path}.` : `Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
-                  continue;
-                }
-                if (rewritten && basename(file) === 'Podfile.lock') {
-                  const filename = 'podfile-lock-from-pod-install.lock';
-                  try {
-                    const savedPath = await inside(dirname(logFile), filename);
-                    await writeFile(savedPath, rewritten);
-                    const diff = await git(podRoot, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=1', 'HEAD', '--', file], signal);
-                    const lines = diff.split('\n');
-                    const omitted = lines.length - 40;
-                    await log([`Saved the Podfile.lock that CocoaPods wrote to ${savedPath}. Differences from the committed file:`,
-                      ...lines.slice(0, 40), ...(omitted > 0 ? [`(${omitted} more diff lines omitted.)`] : [])].join('\n'));
-                  } catch {
-                    await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
+            const installPods = async () => {
+              let installed = false;
+              try {
+                if (names.length) {
+                  await log('Updating only ' + names.join(', ') + '. Current requirements: ' + facts.model
+                    .filter(pod => names.includes(pod.name.split('/')[0]) && pod.version)
+                    .map(pod => `${pod.name} locked at ${pod.version}, ${pod.requiredBy.map(r => `${r.owner} requires ${r.range}`).join(', ')}`).join('; '));
+                  await updatePods(names);
+                } else {
+                  const install = project.prepare?.pod_command ?? 'pod install';
+                  try { await podShell(install); }
+                  catch (error) {
+                    if (!(error instanceof PreparationError) || !(missingLocalSpecs.test(error.message) || explain(error)?.kind === 'cdn')) throw error;
+                    await withRepo(/\bpod install$/.test(install.trim()) ? install + ' --repo-update' : install);
                   }
                 }
-                await git(podRoot, ['checkout', '--', file], signal);
-                await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
-                const restoredPath = join(folder, file);
-                restored.push(restoredPath);
-                await log(`Restored tracked file rewritten by CocoaPods: ${restoredPath}.`);
+                installed = true;
+              } catch (error) {
+                let failure: unknown = error;
+                const updated = new Set(names);
+                while (failure instanceof PreparationError && !(failure instanceof PodNetworkError) && updated.size < 8) {
+                  const kind = explain(failure)?.kind;
+                  if (kind === 'deployment' || kind === 'ranges' || kind === 'cdn') break;
+                  const pod = /could not find compatible versions for pod "([\w+.\/-]+)":\s+In snapshot \(Podfile\.lock\)/i.exec(failure.message)?.[1]?.split('/')[0];
+                  if (!pod || !validPod(pod) || updated.has(pod)) break;
+                  updated.add(pod);
+                  await log(`CocoaPods reported a lockfile conflict for ${pod}. Updating only ${[...updated].join(', ')}.`);
+                  try { await updatePods([...updated]); installed = true; break; }
+                  catch (next) { failure = next; }
+                }
+                if (!installed) {
+                  const problem = failure instanceof PreparationError && explain(failure);
+                  throw problem ? new PreparationError(problem.message) : failure;
+                }
+              }
+              finally {
+                for (const [file, snapshot] of snapshots) {
+                  const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
+                  const rewritten = stat?.isFile() ? await readFile(path) : undefined;
+                  if (rewritten && snapshot.bytes.equals(rewritten)) continue;
+                  if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file)) || affected.has(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
+                    const path = join(folder, file);
+                    accepted.set(path, snapshot.bytes);
+                    await log(affected.has(path) ? `Updating ${path}.` : `Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
+                    continue;
+                  }
+                  if (rewritten && basename(file) === 'Podfile.lock') {
+                    const filename = 'podfile-lock-from-pod-install.lock';
+                    try {
+                      const savedPath = await inside(dirname(logFile), filename);
+                      await writeFile(savedPath, rewritten);
+                      const diff = await git(podRoot, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=1', 'HEAD', '--', file], signal);
+                      const lines = diff.split('\n');
+                      const omitted = lines.length - 40;
+                      await log([`Saved the Podfile.lock that CocoaPods wrote to ${savedPath}. Differences from the committed file:`,
+                        ...lines.slice(0, 40), ...(omitted > 0 ? [`(${omitted} more diff lines omitted.)`] : [])].join('\n'));
+                    } catch {
+                      await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
+                    }
+                  }
+                  await git(podRoot, ['checkout', '--', file], signal);
+                  await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
+                  const restoredPath = join(folder, file);
+                  if (installed) restored.push(restoredPath);
+                  await log(`Restored tracked file rewritten by CocoaPods: ${restoredPath}.`);
+                }
+              }
+            };
+            for (let attempt = 0; ; attempt++) {
+              try { await installPods(); break; }
+              catch (error) {
+                if (!(error instanceof PodNetworkError) || attempt === retryLimit) throw error;
+                await log('The network dropped during pod install. Retrying.');
+                await retryDelay();
               }
             }
           }
@@ -555,7 +591,9 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       } finally { await options.onSlotWait?.(false); }
     }
   } catch (error: any) {
-    if (error instanceof PreparationError && !/^CocoaPods (?:incompatible ranges|deployment target|CDN outage|lockfile pin|conflict could not be verified)/.test(error.message) && !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
+    if (error instanceof PreparationError && !(error instanceof PodNetworkError) &&
+      !/^CocoaPods (?:incompatible ranges|deployment target|CDN outage|lockfile pin|conflict could not be verified)/.test(error.message) &&
+      !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);
       if (missing.length) error.message = missing.join('\n') + '\n' + error.message;
     }

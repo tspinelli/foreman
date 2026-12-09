@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { checkOnlyStop, ForemanStore } from '../src/core/index.ts';
 import type { Project, Task } from '../src/core/index.ts';
 import { repoCheck } from '../src/core/repositories.ts';
-import { prepareCopy, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote, preparationStorage, clearPrepared } from '../src/worker/preparation.ts';
+import { prepareCopy, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote, preparationStorage, clearPrepared, PreparationError, preparationErrorLine } from '../src/worker/preparation.ts';
 
 async function fixture(t: any) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-prepare-'))), repo = join(root, 'repo');
@@ -367,10 +367,55 @@ test('CocoaPods retries a spec server outage and keeps gem warnings only in the 
   await f.store.writeProject(f.project);
   const task = await f.store.createTask(f.project.id, { title: 'Retry CocoaPods', request: 'Check CDN retry' });
   const calls = join(f.root, 'pod-cdn-calls');
-  const project = { ...f.project, prepare: { pod_command: `echo call >> '${calls}'; echo 'Ignoring ffi because its extensions are not built.' >&2; echo 'CDN: trunk Repo update failed' >&2; exit 1` } };
+  const project = { ...f.project, prepare: { pod_command: `
+    pod() {
+      echo "$*" >> '${calls}'
+      echo 'Ignoring ffi because its extensions are not built.' >&2
+      echo 'CDN: trunk URL could not be downloaded: Could not resolve host: cdn.cocoapods.org' >&2
+      return 1
+    }
+    pod install` } };
   await assert.rejects(prepareCopy(f.store, project, tree, { taskId: task.id, podRetryMs: 0 }), { message: /^CocoaPods CDN outage:/ });
-  assert.equal((await readFile(calls, 'utf8')).trim().split('\n').length, 4);
+  assert.deepEqual((await readFile(calls, 'utf8')).trim().split('\n'),
+    ['install', 'install --repo-update', 'install --repo-update', 'install --repo-update']);
   const prepared = (await f.store.getTask(task.id)).preparation!;
   assert.doesNotMatch(prepared.error!, /Ignoring ffi/);
   assert.match(await readFile(prepared.log, 'utf8'), /Ignoring ffi because its extensions are not built/);
+});
+
+test('CocoaPods retries transient install output after restoring the tracked lockfile', async t => {
+  for (const [label, output, exit] of [
+    ['DNS failure', "fatal: unable to access remote: Could not resolve host: github.com", 1],
+    ['source fallback', '[ReactNativeCore] No prebuilt artifacts found, reverting to building from source.', 0],
+  ] as const) await t.test(label, async t => {
+    const f = await fixture(t), calls = join(f.root, 'calls');
+    await mkdir(join(f.repo, 'ios'));
+    await writeFile(join(f.repo, 'ios/Podfile'), '# Fixture');
+    await writeFile(join(f.repo, 'ios/Podfile.lock'), 'PODS: []');
+    const tree = await f.tree('pods-network');
+    const project = { ...f.project, prepare: { pod_command: `
+      test "$(cat Podfile.lock)" = 'PODS: []' || exit 9
+      echo call >> '${calls}'
+      mkdir -p Pods
+      if [ "$(wc -l < '${calls}')" -eq 1 ] || [ "${exit}" -ne 0 ]; then
+        printf 'wrong lock' > Podfile.lock
+        cp Podfile.lock Pods/Manifest.lock
+        echo '${output}' >&2
+        awk 'BEGIN { for (i = 0; i < 5000; i++) print "ordinary CocoaPods output" }'
+        exit ${exit}
+      fi
+      cp Podfile.lock Pods/Manifest.lock
+    ` } };
+    const preparation = prepareCopy(f.store, project, tree, { acceptPodfileLock: true, podRetryMs: 0 });
+    if (exit) await assert.rejects(preparation, { message: 'The network dropped during pod install. Check the connection and press Try again.' });
+    else await preparation;
+    assert.equal(await readFile(calls, 'utf8'), exit ? 'call\ncall\ncall\n' : 'call\ncall\n');
+    assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS: []');
+  });
+});
+
+test('the board preparation reason preserves complete lockfile guidance before the manifest detail', () => {
+  const guidance = "This task's ios/Podfile.lock does not match its dependencies, so CocoaPods cannot match it. Use Accept CocoaPods lockfile on this task's page to keep and commit the ios/Podfile.lock that pod install wrote. Reinstalling CocoaPods alone will not fix it.";
+  const manifest = "This task's ios/Pods/Manifest.lock does not match ios/Podfile.lock.";
+  assert.equal(preparationErrorLine(new PreparationError(manifest + '\n' + guidance)), guidance + ' ' + manifest.slice(0, -1));
 });
