@@ -288,7 +288,7 @@ interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> 
   checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready' | 'landed', note?: string): Promise<Task>;
-  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>, options?: { resume?: boolean }): Promise<boolean>;
+  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: (resolvedFiles?: string[]) => Promise<void>, options?: { resume?: boolean }): Promise<boolean>;
   reviewText(root: string, file: string): Promise<Buffer>;
   featureUpdates: FeatureUpdates;
   isControlError(error: unknown): boolean;
@@ -504,7 +504,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           const saved = await abortMergeSafely(host.store, task, signal);
           if (!saved) throw new Error('The unfinished merge disappeared before Foreman could save it');
           task = await host.save(ctx, current => ({ ...current, merge_review: undefined,
-            landing: { ...current.landing, checks_pending: true, review_head: undefined } }));
+            landing: { ...current.landing, checks_pending: true, review_head: undefined, lock_merge_pending: undefined } }));
           const why = fetched !== incoming ? `The latest ${base} moved since the prepared resolution` : 'The unfinished merge could not be trusted';
           if (approvalChanged) {
             await stop(`The proposed resolution changed after you reviewed it. The earlier edits are saved in ${saved.patch} and ${saved.ref}. Press Try again for a new proposal.`);
@@ -568,12 +568,17 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         }
         if (files.length) {
           // Save the review requirement before committing so a restart preserves it.
-          const beforeCommit = feature ? undefined : async () => {
+          let resolvedFiles = files;
+          const beforeCommit = async (resolved = files) => {
+            resolvedFiles = resolved;
+            if (feature || !resolved.length) return;
             task = await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true,
-              resolved_files: [...new Set([...(current.landing?.resolved_files ?? []), ...files])] } }));
+              resolved_files: [...new Set([...(current.landing?.resolved_files ?? []), ...resolved])] } }));
           };
           if (!await host.resolveConflict(ctx, project, task, base, files, beforeCommit, { resume: continuing })) return;
-          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). ${continuing ? 'Foreman finished the prepared merge.' : 'An agent merged both changes.'} ${feature ? 'Checks are running again.' : 'After checks pass, the task returns to Ready for you to review and accept.'}`);
+          const resolution = !resolvedFiles.length ? 'Foreman regenerated the conflicted lockfiles.' : continuing ? 'Foreman finished the prepared merge.' : 'An agent merged both changes.';
+          const next = feature || !resolvedFiles.length ? 'Checks are running again.' : 'After checks pass, the task returns to Ready for you to review and accept.';
+          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). ${resolution} ${next}`);
         }
         let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
         if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {

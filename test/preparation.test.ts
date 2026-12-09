@@ -225,6 +225,38 @@ test('Try again retries checks after preparation fails during a merge', () => {
   }]), true);
 });
 
+test('preparation uses the incoming Podfile.lock and stages its regenerated result without committing the merge', async t => {
+  const f = await fixture(t), lock = 'ios/Podfile.lock';
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# stub\n');
+  await writeFile(join(f.repo, lock), 'base\n');
+  const tree = await f.tree('copy');
+  const git = (...args: string[]) => f.git('-C', tree, ...args);
+  f.git('config', 'user.name', 'Test');
+  f.git('config', 'user.email', 'test@localhost');
+  f.git('config', 'commit.gpgsign', 'false');
+  await writeFile(join(tree, lock), 'task\n');
+  git('commit', '-qam', 'Task change');
+  const head = git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, lock), 'incoming\n');
+  f.git('commit', '-qam', 'Incoming change');
+  const incoming = f.git('rev-parse', 'HEAD');
+  assert.throws(() => git('merge', '--no-commit', incoming));
+
+  const project = { ...f.project, prepare: {
+    pod_command: 'grep -qx incoming Podfile.lock && mkdir -p Pods && echo regenerated > Podfile.lock && cp Podfile.lock Pods/Manifest.lock',
+  } };
+  await f.store.writeProject(project);
+  const task = await f.store.createTask(project.id, { title: 'Prepare conflicted CocoaPods lockfile', request: '' });
+  await prepareCopy(f.store, project, tree, { taskId: task.id });
+  const facts = JSON.parse(await readFile(join(dirname(await f.store.taskFile(task.id)), 'pod-facts.json'), 'utf8'));
+  assert.equal(facts[0].path, lock);
+  assert.equal(git('show', ':' + lock), 'regenerated');
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('rev-parse', 'MERGE_HEAD'), incoming);
+  assert.equal(git('diff', '--name-only'), '');
+});
+
 test('a pod pinned by Podfile.lock that upgraded packages no longer accept is updated by name, not left as a failure', async t => {
   const f = await fixture(t);
   await mkdir(join(f.repo, 'ios'));

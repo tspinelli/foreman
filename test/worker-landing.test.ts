@@ -633,6 +633,78 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
   assert.ok(events.slice(resolved + 1).some(event => event.type === 'check-passed'));
 });
 
+for (const review of [false, true]) test(review
+  ? 'scenario: a regenerated sensitive Podfile.lock needs Merge review when it picks one side'
+  : 'scenario: adjacent manifest and lockfile changes land through regeneration without an agent', async t => {
+  const f = await fixture(t);
+  const manifest = (b: string, c = false) => JSON.stringify({ dependencies: { b, ...(c ? { c: '1' } : {}) } }, null, 2) + '\n';
+  const npm = (b: string, c = false) => JSON.stringify({ lockfileVersion: 3, packages: {
+    '': JSON.parse(manifest(b, c)), 'node_modules/b': { version: b }, ...(c ? { 'node_modules/c': { version: '1' } } : {}),
+  } }, null, 2) + '\n';
+  const pods = (b: string, c = false) => `PODS:\n  - B (${b})\n${c ? '  - BackgroundTask (1)\n  - C (1)\n' : ''}` +
+    `SPEC CHECKSUMS:\n  B: hash${b}\n${c ? '  BackgroundTask: hash-bg\n  C: hash-c\n' : ''}COCOAPODS: 1.16.2\n`;
+  const lock = 'ios/Podfile.lock';
+  const writeVersions = async (dir: string, b: string, c = false, pod = b) => {
+    if (!review) {
+      await writeFile(join(dir, 'package.json'), manifest(b, c));
+      await writeFile(join(dir, 'package-lock.json'), npm(b, c));
+    }
+    await writeFile(join(dir, lock), pods(pod, c));
+  };
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, '.gitignore'), 'node_modules/\nPods/\n');
+  await writeFile(join(f.repo, 'ios/Podfile'), '# packages are autolinked\n');
+  await writeVersions(f.repo, '1');
+  f.git('add', '.'); f.git('commit', '-qm', 'Add dependency files');
+  const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+  const remote = join(f.root, 'remote.git'), bin = join(f.root, 'bin');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  await writeVersions(worktree, '2');
+  f.git('-C', worktree, 'commit', '-qam', 'Bump B');
+  await writeVersions(f.repo, '1', true, review ? '3' : '1');
+  f.git('commit', '-qam', 'Add C and BackgroundTask'); f.git('push', '-q');
+  const incoming = f.git('rev-parse', 'HEAD'), regeneratedPods = pods(review ? '3' : '2', true);
+  await mkdir(bin);
+  await writeFile(join(f.root, 'merged-package.json'), manifest('2', true));
+  await writeFile(join(f.root, 'merged-package-lock'), npm('2', true));
+  await writeFile(join(f.root, 'merged-pod-lock'), regeneratedPods);
+  await writeFile(join(bin, 'npm'), `#!/bin/sh\nset -e\ncmp package.json '${f.root}/merged-package.json'\n` +
+    `grep -q 'node_modules/c' package-lock.json\ncp '${f.root}/merged-package-lock' package-lock.json\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', checks: ['test -f ios/Pods/Manifest.lock'], prepare: {
+    install_command: 'mkdir -p node_modules',
+    pod_command: `grep -q BackgroundTask Podfile.lock && mkdir -p Pods && cp '${f.root}/merged-pod-lock' Podfile.lock && cp Podfile.lock Pods/Manifest.lock`,
+  } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  if (review) {
+    const stuck = await f.state('stuck');
+    assert.deepEqual(stuck.merge_review?.files, [lock], stuck.needs_you_reason);
+    const folder = dirname(await f.store.taskFile(f.task.id));
+    assert.equal(await readFile(join(folder, 'merge-review/0.proposed'), 'utf8'), regeneratedPods);
+    assert.match(await readFile(join(folder, 'merge-review/0.conflict'), 'utf8'), /B \(2\)\n  - B \(3\)/);
+    assert.equal(f.git('rev-parse', 'origin/main'), incoming);
+    assert.ok((await f.store.transition(f.task.id, 'use-resolution')).ok);
+  }
+  const done = await f.state('done');
+  assert.equal(done.merge_review, undefined);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+  const events = await f.store.readEvents(f.task.id);
+  assert.ok(events.some(event => event.type === 'check-passed' && event.data.gate === 'check-0'));
+  const landed = (file: string) => execFileSync('git', ['--git-dir', remote, 'show', 'main:' + file], { encoding: 'utf8' });
+  assert.equal(landed(lock), regeneratedPods);
+  if (!review) {
+    assert.equal(landed('package.json'), manifest('2', true));
+    assert.equal(landed('package-lock.json'), npm('2', true));
+    assert.ok(!events.some(event => event.text.includes('Open Merge review')));
+  }
+});
+
 async function sensitiveMerge(t: Parameters<typeof fixture>[0], request: string) {
   const f = await fixture(t, request);
   await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });

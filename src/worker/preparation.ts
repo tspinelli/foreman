@@ -100,6 +100,11 @@ export function packageLockSources(project: Project, lock: string) {
   return [join(dirname(lock), 'package.json'), ...(project.prepare?.generated_from?.[lock] ?? [])];
 }
 
+export function podPackage(folder: string, packages: string[]) {
+  while (folder !== '.' && !packages.includes(folder)) folder = dirname(folder);
+  return folder;
+}
+
 function generatedFromChanges(pairs: Record<string, string[]>, files: string[]) {
   const affected = new Set(files);
   const generated = new Set<string>();
@@ -271,16 +276,13 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       const unmerged = new Set(merging ? (await git(root, ['diff', '--name-only', '--diff-filter=U', '--relative', '-z'], signal)).split('\0').filter(Boolean) : []);
       const changed = options.base ? (await git(root, ['diff', '--name-only', '--relative', '--no-renames', '-z', options.base, '--', '.'], signal)).split('\0').filter(Boolean) : [];
       const affected = generatedFromChanges(pairs, changed);
-      const podPackage = (folder: string) => {
-        let nearest = folder;
-        while (nearest !== '.' && !info.packages.includes(nearest)) nearest = dirname(nearest);
-        return nearest;
-      };
+      const conflictedPods = new Set<string>();
       for (const folder of info.pods) {
-        const pkg = podPackage(folder);
-        const sources = [join(folder, 'Podfile'), join(folder, 'Podfile.lock')];
+        const pkg = podPackage(folder, info.packages), lock = join(folder, 'Podfile.lock');
+        const sources = [join(folder, 'Podfile'), lock];
         if (info.packages.includes(pkg)) sources.push(join(pkg, 'package.json'), join(pkg, 'package-lock.json'));
-        if (sources.some(file => changed.includes(file))) affected.add(join(folder, 'Podfile.lock'));
+        if (unmerged.has(lock)) { conflictedPods.add(lock); affected.add(lock); }
+        else if (sources.some(file => changed.includes(file))) affected.add(lock);
       }
       const hashesFile = state.replace(/\.json$/, '.lockfiles.json');
       const hashes = JSON.parse(await readFile(hashesFile, 'utf8').catch((error) => { if (error.code === 'ENOENT') return '{}'; throw error; }));
@@ -311,7 +313,8 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
           if (conflicted) {
             // Give the package manager a valid starting lockfile while preserving the conflict in the index.
             const seed = (side: string) => git(root, ['--literal-pathspecs', 'checkout', side, '--', lock], signal);
-            await seed('--ours').catch(() => { signal.throwIfAborted(); return seed('--theirs'); });
+            const [first, fallback] = name === 'package-lock.json' ? ['--theirs', '--ours'] : ['--ours', '--theirs'];
+            await seed(first).catch(() => { signal.throwIfAborted(); return seed(fallback); });
           }
           await shell(command, folder);
         }
@@ -325,7 +328,10 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
             code ? 'Foreman could not reach the registry. Check the connection and retry.' : 'The package manager failed. See its output below.';
           throw new PreparationError(`${name === 'yarn.lock' ? 'yarn' : name === 'pnpm-lock.yaml' ? 'pnpm' : 'npm'} could not update ${lock}${code ? ' (' + code + ')' : ''}. ${reason}\n${error.message.split('\n').slice(-20).join('\n')}\nFull output: ${logFile}`);
         }
-        if (merging) await git(root, ['--literal-pathspecs', 'add', '--', lock], signal);
+        if (merging) {
+          await git(root, ['--literal-pathspecs', 'add', '--', lock], signal);
+          unmerged.delete(lock);
+        }
         else if (await git(root, ['--literal-pathspecs', 'diff', '--name-only', 'HEAD', '--', lock], signal)) {
           await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${lock} from ${sources.join(' + ')}`, '-m', `Foreman ran ${command}.`, '--', lock], signal);
         }
@@ -333,11 +339,16 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
         await atomicWrite(hashesFile, JSON.stringify(hashes));
       }
       // Install commands need a valid manifest and lockfile. Resume once the sources are staged.
+      for (const lock of conflictedPods) {
+        const folder = dirname(lock), pkg = podPackage(folder, info.packages);
+        if ([join(folder, 'Podfile'), join(pkg, 'package.json'), join(pkg, 'package-lock.json'), ...(pairs[lock] ?? [])]
+          .some(source => source !== lock && unmerged.has(source))) deferred = true;
+      }
       if (deferred) return { ...info, log: logFile, redone };
       key = await keyFor(project, root, info);
       let cache = join(cacheRoot, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
-      const readyHere = !force && previous?.key === key && !(await missingFiles(root, info)).length;
+      const readyHere = !force && !conflictedPods.size && previous?.key === key && !(await missingFiles(root, info)).length;
       if (readyHere) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());
         return { ...info, key, log: logFile, redone };
@@ -364,7 +375,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
         await log('Used prepared files from Foreman’s cache.');
       }
       const needs = await missingFiles(root, info);
-      const needsPodUpdate = previous?.key !== key && info.pods.some(folder => affected.has(join(folder, 'Podfile.lock')));
+      const needsPodUpdate = conflictedPods.size > 0 || previous?.key !== key && info.pods.some(folder => affected.has(join(folder, 'Podfile.lock')));
       if (needsPodUpdate || (!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || force || needs.length) {
         if (needs.length) await log(needs.join('\n') + '\nForeman is repairing this copy once.');
         let reinstalled = false;
@@ -386,11 +397,13 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
         try {
           for (const folder of info.pods) {
             const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
+            const lockPath = join(folder, 'Podfile.lock'), conflicted = conflictedPods.has(lockPath);
             // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
-            if (!reinstalled && !['pods', 'all'].includes(force ?? '') && !(previous?.key !== key && affected.has(join(folder, 'Podfile.lock'))) && !(await missingFiles(root, podInfo)).length) continue;
+            if (!conflicted && !reinstalled && !['pods', 'all'].includes(force ?? '') && !(previous?.key !== key && affected.has(lockPath)) && !(await missingFiles(root, podInfo)).length) continue;
             if (needsSlot()) return 'Installing CocoaPods';
             const podRoot = await inside(root, folder);
-            const tracked = (await git(podRoot, ['ls-files', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
+            if (conflicted) await git(root, ['--literal-pathspecs', 'checkout', '--theirs', '--', lockPath], signal);
+            const tracked = (await git(podRoot, ['ls-files', '--deduplicate', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
             const snapshots = new Map<string, { bytes: Buffer; mode: number }>();
             for (const file of tracked) {
               const path = await inside(podRoot, file);
@@ -399,10 +412,9 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
             }
             redone.push(`pods in ${folder}`);
             await log(`Installing CocoaPods in ${folder}.`);
-            const packageRoot = await inside(root, podPackage(folder));
+            const pkg = podPackage(folder, info.packages), packageRoot = await inside(root, pkg);
             const facts = await readPodFacts(podRoot, packageRoot);
-            const lockPath = join(folder, 'Podfile.lock');
-            const names = affected.has(lockPath) || changed.includes(join(podPackage(folder), 'package.json')) ? podsToMove(facts.model) : [];
+            const names = affected.has(lockPath) || changed.includes(join(pkg, 'package.json')) ? podsToMove(facts.model) : [];
             if (names.length) affected.add(lockPath);
             const update = (project.prepare as { pod_update_command?: string } | undefined)?.pod_update_command ?? 'pod update';
             const explain = (error: PreparationError) => podConflict(error.message, facts);
@@ -468,7 +480,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                 for (const [file, snapshot] of snapshots) {
                   const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
                   const rewritten = stat?.isFile() ? await readFile(path) : undefined;
-                  if (rewritten && snapshot.bytes.equals(rewritten)) continue;
+                  if (rewritten && snapshot.bytes.equals(rewritten) && !(conflicted && installed && file === 'Podfile.lock')) continue;
                   if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file)) || affected.has(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
                     const path = join(folder, file);
                     accepted.set(path, snapshot.bytes);
@@ -489,7 +501,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                       await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
                     }
                   }
-                  await git(podRoot, ['checkout', '--', file], signal);
+                  if (!(conflicted && file === 'Podfile.lock')) await git(podRoot, ['checkout', '--', file], signal);
                   await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
                   const restoredPath = join(folder, file);
                   if (installed) restored.push(restoredPath);
@@ -500,7 +512,10 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
             for (let attempt = 0; ; attempt++) {
               try { await installPods(); break; }
               catch (error) {
-                if (!(error instanceof PodNetworkError) || attempt === retryLimit) throw error;
+                if (!(error instanceof PodNetworkError) || attempt === retryLimit) {
+                  if (conflicted && error instanceof PreparationError) throw new PreparationError(`CocoaPods could not update ${lockPath}. ${error.message}`);
+                  throw error;
+                }
                 await log('The network dropped during pod install. Retrying.');
                 await retryDelay();
               }
@@ -545,7 +560,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       if (remaining.length) throw new PreparationError(remaining.join('\n'));
       if (info.pods.length && options.taskId) {
         const facts = await Promise.all(info.pods.map(async folder => {
-          const { digest, model, unknown } = await readPodFacts(await inside(root, folder), await inside(root, podPackage(folder)));
+          const { digest, model, unknown } = await readPodFacts(await inside(root, folder), await inside(root, podPackage(folder, info.packages)));
           return { path: join(folder, 'Podfile.lock'), digest, model, unknown };
         }));
         await atomicWrite(join(dirname(logFile), 'pod-facts.json'), JSON.stringify(facts));

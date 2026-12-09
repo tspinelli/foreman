@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -11,8 +12,9 @@ import type { FeatureUpdates } from './feature-updates.ts';
 import { changedFilesFrom, ensureWorktree, git, workdir } from './git.ts';
 import type { Context } from './index.ts';
 import { firstLine, Interrupted, landBatch, landTask, landingKey, revertLandingProblem } from './landing.ts';
-import { abortMergeSafely, conflictMarkers, mergeConflictSnapshot, mergeRetryAdvice } from './merge-state.ts';
-import { MergePreparationError, packageLockSources } from './preparation.ts';
+import { compareLock, isLandingLock, lockEntries, mergePackageJson } from './lock-merge.ts';
+import { abortMergeSafely, conflictMarkers, mergeConflictSnapshot, mergeRetryAdvice, readMergeStages } from './merge-state.ts';
+import { inspectPreparation, MergePreparationError, packageLockSources, podPackage } from './preparation.ts';
 import { recheckQueuedProposals } from './proposal-refresh.ts';
 import { digest, reviewText } from './reviews.ts';
 import { releaseTaskSlotWait } from './task-budget.ts';
@@ -118,7 +120,7 @@ export async function landingSlot(host: ShipHost, ctx: Context, key: string) {
     } catch (error) { resolve(); throw error; }
 }
 
-export async function resolveConflict(host: ShipHost, ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>, { resume = false } = {}): Promise<boolean> {
+export async function resolveConflict(host: ShipHost, ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: (resolvedFiles?: string[]) => Promise<void>, { resume = false } = {}): Promise<boolean> {
     const signal = ctx.controller.signal, cwd = task.worktree!;
     const run = (args: string[]) => git(cwd, args, signal);
     if (resume && files.some(file => sensitivePath(project, file))) {
@@ -138,6 +140,9 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     if (collision !== task.merge_with) await host.save(ctx, current => ({ ...current, merge_with: collision }));
     const source = collision ? `${base} (from ${collision}'s landing)` : base;
     const conflicts = files;
+    const head = await run(['rev-parse', 'HEAD']);
+    const unresolved = new Set((await unmerged()).split('\0').filter(Boolean));
+    const lockConflicts = [...unresolved].filter(isLandingLock);
     const stop = async (why: string, advice: string) => { await host.move(ctx, 'stuck', `Couldn't merge: the latest ${source} changed the same lines in ${conflicts.join(', ')}, and ${why}.${advice ? ' ' + advice : ''}`); return false; };
     const undo = async (head: string, blocked?: SandboxBlocked) => {
       const saved = await abortMergeSafely(host.store, task, signal);
@@ -145,6 +150,7 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
         // A resolver-created commit must never become trusted input on retry.
         await run(['reset', '--hard', head]);
       }
+      if (lockConflicts.length) await host.save(ctx, current => ({ ...current, landing: { ...current.landing!, lock_merge_pending: undefined, review_head: undefined } }));
       if (blocked) {
         if (saved) await host.landingHost().event(ctx.id, 'landing-merge', `Foreman undid the unfinished merge and saved the agent's edits in ${saved.patch} and ${saved.ref}.`);
         throw blocked;
@@ -153,21 +159,94 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     };
     const preparationFailed = async (error: MergePreparationError, head: string) => {
       const advice = await undo(head);
-      await host.move(ctx, 'stuck', `${error.message}.${advice ? ' ' + advice : ''}`);
+      const retry = lockConflicts.length ? ` Foreman could not finish regenerating ${lockConflicts.join(', ')}. Press Try again.` : '';
+      await host.move(ctx, 'stuck', `${error.message.replace(/\.$/, '')}.${retry}${advice ? ' ' + advice : ''}`);
       return false;
     };
+
+    const locks = new Map<string, Awaited<ReturnType<typeof readMergeStages>>>();
+    const managed = new Set<string>(), protectedPaths = new Set<string>();
+    if (lockConflicts.length) {
+      const stopManifest = async (why: string) => {
+        await undo(head);
+        return stop(why, `Press Cancel task, then file the change again so it starts from the latest ${base}.`);
+      };
+      await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, lock_merge_pending: true, review_head: head } }));
+      const preparation = await inspectPreparation(project, cwd).catch(error => {
+        signal.throwIfAborted();
+        return new MergePreparationError(`Could not prepare the copy during the merge: ${firstLine(error)}`);
+      });
+      if (preparation instanceof MergePreparationError) return preparationFailed(preparation, head);
+      for (const file of lockConflicts) {
+        const lock = relative(project.subdir || '.', file), folder = dirname(lock);
+        const pod = basename(lock) === 'Podfile.lock';
+        if (!(pod ? preparation.pods.includes(folder) : preparation.locks?.includes(lock))) {
+          return stopManifest(`Foreman could not find a prepared manifest for ${file}`);
+        }
+        const manifest = join(project.subdir, pod ? podPackage(folder, preparation.packages) : folder, 'package.json');
+        const podfile = join(dirname(file), 'Podfile');
+        protectedPaths.add(manifest);
+        if (pod) protectedPaths.add(podfile);
+        if (pod && unresolved.has(podfile)) return stopManifest(`both sides changed ${podfile} on the same lines, so Foreman cannot regenerate ${file} until those edits agree`);
+        try {
+          locks.set(file, await readMergeStages(cwd, file, signal));
+          if (!unresolved.has(manifest) || managed.has(manifest)) continue;
+          const stages = await readMergeStages(cwd, manifest, signal);
+          const ours = stages.get(2)?.bytes.toString(), theirs = stages.get(3)?.bytes.toString();
+          if (ours === undefined || theirs === undefined) return stopManifest(`one side deleted ${manifest} while the other changed it, so Foreman cannot regenerate ${file}`);
+          const merged = mergePackageJson(stages.get(1)?.bytes.toString(), ours, theirs);
+          if ('conflict' in merged) {
+            const problem = merged.conflict === 'invalid JSON' ? `${manifest} contains invalid JSON` : `both sides changed ${merged.conflict} in ${manifest} incompatibly`;
+            return stopManifest(`${problem}, so Foreman cannot regenerate ${file}`);
+          }
+          await reviewText(cwd, manifest);
+          await writeFile(await safePath(cwd, manifest), merged.text);
+          await run(['--literal-pathspecs', 'add', '--', manifest]);
+          managed.add(manifest);
+        } catch (error) {
+          signal.throwIfAborted();
+          return preparationFailed(new MergePreparationError(`Could not prepare the copy during the merge: ${file}: ${firstLine(error)}`), head);
+        }
+      }
+    }
     try { await host.prepareTaskCopy(ctx, project, task); }
     catch (error) {
       signal.throwIfAborted();
       if (!(error instanceof MergePreparationError)) throw error;
-      return preparationFailed(error, await run(['rev-parse', 'HEAD']));
+      return preparationFailed(error, head);
     }
     const remaining = new Set((await unmerged()).split('\0').filter(Boolean));
+    const lockReview = new Map<string, string>();
+    for (const [file, stages] of locks) {
+      if (remaining.has(file)) return preparationFailed(new MergePreparationError(`Could not prepare the copy during the merge: Foreman could not regenerate ${file} while ${[...remaining].join(', ')} remains unresolved`), head);
+      let comparison: ReturnType<typeof compareLock>, bytes: Buffer;
+      try {
+        bytes = await reviewText(cwd, file);
+        const [before, ours, theirs] = [1, 2, 3].map(stage => lockEntries(file, stages.get(stage)?.bytes.toString()));
+        const checksum = basename(file) === 'Podfile.lock'
+          ? createHash('sha1').update(await reviewText(cwd, join(dirname(file), 'Podfile'))).digest('hex') : undefined;
+        comparison = compareLock(before, ours, theirs, lockEntries(file, bytes.toString()), checksum);
+      } catch (error) {
+        signal.throwIfAborted();
+        return preparationFailed(new MergePreparationError(`Could not prepare the copy during the merge: could not verify ${file}: ${firstLine(error)}`), head);
+      }
+      if (comparison.kind === 'unexplained') {
+        await undo(head);
+        return stop(`Foreman regenerated ${file} and found changes neither side explains in ${comparison.entries.join(', ')}`,
+          `Press Try again to merge again. If it stops the same way, press Cancel task and file the change again on the latest ${base}.`);
+      }
+      if (comparison.kind === 'review' && sensitivePath(project, file)) lockReview.set(file, digest(bytes));
+      managed.add(file);
+    }
+    if (locks.size && !lockReview.size) {
+      await host.save(ctx, current => ({ ...current, landing: { ...current.landing!, lock_merge_pending: undefined, review_head: undefined } }));
+    }
     const heldLocks: string[] = [];
     files = [];
     for (const file of conflicts) {
+      if (managed.has(file) || isLandingLock(file)) continue;
       const packageLock = packageLocks.includes(basename(file));
-      if ((packageLock || basename(file) === 'Podfile.lock') && !remaining.has(file) &&
+      if (packageLock && !remaining.has(file) &&
         !await run(['--literal-pathspecs', 'diff', '--name-only', '--', file]) &&
         await reviewText(cwd, file).then(bytes => !conflictMarkers.test(bytes.toString()), () => false)) continue;
       if (packageLock && remaining.has(file)) {
@@ -177,11 +256,10 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
       }
       files.push(file);
     }
-    const sensitive = files.find(file => sensitivePath(project, file));
+    const sensitive = files.find(file => sensitivePath(project, file)) ?? lockReview.keys().next().value;
     if (!sensitive && heldLocks.length) files = files.filter(file => !heldLocks.includes(file));
     const sensitiveReason = `${sensitive} is marked sensitive for this project, so it was not resolved automatically`;
-    const head = await run(['rev-parse', 'HEAD']);
-    const editable = sensitive ? [...files] : [...files, ...heldLocks];
+    const editable = sensitive ? [...files, ...lockReview.keys()] : [...files, ...heldLocks];
     const otherEntries = async () => (await run(['ls-files', '-s'])).split('\n').filter(line => !editable.includes(line.slice(line.indexOf('\t') + 1)));
     const entries = await otherEntries();
     const untracked = (await run(['ls-files', '--others', '--exclude-standard'])).split('\n');
@@ -193,7 +271,7 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
       const common = await run(['merge-base', head, incoming]);
       for (const side of [head, incoming]) {
         for (const file of (await run(['diff', '--name-only', '--no-renames', '-z', common, side])).split('\0')) {
-          if (file && !conflicts.includes(file) && !file.endsWith('docs/agent-handoff.md') &&
+          if (file && !conflicts.includes(file) && !isLandingLock(file) && !protectedPaths.has(file) && !file.endsWith('docs/agent-handoff.md') &&
             agentsMayRead(project, file) && agentsMayRead(project, relative(project.subdir || '.', file))) touched.add(file);
         }
       }
@@ -208,7 +286,8 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     const ownerInstruction = note ? `\nThe owner's instruction for this merge (follow it): ${note}` : '';
     const snapshot = async (file: string, i: number, fromIndex = resume) => {
       const conflict = await safePath(reviewDir, i + '.conflict');
-      const executable = fromIndex ? await mergeConflictSnapshot(cwd, file, conflict, signal) : await (async () => {
+      const lock = lockReview.has(file) ? locks.get(file) : undefined;
+      const executable = fromIndex || lock ? await mergeConflictSnapshot(cwd, file, conflict, signal, lock) : await (async () => {
         await writeFile(conflict, await reviewText(cwd, file));
         return Boolean((await lstat(join(cwd, file))).mode & 0o100);
       })();
@@ -224,7 +303,7 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
       try {
         await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: head } }));
         await mkdir(reviewDir, { recursive: true });
-        for (const [i, file] of files.entries()) await snapshot(file, i);
+        for (const [i, file] of editable.entries()) await snapshot(file, i);
       } catch (error) {
         if (signal.aborted) throw signal.reason;
         if (error instanceof Paused || error instanceof Interrupted) throw error;
@@ -288,6 +367,7 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       try {
         for (const [i, file] of editable.entries()) {
           const bytes = await reviewText(cwd, file);
+          if (lockReview.has(file) && digest(bytes) !== lockReview.get(file)) throw new Error(`The regenerated ${file} changed during the merge`);
           if (conflictMarkers.test(bytes.toString())) throw new Error(`conflict markers remain in ${file}`);
           const mode = (await lstat(join(reviewDir, i + '.conflict'))).mode & 0o100;
           if (((await lstat(join(cwd, file))).mode & 0o100) !== mode) throw new Error(`the agent changed permissions on ${file}`);
@@ -323,27 +403,30 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
           }
         }
       } catch (error) { why = firstLine(error); break; }
-      if (failed.length && attempt < 2) {
+      if (failed.length && attempt < 2 && files.length) {
         const diagnostics = failed.map(({ name, output }, i) => `${name} (${failures[i].command})\n${output}`).join('\n\n');
         retry = `\nThe prepared merge failed its checks:\n${diagnostics}\n\nFiles you may edit\n${[...files, ...touched].join('\n')}\nFix these check failures by editing only the files in that list. Keep both changes' behaviour.`;
         continue;
       }
 
       const checks = { passed, ...(failed.length ? { failed } : {}) };
-      await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: undefined },
+      await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: undefined, lock_merge_pending: undefined },
         merge_review: { head, incoming, index, files: editable, hashes, with: collision, checks } }));
       const status = failed.length ? ` The prepared resolution still fails ${failed.map(check => check.name).join(', ')}.` : '';
       const missingFixes = [...touched].filter(file => !editable.includes(file) && failures.some(check => namedIn(file, check.output)));
-      const extra = editable.slice(files.length);
+      const extra = editable.slice(files.length + lockReview.size);
       const extraStatus = extra.length ? ` It also changed ${extra.join(', ')}, which git merged without conflicts.` : '';
       const missingStatus = missingFixes.length ? ` The merge also needs changes in ${missingFixes.join(', ')}.` : '';
-      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy.${status}${extraStatus}${missingStatus} Open Merge review below to choose what happens next`, mergeRetryAdvice(base));
+      const prepared = files.length ? "An agent prepared a resolution in the task's copy." : `Foreman regenerated ${sensitive} and the result differs from the combined changes.`;
+      const advice = lockReview.size ? 'Press Try again to regenerate the lockfile again from the latest base.' : mergeRetryAdvice(base);
+      return stop(`${sensitive} is marked sensitive. ${prepared}${status}${extraStatus}${missingStatus} Open Merge review below to choose what happens next`, advice);
     }
     if (why) {
+      if (!files.length && lockReview.size) return preparationFailed(new MergePreparationError(`Could not prepare the copy during the merge: ${why}`), head);
       const advice = await undo(head, blocked);
       return stop(`${sensitive ? sensitiveReason + ". " : ""}the agent could not resolve it: ${why}`, advice);
     }
-    await beforeCommit?.();
+    await beforeCommit?.(conflicts.filter(file => !managed.has(file)));
     await run(['commit', '--no-edit']);
     return true;
 }

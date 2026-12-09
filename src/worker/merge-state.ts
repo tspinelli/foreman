@@ -8,6 +8,7 @@ import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { agentsMayRead } from '../core/secrets.ts';
 import { removeUnreadableShared } from '../core/shared.ts';
 import { git } from './git.ts';
+import { isLandingLock } from './lock-merge.ts';
 import { digest, reviewText } from './reviews.ts';
 import { subscriptionEnvironment } from './runner.ts';
 
@@ -72,6 +73,8 @@ export async function preparedResolution(task: Task, project: Project, fetchedTi
   const cwd = task.worktree!, run = (args: string[]) => git(cwd, args, signal);
   if (await mergeHead(cwd, signal) !== fetchedTip || task.feature_work?.action === 'sync') return;
   const review = task.merge_review, reviewHead = task.landing?.review_head;
+  // Restart from the original conflict stages if regeneration was interrupted or the owner asks for a fresh proposal.
+  if (task.landing?.lock_merge_pending || review && !review.approved && review.files.some(isLandingLock)) return;
   if (review || reviewHead) {
     const head = await run(['rev-parse', 'HEAD']);
     if (review && (head !== review.head || fetchedTip !== review.incoming) || reviewHead && head !== reviewHead) return;
@@ -103,28 +106,34 @@ export async function preparedResolution(task: Task, project: Project, fetchedTi
   }
 }
 
-export async function mergeConflictSnapshot(cwd: string, file: string, output: string, signal: AbortSignal) {
+const mergeOptions = (cwd: string, signal: AbortSignal) => ({
+  cwd, signal, timeout: 20000, env: subscriptionEnvironment(), encoding: 'buffer' as const, maxBuffer: 32 * 1024 * 1024,
+});
+
+export async function readMergeStages(cwd: string, file: string, signal: AbortSignal) {
   const entries = await git(cwd, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file], signal);
-  const stages = new Map<number, { mode: string; blob: string }>();
-  for (const entry of entries.split('\0')) {
+  const stages = new Map<number, { mode: string; bytes: Buffer }>();
+  await Promise.all(entries.split('\0').filter(Boolean).map(async entry => {
     const match = /^(100(?:644|755)) ([a-f0-9]+) ([0-3])\t/.exec(entry);
-    if (match) stages.set(Number(match[3]), { mode: match[1], blob: match[2] });
-  }
+    if (!match) throw new Error(`Cannot read the merge index for ${file} as a regular file`);
+    const { stdout: bytes } = await exec('git', ['cat-file', 'blob', match[2]], mergeOptions(cwd, signal));
+    stages.set(Number(match[3]), { mode: match[1], bytes });
+  }));
+  return stages;
+}
+
+export async function mergeConflictSnapshot(cwd: string, file: string, output: string, signal: AbortSignal, union?: Awaited<ReturnType<typeof readMergeStages>>) {
+  const stages = union ?? await readMergeStages(cwd, file, signal);
   const entry = stages.get(0) ?? stages.get(2) ?? stages.get(3);
   if (!entry) throw new Error(`Cannot read the merge index for ${file}`);
-  const options = { cwd, signal, timeout: 20000, env: subscriptionEnvironment(), encoding: 'buffer' as const, maxBuffer: 32 * 1024 * 1024 };
-  const blob = async (stage: number) => {
-    const value = stages.get(stage);
-    return value ? (await exec('git', ['cat-file', 'blob', value.blob], options)).stdout : Buffer.alloc(0);
-  };
   let bytes: Buffer;
-  if (stages.has(0)) bytes = await blob(0);
+  if (stages.has(0)) bytes = entry.bytes;
   else {
     const temp = await mkdtemp(join(dirname(output), 'conflict-'));
     try {
-      for (const stage of [1, 2, 3]) await writeFile(join(temp, String(stage)), await blob(stage), { mode: 0o600 });
-      const args = ['merge-file', '-p', '-L', 'HEAD', '-L', 'Base', '-L', 'Incoming', '2', '1', '3'];
-      bytes = await exec('git', args, { ...options, cwd: temp }).then(result => result.stdout, error => {
+      for (const stage of [1, 2, 3]) await writeFile(join(temp, String(stage)), stages.get(stage)?.bytes ?? '', { mode: 0o600 });
+      const args = ['merge-file', '-p', ...(union ? ['--union'] : []), '-L', 'HEAD', '-L', 'Base', '-L', 'Incoming', '2', '1', '3'];
+      bytes = await exec('git', args, mergeOptions(temp, signal)).then(result => result.stdout, error => {
         if (Number.isInteger(error.code) && error.code >= 1 && error.code <= 127 && error.stdout.length) return error.stdout;
         throw error;
       });
