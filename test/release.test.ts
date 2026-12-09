@@ -76,6 +76,80 @@ test('release refuses a copy pointing at the owner checkout before resetting it'
   assert.equal(state.ok, false);
 });
 
+const stalePodsError = '[!] React Native differs from the version stored in `Pods/Local Podspecs`';
+const podsRetryNote = 'The installed pods were left over from an older version; reinstalling them and building again.';
+const podLock = 'PODS:\n  - React Native (0.88.2)\n';
+
+async function podsReleaseFixture(t: test.TestContext, retry: string, error = stalePodsError) {
+  const f = await fixture(t), app = join(f.repo, 'app');
+  await mkdir(join(app, 'ios'), { recursive: true });
+  await writeFile(join(app, 'CHANGELOG.md'), 'Original changelog\n');
+  await writeFile(join(app, 'ios', 'Podfile'), 'platform :ios\n');
+  await writeFile(join(app, 'ios', 'Podfile.lock'), podLock);
+  f.git(f.repo, 'add', 'app'); f.git(f.repo, 'commit', '-qm', 'Add pod files'); f.git(f.repo, 'push', '-q', 'origin', 'main');
+  const release = `set -e
+printf '%s|%s\\n' "$FOREMAN_BUILD" "$FOREMAN_RESUME" >> runs
+if [ ! -f first-head ]; then
+  git rev-parse HEAD > first-head
+  cp "$FOREMAN_NOTES" first-notes
+  mkdir -p 'ios/Pods/Local Podspecs'
+  touch 'ios/Pods/Local Podspecs/old.json' ios/Pods/Manifest.lock ios/Pods/keep.txt
+  printf 'Changed lock\\n' > ios/Podfile.lock
+  git commit -qam 'Attempted version commit'
+  printf 'Changed changelog\\n' >> CHANGELOG.md
+  printf '%s\\n' '${error}' >&2
+  exit 1
+fi
+${retry}`;
+  const project = { ...await f.store.getProject('trial'), subdir: 'app', release };
+  await f.store.writeProject(project);
+  return { ...f, project };
+}
+
+test('a release retries stale pods from its starting commit with the same build and notes', async t => {
+  const f = await podsReleaseFixture(t, `test "$(git rev-parse HEAD)" = "$(cat first-head)"
+git diff --exit-code -- CHANGELOG.md ios/Podfile.lock
+test ! -e 'ios/Pods/Local Podspecs'
+test ! -e ios/Pods/Manifest.lock
+test -f ios/Pods/keep.txt
+cmp "$FOREMAN_NOTES" first-notes
+echo 'Release command succeeded.'`);
+  await f.releases.start('trial', 'Check this build.');
+  const state = await f.wait(), app = join(f.copy, 'app');
+  assert.equal(state.ok, true, `${state.result}\n${state.output}`);
+  assert.equal(await readFile(join(app, 'runs'), 'utf8'), '2|\n2|\n');
+  assert.equal(await readFile(join(app, 'first-notes'), 'utf8'), 'Check this build.\n');
+  assert.deepEqual(await readFile(join(app, 'ios', 'Podfile.lock')), Buffer.from(podLock));
+  assert.equal(state.pods_retry, podsRetryNote);
+  assert.ok(state.output.includes(`${stalePodsError}\n\n${podsRetryNote}\nRelease command succeeded.`));
+});
+
+test('a feature build that still has stale pods stops after two runs with the original error', async t => {
+  const f = await podsReleaseFixture(t, `i=0
+while [ "$i" -lt 300 ]; do echo 'Retry output'; i=$((i + 1)); done
+printf '%s again\\n' '${stalePodsError}' >&2
+exit 2`);
+  const { branch } = await createFeature(f.store, f.project, 'Pod changes');
+  await f.releases.start('trial', '', branch);
+  await until(async () => !f.releases.alive);
+  const state = (await f.releases.view('trial')).feature_state!;
+  assert.equal(state.ok, false);
+  assert.equal(state.result, stalePodsError);
+  assert.equal(await readFile(join(dirname(f.copy), '_feature-release', 'app', 'runs'), 'utf8'), '2|\n2|\n');
+  assert.equal(state.pods_retry, podsRetryNote);
+  assert.ok(state.output.includes(podsRetryNote));
+});
+
+test('a release with a different error does not retry', async t => {
+  const f = await podsReleaseFixture(t, 'exit 2', 'Upload was refused.');
+  await f.releases.start('trial');
+  const state = await f.wait();
+  assert.equal(state.ok, false);
+  assert.equal(state.result, 'Upload was refused.');
+  assert.equal(await readFile(join(f.copy, 'app', 'runs'), 'utf8'), '2|\n');
+  assert.equal(state.pods_retry, undefined);
+});
+
 test('storage refuses to delete an unregistered release directory', async t => {
   const f = await fixture(t);
   await mkdir(f.copy, { recursive: true }); await writeFile(join(f.copy, 'keep.txt'), 'owner file');

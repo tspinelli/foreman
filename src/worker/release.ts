@@ -17,6 +17,8 @@ import { atomicWrite, safePath } from '../core/files.ts';
 import { referenceFailure, startReferenceGuard } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
 import { git, workdir, buildNumber, nextBuild, ensureWorktree, featureHead } from './git.ts';
+import { clearStalePods, staleLocalSpecs } from './pods.ts';
+import { inspectPreparation } from './preparation.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { jobScope, trackJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
@@ -40,6 +42,7 @@ export interface ReleaseState {
   build: string;
   sent_build?: string;
   build_note?: string;
+  pods_retry?: string;
   notes?: string;
   tasks: string[];
   carried?: string[];
@@ -357,11 +360,6 @@ export class ReleaseManager {
     const cwd = await workdir(copy, project.subdir); this.#checkStopped();
     const available = () => statfs(cwd).then(s => s.bavail * s.bsize).catch(() => undefined);
     const startBytes = await available();
-    this.#checkStopped();
-    const references = await startReferenceGuard(project);
-    const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
-    trackJob(child, { store: this.store, project: id, kind: 'release' });
-    this.#pid = child.pid;
     let buffer = '';
     const output = (chunk: string) => {
       const stage = releaseOutputStage(stripVTControlCharacters(buffer.slice(-512) + chunk));
@@ -370,20 +368,42 @@ export class ReleaseManager {
         setReleasePhase(this.store, stage === 1 ? 'build' : 'upload');
       }
       buffer = (buffer + chunk).slice(-262144);
-      state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n');
+      const lines = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300);
+      if (state.pods_retry && !lines.includes(state.pods_retry)) lines.splice(0, lines.length === 300 ? 1 : 0, state.pods_retry);
+      state.output = lines.join('\n');
     };
-    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
-    const closed = new Promise<number | null>(done => child.once('close', done));
-    state.pid = child.pid; state.identity = child.identity;
-    try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); state.command_started = new Date().toISOString(); await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
-    catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
-    const code = await closed;
+    const errorLine = () => state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.';
+    let code: number | null = null, firstFailure: string | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      this.#checkStopped();
+      const references = await startReferenceGuard(project);
+      const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
+      trackJob(child, { store: this.store, project: id, kind: 'release' });
+      this.#pid = child.pid;
+      child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
+      const closed = new Promise<number | null>(done => child.once('close', done));
+      state.pid = child.pid; state.identity = child.identity;
+      try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); state.command_started = new Date().toISOString(); await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
+      catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
+      code = await closed;
+      state.command_finished = new Date().toISOString();
+      this.#pid = undefined;
+      const referenceChange = await referenceFailure(references);
+      if (referenceChange) throw new Error(referenceChange);
+      if (code === 0 || this.#stopped || attempt > 0 || !staleLocalSpecs.test(state.output)) break;
+      firstFailure = errorLine();
+      await git(copy, ['reset', '--hard', checkedCommit], this.#signal());
+      for (const folder of (await inspectPreparation(project, copy)).pods) {
+        await safePath(cwd, folder, 'Pods');
+        await clearStalePods(resolve(cwd, folder));
+      }
+      state.pods_retry = 'The installed pods were left over from an older version; reinstalling them and building again.';
+      output('\n' + state.pods_retry + '\n');
+      await this.#record(id, state);
+      this.#checkStopped();
+    }
     setReleasePhase(this.store, undefined);
-    state.command_finished = new Date().toISOString();
-    this.#pid = undefined;
-    const referenceChange = await referenceFailure(references);
-    if (referenceChange) throw new Error(referenceChange);
-    if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
+    if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : firstFailure ?? errorLine(); return; }
     state.command_succeeded = true;
     const endBytes = await available();
     if (startBytes !== undefined && endBytes !== undefined) state.disk_used = Math.max(0, startBytes - endBytes);

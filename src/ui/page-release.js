@@ -153,6 +153,7 @@ export const release = {
       ${!baseLive ? this.checksHtml(failed, warned) : ""}
       ${!baseLive ? '<p class="hint">The release command must set the app’s build number to the exact value Foreman passes as <code>FOREMAN_BUILD</code> before uploading.</p>' : ""}
       ${!baseLive && s?.build_note ? `<p class="hint">${esc(s.build_note)}</p>` : ""}
+      ${s?.pods_retry ? `<p class="hint" role="status">${esc(s.pods_retry)}</p>` : ""}
       ${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}</section>`;
     const log = hasLog ? `<details class="adv card" id="release-log"><summary>${featureRun ? `${esc(featureRun)} build log` : "Build log"}</summary>
       <pre class="log" data-log="release"><code>${esc(latest.output)}</code></pre>
