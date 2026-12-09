@@ -196,10 +196,15 @@ test('the Foreman import graph narrows createTask edits and sends local renames 
 
 test('scenario: a nightly full run catches a test outside selection and names the landed task', async t => {
   const { root, store, repo, git } = await fixture(t);
-  await store.writeProject({ ...await store.getProject('trial'), gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js' } });
+  await store.writeProject({ ...await store.getProject('trial'), gates: { tests: 'node --test {files}', tests_full: 'node --test --test-reporter=tap *.test.js' } });
   await store.writeSettings({ ...await store.readSettings(), worker: { worktree_root: join(root, 'copies') } });
   await writeFile(join(repo, 'smoke.test.js'), '');
-  await writeFile(join(repo, 'z-unlinked.test.js'), "throw new Error('nightly regression');");
+  await writeFile(join(repo, 'a-unlinked.test.js'), `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    test('early nightly failure', () => assert.fail('nightly regression'));
+  `);
+  await writeFile(join(repo, 'z-noisy.test.js'), "for (let i = 0; i < 1000; i++) console.log('Passing test output '.repeat(5));");
   git('add', '.'); git('commit', '-qm', 'A landed regression outside the smoke set');
   const task = await store.createTask('trial', { title: 'Change a fixture', request: 'Change a fixture' });
   await store.updateTask(task.id, current => ({ ...current, state: 'done', landed_commit: git('rev-parse', 'HEAD') }));
@@ -210,8 +215,17 @@ test('scenario: a nightly full run catches a test outside selection and names th
   await nightly.pump(store, [], () => true, new Date(2026, 10, 25, 2));
   const reports = (await store.listTasks('trial')).filter(task => task.title === 'Nightly tests failed');
   assert.equal(reports.length, 1);
-  assert.match(reports[0].request, /z-unlinked\.test\.js/);
+  assert.match(reports[0].request, /not ok \d+ - early nightly failure/);
+  assert.match(reports[0].request, /location: ['"]?a-unlinked\.test\.js:\d+:\d+/);
+  assert.match(reports[0].request, /error: ['"]?nightly regression/);
+  assert.doesNotMatch(reports[0].request, /Passing test output/);
   assert.ok(reports[0].request.includes(task.id));
+  assert.match(reports[0].request, /duration_ms: \d/);
+  await store.updateTask(reports[0].id, current => ({
+    ...current, request: current.request.replace(/duration_ms: [^\n]+/g, 'duration_ms: 999999999'),
+  }));
+  await nightly.pump(store, [], () => true, new Date(2026, 10, 26, 1));
+  assert.deepEqual((await store.listTasks('trial')).filter(task => task.title === 'Nightly tests failed').map(task => task.id), [reports[0].id]);
 });
 
 test('Usage separates test gates and landings before and after the speed change', () => {

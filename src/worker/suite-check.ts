@@ -13,6 +13,28 @@ import { planTests } from './related-tests.ts';
 import { checkJob, jobScope } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
+// Keep a small sample of TAP diagnostics even after later tests fill the runner's output tail.
+function captureTapFailures(failures: string[]) {
+  let pending = '', indent: string | undefined, index = -1;
+  return (chunk: string) => {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop()!.slice(0, 2048);
+    for (const raw of lines) {
+      const line = raw.trimEnd();
+      const heading = /^( *)not ok \d+\b/.exec(line);
+      if (heading && failures.length < 8) {
+        index = failures.push(line.trimStart().slice(0, 2048)) - 1;
+        indent = heading[1] + '  ';
+      } else if (indent !== undefined && line.startsWith(indent)) {
+        failures[index] = (failures[index] + '\n' + line.slice(indent.length - 2)).slice(0, 2048);
+        if (line.trim() === '...') indent = undefined;
+      } else {
+        indent = undefined;
+      }
+    }
+  };
+}
+
 export async function checkSuite(store: ForemanStore, project: Project, commit: string, slot: BuildRelease, signal: AbortSignal) {
   const command = fullSuite(project);
   if (!command) return;
@@ -23,23 +45,43 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
     await prepareCopy(store, project, copy, { slotHeld: true, slot, signal });
     const cwd = await workdir(copy, project.subdir);
     const full = await planTests(store, { ...project, gates: { ...project.gates, tests_full_at_landing: true } }, cwd, [], signal, true);
-    const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
+    const failures: string[] = [];
+    const stdout = captureTapFailures(failures), stderr = captureTapFailures(failures);
+    const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, stdout, stderr,
+      job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
       env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } }));
     if (result.exit) {
+      stdout('\n'); stderr('\n');
       const problems = problemLines(result.output, [copy, cwd]).slice(0, 15);
       const locations = [...result.output.matchAll(/^\s*(?:test at |location: ['"]?)(?:file:\/\/)?(.+?):\d+(?::\d+)?['"]?\s*$/gm)]
         .map(match => match[1].replace(cwd + '/', ''));
       const detail = [...new Set([...locations, ...problems])].slice(0, 20).join('\n') || 'Exited with status ' + result.exit + '.';
       if (cannotRun(result.output) || [126, 127].includes(result.exit)) throw new Error('Could not run the full suite. ' + detail);
-      return detail;
+      if (!failures.length) return detail;
+      let tap = failures.join('\n\n');
+      for (const root of [cwd, copy]) tap = tap.replaceAll('file://' + root + '/', '').replaceAll(root + '/', '');
+      return tap;
     }
   } finally { await removeCopy(store, project, { worktree: copy, force: true }); }
+}
+
+function tapFailureKey(text: string) {
+  const failures = [...text.matchAll(/^not ok \d+[^\S\n]*(.*)$/gm)];
+  if (!failures.length) return;
+  const identities = failures.map((failure, index) => {
+    const diagnostics = text.slice(failure.index + failure[0].length, failures[index + 1]?.index);
+    const location = /^[ \t]+location: (.+)$/m.exec(diagnostics)?.[1];
+    return JSON.stringify([failure[1], location ?? '']);
+  });
+  return identities.sort().join('\n');
 }
 
 export async function reportSuiteFailure(store: ForemanStore, project: Project, commit: string, detail: string, source: 'Nightly' | 'Pre-release', signal: AbortSignal) {
   const tasks = await store.listTasks(project.id);
   const title = source + ' tests failed';
-  if (tasks.some(task => task.title === title && task.request.includes(detail) && !['done', 'cancelled'].includes(task.state))) return;
+  const key = tapFailureKey(detail);
+  if (tasks.some(task => task.title === title && !['done', 'cancelled'].includes(task.state)
+    && (key ? tapFailureKey(task.request) === key : task.request.includes(detail)))) return;
   const landed = tasks.filter(task => task.landed_commit);
   const candidates = new Map(landed.map(task => [task.landed_commit, task]));
   const history = (await git(project.repo, ['rev-list', '--first-parent', '-100', commit], signal)).split('\n');
