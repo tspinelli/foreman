@@ -233,7 +233,7 @@ export function reworkReport(history: History[], since: number, until: number, d
 const hints: Record<string, string> = {
   prepare: 'Identify the first failing preparation step.', 'no-change': 'Check how the expected change is communicated to the agent.',
   push: 'Check why the remote rejected the push.', merge: 'Check whether conflicts can be resolved before the task stops.',
-  'merge-sensitive': 'Foreman holds tasks that change the same files and asks an agent to propose a resolution for sensitive-file conflicts. Check whether these stops occurred before that workflow was added, or why a proposal was unavailable. Keep files marked sensitive unless the owner decides otherwise.',
+  'merge-sensitive': 'Check why Foreman could not prepare a resolution for Merge review. Keep files marked sensitive unless the owner decides otherwise.',
   'landing-git': 'Check the remote address and SSH settings reported in the linked tasks.',
   'fix-no-change': 'Check why the agent could not make the change, using its explanation.',
   'fix-rounds': 'Identify the recurring failure the fix rounds missed.', 'after-merge': 'Check how newer work invalidated earlier checks.',
@@ -244,7 +244,14 @@ const hints: Record<string, string> = {
 export async function proposeStuckFixes(store: ForemanStore, self: string, now = new Date()) {
   const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6);
   const tasks = await store.listTasks();
-  const history = await Promise.all(tasks.map(async task => ({ task, events: await store.readEvents(task.id) })));
+  // A prepared merge awaiting owner review is expected. Keep it in Insights but
+  // leave it out of the evidence used to draft fixes for recurring failures.
+  const history = await Promise.all(tasks.map(async task => ({
+    task,
+    events: (await store.readEvents(task.id)).filter(event =>
+      !(event.type === 'stuck' && event.text.includes(' Open Merge review below to choose what happens next') &&
+        stuckReason(event.text).key === 'merge-sensitive')),
+  })));
   const evidence = new Map<string, Evidence[]>();
   const report = reworkReport(history, +start, +now, 7, new Map(), evidence);
   const coveredTitles = new Set(tasks.filter(t => t.project === self &&

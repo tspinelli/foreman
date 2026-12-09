@@ -50,6 +50,30 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   assert.equal((await store.listTasks('trial')).length, 4);
 });
 
+test('systemic fixes skip prepared sensitive merges and still track missing proposals', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Sensitive merge', request: '' });
+  const now = new Date(2026, 10, 21, 13);
+  const prefix = "Couldn't merge: the latest main changed the same lines in settings.ts, and settings.ts is marked sensitive.";
+  const prepared = `${prefix} An agent prepared a resolution in the task's copy. The prepared resolution still fails Tests. Open Merge review below to choose what happens next.`;
+  const unavailable = `${prefix} The agent could not resolve it: the agent changed the index, merge target or other files.`;
+  const event = (text: string): TaskEvent => ({ t: now.toISOString(), type: 'stuck', text, data: {} });
+  const events = [prepared, prepared, prepared, unavailable, unavailable].map(event);
+  for (const row of events) await store.appendEvent(task.id, row);
+  const report = reworkReport([{ task, events }], +now, +now, 7, new Map());
+  assert.equal(report.reasons.find(reason => reason.key === 'merge-sensitive')?.count, 5);
+  await proposeStuckFixes(store, 'trial', now);
+  assert.equal((await store.listTasks('trial')).filter(task => task.backlog).length, 0);
+
+  await store.appendEvent(task.id, event(unavailable));
+  await proposeStuckFixes(store, 'trial', now);
+  const drafts = (await store.listTasks('trial')).filter(task => task.backlog);
+  assert.equal(drafts.length, 1);
+  assert.ok(drafts[0].request.includes(unavailable));
+  assert.match(drafts[0].request, /3 events in the last seven local days/);
+  assert.ok(!drafts[0].request.includes(prepared));
+});
+
 test('rework counts only machine-pressure checks that passed on retry', () => {
   const task = { id: 'trial-0001', title: 'Busy checks', project: 'trial', created: new Date(2026, 10, 14).toISOString() } as Task;
   const event = (day: number, text: string, load_related: TaskEvent['data']['load_related']): TaskEvent =>
