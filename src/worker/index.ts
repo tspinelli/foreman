@@ -37,7 +37,7 @@ import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '..
 import { withheldPaths } from '../core/secrets.ts';
 import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
 import { linkReferences, mentionedWaits, oncePerRun, shareFiles } from '../core/shared.ts';
-import { fetchNpmMetadata } from './npm-metadata.ts';
+import { fetchNpmMetadata, installedVersions } from './npm-metadata.ts';
 import { prepareCopy, PreparationError, preparationErrorLine } from './preparation.ts';
 import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart } from './task-shadow.ts';
 import { MachineStillBusy, sample } from './machine.ts';
@@ -751,10 +751,11 @@ export class Worker {
       this.#pass.request();
     });
   }
-  async #prepareNpm(ctx: Context, task: Task) {
+  async #prepareNpm(ctx: Context, project: Project, task: Task) {
     if (!task.npm) return;
     const dir = join(dirname(await this.store.taskFile(task.id)), 'npm-metadata');
-    const { missing, reused } = await fetchNpmMetadata(dir, task.npm, { signal: ctx.controller.signal });
+    const installed = await installedVersions(task.npm.packages, task.worktree && workdir(task.worktree, project.subdir));
+    const { missing, reused } = await fetchNpmMetadata(dir, task.npm, { signal: ctx.controller.signal, installed });
     if (missing.length) {
       const reason = `Couldn't get npm records for: ${missing.join(', ')}. Foreman stopped before coding.`;
       await this.#event(ctx.id, 'setup-failed', reason);
@@ -956,7 +957,7 @@ export class Worker {
         task = await this.#copyFromBranch(ctx, task);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await this.#prepareTaskCopy(ctx, project, task);
-        await this.#prepareNpm(ctx, task);
+        await this.#prepareNpm(ctx, project, task);
       } catch (error) {
         if (error instanceof Interrupted) throw error;
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
@@ -1250,7 +1251,7 @@ export class Worker {
       : rule.model !== author.model ? 'other-model' : 'fresh-session';
     if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
-    if (step === 'fix') await this.#prepareNpm(ctx, task);
+    if (step === 'fix') await this.#prepareNpm(ctx, project, task);
     if (task.worktree) await shareFiles(project, task.worktree, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), task, this.store);
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
