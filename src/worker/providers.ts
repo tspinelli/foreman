@@ -1,4 +1,5 @@
 import { providerLevels, providerWaitReason } from './provider-levels.ts';
+import { stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
@@ -6,7 +7,7 @@ import { ForemanError, type Agent, type ForemanStore, type ModelRule, type Proje
 import { ceilings, probeCodex } from './allowance.ts';
 import { allowanceLine } from './allowance-wait.ts';
 import { fallbackRule, modelRule } from './config.ts';
-import { runProcess, subscriptionEnvironment } from './runner.ts';
+import { runAgent, runProcess, subscriptionEnvironment } from './runner.ts';
 
 const agents = ['claude', 'codex'] as const;
 const grace = 5 * 60000;
@@ -121,4 +122,15 @@ export async function oneShotRule(store: ForemanStore, settings: Settings, proje
   const choice = usableRule(settings, project, step, size, preferred, await routingState(store, settings, preferred), Infinity);
   if ('use' in choice) return choice.use;
   throw new ForemanError(choice.why, 503, 'PROVIDERS_UNAVAILABLE');
+}
+
+export class MissingProvider extends Error {}
+export async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
+  try { return await runAgent({ ...options, costStore: store }); }
+  catch (error) {
+    const failure = error as NodeJS.ErrnoException;
+    if (failure.code !== 'ENOENT' || !failure.syscall?.startsWith('spawn ') || !await stat(options.cwd).then(s => s.isDirectory(), () => false)) throw error;
+    await recordProviderProbe(store, settings, options.agent, { installed: false });
+    throw new MissingProvider(providerName(options.agent) + ' is not installed.');
+  }
 }

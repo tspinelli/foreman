@@ -1,0 +1,118 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Agent, RunReceipt, Task } from '../core/index.ts';
+import { networkErrorLine } from '../core/task-stop.ts';
+import type { Context } from './index.ts';
+import { sleptBetween } from './power-watch.ts';
+import { BudgetStop, timeProcess } from './task-budget.ts';
+
+const networkFailure = /\b(?:ENOTFOUND|ENETUNREACH|EHOSTUNREACH|DNS|can't reach the API server|connection (?:reset|timed out)|workspace routing discovery failed)\b/i;
+const interruptedStream = /^(?:stream disconnected before completion|(?:Connection failed: )?error sending request|Reconnecting\.\.\. waiting for network|API Error: Connection error|Unable to connect to API|Request timed out)\b/i;
+
+class NetworkInterruption extends Error {
+  readonly agent: Agent;
+  readonly snapshot: string;
+  constructor(agent: Agent, snapshot: string, cause: unknown) {
+    super('The agent lost its network connection.', { cause });
+    this.agent = agent;
+    this.snapshot = snapshot;
+  }
+}
+
+export function researchFollowUpSession(receipts: readonly RunReceipt[], agent: Agent) {
+  return receipts.findLast(r => r.step === 'research' && r.agent === agent && r.session_id)?.session_id;
+}
+
+export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt) {
+  const parent = ctx.parallelParent ?? ctx;
+  const tokens = ctx.tokens;
+  let charged = 0, started: number | undefined;
+  const interrupted = (message: string) => networkFailure.test(message) || interruptedStream.test(message) || Boolean(networkErrorLine(message)) ||
+    (started !== undefined && sleptBetween(started, Date.now()));
+  const canRefund = () => !ctx.controller.signal.aborted || ctx.controller.signal.reason instanceof BudgetStop;
+  const onRunning = () => {
+    started ??= Date.now();
+    const stop = timeProcess(ctx, task)();
+    return () => {
+      const before = parent.spent;
+      stop();
+      charged += parent.spent - before;
+    };
+  };
+  const refund = (agent: Agent, snapshot: string, cause: unknown, exit = -1) => {
+    receipt.exit = exit || 1;
+    ctx.tokens = tokens;
+    parent.spent -= charged;
+    if (ctx.controller.signal.reason instanceof BudgetStop) ctx.controller = new AbortController();
+    // Keep actual usage in history, but exclude this turn from the task budget and fix round.
+    delete receipt.budget_epoch;
+    delete receipt.fix_gate;
+    delete receipt.fix_round;
+    throw new NetworkInterruption(agent, snapshot, cause);
+  };
+  return {
+    onRunning,
+    updateTokens(error: string) {
+      if (error && interrupted(error)) return;
+      ctx.tokens = tokens + receipt.tokens.input - receipt.tokens.cached + receipt.tokens.output;
+      if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
+    },
+    async run<T extends { exit: number; parser: { error: string; pause?: unknown } }>(agent: Agent, snapshot: string, run: () => Promise<T>) {
+      let result: T;
+      try { result = await run(); }
+      catch (error) {
+        if (canRefund() && interrupted(error instanceof Error ? error.message : String(error))) refund(agent, snapshot, error);
+        throw error;
+      }
+      if (canRefund() && !result.parser.pause && (result.exit || result.parser.error) && interrupted(result.parser.error))
+        refund(agent, snapshot, new Error(result.parser.error || 'The agent exited before finishing.'), result.exit);
+      return result;
+    },
+  };
+}
+
+async function reachable(agent: Agent, signal: AbortSignal) {
+  const url = agent === 'claude' ? 'https://api.anthropic.com/' : 'https://chatgpt.com/';
+  try {
+    const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+    return response.status < 500;
+  } catch { return false; }
+}
+
+export function retryAgentNetwork<Args extends unknown[], T>(
+  attempt: (snapshot: string | undefined, ctx: Context, ...args: Args) => Promise<T>,
+  activity: (id: string, text: string, waiting: boolean) => Promise<void>,
+  probe = reachable,
+  delay = (signal: AbortSignal) => sleep(30_000, undefined, { signal }),
+) {
+  return async (ctx: Context, ...args: Args): Promise<T> => {
+    let snapshot: string | undefined;
+    let reachableFailures = 0;
+    for (;;) {
+      const started = Date.now();
+      try { return await attempt(snapshot, ctx, ...args); }
+      catch (error) {
+        if (!(error instanceof NetworkInterruption)) throw error;
+        const signal = ctx.controller.signal;
+        snapshot = error.snapshot;
+        signal.throwIfAborted();
+        await activity(ctx.id, 'Waiting for the network to come back', true);
+        let firstProbe = true;
+        try {
+          while (!signal.aborted) {
+            await delay(signal);
+            signal.throwIfAborted();
+            if (await probe(error.agent, signal)) break;
+            firstProbe = false;
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          throw error;
+        }
+        signal.throwIfAborted();
+        if (!firstProbe || sleptBetween(started, Date.now())) reachableFailures = 0;
+        else if (++reachableFailures === 3) throw error.cause;
+        await activity(ctx.id, 'The network is back. Trying this step again.', false);
+      }
+    }
+  };
+}

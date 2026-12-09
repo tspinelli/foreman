@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import type { RunReceipt, Task } from '../src/core/index.ts';
+import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork } from '../src/worker/agent-network.ts';
+import type { Context } from '../src/worker/index.ts';
+import { powerTick } from '../src/worker/power-watch.ts';
+import { BudgetStop } from '../src/worker/task-budget.ts';
+
+function fixture() {
+  const ctx: Context = { id: 'task', epoch: 'budget', controller: new AbortController(),
+    spent: 100, testsSpent: 0, tokens: 20, lastSave: 0, promise: Promise.resolve() };
+  const task = { state: 'checking', budget: { minutes: 1, tokens: 100 } } as Task;
+  const receipt = { budget_epoch: ctx.epoch, tokens: { input: 90, cached: 0, output: 0 }, fix_gate: 'review', fix_round: 1 } as RunReceipt;
+  return { ctx, task, receipt };
+}
+
+for (const [agent, error] of [
+  ['claude', "API Error: Can't reach the API server - check your internet or DNS (ENOTFOUND)"],
+  ['codex', 'workspace routing discovery failed'],
+] as const) {
+  test(`the ${agent} network error waits beyond the old retry limit and reruns the same step`, async t => {
+    const { ctx, task, receipt } = fixture();
+    let mono = performance.now();
+    t.mock.method(performance, 'now', () => mono);
+    let attempts = 0, probes = 0;
+    const activity: [string, boolean][] = [];
+    const run = retryAgentNetwork(async (snapshot, current, step: string) => {
+      assert.equal(current, ctx);
+      assert.equal(step, 'fix');
+      if (++attempts > 1) {
+        assert.equal(snapshot, 'original changes');
+        assert.equal(probes, 5);
+        assert.equal(ctx.spent, 100);
+        assert.equal(ctx.tokens, 20);
+        assert.equal(receipt.budget_epoch, undefined);
+        assert.equal(receipt.fix_gate, undefined);
+        assert.equal(receipt.fix_round, undefined);
+        assert.equal(receipt.tokens.input, 90);
+        return 'fixed';
+      }
+      const budget = agentAttemptBudget(current, task, receipt);
+      return budget.run(agent, 'original changes', async () => {
+        const stop = budget.onRunning();
+        receipt.tokens.input = 30;
+        budget.updateTokens('');
+        assert.equal(ctx.tokens, 50);
+        receipt.tokens.input = 90;
+        budget.updateTokens(error);
+        mono += 500;
+        stop();
+        return { exit: 1, parser: { error } };
+      });
+    }, async (_id, text, waiting) => { activity.push([text, waiting]); },
+    async provider => { assert.equal(provider, agent); assert.equal(attempts, 1); return ++probes === 5; },
+    async () => {});
+    assert.equal(await run(ctx, 'fix'), 'fixed');
+    assert.deepEqual(activity, [['Waiting for the network to come back', true], ['The network is back. Trying this step again.', false]]);
+  });
+}
+
+test('a network failure at the budget limit refunds the turn and retries with a fresh signal', async t => {
+  const { ctx, task, receipt } = fixture();
+  const budgetSignal = ctx.controller.signal;
+  let mono = performance.now();
+  t.mock.method(performance, 'now', () => mono);
+  let attempts = 0;
+  const activity: string[] = [];
+  const checkSignal = (signal: AbortSignal) => {
+    assert.equal(signal, ctx.controller.signal);
+    assert.notEqual(signal, budgetSignal);
+    assert.equal(signal.aborted, false);
+  };
+  const run = retryAgentNetwork(async (snapshot, current) => {
+    if (++attempts > 1) {
+      checkSignal(current.controller.signal);
+      assert.equal(snapshot, 'original changes');
+      assert.equal(current.spent, 100);
+      assert.equal(current.tokens, 20);
+      assert.equal(receipt.budget_epoch, undefined);
+      return { exit: 0, parser: { error: '' } };
+    }
+    const budget = agentAttemptBudget(current, task, receipt);
+    return budget.run('codex', 'original changes', async () => {
+      const stop = budget.onRunning();
+      budget.updateTokens('');
+      assert.ok(budgetSignal.reason instanceof BudgetStop);
+      assert.equal(current.tokens, 110);
+      mono += 500;
+      stop();
+      assert.equal(current.spent, 600);
+      return { exit: 1, parser: { error: 'workspace routing discovery failed' } };
+    });
+  }, async (_id, text) => { activity.push(text); },
+  async (_agent, signal) => { checkSignal(signal); return true; }, async signal => { checkSignal(signal); });
+  assert.equal((await run(ctx)).exit, 0);
+  assert.equal(attempts, 2);
+  assert.deepEqual(activity, ['Waiting for the network to come back', 'The network is back. Trying this step again.']);
+});
+
+test('a research follow-up uses a failed session and skips a newer empty session', () => {
+  const { receipt } = fixture();
+  const failed: RunReceipt = { ...receipt, step: 'research', agent: 'codex', exit: 1, session_id: 'failed-session' };
+  const empty = { ...failed, session_id: '' };
+  assert.equal(researchFollowUpSession([failed, empty], 'codex'), 'failed-session');
+  assert.equal(researchFollowUpSession([empty], 'codex'), undefined);
+});
+
+test('repeated failures with a reachable provider surface the original error after an outage resets the count', async () => {
+  const { ctx, task, receipt } = fixture();
+  const error = 'workspace routing discovery failed';
+  const responses = [true, true, false, true, true, true, true];
+  let attempts = 0;
+  const run = retryAgentNetwork((_snapshot, current) => {
+    assert.ok(++attempts <= 6, 'A reachable provider should stop the retry loop');
+    const budget = agentAttemptBudget(current, task, receipt);
+    return budget.run('codex', '', async () => ({ exit: 1, parser: { error } }));
+  }, async () => {}, async () => {
+    const response = responses.shift();
+    assert.ok(response !== undefined, 'Probes should stop with the original error');
+    return response;
+  }, async () => {});
+  await assert.rejects(run(ctx), { message: error });
+  assert.equal(attempts, 6);
+  assert.equal(responses.length, 0);
+});
+
+test('a failed turn across sleep retries even when the monotonic clock pauses', async t => {
+  const { ctx, task, receipt } = fixture();
+  let wall = Date.now();
+  t.mock.method(Date, 'now', () => wall);
+  await powerTick({ appendEvent: async () => {}, changes: new EventEmitter() }, { running: false, activeTasks: [] }, { read: async () => false });
+  let attempts = 0;
+  const run = retryAgentNetwork(async (_snapshot, current) => {
+    if (++attempts > 1) return { exit: 0, parser: { error: '' } };
+    const budget = agentAttemptBudget(current, task, receipt);
+    return budget.run('claude', '', async () => {
+      const stop = budget.onRunning();
+      wall += 180_000;
+      stop();
+      return { exit: 1, parser: { error: 'The agent exited before finishing.' } };
+    });
+  }, async () => {}, async () => true, async () => {});
+  assert.equal((await run(ctx)).exit, 0);
+  assert.equal(attempts, 2);
+});
+
+test('ordinary failures still reach the caller and cancellation stops probing', async () => {
+  const { ctx, task, receipt } = fixture();
+  const budget = agentAttemptBudget(ctx, task, receipt);
+  const error = 'The agent returned an invalid response.';
+  assert.equal((await budget.run('codex', '', async () => ({ exit: 1, parser: { error } }))).parser.error, error);
+  assert.equal(receipt.budget_epoch, ctx.epoch);
+  const cancelled = new Error('The owner changed the task.');
+  const run = retryAgentNetwork((_snapshot, _current) =>
+    budget.run('codex', '', async () => ({ exit: 1, parser: { error: 'connection reset' } })),
+  async () => {}, async () => assert.fail('A cancelled task must not probe'), async () => { ctx.controller.abort(cancelled); });
+  await assert.rejects(run(ctx), error => error === cancelled);
+});

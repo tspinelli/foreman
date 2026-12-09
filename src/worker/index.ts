@@ -30,7 +30,7 @@ import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass } from './worker-pass.ts';
-import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat, timeProcess } from './task-budget.ts';
+import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat } from './task-budget.ts';
 import { planCheckFallback, PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
@@ -43,19 +43,19 @@ import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskS
 import { MachineStillBusy, sample } from './machine.ts';
 import { recoverCheckActivity } from './build-queue.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, stat, lstat, readFile, readdir, realpath, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, lstat, readFile, readdir, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
-import { blockedGitRead, testRunHandOver, runAgent, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
 import { type Confirmation } from './test-isolation.ts';
-import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
+import { providerState, usableRule, recordProviderProbe, providerName, routingState, MissingProvider, runAvailableAgent } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
 import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines } from './checks.ts';
@@ -73,18 +73,10 @@ import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, 
 import { planFindings, object, batchPlan } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
 import { dependencyIds, planSentBack, planWithRetry, validatePlan } from './plan-answer.ts';
-export { validatePlan };
-class MissingProvider extends Error {}
-async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
-  try { return await runAgent({ ...options, costStore: store }); }
-  catch (error) {
-    const failure = error as NodeJS.ErrnoException;
-    if (failure.code !== 'ENOENT' || !failure.syscall?.startsWith('spawn ') || !await stat(options.cwd).then(s => s.isDirectory(), () => false)) throw error;
-    await recordProviderProbe(store, settings, options.agent, { installed: false });
-    throw new MissingProvider(providerName(options.agent) + ' is not installed.');
-  }
-}
+import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork } from './agent-network.ts';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
+
+export { validatePlan };
 
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
 class NeedsDecision extends Error {
@@ -1155,7 +1147,11 @@ export class Worker {
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security' || step === 'arbiter') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false, gitRetry?: { snapshot: string }): Promise<any> {
+  #agentTurn = retryAgentNetwork(this.#agentAttempt.bind(this), (id, text, waiting) => this.store.activity(id, text, true, waiting ? 'queue' : undefined));
+  async #agentAttempt(retrySnapshot: string | undefined, ctx: Context, project: Project,
+    step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '',
+    continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false,
+    retried = false, dependencyRetry = false, gitRetry?: { snapshot: string }): Promise<any> {
     let task = await this.#task(ctx);
     project = storyProject(await this.store.getProject(project.id), task);
     const settings = await this.store.readSettings();
@@ -1279,7 +1275,7 @@ export class Worker {
     if (escalation) await this.#event(ctx.id, 'escalated', `Retrying on ${rule.model}, ${effort.requested} effort because ${escalation.reason}.`);
     const taskDir = dirname(await this.store.taskFile(ctx.id));
     const transcript = join(taskDir, 'runs', String(receipt.run), 'transcript.jsonl');
-    const startingTokens = ctx.tokens;
+    const budget = agentAttemptBudget(ctx, task, receipt);
     const edited = new Set<string>();
     let activityWrites = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
@@ -1298,7 +1294,7 @@ export class Worker {
         }
       }
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
-      if (step === 'code' && !instructionsOnly) initialSnapshot = gitRetry?.snapshot ?? await snapshot(task, ctx.controller.signal);
+      if (step === 'code' && !instructionsOnly) initialSnapshot = retrySnapshot ?? gitRetry?.snapshot ?? await snapshot(task, ctx.controller.signal);
       if (independence !== 'fresh-session' && continuation?.message.attachments?.length) {
         chatImages = await mkdtemp(join(task.worktree ?? cwd, '.foreman-chat-'));
         const images = [];
@@ -1318,12 +1314,12 @@ export class Worker {
       if (reask) { prompt += reask.text; await this.store.writeRun(ctx.id, receipt, { prompt }); }
       const probes = step === 'research';
       let earlier = { input: 0, cached: 0, output: 0 };
-      const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
+      const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await budget.run(rule.agent, initialSnapshot, async () => runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
-        onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: timeProcess(ctx, task),
+        onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: budget.onRunning,
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
-        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: turn.web, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(receipts, rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: turn.web, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
         ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
@@ -1332,14 +1328,13 @@ export class Worker {
           if (!turn.fresh) receipt.session_id = parser.sessionId;
           receipt.tokens = { input: earlier.input + parser.tokens.input, cached: earlier.cached + parser.tokens.cached, output: earlier.output + parser.tokens.output };
           if (parser.usage) receipt.usage = parser.usage;
-          ctx.tokens = startingTokens + receipt.tokens.input - receipt.tokens.cached + receipt.tokens.output;
-          if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
+          budget.updateTokens(parser.error);
           if (activity) {
             if (activity.text.startsWith('Editing ')) edited.add(activity.text.slice(8));
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
           }
         },
-      }); earlier = { ...receipt.tokens }; return result; };
+      })); earlier = { ...receipt.tokens }; return result; };
       outcome = probes ? await withResearchProbes({ store: this.store, event: this.#event.bind(this) }, task, receipt, ctx.controller.signal,
         probeReadOnly => researchTurns(project.research_web !== false, prompt, turnInterrupt.signal, turn => run({ ...turn, probeReadOnly }), text => this.store.activity(ctx.id, text, true))) : await run();
       if (capacity) await this.#save(ctx, t => { delete t.worker!.capacity_fallback; return t; });

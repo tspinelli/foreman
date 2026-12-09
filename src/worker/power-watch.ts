@@ -32,6 +32,11 @@ export function sleptDuring(sinceMono: number, nowMono: number) {
     Math.min(nowMono, gap.monoTo) - Math.max(sinceMono, gap.monoFrom, gap.monoTo - gap.charged)), 0);
 }
 
+export function sleptBetween(from: number, to: number) {
+  catchUp();
+  return gaps.some(gap => gap.to > from && gap.from < to);
+}
+
 export function sleptToday(now: number) {
   const midnight = new Date(now).setHours(0, 0, 0, 0);
   return gaps.reduce((ms, gap) => ms + Math.max(0, Math.min(now, gap.to) - Math.max(midnight, gap.from)), 0);
