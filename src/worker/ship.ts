@@ -218,7 +218,17 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     const remaining = new Set((await unmerged()).split('\0').filter(Boolean));
     const lockReview = new Map<string, string>();
     for (const [file, stages] of locks) {
-      if (remaining.has(file)) return preparationFailed(new MergePreparationError(`Could not prepare the copy during the merge: Foreman could not regenerate ${file} while ${[...remaining].join(', ')} remains unresolved`), head);
+      if (remaining.has(file)) {
+        const lock = relative(project.subdir || '.', file);
+        const conflictingSource = project.prepare?.generated_from?.[lock]?.map(path => join(project.subdir, path))
+          .find(path => remaining.has(path) && !protectedPaths.has(path) && path !== join(dirname(file), 'Podfile') && !isLandingLock(path));
+        if (conflictingSource) {
+          await undo(head);
+          return stop(`both sides changed ${conflictingSource}, which Foreman uses to regenerate ${file}, so Foreman cannot regenerate it until that file is resolved`,
+            `Press Cancel task, fix ${conflictingSource} on the latest ${base}, then file the change again.`);
+        }
+        return preparationFailed(new MergePreparationError(`Could not prepare the copy during the merge: Foreman could not regenerate ${file} while ${[...remaining].join(', ')} remains unresolved`), head);
+      }
       let comparison: ReturnType<typeof compareLock>, bytes: Buffer;
       try {
         bytes = await reviewText(cwd, file);

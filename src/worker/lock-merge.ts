@@ -1,9 +1,10 @@
 import { basename } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 
 const dependencyMaps = new Set(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']);
-export const isLandingLock = (path: string) => ['package-lock.json', 'Podfile.lock'].includes(basename(path));
+const pnpmEntryMaps = new Set(['importers', 'packages', 'snapshots', 'dependencies', 'devDependencies', 'optionalDependencies', 'specifiers']);
+export const isLandingLock = (path: string) => ['package-lock.json', 'Podfile.lock', 'yarn.lock', 'pnpm-lock.yaml'].includes(basename(path));
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 function record(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) throw new Error('Expected a mapping');
@@ -54,6 +55,66 @@ export function mergePackageJson(base: string | undefined, ours: string, theirs:
   } catch (error) { return { conflict: (error as Error).message }; }
 }
 
+function seedEntries(before: Map<string, unknown>, task: Map<string, unknown>, incoming: Map<string, unknown>, skip?: string) {
+  for (const key of new Set([...before.keys(), ...task.keys()])) {
+    if (key === skip || same(task.get(key), before.get(key)) || !same(incoming.get(key), before.get(key))) continue;
+    if (task.has(key)) incoming.set(key, task.get(key));
+    else incoming.delete(key);
+  }
+  return incoming;
+}
+
+export function seedPackageLock(base: string | undefined, ours: string | undefined, theirs: string | undefined) {
+  if (base === undefined || ours === undefined || theirs === undefined) return;
+  try {
+    const locks = [base, ours, theirs].map(text => record(JSON.parse(text)));
+    const [before, task, incoming] = locks.map(lock => new Map(Object.entries(record(lock.packages))));
+    return JSON.stringify({ ...locks[2], packages: Object.fromEntries(seedEntries(before, task, incoming, '')) }, null, 2) + '\n';
+  } catch { return; }
+}
+
+function yarnBlocks(text: string | undefined) {
+  const blocks = new Map<string, string>();
+  let header: string | undefined, lines: string[] = [];
+  for (const line of (text ?? '').split(/\r?\n/)) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    if (/^[ \t]/.test(line)) lines.push(line);
+    else {
+      if (header !== undefined) blocks.set(header, lines.join('\n'));
+      if (blocks.has(line)) throw new Error(`Duplicate entry ${line}`);
+      header = line;
+      lines = [];
+    }
+  }
+  if (header !== undefined) blocks.set(header, lines.join('\n'));
+  return blocks;
+}
+
+export function seedYarnOrPnpmLock(path: string, base: string | undefined, ours: string | undefined, theirs: string | undefined) {
+  if (ours === undefined || theirs === undefined) return;
+  try {
+    if (basename(path) === 'yarn.lock') {
+      const [before, task, incoming] = [base, ours, theirs].map(yarnBlocks);
+      const berry = incoming.has('__metadata:');
+      if (task.has('__metadata:') !== berry || (base !== undefined && before.has('__metadata:') !== berry)) return;
+      const header = /^(?:#[^\n]*\n|\r?\n)*/.exec(theirs)?.[0] ?? '';
+      const blocks = [...seedEntries(before, task, incoming)].map(([key, value]) => value ? `${key}\n${value}` : key);
+      return blocks.length ? header + blocks.join('\n\n') + '\n' : header;
+    }
+    const [before, task, incoming] = [base, ours, theirs].map(text => text === undefined ? {} : record(parse(text, { maxAliasCount: 50 })));
+    if (!same(task.lockfileVersion, incoming.lockfileVersion) || (base !== undefined && !same(before.lockfileVersion, incoming.lockfileVersion))) return;
+    const fields = (value: unknown) => new Map(Object.entries(record(value ?? {})));
+    const result = seedEntries(fields(before), fields(task), fields(incoming));
+    for (const section of pnpmEntryMaps) {
+      const [baseSection, taskSection, incomingSection] = [before[section], task[section], incoming[section]];
+      // When both sides changed the section, preserve independent changes to its entries.
+      if (same(taskSection, baseSection) || same(incomingSection, baseSection) || same(taskSection, incomingSection)) continue;
+      result.set(section, Object.fromEntries(seedEntries(fields(baseSection), fields(taskSection), fields(incomingSection))));
+    }
+    return stringify(Object.fromEntries(result));
+  } catch { return; }
+}
+
 export function lockEntries(path: string, text: string | undefined) {
   const entries = new Map<string, unknown>();
   if (text === undefined) return entries;
@@ -64,7 +125,18 @@ export function lockEntries(path: string, text: string | undefined) {
   const fields = (prefix: string, values: unknown) => {
     for (const [name, value] of Object.entries(record(values))) add(prefix + name, value);
   };
-  if (basename(path) === 'package-lock.json') {
+  const workspace = (key: string, value: unknown) => {
+    const metadata = { ...record(value) };
+    for (const [field, dependencies] of Object.entries(metadata)) {
+      if (dependencyMaps.has(field) || field === 'dependenciesMeta' || field === 'peerDependenciesMeta') {
+        fields(`${key}.${field}.`, dependencies);
+        delete metadata[field];
+      }
+    }
+    add(key, metadata);
+  };
+  const name = basename(path);
+  if (name === 'package-lock.json') {
     for (const [section, value] of Object.entries(record(JSON.parse(text)))) {
       if (section === 'packages') {
         for (const [location, entry] of Object.entries(record(value))) {
@@ -78,7 +150,20 @@ export function lockEntries(path: string, text: string | undefined) {
       } else if (section === 'dependencies') fields('dependencies.', value);
       else add(section, value);
     }
-  } else {
+  } else if (name === 'pnpm-lock.yaml') {
+    for (const [section, value] of Object.entries(record(parse(text, { maxAliasCount: 50 })))) {
+      if (section === 'importers') {
+        for (const [path, importer] of Object.entries(record(value))) workspace(`importers[${JSON.stringify(path)}]`, importer);
+      } else if (pnpmEntryMaps.has(section)) fields(section + '.', value);
+      else add(section, value);
+    }
+  } else if (name === 'yarn.lock') {
+    const blocks = yarnBlocks(text);
+    for (const [header, body] of blocks) {
+      if (blocks.has('__metadata:') && header.includes('@workspace:')) workspace(header, parse(body, { maxAliasCount: 50 }));
+      else add(header, body);
+    }
+  } else if (name === 'Podfile.lock') {
     const podName = (label: string) => label.replace(/ \(.*\)$/, '');
     for (const [section, value] of Object.entries(record(parse(text, { maxAliasCount: 50 })))) {
       if (section === 'PODS' || section === 'DEPENDENCIES') {

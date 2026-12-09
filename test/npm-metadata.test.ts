@@ -149,6 +149,16 @@ for (const { label, changelog, coverage, versions, limitation, incomplete, expec
   });
 }
 
+test('skips oversized changelog headings before looking for versions', async () => {
+  const target = '1.2.0', section = `## ${target}\nTarget notes`;
+  const changelog = Buffer.from('# 1.1.0 ' + '1.1.1-'.repeat(16_667) + '\nIgnored notes\n' + section + '\n## 1.0.0\nInstalled');
+  const { entry, text } = await releaseNotes({ name: 'pkg', installed: '1.0.0', target, changelog,
+    path: 'notes/pkg.md', repository: undefined, signal: new AbortController().signal });
+  assert.ok('versions' in entry);
+  assert.deepEqual(entry.versions, [target]);
+  assert.equal(text, section);
+});
+
 test('marks target-only tarball notes partial without an older installed version', async () => {
   const target = '4.3.0', targetSection = '## 4.3.0\nTarget';
   const changelog = Buffer.from(targetSection + '\n## 4.2.0\nEarlier');

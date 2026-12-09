@@ -15,6 +15,8 @@ import type { ForemanStore, Project, WaitKind } from '../core/index.ts';
 import { firstLine, Interrupted } from './landing.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
+import { isLandingLock, seedPackageLock, seedYarnOrPnpmLock } from './lock-merge.ts';
+import { readMergeStages } from './merge-state.ts';
 import type { Job } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 import { Paused } from './verify-jobs.ts';
@@ -313,8 +315,15 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
           if (conflicted) {
             // Give the package manager a valid starting lockfile while preserving the conflict in the index.
             const seed = (side: string) => git(root, ['--literal-pathspecs', 'checkout', side, '--', lock], signal);
-            const [first, fallback] = name === 'package-lock.json' ? ['--theirs', '--ours'] : ['--ours', '--theirs'];
+            const landingLock = isLandingLock(name);
+            const [first, fallback] = landingLock ? ['--theirs', '--ours'] : ['--ours', '--theirs'];
             await seed(first).catch(() => { signal.throwIfAborted(); return seed(fallback); });
+            if (landingLock) {
+              const stages = await readMergeStages(root, lock, signal);
+              const [base, ours, theirs] = [1, 2, 3].map(stage => stages.get(stage)?.bytes.toString());
+              const seeded = name === 'package-lock.json' ? seedPackageLock(base, ours, theirs) : seedYarnOrPnpmLock(name, base, ours, theirs);
+              if (seeded !== undefined) await writeFile(path, seeded);
+            }
           }
           await shell(command, folder);
         }
@@ -501,7 +510,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                       await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
                     }
                   }
-                  if (!(conflicted && file === 'Podfile.lock')) await git(podRoot, ['checkout', '--', file], signal);
+                  if (!unmerged.has(join(folder, file))) await git(podRoot, ['checkout', '--', file], signal);
                   await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
                   const restoredPath = join(folder, file);
                   if (installed) restored.push(restoredPath);
@@ -608,7 +617,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
   } catch (error: any) {
     if (error instanceof PreparationError && !(error instanceof PodNetworkError) &&
       !/^CocoaPods (?:incompatible ranges|deployment target|CDN outage|lockfile pin|conflict could not be verified)/.test(error.message) &&
-      !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
+      !/^(?:npm|pnpm|yarn|CocoaPods) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);
       if (missing.length) error.message = missing.join('\n') + '\n' + error.message;
     }

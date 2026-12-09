@@ -141,6 +141,7 @@ export async function releaseNotes(options: NoteOptions): Promise<{ text?: strin
     const file = changelog.toString('utf8');
     const headingVersion = new RegExp(`(?<![0-9A-Za-z.])v?(${versionPattern})(?![0-9A-Za-z.+-])`);
     const headings = [...file.matchAll(/^#{1,4}[ \t]+[^\r\n]+/gm)].flatMap(heading => {
+      if (heading[0].length > 200) return [];
       const v = headingVersion.exec(heading[0])?.[1];
       return v ? [{ version: v, start: heading.index }] : [];
     });

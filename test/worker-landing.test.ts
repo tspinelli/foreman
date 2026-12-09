@@ -671,7 +671,8 @@ for (const review of [false, true]) test(review
   await writeFile(join(f.root, 'merged-package-lock'), npm('2', true));
   await writeFile(join(f.root, 'merged-pod-lock'), regeneratedPods);
   await writeFile(join(bin, 'npm'), `#!/bin/sh\nset -e\ncmp package.json '${f.root}/merged-package.json'\n` +
-    `grep -q 'node_modules/c' package-lock.json\ncp '${f.root}/merged-package-lock' package-lock.json\n`, { mode: 0o755 });
+    `grep -q 'node_modules/c' package-lock.json\ngrep -A 1 'node_modules/b' package-lock.json | grep -q '"version": "2"'\n` +
+    `cp '${f.root}/merged-package-lock' package-lock.json\n`, { mode: 0o755 });
   const path = process.env.PATH;
   process.env.PATH = `${bin}:${path}`;
   t.after(() => { process.env.PATH = path; });
@@ -703,6 +704,38 @@ for (const review of [false, true]) test(review
     assert.equal(landed('package-lock.json'), npm('2', true));
     assert.ok(!events.some(event => event.text.includes('Open Merge review')));
   }
+});
+
+test('scenario: landing names the conflicted lockfile source and directs the owner to Cancel task', async t => {
+  const f = await fixture(t), lock = 'package-lock.json', source = 'dependency-settings.json';
+  const writeInputs = async (dir: string, version: string) => {
+    await writeFile(join(dir, source), JSON.stringify({ version }) + '\n');
+    await writeFile(join(dir, lock), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a': { version } } }) + '\n');
+  };
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nnode_modules/\n');
+  await writeInputs(f.repo, '1.0.0');
+  f.git('add', '.'); f.git('commit', '-qm', 'Add dependency settings and lockfile');
+  const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  await writeInputs(worktree, '2.0.0');
+  f.git('-C', worktree, 'commit', '-qam', 'Update dependency settings in the task');
+  await writeInputs(f.repo, '3.0.0');
+  f.git('commit', '-qam', 'Update dependency settings on main'); f.git('push', '-q');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', prepare: {
+    generated_from: { [lock]: [source] },
+  } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  const stopped = await f.state('stuck');
+  assert.match(stopped.needs_you_reason, /both sides changed dependency-settings\.json, which Foreman uses to regenerate package-lock\.json/);
+  assert.match(stopped.needs_you_reason, /Press Cancel task, fix dependency-settings\.json on the latest main, then file the change again/);
+  assert.doesNotMatch(stopped.needs_you_reason, /Press Try again/);
+  assert.equal(f.git('-C', worktree, 'diff', '--name-only', '--diff-filter=U'), '');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
 });
 
 async function sensitiveMerge(t: Parameters<typeof fixture>[0], request: string) {

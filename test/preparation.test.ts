@@ -257,6 +257,39 @@ test('preparation uses the incoming Podfile.lock and stages its regenerated resu
   assert.equal(git('diff', '--name-only'), '');
 });
 
+test('a failed CocoaPods install restores unmerged files and reports the CocoaPods error', async t => {
+  const f = await fixture(t), lock = 'ios/Podfile.lock', projectFile = 'ios/project.pbxproj';
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# stub\n');
+  for (const file of [lock, projectFile]) await writeFile(join(f.repo, file), 'base\n');
+  const tree = await f.tree('copy');
+  const git = (...args: string[]) => f.git('-C', tree, ...args);
+  f.git('config', 'user.name', 'Test');
+  f.git('config', 'user.email', 'test@localhost');
+  f.git('config', 'commit.gpgsign', 'false');
+  for (const file of [lock, projectFile]) {
+    await writeFile(join(tree, file), 'task\n');
+    await writeFile(join(f.repo, file), 'incoming\n');
+  }
+  git('commit', '-qam', 'Task change');
+  f.git('commit', '-qam', 'Incoming change');
+  assert.throws(() => git('merge', '--no-commit', 'main'));
+  assert.equal(git('diff', '--name-only', '--diff-filter=U'), `${lock}\n${projectFile}`);
+  const snapshot = await readFile(join(tree, projectFile), 'utf8');
+  const project = { ...f.project, prepare: {
+    pod_command: 'echo rewritten > Podfile.lock; echo rewritten > project.pbxproj; echo "Could not load the local podspec" >&2; exit 1',
+  } };
+  await assert.rejects(prepareCopy(f.store, project, tree), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /CocoaPods could not update ios\/Podfile\.lock\. Could not load the local podspec/);
+    assert.doesNotMatch(error.message, /path .* is unmerged/);
+    return true;
+  });
+  assert.equal(await readFile(join(tree, projectFile), 'utf8'), snapshot);
+  assert.equal(await readFile(join(tree, lock), 'utf8'), 'incoming\n');
+  assert.equal(git('diff', '--name-only', '--diff-filter=U'), `${lock}\n${projectFile}`);
+});
+
 test('a pod pinned by Podfile.lock that upgraded packages no longer accept is updated by name, not left as a failure', async t => {
   const f = await fixture(t);
   await mkdir(join(f.repo, 'ios'));

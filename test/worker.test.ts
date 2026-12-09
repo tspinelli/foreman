@@ -14,6 +14,7 @@ import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { SECOND_OPINION_QUESTION } from '../src/worker/second-opinion.ts';
 import { researchTurns } from '../src/worker/research-probes.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
+import { lockEntries } from '../src/worker/lock-merge.ts';
 import { budgetFromReading, liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
 import { machineJobs } from '../src/worker/machine-jobs.ts';
@@ -1209,6 +1210,59 @@ test('scenario: a sensitive landing conflict directs the owner to Merge review',
   assert.ok(Array.isArray(stuck.merge_review?.checks?.passed));
   assert.equal(stuck.merge_review.checks.failed, undefined);
 });
+
+for (const manager of ['yarn', 'pnpm']) {
+  const lock = manager === 'yarn' ? 'yarn.lock' : 'pnpm-lock.yaml';
+  test(`scenario: a sensitive landing conflict regenerates ${lock} and keeps it from the merge agent`, async t => {
+    const f = await fixture(t);
+    const lockText = (task: boolean, incoming: boolean) => {
+      const packages = [...(task ? ['a'] : []), ...(incoming ? ['b'] : [])];
+      if (manager === 'yarn') return '# yarn lockfile v1\n\n' + packages.map(name => `${name}@^1.0.0:\n  version "1.0.0"\n\n`).join('');
+      const importer = (name: string, changed: boolean) => changed ? `{dependencies: {${name}: {specifier: '1.0.0', version: '1.0.0'}}}` : '{}';
+      const section = (name: string, entry: string) => packages.length
+        ? `${name}:\n` + packages.map(pkg => `  ${pkg}@1.0.0: ${entry}\n`).join('') : `${name}: {}\n`;
+      return `lockfileVersion: '9.0'\nimporters:\n  .: ${importer('a', task)}\n  packages/b: ${importer('b', incoming)}\n` +
+        section('packages', '{resolution: {integrity: hash}}') + section('snapshots', '{}');
+    };
+    await writeFile(join(f.repo, lock), lockText(false, false));
+    await writeFile(join(f.repo, '.gitignore'), '.fake-*\nnode_modules/\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'Add lockfile');
+    const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+    const remote = join(f.root, 'remote.git'), bin = join(f.root, 'bin'), calls = join(f.root, 'calls');
+    execFileSync('git', ['init', '-q', '--bare', remote]);
+    f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+    f.git('worktree', 'add', '-qb', branch, worktree, base);
+    await writeFile(join(worktree, lock), lockText(true, false));
+    await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
+    f.git('-C', worktree, 'commit', '-qam', 'Add A and update answer');
+    await writeFile(join(f.repo, lock), lockText(false, true));
+    await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+    await writeFile(join(f.repo, 'incoming.js'), 'export const incoming = true;\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'Add B and update answer'); f.git('push', '-q');
+    const regenerated = lockText(true, true), mergedLock = join(f.root, 'merged-lock'), seed = join(f.root, 'seed-lock');
+    await mkdir(bin);
+    await writeFile(mergedLock, regenerated);
+    await writeFile(join(bin, manager), `#!/bin/sh\nset -e\ntest -n "$(git ls-files -u -- '${lock}')"\ncp '${lock}' '${seed}'\ncp '${mergedLock}' '${lock}'\necho ran >> '${calls}'\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    t.after(() => { process.env.PATH = path; });
+    await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', gates: { sensitive: ['answer'] },
+      prepare: { install_command: 'mkdir -p node_modules' } });
+    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+    assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+    await f.start();
+    const stuck = await f.state('stuck');
+    assert.deepEqual(stuck.merge_review?.files, ['answer.js'], stuck.needs_you_reason);
+    const [attempt] = await f.store.readRuns(f.task.id);
+    const { prompt } = await f.store.readRunFiles(f.task.id, attempt.run);
+    assert.match(prompt, /^Conflicted files: answer\.js$/m);
+    assert.match(prompt, /^These files were merged without conflicts but you may edit them if the merged result needs it:\nincoming\.js\nDo NOT stage/m);
+    assert.equal(f.git('-C', worktree, 'show', ':' + lock), regenerated.trim());
+    assert.equal(f.git('-C', worktree, 'ls-files', '-u', '--', lock), '');
+    assert.equal(await readFile(calls, 'utf8'), 'ran\n');
+    assert.deepEqual(lockEntries(lock, await readFile(seed, 'utf8')), lockEntries(lock, regenerated));
+  });
+}
 
 test('scenario: a conflict resolved at landing comes back to Ready', async t => {
   const f = await fixture(t);
