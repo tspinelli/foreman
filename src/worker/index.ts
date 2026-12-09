@@ -5,6 +5,8 @@ import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
 import { Paused } from './verify-jobs.ts';
 import { shell, runCheck, confirmProblems, baselineProblems } from './check-runner.ts';
+import { startupShutdown, xcrunSimulator, type SimulatorRunner } from './launch-simulator.ts';
+import type { LaunchShell } from './launch-gate.ts';
 import { landingChecks } from './landing-checks.ts';
 import { refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
 import { providerQueued } from './provider-levels.ts';
@@ -175,11 +177,13 @@ export class Worker {
   #authGraceMs: number;
   #capturePage?: WithDemo;
   releasing?: () => unknown;
-  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: WithDemo } = {}) {
+  #simulator: SimulatorRunner;
+  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: WithDemo; simulator?: SimulatorRunner } = {}) {
     this.#capturePage = options.capturePage;
     this.releasing = options.releasing;
     this.#authGraceMs = options.authGraceMs ?? 5 * 60000;
     this.store = store;
+    this.#simulator = options.simulator ?? xcrunSimulator;
     this.#improvements = new ImprovementRunner(store);
   }
   pauseForRestart() { this.#paused = true; }
@@ -196,7 +200,7 @@ export class Worker {
   resume() { this.#paused = false; this.#pass.request(); void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;
-    this.#closed = false;
+    this.#closed = false; void startupShutdown(this.store, this.#simulator);
     for (const task of await this.store.listTasks()) { this.#recovering.add(task.id); await recoverCheckActivity(this.store, task); }
     this.store.changes.on('proposal', this.#finishedProposals.changed);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
@@ -1093,7 +1097,7 @@ export class Worker {
   #landingCheckHost() {
     return { store: this.store, task: this.#task.bind(this), event: this.#event.bind(this), gateSave: this.#gateSave.bind(this), prepareTaskCopy: this.#prepareTaskCopy.bind(this), shell: this.#shell.bind(this), runCheck: this.#runCheck.bind(this), baselineProblems: this.#baselineProblems.bind(this), confirmProblems: this.#confirmProblems.bind(this) };
   }
-  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false) { return shell(this.#checkHost(), ctx, command, cwd, log, origin, clearBy, gateBuild, tests, isolate, testsGate); }
+  #shell(...args: Parameters<LaunchShell>) { return shell(this.#checkHost(), ...args); }
   async #finishReport(ctx: Context, project: Project, task: Task, cwd: string) {
     const decision = task.decision!;
     const date = new Date().toISOString().slice(0, 10);
@@ -1503,25 +1507,18 @@ export class Worker {
   #verifyHost() {
     const worker = this;
     return {
-      get store() { return worker.store; },
+      ...this.#landingCheckHost(),
       get releasing() { return worker.releasing; },
+      get simulator() { return worker.#simulator; },
       gateOutcomes,
-      task: this.#task.bind(this),
       save: this.#save.bind(this),
       move: this.#move.bind(this),
-      event: this.#event.bind(this),
-      gateSave: this.#gateSave.bind(this),
-      prepareTaskCopy: this.#prepareTaskCopy.bind(this),
       saveRemainingChanges: this.#saveRemainingChanges.bind(this),
       codingResult: this.#codingResult.bind(this),
       refreshScreenshotEvidence: this.#refreshScreenshotEvidence.bind(this),
       reviewMaterial: this.#reviewMaterial.bind(this),
       runReview: this.#runReview.bind(this),
-      shell: this.#shell.bind(this),
-      runCheck: this.#runCheck.bind(this),
       stopScreenshots: this.#stopScreenshots.bind(this),
-      baselineProblems: this.#baselineProblems.bind(this),
-      confirmProblems: this.#confirmProblems.bind(this),
       updateScreenshots: this.#updateScreenshots.bind(this),
       reviewHost: () => this.#reviewHost(),
     };

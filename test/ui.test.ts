@@ -446,7 +446,7 @@ test('Settings opens the section in the address and writes the section when sele
   assert.equal(root.querySelector('#settings-agents').hidden, false);
 });
 
-test('Project settings give every existing field one home across six sections', async () => {
+test('Project settings give every existing field one home across six sections', async t => {
   const ui = new URL('../src/ui/', import.meta.url);
   const [page, fields, setup] = await Promise.all(['page-project-settings.js', 'project-fields.js', 'setup.js'].map(file => readFile(new URL(file, ui), 'utf8')));
   const stripImports = (source: string) => source.replace(/^import .*$/gm, '').replace(/^export /gm, '');
@@ -454,7 +454,7 @@ test('Project settings give every existing field one home across six sections', 
     stripImports(fields),
     stripImports(setup.slice(setup.indexOf('const esc'), setup.indexOf('export function setupProject('))),
     page.slice(page.indexOf('const sections ='), page.indexOf('export const projectSettings')),
-    'const setupModule = { retentionField }; ({ projectPanels, projectFields, sections })',
+    'const setupModule = { retentionField }; ({ projectPanels, projectFields, sections, anchors })',
   ].join('\n'), {
     store: { overview: {} }, pcOf: () => 'blue', PROJECT_COLORS: ['blue'], testFileLimits: [1, 2],
     jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String,
@@ -488,6 +488,29 @@ test('Project settings give every existing field one home across six sections', 
     assert.equal(placed.filter(value => value === id).length, 1, id);
   }
   assert.match(html, /Build number source[\s\S]*Xcode project version, then the BUILD file/);
+  await t.test('the release launch setup link opens its details in Checks', async () => {
+    assert.equal(render.anchors['#release-launch'], 'checks');
+    const checks = html.split('id="settings-checks"')[1].split('<section class="stack settings-panel"')[0];
+    assert.match(checks, /<details class="adv" id="release-launch"[\s>]/);
+    const checkbox = /<input type="checkbox" id="pf-release-launch-check"[^>]*>/;
+    assert.match(checks, checkbox);
+    assert.doesNotMatch(checks.match(checkbox)![0], /\bchecked\b/);
+    const enabled = render.projectPanels({ ...project, release_launch_check: true }, branches, '/tmp/trial');
+    assert.match(enabled.match(checkbox)?.[0] ?? '', /\bchecked\b/);
+    const task = await readFile(new URL('page-task.js', ui), 'utf8');
+    assert.match(task, /const visibleGates = .*\.filter\(g => g\.key !== "launch" \|\| this\.project\?\.release_launch_check === true\)/);
+    assert.match(task, /checks: .*visibleGates\.map\(/);
+    assert.match(task, /if \(flags.size === 1 && !t.gates\?\.some\(g => g.key === "launch"\)\) return;/);
+    const builds = await readFile(new URL('../src/server/builds.ts', import.meta.url), 'utf8');
+    assert.match(builds, /release_launch_check: project.release_launch_check/);
+    const openAnchor = page.match(/if \(Object\.hasOwn\(anchors, location\.hash\)\) \{[\s\S]*?\n      \}/)?.[0];
+    assert.ok(openAnchor);
+    const details = { open: false, scrollIntoView() {}, closest: (selector: string) => selector === 'details' ? details : null };
+    runInNewContext(openAnchor, { anchors: render.anchors, location: { hash: '#release-launch' }, document: {
+      getElementById: (id: string) => id === 'release-launch' ? details : null,
+    } });
+    assert.equal(details.open, true);
+  });
 });
 
 test('Project settings save the base and quick lane separately, and Undo only the last edit', async () => {

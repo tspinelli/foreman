@@ -83,7 +83,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
       (task.replan ? task.replan.same_scope : task.auto_plan || task.size === 'small' &&
         !(task.lane === 'full' && task.lane_source === 'owner') && !task.jira_key && !task.from_research && !task.suggested_from)) state = 'queued';
   if (action === 'accept-anyway' && !secretsStopped &&
-    !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || (task.landing || task.worker?.landing_fix?.gate === g.key) && task.needs_you_reason.startsWith(landingCheckStop)))) state = undefined;
+    !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key :
+      (g.key === 'launch' ? g.rounds >= 1 && task.needs_you_reason.startsWith(`${g.name} still fails after one fix attempt:`) : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`)) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || (task.landing || task.worker?.landing_fix?.gate === g.key) && task.needs_you_reason.startsWith(landingCheckStop)))) state = undefined;
   if (task.feature_work) {
     const allowed = task.feature_work.action === 'try' ? ['cancel'] :
       ['stuck', 'landed', 'retry', 'more-budget', 'use-resolution', 'resolve-myself', 'cancel',

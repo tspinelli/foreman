@@ -13,7 +13,7 @@ const sections = {
   preparation: "Preparation and shared files",
 };
 
-const anchors = { "#pf-setup-review": "preparation", "#pf-adv": "preparation", "#project-map": "preparation" };
+const anchors = { "#pf-setup-review": "preparation", "#pf-adv": "preparation", "#project-map": "preparation", "#release-launch": "checks" };
 
 function panel(id, body) {
   return `<section class="stack settings-panel" id="settings-${id}" aria-labelledby="settings-title-${id}" hidden>

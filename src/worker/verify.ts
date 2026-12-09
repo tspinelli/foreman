@@ -21,6 +21,7 @@ import { recordTestUpdates } from './test-updates.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
 import { recordLaunchCheck } from './launch-check.ts';
+import { launchEnabled, launchGates } from './launch-gate.ts';
 export { unrunNote } from './unrun-tests.ts';
 
 interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildCommand'> {
@@ -85,15 +86,16 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
     const parallel = true;
     const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !(await reviewState()).corrected;
+    const launch = changed ? await launchGates(project, task, files) : undefined;
     await host.save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
       const gate = task.gates!.find(g => g.key === pending.gate)!;
       gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
-      if (changed) {
+      if (launch) {
         for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';
         // A fix may introduce sensitive files; additions to policy must also be enforced.
-        const required = requiredGates(project, task, files);
-        for (const previous of task.gates!) if (!required.some(g => g.key === previous.key)) required.push(previous);
+        const required = [...requiredGates(project, task, files), ...launch];
+        for (const previous of task.gates!) if (previous.key !== 'launch' && !required.some(g => g.key === previous.key)) required.push(previous);
         task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
       }
       task.worker!.result = result;
@@ -162,7 +164,8 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
     let task = await host.task(ctx);
     if (!task.gates) {
       const files = await changedFiles(task, project, ctx.controller.signal);
-      task = await host.save(ctx, task => ({ ...task, gates: requiredGates(project, task, files) }));
+      const launch = await launchGates(project, task, files);
+      task = await host.save(ctx, task => ({ ...task, gates: [...requiredGates(project, task, files), ...launch] }));
     }
     for (const key of ['review', 'security'] as const) {
       const entry = task.arbitration?.[key];
@@ -183,7 +186,8 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         const result = await host.codingResult(ctx, project, 'code', cwd);
         await host.prepareTaskCopy(ctx, project, task);
         const files = await changedFiles(task, project, ctx.controller.signal);
-        task = await host.save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        const launch = await launchGates(project, task, files);
+        task = await host.save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = [...requiredGates(project, task, files), ...launch].map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         source = 'chat';
         task = await host.refreshScreenshotEvidence(ctx, task);
         task = await recordWeakening(host, ctx, project, task, source);
@@ -193,7 +197,9 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const files = await changedFiles(task, project, ctx.controller.signal);
       const measured = task.lane === 'fast';
       task = await checkLane(host, ctx, project, task);
-      const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
+      if (!launchEnabled(project) && task.gates!.some(g => g.key === 'launch'))
+        task = await host.save(ctx, current => ({ ...current, gates: current.gates!.filter(g => g.key !== 'launch') }));
+      const additional = [...requiredGates(project, task, files), ...await launchGates(project, task, files)].filter(required => !task.gates!.some(g => g.key === required.key));
       if (additional.length) task = await host.save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
       for (const passed of task.gates!.filter(g => g.status === 'passed')) {
         if (passed.key !== 'review' && passed.key !== 'security') continue;
@@ -203,13 +209,14 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           task = await host.gateSave(ctx, passed.key, { status: 'pending' });
         }
       }
-      const pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
+      let pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
       if (!pending.length) {
         if (!measured) await recordChangeSize(host, ctx, project, task);
         await recordLaunchCheck(host, ctx, project, task, files, cwd);
         return;
       }
-      const gateHost = { store: host.store, releasing: host.releasing, gateSave: host.gateSave, event: host.event, runReview: host.runReview, shell: host.shell, runCheck: host.runCheck, stopScreenshots: host.stopScreenshots, baselineProblems: host.baselineProblems, confirmProblems: host.confirmProblems, updateScreenshots: host.updateScreenshots, buildCommand };
+      if (pending.length > 1) pending = pending.filter(g => g.key !== 'launch');
+      const gateHost = { ...host, buildCommand };
       const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
       // Starting a review removes shared files that agents may not read.
@@ -244,7 +251,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         const phase = task.arbitration?.[gate.key as ReviewGate]?.phase;
         if (reviewed && !failure && (phase === 'scoped' || phase === 'final'))
           await acceptRuling(host.reviewHost(), ctx, project, task, gate.key as ReviewGate, reviewed, detail);
-        else await host.gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
+        else await host.gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : gate.key === 'launch' ? { log, command } : log ? { log } : {}) });
         await host.event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
         const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
@@ -292,13 +299,13 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
             throw new Interrupted(headline);
           }
         }
-        if (landingFix || projectProblem || gate.rounds >= 2) {
+        if (landingFix || projectProblem || gate.rounds >= (gate.key === 'launch' ? 1 : 2)) {
           const result = (await host.task(ctx)).worker!.result!;
           const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
           await host.save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
           await host.move(ctx, 'stuck', headline?.startsWith(checkSetupStop) ? headline : landingFix
             ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${(headline ?? firstLine(detail)).replace(/[.!]+$/, '')}.`
-            : projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
+            : projectProblem ? detail : `${gate.name} still fails after ${gate.key === 'launch' ? 'one fix attempt' : 'two fix attempts'}: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
           throw new Interrupted('A required gate still fails.');
         }
         // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.

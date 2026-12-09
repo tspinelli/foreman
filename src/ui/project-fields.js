@@ -24,7 +24,9 @@ export function projectFieldGroups(pr, branches) {
       <div><label for="pf-build-command">Simulator compile command</label><input id="pf-build-command" class="path" type="text" value="${esc(pr.build_gate?.command || "")}" aria-describedby="pf-build-command-hint"><p class="hint" id="pf-build-command-hint">Use a command that compiles without signing, installing or launching the app.</p></div>
       <p class="hint" data-build-time></p>
     </div></details>
-    ${pr.id ? `<details class="adv" data-release-launch><summary>Release build launch check</summary><div class="form">
+    ${pr.id ? `<details class="adv" id="release-launch" data-release-launch><summary>Release build launch check</summary><div class="form">
+      <label><input type="checkbox" id="pf-release-launch-check" aria-describedby="pf-release-launch-check-hint" ${pr.release_launch_check === true ? "checked" : ""}> Launch a release build on a simulator before a task is ready</label>
+      <p class="hint" id="pf-release-launch-check-hint">When on, Foreman builds a release copy of each app change and opens it on its own simulator after the other checks pass. App tasks take several minutes longer. Off by default.</p>
       <div class="actions flush"><button type="button" class="quiet" disabled>Use the detected command</button></div>
       <p class="hint prose" data-release-launch-detection role="status">Looking for a release simulator build command…</p>
       <div><label for="pf-release-launch-command">Release simulator build command</label>
@@ -116,6 +118,7 @@ export function readTryFields(v) {
   return {
     try: tryTargets(v("pf-try")),
     release_target: document.getElementById("pf-release-target")?.value,
+    release_launch_check: document.getElementById("pf-release-launch-check")?.checked,
     release_launch_command: document.getElementById("pf-release-launch-command")?.value.trim(),
     screen_proof: { enabled: document.getElementById("pf-screen-proof").checked, command: v("pf-screen-proof-command") },
   };

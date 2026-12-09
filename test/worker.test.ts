@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile, readdir } from 'node:fs/promises';
+import { chmod, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate, ResearchReport } from '../src/core/types.ts';
@@ -8,6 +8,7 @@ import { renderResearch } from '../src/core/research.ts';
 import { existsSync } from 'node:fs';
 import { createServer } from '../src/server/app.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { SECOND_OPINION_QUESTION } from '../src/worker/second-opinion.ts';
@@ -20,6 +21,55 @@ import { admitLight, setMachineReader } from '../src/worker/machine.ts';
 import { admitTaskStarts, finishTaskStart } from '../src/worker/task-shadow.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 import { idleSchedulerReading } from './process-fixture.ts';
+
+test('scenario: release launch runs last, gets one fix round, then Accept anyway lands it', async t => {
+  const f = await fixture(t, 'fix-round preserve-latest-export', true);
+  const bin = join(f.repo, 'bin');
+  await mkdir(bin);
+  const script = join(bin, 'xcodebuild');
+  await writeFile(script, `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -derivedDataPath ]; then
+    mkdir -p "$2/Build/Products/Release-iphonesimulator/Fake.app"
+    exit $?
+  fi
+  shift
+done
+exit 1
+`);
+  await chmod(script, 0o755);
+  f.git('add', 'bin');
+  f.git('commit', '-qm', 'Add fake simulator build');
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' }, release_launch_check: true, release_launch_command: './bin/xcodebuild -sdk iphonesimulator -configuration Release build' }, 'trial');
+  let launches = 0;
+  await f.start(false, { simulator: {
+    create: async () => 'owned', exists: async () => true, shutdown: async () => {}, erase: async () => {}, boot: async () => {}, install: async () => {},
+    bundleId: async () => 'com.example.fake',
+    launch: async () => {
+      const task = await f.store.getTask(f.task.id);
+      assert.equal(task.gates?.find(gate => gate.key === 'tests')?.status, 'passed');
+      assert.ok(task.gates?.every(gate => gate.key === 'launch' || ['passed', 'skipped'].includes(gate.status)));
+      return ++launches;
+    },
+    alive: async () => true, crashReport: async () => 'Fixture crash: missing dynamic import', logTail: async () => 'Fixture simulator output',
+  } });
+  const stopped = await f.state('stuck');
+  const gate = stopped.gates.find((gate: Gate) => gate.key === 'launch');
+  assert.equal(launches, 2);
+  assert.equal(gate.status, 'failed');
+  assert.equal(gate.rounds, 1);
+  assert.match(gate.detail, /Fixture crash: missing dynamic import/);
+  const fix = (await f.store.readRuns(f.task.id)).findLast(run => run.step === 'code');
+  assert.match((await f.store.readRunFiles(f.task.id, fix!.run)).prompt, /Fixture crash: missing dynamic import/);
+  assert.match(stopped.needs_you_reason, /after one fix attempt/);
+  assert.equal(stuckReason(stopped.needs_you_reason).key, 'fix-rounds');
+  const events = await f.store.readEvents(f.task.id);
+  const firstLaunch = events.findIndex(event => event.type === 'gate-started' && event.data.gate === 'launch');
+  assert.ok(firstLaunch > events.findIndex(event => event.type === 'check-passed' && event.data.gate === 'tests'));
+  assert.ok(events.slice(0, firstLaunch).some(event => event.type === 'check-failed' && event.data.gate === 'tests'));
+  const accepted = await f.store.transition(f.task.id, 'accept-anyway');
+  assert.ok(accepted.ok && accepted.task.state === 'landing');
+});
 
 test('research saves its confidence, method and files alongside its sources', async t => {
   const f = await fixture(t);

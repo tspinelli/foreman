@@ -21,6 +21,7 @@ import { commandDir, gateCommand, gateScope } from './config.ts';
 import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
+import { launchOutput } from './launch-gate.ts';
 
 interface CheckHost {
   store: ForemanStore;
@@ -32,8 +33,8 @@ interface CheckHost {
 
 export const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 
-export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false) {
-  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
+export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>) {
+  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
   if (testsGate) requireTestsTime(ctx, task);
   const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
@@ -46,7 +47,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   // Playwright can write a missing baseline while reporting a failure. An ordinary retry must see the same inputs.
   const watchMissing = !native && /\b(?:playwright test|(?:npm|pnpm|yarn) run)\b/.test(command) && !command.includes('--update-snapshots');
   const untrackedSnapshots = async () => (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ':(glob)**/*-snapshots/**/*'], signal)).split('\0').filter(Boolean);
-  let copyRoot: string | undefined, processPid: number | undefined, commit: string | undefined;
+  let copyRoot: string | undefined, processPid: number | undefined, commit: string | undefined, buildTree: string | undefined;
   let release: BuildRelease | undefined;
   let cacheRelease: (() => void) | undefined, tracker: ReturnType<typeof cacheRetryTracker> | undefined;
   let clean = false, buildStarted = 0, attemptStarted = 0;
@@ -64,7 +65,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
       shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
       project: native ? undefined : project.id,
-      landingTests, heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
+      landingTests, launchCheck: Boolean(afterBuild), heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
       tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
       onWait: (reason, _holder, kind) => host.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
     });
@@ -85,6 +86,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       if (useBuildCopy) {
         clean = (await buildSpeed(host.store, project)).next.clean;
         const snapshot = await syncBuildCopy(host.store, project, task, signal), { copy } = snapshot;
+        buildTree = snapshot.tree;
         await prepareCopy(host.store, project, copy, { slotHeld: true, slot: release, signal, taskId: gateBuild ? undefined : ctx.id, log: async text => { output(text + '\n'); } });
         await verifyBuildTree(copy, snapshot, signal);
         if (gateBuild) {
@@ -99,6 +101,11 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     }
     if (!copyRoot) await refreshReferenceLinks(project, cwd, host.store);
     const env = subscriptionEnvironment();
+    if (afterBuild) {
+      if (!useBuildCopy) throw new Error('Foreman needs a build copy before it can check the release app.');
+      await launchOutput(command, cwd, host.store, project);
+      delete env.XCODE_XCCONFIG_FILE;
+    }
     const cache = native && useBuildCopy
       ? await xcodeCacheRun(host.store, project, script, env, project.xcode_cache !== false && await simulatorCommand(command, project, cwd), cwd)
       : { command: script, env };
@@ -123,15 +130,16 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     }, origin, tests?.command === command && !isolate ? tests : undefined)), Boolean(node));
     await testOutput.settled();
     signal.throwIfAborted();
+    if (result.exit === 0 && afterBuild) await afterBuild(cwd, buildTree!);
     buildStarted = tracker?.retriedAt ?? buildStarted;
-    if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Date.now() - buildStarted, clean);
+    if (!gateBuild && !afterBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Date.now() - buildStarted, clean);
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
     if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
     if (error instanceof MachineStillBusy) throw error;
     const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
     if (error instanceof ReferenceError) throw error;
-    result = { exit: 1, output: outputText, busy: false };
+    result = { exit: 1, output: outputText, busy: false, ...(afterBuild ? { setupFailure: outputText } : {}) };
   } finally {
     try {
       buildStarted = tracker?.retriedAt ?? buildStarted;

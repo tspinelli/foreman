@@ -26,6 +26,7 @@ export function taskBuildSettings(project: Project) {
   return {
     try: project.try?.map(t => /{dev/.test(t.full) ? t : { name: t.name }),
     release: Boolean(project.release),
+    release_launch_check: project.release_launch_check,
     last_build: project.last_build,
   };
 }

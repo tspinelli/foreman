@@ -17,7 +17,7 @@ export function simulatorStatus(installed: 'development' | 'release' | 'missing'
   return { status: 'build', installed: label, reason: native || 'Build and install this task to try it.' };
 }
 
-async function resolveCommand(command: string, cwd: string) {
+export async function resolveCommand(command: string, cwd: string) {
   command = command.trim().match(/^zsh -l(?:i)?c\s+(['"])(.*)\1$/)?.[2] ?? command.trim();
   const recipe = command.match(/^just ([\w-]+)$/)?.[1];
   if (recipe) {

@@ -25,7 +25,7 @@ const reasons: [RegExp, string, string][] = [
   [/^This task's branch also contains work from /i, 'absorbed-work', 'Task branch contains other work'],
   [/^Foreman can't tell where this task's work starts/i, 'fork-point', 'Cannot find the start of the task branch'],
   [/still fails after the arbiter's scoped round and your extra round/i, 'arbiter-final', 'Review still failing after the extra round'],
-  [/still fails after two fix attempts/i, 'fix-rounds', 'Checks or review still failing after two fix rounds'],
+  [/still fails after (?:one fix attempt|two fix attempts)\b/i, 'fix-rounds', 'Checks or review still failing after one or more fix rounds'],
   [/This check cannot pass on the base either:/i, 'check-setup', 'Check needs project setup'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
   [/^The Tests gate ran out of its time budget/i, 'tests-budget', 'Tests ran out of time'],

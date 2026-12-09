@@ -1,15 +1,15 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { shellQuote } from '../core/files.ts';
 import { setupSource } from '../core/repositories.ts';
 import type { Project } from '../core/types.ts';
 import { launchTargets, pickLaunchTarget } from './launch-check.ts';
+import { resolveCommand } from './try-simulator.ts';
 
-const quote = (value: string) => /^[\w./-]+$/.test(value) ? value : shellQuote(value);
-const unquote = (word: string) => word.replace(/'([^']*)'|"([^"]*)"/g, (_, single, double) => single ?? double);
-const shellWord = /(?:^|\s+)((?:'[^']*'|"[^"\\`$]*"|[^\s'"\\;&|<>()`$])+)(?=\s|$)/g;
+export const quote = (value: string, force = false) => !force && /^[\w./=+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+export const unquote = (word: string) => word.replace(/'([^']*)'|"([^"]*)"/g, (_, single, double) => single ?? double);
+export const shellWord = /(?:^|\s+)((?:'[^']*'|"[^"\\`$]*"|[^\s'"\\;&|<>()`$])+)(?=\s|$)/g;
 
-function option(args: string[], name: string) {
+export function option(args: string[], name: string) {
   const flag = new RegExp(`^--?${name}(?:=|$)`);
   const index = args.findIndex(arg => flag.test(arg));
   if (index < 0) return;
@@ -20,13 +20,17 @@ function option(args: string[], name: string) {
 export async function releaseLaunchBuild(project: Project, cwd: string) {
   if (project.release_launch_command?.trim()) return { command: project.release_launch_command, source: 'setting' as const };
   const targets = await launchTargets(project, cwd);
-  if (!targets.length) return { reason: 'This project has no app Try it target.' };
+  if (!targets.length) return { reason: 'This project has no app Try it target.', no_app: true };
   const name = await pickLaunchTarget(project, cwd, targets);
   const target = targets.find(target => target.name === name);
-  if (!target) return { reason: 'No app Try it target names a Release configuration.' };
-
-  const full = target.full.trim();
-  let command = full.match(/^zsh -l(?:i)?c\s+(['"])(.*)\1$/)?.[2] ?? full;
+  let command = target ? await resolveCommand(target.full, cwd) : '';
+  if (!target) {
+    for (const candidate of targets.filter(item => /(?:^|[\s'"])just [\w-]+/.test(item.full))) {
+      const recipe = await resolveCommand(candidate.full, cwd);
+      if (/(?:^|\s)--?configuration[\s=]+['"]?Release[\w.-]*(?=$|[\s'"])/.test(recipe)) { command = recipe; break; }
+    }
+  }
+  if (!command) return { reason: 'No app Try it target names a Release configuration.' };
   const script = command.match(/^npm\s+run\s+([\w:-]+)(?=\s|$)/)?.[1];
   if (script) {
     let value: unknown;

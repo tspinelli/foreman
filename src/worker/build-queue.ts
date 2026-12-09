@@ -20,7 +20,7 @@ export interface BuildOptions {
   tests?: TestSlot;
   refreshTests?: () => Promise<{ tests?: TestSlot } | undefined>;
   kind?: HeavyKind; label?: string; resource?: string; project?: string;
-  heavy?: string; landingTests?: boolean;
+  heavy?: string; landingTests?: boolean; launchCheck?: boolean;
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
 }
@@ -29,7 +29,7 @@ interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string; rank?: SchedulerJob['rank'];
-  heavy?: string; landingTests?: boolean; ownerTryOverlap?: boolean;
+  heavy?: string; landingTests?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean;
   checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
 }
@@ -300,7 +300,9 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           return { paused: true };
         }
         // Keep the shared folder and test-isolation protections across Foreman processes.
-        const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests));
+        const usesDeviceOrRelease = (other: Job) => kind(other) === 'release' || (kind(other) === 'try-owner' && other.heavy);
+        const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests)
+          || job.launchCheck && usesDeviceOrRelease(other) || other.launchCheck && usesDeviceOrRelease(job));
         const heavy = job.landingTests && state.holders.find(other => other.heavy);
         const landing = !ownerTry && kind(job) !== 'release' && (job.heavy || job.landingTests)
           && state.holders.find(other => other.landingTests);
@@ -370,7 +372,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
   const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, recovery: opts.recovery,
-    heavy: opts.heavy, landingTests: opts.landingTests,
+    heavy: opts.heavy, landingTests: opts.landingTests, launchCheck: opts.launchCheck,
     checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow.project ?? opts.project : undefined,
     queued_at: Date.now(), build_pid: recoveringPid };
   let reported: { holder?: string; reason: string } | undefined;

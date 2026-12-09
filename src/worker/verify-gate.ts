@@ -16,14 +16,17 @@ import { releaseBlocksNewWork } from './task-shadow.ts';
 import { releaseTaskSlotWait } from './task-budget.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { sortFailures, updateCommands, uiFile } from './snapshots.ts';
+import { launchCommand, runLaunchGate, type LaunchShell } from './launch-gate.ts';
+import type { SimulatorRunner } from './launch-simulator.ts';
 
 type VerifyHost = {
   store: ForemanStore;
+  simulator: SimulatorRunner;
   releasing?: () => unknown;
   gateSave(ctx: Context, key: string, update: Partial<Gate>): Promise<Task>;
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
   runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
-  shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, build?: boolean): Promise<{ exit: number; output: string; ms?: number; at?: string; commit?: string; releaseInterrupted: boolean }>;
+  shell: LaunchShell;
   runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
   baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string }>;
@@ -39,6 +42,8 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   const landingFix = !model && task.worker?.landing_fix?.gate === gate.key ? task.worker.landing_fix : undefined;
   const landingCommand = landingFix?.command;
   if (landingCommand) command = landingCommand;
+  const launch = gate.key === 'launch' ? await launchCommand(host.store, project) : undefined;
+  if (launch) ({ command, reason } = launch);
   const tests = gate.key === 'tests' && !landingCommand ? await planTests(host.store, project, cwd, files, ctx.controller.signal, Boolean(gate.landing_tests), task.base) : undefined;
   if (tests) command = tests.command || undefined;
   const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, narrow_tests: Boolean(tests), landing: Boolean(gate.landing_tests) } : {}) };
@@ -71,6 +76,14 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   } else if (!command && tests) {
     ({ detail, ...testFields } = testDetails(tests, ''));
   } else if (!command) detail = reason!;
+  else if (launch) {
+    const runs = await host.store.readRuns(ctx.id);
+    const output = `${Math.max(0, ...runs.map(run => run.run))}/gate-launch-${gate.rounds}.log`;
+    const result = await runLaunchGate(host, ctx, project, task, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', output), launch);
+    detail = result.detail;
+    if (result.status === 'failed') { failure = result.failure; log = output; }
+    if (result.status === 'skipped') command = undefined;
+  }
   else if (gate.key === 'build') {
     const runs = await host.store.readRuns(ctx.id);
     log = `${Math.max(0, ...runs.map(run => run.run))}/gate-build-${task.build_runs?.length ?? 0}.log`;
