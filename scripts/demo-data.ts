@@ -115,7 +115,7 @@ else {
       reply_to: 'demo-chat', text: 'The Saved screen is a good place to show which guides are ready to read offline.',
       suggestions: [{ type: 'task', title: 'Show download status on saved guides', request: 'Show a short download status on each saved guide. Check that it remains visible offline.' }] });
     const bird = await store.getProject('ibird-react');
-    await store.writeProject({ ...bird, repo: '/private/tmp/foreman-demo-ibird-react', try: [
+    await store.writeProject({ ...bird, repo: '/private/tmp/foreman-demo-ibird-react', release_launch_check: true, try: [
       { name: 'iPhone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' },
       { name: 'iPad', full: 'just sim-ipad', fast: 'npx expo start --dev-client' },
       { name: 'iPhone Duo', full: 'just sim-duo', fast: 'npx expo start --dev-client' },
@@ -289,12 +289,12 @@ else {
       await store.writeNote('field-guide', note, content);
       await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
     }
-    for (const [variant, title] of [
-      ['installed', 'Check the installed photo labels at launch'],
-      ['choose', 'Choose a release build for the photo labels'],
-      ['unknown', 'Verify the photo labels on the iPhone simulator'],
-      ['confirmed', 'Review confirmed photo labels on Demo iPhone'],
-    ]) {
+    for (const [variant, title, status, detail] of [
+      ['installed', 'Check the installed photo labels at launch', 'passed', 'The app stayed open for 20 seconds.'],
+      ['choose', 'Choose a release build for the photo labels', 'skipped', 'Not set up: Set a release simulator build command in Project settings.'],
+      ['unknown', 'Verify the photo labels on the iPhone simulator', 'failed', 'The app closed 2 seconds after launch.'],
+      ['confirmed', 'Review confirmed photo labels on Demo iPhone', undefined, undefined],
+    ] as const) {
       const task = await store.createTask('ibird-react', { title, request: 'Open the release build after updating the photo labels.' });
       const changes = await demoChanges(await store.path('cache'), task.id);
       const launch_check: NonNullable<Task['launch_check']> = { files: ['photo-label.js'] };
@@ -304,7 +304,10 @@ else {
         else Object.assign(launch_check, { target: 'Phones', installed_at: task.updated, installed_tree: tree });
         if (variant === 'confirmed') Object.assign(launch_check, { installed_on: ['Demo iPhone'], confirmed_at: task.updated });
       }
-      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: readyReason, launch_check }));
+      const log = status === 'failed' ? '0/gate-launch-0.log' : undefined;
+      if (log && detail) await atomicWrite(join(dirname(await store.taskFile(task.id)), 'runs', log), detail);
+      const gates = status ? [{ key: 'launch', name: 'Release build launches', why: 'This change touches app source.', status, detail, rounds: 0, log }] : undefined;
+      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: readyReason, launch_check, gates }));
     }
     const stuck = await store.createTask('ibird-react', { title: 'Keep photo labels after the gallery reloads',
       request: 'Keep the bird name and view angle available after reloading the gallery.' });

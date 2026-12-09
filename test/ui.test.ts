@@ -19,7 +19,34 @@ import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.j
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
-import { cacheUsage, deepReviewLabel } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel, esc } from '../src/ui/view-helpers.js';
+import { launchCheckCard } from '../src/ui/page-task-changes.js';
+
+test('the optional release build card shows the enabled launch gate result', () => {
+  const view = { targets: [] };
+  const enabled = { release_launch_check: true };
+  const card = (status: string, detail: string, project = enabled, installView: typeof view | null = view) =>
+    launchCheckCard({ launch_check: { files: [] }, gates: [{ key: 'launch', status, detail, log: '0/gate-launch-0.log' }] }, installView, esc, project);
+  assert.match(card('passed', 'The app stayed open.'), /class="hint prose">Release build launch check passed\. The app stayed open\./);
+  for (const reason of ['Not set up: Choose a build command.', "Foreman's check could not run: The simulator was unavailable.", 'Network access was unavailable.']) {
+    const html = card('skipped', reason);
+    assert.ok(html.includes('Release build launch check skipped. ' + esc(reason)));
+    assert.doesNotMatch(html, /class="inline-error prose"|See log in Checks/);
+  }
+  const failed = card('failed', 'The app closed with <SIGABRT>.', enabled, null);
+  assert.match(failed, /class="inline-error prose">Release build launch check failed\. The app closed with &lt;SIGABRT&gt;\./);
+  assert.match(failed, /data-tab="checks">See log in Checks/);
+  assert.match(failed, /<h2>Release build launch check<\/h2>/);
+  assert.doesNotMatch(failed, /Optional: release build on your device|id="launch-check-action"|Show the rest/);
+  const longDetail = 'a'.repeat(220) + '<' + 'b'.repeat(79);
+  const longFailure = card('failed', longDetail, enabled, null);
+  assert.match(longFailure, /failed\. a{220}…\s/);
+  assert.match(longFailure, /<\/p>\s*<details class="more" id="launch-check-detail"><summary>Show the rest<\/summary><div class="prose">&lt;b{79}<\/div><\/details>/);
+  const off = { release_launch_check: false };
+  assert.match(card('failed', 'The app closed.', off), /Optional: release build on your device/);
+  assert.doesNotMatch(card('failed', 'The app closed.', off), /Release build launch check|See log in Checks/);
+  assert.equal(card('failed', 'The app closed.', off, null), '');
+});
 
 test('retryNote explains automatic landing for feature updates only', () => {
   assert.equal(retryNote({ feature_work: { action: 'sync' } }),

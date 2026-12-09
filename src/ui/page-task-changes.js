@@ -55,7 +55,16 @@ export function launchWaitingCard(waiting, esc) {
 }
 
 export function launchCheckCard(task, view, esc, project) {
-  if (!view) return "";
+  const gate = project?.release_launch_check === true ? task.gates?.find(g => g.key === "launch") : undefined;
+  const detail = gate?.detail || "";
+  const remainingDetail = detail.slice(220);
+  const result = gate && ["passed", "skipped", "failed"].includes(gate.status)
+    ? `<p class="${gate.status === "failed" ? "inline-error" : "hint"} prose">Release build launch check ${gate.status}.${detail ? " " + esc(detail.slice(0, 220)) : ""}${remainingDetail ? "…" : ""}
+      ${gate.status === "failed" && gate.log ? '<button type="button" class="quiet" data-tab="checks">See log in Checks</button>' : ""}</p>
+      ${remainingDetail ? `<details class="more" id="launch-check-detail"><summary>Show the rest</summary><div class="prose">${esc(remainingDetail)}</div></details>` : ""}` : "";
+  if (!view && gate?.status !== "failed") return "";
+  const heading = `<section class="card stack"><h2>${view ? "Optional: release build on your device" : "Release build launch check"}</h2>`;
+  if (!view) return `${heading}${result}</section>`;
   const { target, files } = task.launch_check;
   const device = project?.try?.some(t => t.name === target && t.full?.includes("{device}"));
   const installedOn = view.installed_on?.join(", ") || target;
@@ -64,7 +73,8 @@ export function launchCheckCard(task, view, esc, project) {
     <select id="launch-target" aria-describedby="launch-target-help">${view.targets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
     <div class="actions"><button type="button" id="launch-check-action" class="primary">Use this as the release build</button></div></div>`
     : '<p class="empty">No device or simulator targets are available. Check the Try it targets in Project settings.</p>';
-  return `<section class="card stack"><h2>Optional: release build on your device</h2>
+  return `${heading}
+    ${result}
     <p class="hint">This task changes app code. You can install a release build on your device first${device ? ": under Connected devices, tick your phone and press Install on selected devices." : "."}</p>
     <details class="adv" id="launch-check-files"><summary>Changed app files</summary><ul class="rows">${files.map(file => `<li><span class="sub"><code>${esc(file)}</code></span></li>`).join("")}</ul></details>
     ${view.other_installs?.map(install => `<p class="hint">The last install on ${esc(install.device)} was from <a href="/t/${encodeURIComponent(install.task)}">${esc(install.title)}</a>.</p>`).join("") || ""}
