@@ -71,10 +71,22 @@ export async function scanCommits(cwd: string, base: string, range: string, allo
     const entries = JSON.parse(await readFile(report, 'utf8'));
     if (!Array.isArray(entries)) throw new Error();
     const findings: Findings = [];
-    for (const { RuleID: rule, File: file, StartLine: line } of entries) {
+    for (const { RuleID: rule, File: file, StartLine: line, EndLine: end, Commit: commit } of entries) {
       if (typeof rule !== 'string' || !rule || typeof file !== 'string' || !file || !Number.isSafeInteger(line) || line < 1) throw new Error();
-      if (!allowed.some(entry => entry.rule === rule && entry.file === file)) findings.push({ rule, file, line });
+      if (allowed.some(entry => entry.rule === rule && entry.file === file)) continue;
+      if (/(^|\/)Podfile\.lock$/.test(file) && end === line && typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit)) {
+        const contents = await git(['show', `${commit}:${file}`]).catch(() => undefined);
+        const lines = contents?.toString().split(/\r?\n/);
+        const checksum = lines?.[line - 1] ?? '';
+        if (/^PODFILE CHECKSUM: [a-f0-9]{40}$/i.test(checksum)) continue;
+        if (lines && /^ {2}[\w./+-]+: [a-f0-9]{40}$/i.test(checksum)) {
+          const header = lines.slice(0, line - 1).findLast(text => /^\S/.test(text));
+          if (header === 'SPEC CHECKSUMS:') continue;
+        }
+      }
+      findings.push({ rule, file, line });
     }
+    signal.throwIfAborted();
     return { findings };
   } catch {
     signal.throwIfAborted();

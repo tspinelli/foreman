@@ -124,6 +124,31 @@ test('a secrets waiver matches both the rule and the file', async t => {
   assert.deepEqual(await f.scan(undefined, [{ rule: finding.rule, file: finding.file }]), { findings: [] });
 });
 
+test('the secrets scan skips CocoaPods checksums and reports other Podfile.lock findings', async t => {
+  const f = await fixture(t);
+  const file = 'ios/Podfile.lock';
+  const digest = '0123456789abcdef0123456789abcdef01234567';
+  await mkdir(join(f.root, 'ios'));
+  await writeFile(join(f.root, file), [
+    'SPEC CHECKSUMS:',
+    `  React-cxxstableapi: ${digest}`,
+    '',
+    `PODFILE CHECKSUM: ${digest}`,
+    '',
+    'OTHER:',
+    `  API_KEY: ${digest}`,
+    '',
+  ].join('\n'));
+  f.git('add', file);
+  const commit = f.git('commit-tree', f.git('write-tree'), '-p', f.base, '-m', 'Add Podfile.lock');
+  const rule = 'generic-api-key';
+  const entries = [2, 4, 7].map(line => ({
+    RuleID: rule, File: file, StartLine: line, EndLine: line, Commit: commit,
+  }));
+  await f.fake(`printf '%s\\n' '${JSON.stringify(entries)}' > "$report"`);
+  assert.deepEqual(await f.scan(`${f.base}..${commit}`), { findings: [{ rule, file, line: 7 }] });
+});
+
 test('a missing gitleaks executable skips the scan', async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.scan(), { skipped: true });
