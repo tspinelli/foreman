@@ -110,12 +110,13 @@ async function fetchNotes(t: TestContext, fixture: {
   const spec = { packages: [notePackage], files: fixture.requested ? [notePackage + '/CHANGELOG.md'] : [] };
   const dir = join(root, 'npm-metadata');
   const http = httpFetch(agent);
-  const result = await fetchNpmMetadata(dir, spec, { registry, github, installed: await installedVersions(spec.packages, root), fetch: (url, init) => {
+  const options: NonNullable<Parameters<typeof fetchNpmMetadata>[2]> = { registry, github, installed: await installedVersions(spec.packages, root), fetch: (url, init) => {
     requests.push(url);
     assert.equal(init.redirect, 'error');
     if (fixture.unreachable && url.startsWith(github)) throw new Error('ENOTFOUND');
     return http(url, init);
-  } });
+  } };
+  const result = await fetchNpmMetadata(dir, spec, options);
   assert.deepEqual(result.missing, []);
   const index = JSON.parse(await readFile(join(dir, 'index.json'), 'utf8'));
   assert.ok((await stat(join(dir, index.packages[notePackage]))).isFile());
@@ -123,6 +124,14 @@ async function fetchNotes(t: TestContext, fixture: {
   assert.equal(entry.installed, '4.1.0');
   assert.equal(entry.target, '4.3.0');
   if (entry.path) assert.equal((await stat(join(dir, entry.path))).mode & 0o777, 0o444);
+  if (fixture.requested) {
+    const path = index.files[notePackage + '/CHANGELOG.md'];
+    if (fixture.changelog === undefined) assert.equal(path, undefined);
+    else assert.equal(await readFile(join(dir, path), 'utf8'), fixture.changelog);
+    const requestCount = requests.length;
+    assert.equal((await fetchNpmMetadata(dir, spec, options)).reused, true);
+    assert.equal(requests.length, requestCount);
+  }
   return { entry, text: entry.path ? await readFile(join(dir, entry.path), 'utf8') : undefined, requests, githubHeaders };
 }
 
@@ -176,7 +185,7 @@ test('marks target-only tarball notes partial without an older installed version
 });
 
 test('uses only in-range published GitHub releases, including monorepo tags', async t => {
-  const { entry, text, githubHeaders } = await fetchNotes(t, { pages: [{ releases: [
+  const { entry, text, githubHeaders } = await fetchNotes(t, { requested: true, pages: [{ releases: [
     release('v4.4.0'), release('v4.3.0', 'Target notes'), release('v4.1.0'), release('@scope/pkg@4.2.0', 'Earlier notes'),
     { ...release('v4.2.1', 'Draft notes'), draft: true }, release('other@4.2.2'), release('v4.3.0-rc.1'),
   ] }] });
@@ -204,7 +213,7 @@ for (const { label, repository, unreachable, reason } of [
   { label: 'a non-GitHub repository', repository: 'https://gitlab.com/owner/repo.git', reason: 'repository is not on github.com' },
 ]) {
   test(`records unavailable notes for ${label} without failing npm metadata`, async t => {
-    const { entry, requests, text } = await fetchNotes(t, { repository, unreachable });
+    const { entry, requests, text } = await fetchNotes(t, { repository, unreachable, requested: true });
     assert.equal(entry.unavailable, reason);
     assert.equal(text, undefined);
     assert.deepEqual(requests.slice(2), unreachable ? [github + releasesPath] : []);

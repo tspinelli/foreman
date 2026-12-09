@@ -45,7 +45,9 @@ export async function fetchNpmMetadata(dir: string, spec: NonNullable<Task['npm'
   const registry = options.registry || process.env.npm_config_registry || 'https://registry.npmjs.org/';
   const key = createHash('sha256').update(JSON.stringify({ packages: spec.packages, files: spec.files ?? [], notesVersion: 1 })).digest('hex');
   const packages = Object.fromEntries(spec.packages.map(id => [id, 'records/' + id.replace('/', '+') + '.json']));
-  const files = Object.fromEntries((spec.files ?? []).map(id => [id, 'files/' + id]));
+  const requestedFiles = spec.files ?? [];
+  const optionalChangelogs = new Set(spec.packages.map(id => id + '/CHANGELOG.md').filter(id => requestedFiles.includes(id)));
+  const files = Object.fromEntries(requestedFiles.filter(id => !optionalChangelogs.has(id)).map(id => [id, 'files/' + id]));
   const ids = Object.keys(packages);
   const notePaths = Object.fromEntries(ids.map(id => {
     const name = id.slice(0, id.lastIndexOf('@'));
@@ -65,9 +67,12 @@ export async function fetchNpmMetadata(dir: string, spec: NonNullable<Task['npm'
   }
   try {
     const index = JSON.parse(await readFile(join(dir, 'index.json'), 'utf8'));
+    const savedChangelogs = [...optionalChangelogs].filter(id => index.files[id] === 'files/' + id)
+      .map(id => [id, 'files/' + id] as [string, string]);
     if (index.key === key && index.registry === registry && entries.every(([id, path]) => (index.packages[id] ?? index.files[id]) === path) &&
         ids.every(id => typeof index.notes?.[id]?.unavailable === 'string' || index.notes?.[id]?.path === notePaths[id]) &&
-        !(await unreadable(dir, entries.concat(Object.entries(notePaths).filter(([id]) => index.notes[id].path)))).length) return { dir, missing: [], reused: true };
+        !(await unreadable(dir, entries.concat(savedChangelogs, Object.entries(notePaths).filter(([id]) => index.notes[id].path)))).length)
+      return { dir, missing: [], reused: true };
   } catch { /* An absent or incomplete artifact is prepared again. */ }
   await rm(dir, { recursive: true, force: true });
   const stage = await mkdtemp(dir + '-');
@@ -137,6 +142,13 @@ export async function fetchNpmMetadata(dir: string, spec: NonNullable<Task['npm'
           if (tar) {
             const extracted = tarFiles(tar, new Set(changelogs));
             changelog = changelogs.map(path => extracted.get(path)).find(data => data !== undefined);
+            const exact = extracted.get(changelogs[0]), file = id + '/CHANGELOG.md';
+            if (exact && optionalChangelogs.has(file)) {
+              try {
+                await save('files/' + file, exact);
+                files[file] = 'files/' + file;
+              } catch { /* Keep release notes available if saving the exact file fails. */ }
+            }
           }
         } catch {
           tarballProblem = signal.aborted ? 'timed out checking the tarball for CHANGELOG.md' : 'could not verify or read CHANGELOG.md from the tarball';
