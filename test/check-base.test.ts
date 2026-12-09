@@ -4,7 +4,24 @@ import test from 'node:test';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import type { Task } from '../src/core/types.ts';
 import { latestTaskBase } from '../src/worker/check-base.ts';
+import { ensureWorktree } from '../src/worker/git.ts';
+import { preparationErrorLine } from '../src/worker/preparation.ts';
 import { fixture } from './context-fixture.ts';
+
+test('preparation identifies worktree listing and base fetch failures', async t => {
+  const { root, git, store } = await fixture(t);
+  const project = await store.getProject('trial');
+  const task = { id: 'trial-0001', worktree: join(root, 'trial-0001'), branch: 'foreman/trial-0001' } as Task;
+  git('worktree', 'add', '-qb', task.branch!, task.worktree!);
+  const signal = AbortSignal.timeout(20000);
+  const shows = (pattern: RegExp) => (error: unknown) => {
+    assert.match(preparationErrorLine(error), pattern);
+    return true;
+  };
+  await assert.rejects(ensureWorktree({ ...project, repo: root }, task, signal), shows(/^Git worktree list failed: fatal: .*not a git repository/i));
+  git('remote', 'add', 'origin', join(root, 'missing-remote'));
+  await assert.rejects(latestTaskBase(project, task, signal), shows(/^Git fetch failed: fatal: .*missing-remote/i));
+});
 
 test('a local base cannot move onto unrecorded work in the task copy', async t => {
   const { root, git, store } = await fixture(t);

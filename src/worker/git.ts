@@ -24,6 +24,11 @@ export async function git(repo: string, args: string[], signal: AbortSignal, tim
   if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();
 }
+export const preparationGit = (repo: string, args: string[], signal: AbortSignal, step = args[0]) =>
+  git(repo, args, signal).catch(error => {
+    signal.throwIfAborted();
+    throw new Error(`Git ${step} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  });
 // The build after the one recorded on the base branch; undefined when there is none.
 export async function nextBuild(repo: string, base = '', subdir = ''): Promise<string | undefined> {
   const signal = AbortSignal.timeout(5000);
@@ -213,7 +218,7 @@ export async function ensureWorktree(project: Project, task: Task, signal: Abort
   const path = task.worktree!;
   let exists = false; try { await stat(path); exists = true; } catch (error) { if ((error as any).code !== 'ENOENT') throw error; }
   if (exists) {
-    const entries = await git(project.repo, ['worktree', 'list', '--porcelain'], signal);
+    const entries = await preparationGit(project.repo, ['worktree', 'list', '--porcelain'], signal, 'worktree list');
     const actual = await realpath(path);
     const match = entries.split('\n\n').find(entry => entry.split('\n').includes(`worktree ${actual}`));
     if (!match || !match.split('\n').includes(`branch refs/heads/${task.branch}`)) throw new Error('The task worktree does not match its branch.');
@@ -222,7 +227,7 @@ export async function ensureWorktree(project: Project, task: Task, signal: Abort
   await mkdir(dirname(path), { recursive: true });
   let branchExists = false;
   try { await git(project.repo, ['show-ref', '--verify', `refs/heads/${task.branch}`], signal); branchExists = true; } catch {}
-  const add = () => git(project.repo, ['worktree', 'add', ...(branchExists ? [path, task.branch!] : ['-b', task.branch!, path, task.base!])], signal);
+  const add = () => preparationGit(project.repo, ['worktree', 'add', ...(branchExists ? [path, task.branch!] : ['-b', task.branch!, path, task.base!])], signal, 'worktree add');
   await (store ? jobScope.run({ store, project: project.id, kind: 'prepare' }, add) : add());
 }
 export async function hasChanges(task: Task, signal: AbortSignal, base = task.base): Promise<boolean> {

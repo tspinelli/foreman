@@ -1,5 +1,5 @@
 import type { ForemanStore, Project, Task } from '../core/index.ts';
-import { git, resolveBase } from './git.ts';
+import { git, preparationGit, resolveBase } from './git.ts';
 import type { Context } from './index.ts';
 import { firstLine, resumeMerge, type MergeHost } from './landing.ts';
 
@@ -27,7 +27,7 @@ async function isLandedImport(run: (args: string[]) => Promise<string>, base: st
 
 export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo, previousStop?: string, taskBranches: string[] = []) {
   const base = task.feature ? { name: task.feature, commit: '' } : await resolveBase(project.repo, signal, project.base);
-  const run = (args: string[]) => git(cwd, args, signal);
+  const run = (args: string[]) => preparationGit(cwd, args, signal);
   const remotes = (await run(['remote'])).split('\n').filter(Boolean);
   const configured = await run(['config', '--get', `branch.${base.name}.remote`]).catch(() => '');
   const remote = task.feature ? 'origin' : remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes[0];
@@ -93,12 +93,12 @@ export async function landedDependencies(store: MergeHost['store'], project: Pro
 
 export async function freshStart(host: MergeHost, ctx: Context, project: Project, task: Task): Promise<Task> {
   const tree = task.worktree!, signal = ctx.controller.signal;
-  if (!task.base || await git(tree, ['rev-parse', 'HEAD'], signal) !== task.base) return task;
+  if (!task.base || await preparationGit(tree, ['rev-parse', 'HEAD'], signal) !== task.base) return task;
   const latest = await latestTaskBase(project, task, signal, tree);
-  if (latest.commit === task.base || await git(tree, ['status', '--porcelain', '--untracked-files=all'], signal)) return task;
+  if (latest.commit === task.base || await preparationGit(tree, ['status', '--porcelain', '--untracked-files=all'], signal)) return task;
   try { await git(tree, ['merge-base', '--is-ancestor', task.base, latest.commit], signal); }
   catch { signal.throwIfAborted(); return task; }
-  await git(tree, ['merge', '--ff-only', latest.commit], signal);
+  await preparationGit(tree, ['merge', '--ff-only', latest.commit], signal, 'merge --ff-only');
   const updated = await host.save(ctx, current => ({ ...current, base: latest.commit }));
   await host.event(task.id, 'fresh-start', `Started from the latest ${latest.name}.`);
   return updated;
