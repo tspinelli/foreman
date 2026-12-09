@@ -6,7 +6,7 @@ import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { aborted } from 'node:util';
-import { missingLocalSpecs, podChanges, podConflict, podTable, podsToMove, readPodFacts, validPod, withoutGemNoise } from './pods.ts';
+import { clearStalePods, missingLocalSpecs, podChanges, podConflict, podTable, podsToMove, readPodFacts, staleLocalSpecs, validPod, withoutGemNoise } from './pods.ts';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -30,6 +30,7 @@ class PodNetworkError extends PreparationError {
   constructor() { super('The network dropped during pod install. Check the connection and press Try again.'); }
 }
 const podNetworkFailure = /could not resolve host|unable to access|timed out|connection reset|no prebuilt artifacts found, reverting to building from source/i;
+const podLockMismatch = (lockfile: string) => `This task's ${lockfile} does not match its dependencies, so CocoaPods cannot match it. Use Accept CocoaPods lockfile on this task's page to keep and commit the ${lockfile} that pod install wrote. Reinstalling CocoaPods alone will not fix it.`;
 const preparingTasks = new Map<string, string>();
 export function preparationErrorLine(error: unknown) {
   if (!(error instanceof PreparationError)) return firstLine(error);
@@ -402,6 +403,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
           await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder)); reinstalled = true;
         }
         const restored: string[] = [];
+        const staleLockRestores: string[] = [];
         const accepted = new Map<string, Buffer>();
         try {
           for (const folder of info.pods) {
@@ -451,7 +453,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
               }
             };
             const installPods = async () => {
-              let installed = false;
+              let installed = false, cleared = false;
               try {
                 if (names.length) {
                   await log('Updating only ' + names.join(', ') + '. Current requirements: ' + facts.model
@@ -462,8 +464,21 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                   const install = project.prepare?.pod_command ?? 'pod install';
                   try { await podShell(install); }
                   catch (error) {
-                    if (!(error instanceof PreparationError) || !(missingLocalSpecs.test(error.message) || explain(error)?.kind === 'cdn')) throw error;
-                    await withRepo(/\bpod install$/.test(install.trim()) ? install + ' --repo-update' : install);
+                    if (!(error instanceof PreparationError)) throw error;
+                    if (staleLocalSpecs.test(error.message)) {
+                      await inside(root, join(folder, 'Pods'));
+                      await clearStalePods(podRoot);
+                      await log('The installed pods were left over from an older version; reinstalling them.');
+                      cleared = true;
+                      try { await podShell(install); }
+                      catch (retryError) {
+                        if (!(retryError instanceof PreparationError) || signal.aborted) throw retryError;
+                        throw error;
+                      }
+                    } else {
+                      if (!(missingLocalSpecs.test(error.message) || explain(error)?.kind === 'cdn')) throw error;
+                      await withRepo(/\bpod install$/.test(install.trim()) ? install + ' --repo-update' : install);
+                    }
                   }
                 }
                 installed = true;
@@ -471,6 +486,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                 let failure: unknown = error;
                 const updated = new Set(names);
                 while (failure instanceof PreparationError && !(failure instanceof PodNetworkError) && updated.size < 8) {
+                  if (cleared || staleLocalSpecs.test(failure.message)) break;
                   const kind = explain(failure)?.kind;
                   if (kind === 'deployment' || kind === 'ranges' || kind === 'cdn') break;
                   const pod = /could not find compatible versions for pod "([\w+.\/-]+)":\s+In snapshot \(Podfile\.lock\)/i.exec(failure.message)?.[1]?.split('/')[0];
@@ -481,7 +497,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                   catch (next) { failure = next; }
                 }
                 if (!installed) {
-                  const problem = failure instanceof PreparationError && explain(failure);
+                  const problem = failure instanceof PreparationError && !staleLocalSpecs.test(failure.message) && explain(failure);
                   throw problem ? new PreparationError(problem.message) : failure;
                 }
               }
@@ -489,8 +505,14 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                 for (const [file, snapshot] of snapshots) {
                   const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
                   const rewritten = stat?.isFile() ? await readFile(path) : undefined;
-                  if (rewritten && snapshot.bytes.equals(rewritten) && !(conflicted && installed && file === 'Podfile.lock')) continue;
-                  if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file)) || affected.has(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
+                  if (rewritten?.equals(snapshot.bytes)) {
+                    if (conflicted && installed && file === 'Podfile.lock') {
+                      accepted.set(lockPath, snapshot.bytes);
+                      await log(`Updating ${lockPath}.`);
+                    }
+                    continue;
+                  }
+                  if (!cleared && installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file)) || affected.has(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
                     const path = join(folder, file);
                     accepted.set(path, snapshot.bytes);
                     await log(affected.has(path) ? `Updating ${path}.` : `Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
@@ -514,6 +536,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
                   await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
                   const restoredPath = join(folder, file);
                   if (installed) restored.push(restoredPath);
+                  if (installed && cleared && restoredPath === lockPath) staleLockRestores.push(lockPath);
                   await log(`Restored tracked file rewritten by CocoaPods: ${restoredPath}.`);
                 }
               }
@@ -522,7 +545,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
               try { await installPods(); break; }
               catch (error) {
                 if (!(error instanceof PodNetworkError) || attempt === retryLimit) {
-                  if (conflicted && error instanceof PreparationError) throw new PreparationError(`CocoaPods could not update ${lockPath}. ${error.message}`);
+                  if (conflicted && error instanceof PreparationError && !staleLocalSpecs.test(error.message)) throw new PreparationError(`CocoaPods could not update ${lockPath}. ${error.message}`);
                   throw error;
                 }
                 await log('The network dropped during pod install. Retrying.');
@@ -530,6 +553,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
               }
             }
           }
+          if (staleLockRestores.length) throw new PreparationError(staleLockRestores.map(podLockMismatch).join('\n'));
           if (accepted.size) {
             const mismatches = await missingFiles(root, { packages: [], pods: [...accepted.keys()].map(path => dirname(path)), generated: [] });
             if (mismatches.length) throw new PreparationError(mismatches.join('\n'));
@@ -558,7 +582,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
           if (restored.length) {
             remaining.push(`CocoaPods changed tracked files in this task's copy: ${restored.join(', ')}. Foreman put them back, because changing tracked files is outside preparation.`);
             for (const lockfile of restored.filter(path => basename(path) === 'Podfile.lock')) {
-              remaining.push(`This task's ${lockfile} does not match its dependencies, so CocoaPods cannot match it. Use Accept CocoaPods lockfile on this task's page to keep and commit the ${lockfile} that pod install wrote. Reinstalling CocoaPods alone will not fix it.`);
+              remaining.push(podLockMismatch(lockfile));
             }
           }
           remaining.push('Foreman tried to repair this copy once. Check the preparation log.');
@@ -616,6 +640,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
     }
   } catch (error: any) {
     if (error instanceof PreparationError && !(error instanceof PodNetworkError) &&
+      !staleLocalSpecs.test(error.message) &&
       !/^CocoaPods (?:incompatible ranges|deployment target|CDN outage|lockfile pin|conflict could not be verified)/.test(error.message) &&
       !/^(?:npm|pnpm|yarn|CocoaPods) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);

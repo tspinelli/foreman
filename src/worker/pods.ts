@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 
@@ -225,6 +225,11 @@ export function podReport(changes: PodChange[]) {
 }
 
 export const missingLocalSpecs = /None of your spec sources contain|Unable to find a specification|out-of-date source repos/i;
+export const staleLocalSpecs = /differs from the version stored in `Pods\/Local Podspecs`/;
+export async function clearStalePods(podRoot: string) {
+  await rm(join(podRoot, 'Pods', 'Local Podspecs'), { recursive: true, force: true });
+  await rm(join(podRoot, 'Pods', 'Manifest.lock'), { force: true });
+}
 const cdnFailure = /CDN: trunk Repo update failed|HTTP\/?2[^\n]*framing|couldn.t connect|could not resolve host|(?:HTTP|response code)\D{0,12}5\d\d\b/i;
 export function podConflict(output: string, facts: Pick<Awaited<ReturnType<typeof readPodFacts>>, 'model' | 'target' | 'specs'>) {
   if (cdnFailure.test(output)) return { kind: 'cdn', message: 'CocoaPods CDN outage: The CocoaPods spec server could not be reached. Try again when the service is available.' };

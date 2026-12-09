@@ -423,6 +423,66 @@ test('preparation rejects manifest symlinks and tracked output folders before wr
   assert.equal(await readFile(join(first, '.gitignore'), 'utf8'), 'node_modules/\nPods/\nbuild/\n');
 });
 
+const stalePodError = [
+  '[!] CocoaPods could not find compatible versions for pod "React-Core-prebuilt":',
+  '  In snapshot (Podfile.lock):',
+  '    React-Core-prebuilt (0.88.2)',
+  'It seems like you have changed the version of the dependency `React-Core-prebuilt` and it differs from the version stored in `Pods/Local Podspecs`.',
+].join('\n');
+
+async function stalePodsFixture(t: TestContext, retry: string) {
+  const f = await fixture(t), calls = join(f.root, 'calls');
+  const lock = Buffer.from('PODS:\n  - React-Core-prebuilt (0.88.2)\n');
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# Fixture');
+  await writeFile(join(f.repo, 'ios/Podfile.lock'), lock);
+  const tree = await f.tree('stale-pods'), pods = join(tree, 'ios/Pods');
+  await mkdir(join(pods, 'Local Podspecs'), { recursive: true });
+  await writeFile(join(pods, 'Local Podspecs/React-Core-prebuilt.podspec.json'), '{"version":"0.88.1"}');
+  await writeFile(join(pods, 'Manifest.lock'), 'PODS:\n  - React-Core-prebuilt (0.88.1)\n');
+  await writeFile(join(pods, 'keep'), 'other installed pod files');
+  const prepare = {
+    pod_command: `
+      echo install >> '${calls}'
+      if [ -d 'Pods/Local Podspecs' ]; then
+        printf '%s\\n' '${stalePodError}' >&2
+        exit 1
+      fi
+      test ! -e Pods/Manifest.lock && test -f Pods/keep || exit 9
+      ${retry}`,
+    pod_update_command: `echo update >> '${calls}'; exit 1`,
+  };
+  return { ...f, project: { ...f.project, prepare }, tree, calls, lock };
+}
+
+test('CocoaPods reinstalls once after clearing stale local podspecs', async t => {
+  const f = await stalePodsFixture(t, 'cp Podfile.lock Pods/Manifest.lock');
+  const result = await prepareCopy(f.store, f.project, f.tree);
+  const log = await readFile(result.log!, 'utf8');
+  assert.equal(log.split('\n').filter(line => line === 'The installed pods were left over from an older version; reinstalling them.').length, 1);
+  assert.equal(await readFile(f.calls, 'utf8'), 'install\ninstall\n');
+  assert.deepEqual(await readFile(join(f.tree, 'ios/Podfile.lock')), f.lock);
+});
+
+test('CocoaPods reports the original stale podspec failure when reinstalling fails', async t => {
+  const f = await stalePodsFixture(t, 'echo second-install-error >&2; exit 1');
+  await assert.rejects(prepareCopy(f.store, f.project, f.tree), { message: stalePodError });
+  assert.equal(await readFile(f.calls, 'utf8'), 'install\ninstall\n');
+});
+
+test('CocoaPods restores a lockfile rewritten during stale podspec recovery even when approved', async t => {
+  for (const mode of ['plain task', 'owner acceptance', 'dependency change']) await t.test(mode, async t => {
+    const f = await stalePodsFixture(t, 'printf rewritten > Podfile.lock; cp Podfile.lock Pods/Manifest.lock');
+    const base = f.git('rev-parse', 'HEAD');
+    if (mode === 'dependency change') await writeFile(join(f.tree, 'ios/Podfile'), '# Changed by the task');
+    // Keep the existing Pods folder so acceptance still exercises stale recovery.
+    const options = { base, acceptPodfileLock: mode === 'owner acceptance', force: 'dependencies' as const };
+    await assert.rejects(prepareCopy(f.store, f.project, f.tree, options), /This task's ios\/Podfile\.lock does not match its dependencies/);
+    assert.deepEqual(await readFile(join(f.tree, 'ios/Podfile.lock')), f.lock);
+    assert.equal(await readFile(f.calls, 'utf8'), 'install\ninstall\n');
+  });
+});
+
 test('CocoaPods retries a spec server outage and keeps gem warnings only in the full log', async t => {
   const f = await fixture(t);
   await mkdir(join(f.repo, 'ios'));
