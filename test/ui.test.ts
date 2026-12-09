@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { taskSummary } from '../src/server/task-summary.ts';
 import { taskActivity } from '../src/server/task-stages.ts';
+import { testsBudgetStop } from '../src/core/stuck-reasons.ts';
 import type { Task, TaskEvent } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
@@ -1008,6 +1009,15 @@ test('cancel buttons resolve to a runnable action', async () => {
   for (const state of ['ready', 'stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
     assert.equal(actionsFor({ state }).find((action: { key: string }) => action.key === 'cancel')?.action, 'cancel', state);
   }
+});
+
+test('the Tests budget stop offers more test time without a plain retry', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { retryNote });
+  const actions = actionsFor({ state: 'stuck', needs_you_reason: testsBudgetStop });
+  assert.deepEqual(Array.from(actions, (action: { action: string }) => action.action), ['more-budget', 'cancel']);
+  assert.equal(actions[0].label, 'Give tests 45 more minutes');
+  assert.equal(actions[0].primary, true);
 });
 
 test('the new task composer starts closed, opens on focus, and preserves the draft on close', async () => {
