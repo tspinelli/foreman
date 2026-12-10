@@ -18,13 +18,26 @@ test('a fresh board shows seven setup cards and already has the recommended valu
   assert.equal(response.status, 200);
   const status = response.data, html = setupHtml(status);
   assert.deepEqual([status.projects, status.tasks, status.finished], [0, 0, false]);
-  assert.equal((html.match(/class="card prose"/g) ?? []).length, 7);
+  assert.equal((html.match(/class="adv setup-step"/g) ?? []).length, 7);
   assert.match(html, /The recommended settings are already in place/);
   assert.match(html, /See what this sets/);
-  assert.doesNotMatch(html, /Use the recommended settings|Create your first task/);
+  assert.doesNotMatch(html, /Use the recommended settings|Go to the board/);
   for (const rule of Object.values(defaultSettings.model_rules)) assert.ok(html.includes(rule.model));
   assert.deepEqual(status.recommended.quickChangeLimits, quickChangeLimits);
   assert.equal((await json('/api/setup?finished')).data.finished, false);
+});
+
+test('only the next unfinished step opens and Later starts folded until setup is ready', async t => {
+  const { json } = await fresh(t);
+  const { data } = await json('/api/setup');
+  const status = { ...data, mac: { node: "26.0.0", nodeReady: true, git: true } };
+  const freshHtml = setupHtml(status);
+  const openSteps = [...freshHtml.matchAll(/id="setup-step-([^"]+)"[^>]* open>/g)].map(match => match[1]);
+  assert.deepEqual(openSteps, ['project']);
+  assert.match(freshHtml, /2 of 3 done/);
+  assert.match(freshHtml, /id="setup-later">/);
+  const readyHtml = setupHtml({ ...status, projects: 1, ready: true });
+  assert.match(readyHtml, /id="setup-later" open>/);
 });
 
 test('one usable agent can finish setup and optional connections only expose their status', async t => {
@@ -37,7 +50,7 @@ test('one usable agent can finish setup and optional connections only expose the
   const html = setupHtml(data);
   assert.match(html, /Installed, sign-in needed/);
   assert.match(html, /another model or a fresh session.*hits a limit, work waits/);
-  assert.match(html, /Create your first task/);
+  assert.match(html, /<a href="\/">Go to the board<\/a>/);
   assert.equal(data.extras.jira, 'ibird-react');
   assert.ok(!JSON.stringify(data).includes(dummy));
   const marker = await readFile(await store.path('setup.json'), 'utf8');
@@ -47,7 +60,8 @@ test('one usable agent can finish setup and optional connections only expose the
   assert.equal((await json('/api/setup?finished')).data.finished, true);
   assert.equal(await readFile(await store.path('setup.json'), 'utf8'), marker);
   const complete = setupHtml({ ...data, copies: { ...data.copies, backup: 'excluded' }, login: { active: true, installed: true }, extras: { ...data.extras, telegram: 'ibird-react', gitleaks: true } });
-  assert.match(complete, /7 of 7 done/);
+  assert.match(complete, /You're set up/);
+  assert.match(complete, /<details class="adv"><summary>Setup checklist/);
 });
 
 test('apply fills missing routing and budget values while keeping custom choices on every press', async t => {
@@ -62,6 +76,7 @@ test('apply fills missing routing and budget values while keeping custom choices
     const before = (await json('/api/setup')).data;
     assert.equal(before.recommended.fields.filter((field: { state: string }) => field.state === 'missing').length, 3);
     assert.match(setupHtml(before), /Use the recommended settings/);
+    assert.doesNotMatch(setupHtml(before), /Kept your choice/);
     const applied = await json('/api/setup/defaults', 'POST');
     assert.equal(applied.status, 200);
     assert.equal(applied.data.applied.length, 3);
@@ -72,6 +87,7 @@ test('apply fills missing routing and budget values while keeping custom choices
     const html = setupHtml((await json('/api/setup')).data, applied.data);
     assert.match(html, /In place, with your own choices/);
     assert.match(html, /Use the recommended settings/);
+    assert.match(html, /id="setup-step-defaults"[^>]* open>/);
     assert.match(html, /Kept your choice: Minutes per task.*href="\/settings/s);
     assert.deepEqual((await json('/api/setup/defaults', 'POST')).data, { applied: [], kept: applied.data.kept });
   }
