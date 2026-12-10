@@ -7,8 +7,10 @@ rules and skills for the agents, and tracks token use. Everything it knows is pl
 
 - **Code** lives in this repository. **Your data** (`data/`: projects, tasks, notes, settings) is a separate
   git repository that this one ignores; `data/secrets.json` (Jira and Telegram tokens) is never committed anywhere.
-- **Working copies** of your projects live outside both, in `~/Development/foreman-worktrees` by default.
-  They are disposable and large, so Foreman marks that folder as excluded from Time Machine each time it starts.
+- **Working copies** are disposable, large git worktrees kept outside the code and data folders, in
+  `~/Development/foreman-worktrees` by default. Foreman leaves Time Machine settings to you and has no warning
+  for the working-copies folder.
+  To exclude it, go to System Settings › General › Time Machine › Options, choose Add and select the folder.
 - Agents run on your Claude and ChatGPT subscriptions through their CLIs; API keys are stripped from every
   command Foreman starts.
 
