@@ -1223,6 +1223,7 @@ function lazyPage(importPage) {
 }
 
 const views = {
+  setup: lazyPage(() => import("./page-setup.js").then(module => module.setup)),
   home: lazyPage(() => import("./page-board.js").then(module => module.home)),
 
   project: lazyPage(() => import("./page-project.js").then(module => module.project)),
@@ -1536,6 +1537,16 @@ async function render() {
   };
   paintNav();
   try {
+    if (name === "home") {
+      try {
+        if (!sessionStorage.getItem("foreman-setup-seen")) {
+          const { finished } = await api("/api/setup?finished");
+          if (current !== page) return;
+          sessionStorage.setItem("foreman-setup-seen", "1");
+          if (!finished) { history.replaceState(null, "", "/setup"); return render(); }
+        }
+      } catch { /* The board remains available if setup cannot be checked. */ }
+    }
     if (name !== "home") await Promise.all([
       /^(task|projectChat)$/.test(name) && (chatModule || import("./chat.js").then(module => chatModule = module)),
       /^(projectNew|projectEdit|settings|release)$/.test(name) && (setupModule || import("./setup.js").then(module => setupModule = module)),

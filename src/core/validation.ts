@@ -85,6 +85,17 @@ export function httpsOrigin(value: unknown): string | undefined {
 export function proxyAddress(value: unknown): value is string {
   return typeof value === 'string' && (value === '' || isIPv4(value) && !value.startsWith('127.') && value !== '0.0.0.0');
 }
+// Older or hand-edited files may leave a limit unset. Running tasks still need a full budget.
+export function storedSettings(value: Settings, defaults: Settings['budget'], missing: string[] | undefined, catalog: ModelCatalog) {
+  if (object(value)) {
+    if (value.model_rules === undefined) value.model_rules = {};
+    if (value.budget === undefined || object(value.budget)) {
+      missing?.push(...Object.keys(defaults).filter(key => !Object.hasOwn(value.budget ?? {}, key)));
+      value.budget = { ...defaults, ...value.budget };
+    }
+  }
+  settingsFile(value, catalog);
+}
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
   validFile(value?.terminal_app === undefined || terminalApps.includes(value.terminal_app), 'settings');
   validFile(['board_address', 'other_address'].every(key => value?.[key] === undefined || httpsOrigin(value[key]) !== undefined), 'settings');

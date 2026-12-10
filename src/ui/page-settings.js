@@ -162,7 +162,8 @@ export const settings = {
 
   async mount() {
     const d = this.data, notification = notificationStatus();
-    view.innerHTML = `<div class="page-head"><h1>Settings</h1></div><div class="settings-layout" id="settings-layout">
+    view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
+      <p><a href="/setup">Set up Foreman</a> <span class="hint">See what is ready and what is left.</span></p><div class="settings-layout" id="settings-layout">
       ${settingsNav(sections, "Settings sections")}
       <div class="stack">
         ${panel("appearance", `<div class="card form">

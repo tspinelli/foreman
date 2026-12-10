@@ -1,4 +1,5 @@
 export const routes = [
+  [/^\/setup$/, "setup", []],
   [/^\/search$/, "search", []],
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
   [/^\/p\/([^/]+)\/finish$/, "featureFinish", ["p"]], [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []], [/^\/machine$/, "machine", []],
@@ -7,6 +8,7 @@ export const routes = [
 
 // The worker reads these JSON literals as text from the checkout being checked.
 export const pageFiles = {
+  "src/ui/page-setup.js": "setup",
   "src/ui/page-board.js": "home",
   "src/ui/page-check-speed.js": "task",
   "src/ui/page-check-verdicts.js": "task",
@@ -45,6 +47,7 @@ export const pageFiles = {
 };
 
 export const pagePaths = {
+  "setup": "/setup",
   "home": "/",
   "project": "/p/{project}",
   "task": "/t/{task}",

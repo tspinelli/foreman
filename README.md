@@ -28,18 +28,19 @@ npm test
 Host headers for `localhost` and `127.0.0.1`. If a version manager selects an older Node, select Node 26 first.
 
 On an empty data folder, Foreman initializes a separate git repository, ignores `secrets.json`, writes
-settings, and seeds the iBird React project without tasks. Initialization never opens the project repo
-or runs setup. `npm start` runs the server and worker in the same process.
+settings, and opens the Set up Foreman checklist. No project is created until you add your own.
+You can return to the checklist from Settings. `npm start` runs the server and worker in the same process.
 Set `FOREMAN_WORKER=off` to serve the board without executing tasks (demos and server tests).
 
 See [PLAN.md](PLAN.md) for the data layout, task markdown, states, and HTTP endpoints. The UI integration
 contract with response examples is in `.build/api-shapes.md`. Static UI files are served from `src/ui`
 with development caching disabled and an index fallback for client routes.
 
-Create a task with JSON (attachments are optional; at most 20, 10 MB each, 16 MB total request):
+After adding a project, replace `your-project` with its ID to create a task with JSON.
+Attachments are optional (at most 20, 10 MB each, 16 MB total request).
 
 ```sh
-curl http://127.0.0.1:4317/api/projects/ibird-react/tasks \
+curl http://127.0.0.1:4317/api/projects/your-project/tasks \
   -H 'Content-Type: application/json' \
   -d '{"title":"Keep headings visible","request":"Scroll the tapped section to the top.","attachments":[{"name":"steps.txt","base64":"T3BlbiB0aGUgZ3VpZGUuCg=="}]}'
 ```
@@ -174,7 +175,7 @@ node scripts/worker-trial.ts
 It creates only temporary repositories/data/worktrees, creates its task over HTTP, checks the final
 diff/result/receipts/usage, and records `.build/brief-2-real-trial.json`. It keeps artifacts for inspection.
 `node scripts/worker-trial.ts --fake` checks the same harness with the configured fake executable and
-writes a separately labeled report. Automated tests never invoke the real CLIs or the seeded project repo.
+writes a separately labeled report. Automated tests never invoke the real CLIs or the owner’s project repositories.
 
 ## Start at login (macOS)
 

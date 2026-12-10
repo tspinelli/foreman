@@ -110,3 +110,9 @@ test('default demo keeps its two projects and the update option works after size
   assert.equal(unknown.launch_check.unknown_tree, await currentLaunchTree(unknown));
   assert.deepEqual(tasks.filter(task => task.trying?.running && task.trying.demo).map(task => task.state).sort(), ['checking', 'queued', 'ready']);
 });
+
+test('fresh demo starts with no projects or tasks', async t => {
+  const store = await seed(t, ['--fresh']);
+  assert.deepEqual(await store.listProjects(), []);
+  assert.deepEqual(await store.listTasks(), []);
+});

@@ -1,3 +1,4 @@
+import { addSampleProject } from './server-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
@@ -25,6 +26,7 @@ async function fixture(t: test.TestContext, enabled = true) {
   await git(source, 'add', '.'); await git(source, 'commit', '-m', 'initial'); await git(source, 'push', 'origin', 'main');
   await git(dir, 'clone', '-b', 'main', join(dir, 'remote'), 'live');
   const store = await ForemanStore.open(join(dir, 'data'), { watch: false });
+  await addSampleProject(store, root);
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: root, base: 'main' });
   let exits = 0, idle = true, releasing = false;
   const updater = new SelfUpdate(store, { root, smoke: async () => {}, ...(enabled ? { enabled: true } : {}), idle: async urgent => urgent || idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });

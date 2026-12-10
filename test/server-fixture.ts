@@ -11,10 +11,16 @@ import { MorningSummary } from '../src/server/summary.ts';
 import { recordProviderProbe } from '../src/worker/providers.ts';
 import { memoryAgent, httpFetch } from './http-fixture.ts';
 
-export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({})) {
+export function addSampleProject(store: ForemanStore, repo: string) {
+  const owner = { agent: 'codex', rules: '' };
+  return store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', repo, subdir: '', base: 'Develop',
+    setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], shared_rules: '' });
+}
+
+export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({}), { sample = true, inMemory = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir);
-  await store.writeProject({ ...await store.getProject('ibird-react'), repo: dir, shared_rules: '' });
+  if (sample) await addSampleProject(store, dir);
   const settings = await store.readSettings();
   const cli = { command: process.execPath, args: [join(import.meta.dirname, 'fixtures/agent.mjs')] };
   const fixtureSettings = { ...settings, worker: { ...settings.worker, executables: { codex: cli, claude: cli }, worktree_root: join(dir, 'worktrees') } };
@@ -30,7 +36,8 @@ export async function fixture(t: test.TestContext, options: (store: ForemanStore
   const cleanups: (() => void | Promise<void>)[] = [];
   const beforeClose = (cleanup: () => void | Promise<void>) => cleanups.push(cleanup);
   let agent: Agent | undefined;
-  try { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }
+  if (inMemory) agent = memoryAgent(server);
+  else try { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error; agent = memoryAgent(server); }
   const port = (server.address() as { port: number } | null)?.port ?? 14317;
   const fetch = httpFetch(agent);

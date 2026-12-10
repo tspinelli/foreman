@@ -261,15 +261,16 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     notes: ['Page check could not run: the browser stopped.'], incomplete: true, unchecked: ['graph'], own_screen: false, would_block: [], verdicts: {},
   } }));
   const modules = new Map<string, { load: Function }>();
+  const registeredPages = new Map(Object.entries(pageFiles));
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
-    if (file !== 'page-missing.js') assert.ok(Object.hasOwn(pageFiles, 'src/ui/' + file), 'Map ' + file + ' to a page check');
+    if (file !== 'page-missing.js') assert.ok(registeredPages.has('src/ui/' + file), 'Map ' + file + ' to a page check');
     const exports = await import(new URL(file, ui).href);
     // A page module exports one object with load(); its export name is its route name.
     // Files that only hold a part of a page (models, merge review) export no such object.
     const found = Object.entries(exports).find(([, value]) => !!value && typeof (value as { load?: unknown }).load === 'function') as [string, { load: Function }] | undefined;
     if (!found || found[0] === 'missing') continue; // "missing" is shown for unknown addresses and has no route.
     const name = found[0] === 'projectSettings' ? 'projectEdit' : found[0];
-    assert.equal(pageFiles['src/ui/' + file], name);
+    assert.equal(registeredPages.get('src/ui/' + file), name);
     const path = paths[name];
     const route = path && shell.routes.find(([pattern, routeName]) => routeName === name && pattern.test(new URL(path, origin).pathname));
     assert.ok(route && path, `Provide a demo URL for ${file}`);

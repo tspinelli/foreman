@@ -1,3 +1,4 @@
+import { addSampleProject } from './server-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -76,6 +77,7 @@ async function eventually(check: () => Promise<boolean>, timeout = 5000) {
 test('cached task and project records isolate callers and see both store writes and external edits', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-cache-'));
   const store = await ForemanStore.open(dir);
+  await addSampleProject(store, dir);
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const project = await store.getProject('ibird-react');
   project.checks.push('caller-local');
@@ -100,6 +102,7 @@ test('cached task and project records isolate callers and see both store writes 
 test('a warm watched scan skips task and chat I/O and refreshes changed paths', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-watch-cache-'));
   const store = await ForemanStore.open(root, { watch: false });
+  await addSampleProject(store, root);
   t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const project = 'ibird-react';
   const first = await store.createTask(project, { title: 'First', request: 'Original request' });
@@ -179,6 +182,7 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   const dir = await mkdtemp(join(tmpdir(), 'foreman-core-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = await ForemanStore.open(dir);
+  await addSampleProject(store, dir);
   t.after(() => store.close());
   assert.equal((await store.listTasks()).length, 0);
   assert.equal((await store.getProject('ibird-react')).base, 'Develop');
@@ -224,6 +228,7 @@ async function taskPrefixFixture(t: test.TestContext) {
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Initial'], { cwd: repo });
   const store = await ForemanStore.open(join(dir, 'data'), { watch: false, cache: join(dir, 'cache') });
+  await addSampleProject(store, repo);
   t.after(() => store.close());
   await store.saveProject({ repo, base: 'main' }, 'ibird-react');
   await store.saveProject({ name: 'iBird', repo, base: 'main' });
@@ -266,6 +271,7 @@ test('saving a project rejects invalid task prefixes and clashes involving an ex
 test('backlog tasks persist links, support edits and priority, and allow only renaming after planning starts', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-backlog-'));
   const store = await ForemanStore.open(dir, { watch: false });
+  await addSampleProject(store, dir);
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const first = await store.createTask('ibird-react', { title: 'First', request: 'Details', backlog: true, links: [' https://example.com ', ''] });
   const second = await store.createTask('ibird-react', { title: 'Second', request: '', backlog: true });
@@ -291,6 +297,7 @@ test('backlog tasks persist links, support edits and priority, and allow only re
 test('approved plans can wait in the backlog through a rename until released', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-approved-backlog-'));
   const store = await ForemanStore.open(dir, { watch: false });
+  await addSampleProject(store, dir);
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const task = await store.createTask('ibird-react', { title: 'Later', request: 'Details' });
   await store.updateTask(task.id, task => ({ ...task, state: 'plan-ready', plan: 'Approved work.' }));

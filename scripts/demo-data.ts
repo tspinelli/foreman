@@ -61,11 +61,17 @@ const paths = {
 } satisfies Partial<Record<State, Action[]>>;
 
 const destination = process.argv[2];
-if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--size=large] [--update=N]'); process.exitCode = 1; }
-else {
-  const { large, updateCount } = demoOptions(process.argv.slice(3));
+if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--fresh] [--size=large] [--update=N]'); process.exitCode = 1; }
+else await writeDemo(destination);
+
+async function writeDemo(destination: string) {
+  const { fresh, large, updateCount } = demoOptions(process.argv.slice(3));
   const store = await ForemanStore.open(resolve(destination), { watch: false, cache: process.env.FOREMAN_CACHE });
   try {
+    if (fresh) {
+      if ((await store.listProjects()).length) throw new Error('Use a new data folder for a fresh demo.');
+      return;
+    }
     if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
     if (process.platform === 'darwin' && process.env.FOREMAN_CACHE) {
       const cache = await realpath(await store.path('cache'));
@@ -76,7 +82,9 @@ else {
         await mkdir(marker, { recursive: true });
       }
     }
-    await store.writeProject({ ...(await store.getProject('ibird-react')),
+    const owner = { agent: 'codex', rules: '' };
+    await store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',
+      checks: ['npx tsc --noEmit'],
       repo: '/private/tmp/foreman-demo-ibird-react', base: 'main', release: 'true' });
     const speciesFeature = 'feature/species-navigation';
     const finishFeatures = [
@@ -406,13 +414,14 @@ function demoOptions(args: string[]) {
   let size = process.env.FOREMAN_DEMO_SIZE ?? 'small';
   let updateCount = 0;
   for (const arg of args) {
+    if (arg === '--fresh') continue;
     if (arg.startsWith('--size=')) size = arg.slice('--size='.length);
     else if (/^--update=[1-9]\d*$/.test(arg)) updateCount = Number(arg.slice('--update='.length));
-    else throw new Error('Use --size=large or --update=N with a positive task count.');
+    else throw new Error('Choose --fresh, --size=large or --update=N with a positive task count.');
   }
   if (!['small', 'large'].includes(size)) throw new Error('Choose --size=small or --size=large.');
   if (!Number.isSafeInteger(updateCount)) throw new Error('Use --update=N with a positive task count.');
-  return { large: size === 'large', updateCount };
+  return { fresh: args.includes('--fresh'), large: size === 'large', updateCount };
 }
 
 async function seedAtlas(store: ForemanStore) {

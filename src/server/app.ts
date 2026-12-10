@@ -1,3 +1,4 @@
+import { applyRecommended, setupStatus } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
 import { machinePage } from './machine-page.ts';
@@ -327,6 +328,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (path === '/api/machine/costs' && method === 'GET') return send(res, await machineCosts(store));
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));
+    if (path === '/api/setup' && method === 'GET') return send(res, await setupStatus(store, loginItem, url.searchParams.has('finished')));
+    if (path === '/api/setup/defaults' && method === 'POST') return send(res, await applyRecommended(store));
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
       return send(res, { ...settings, proxy_status: await proxy.status(), health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });

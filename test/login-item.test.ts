@@ -20,7 +20,7 @@ test('login item uses this checkout, explicit Node, logs and a temporary home on
   const store = await ForemanStore.open(join(home, 'Example & Project', 'data'), { watch: false });
   t.after(() => store.close());
   assert.equal((await store.readSettings()).budget.minutes, 45);
-  assert.equal((await store.listProjects()).length, 1);
+  assert.equal((await store.listProjects()).length, 0);
   await uninstallLoginItem(home);
   await assert.rejects(readFile(path), { code: 'ENOENT' });
 });

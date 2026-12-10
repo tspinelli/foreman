@@ -12,6 +12,8 @@ import { tableFallback, tableLadder, tableRule } from '../core/model-table.ts';
 import { ForemanError } from '../core/types.ts';
 import type { Agent, Independence, Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
 
+export const quickChangeLimits = { lines: 40, files: 3 };
+
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size'], category?: Category): ModelRule {
   return tableRule(storedTable(settings), storedTable(project), step, size, category);
 }
@@ -218,7 +220,7 @@ export function fastLaneExit(project: Project, task: Task, stats: import('./git.
   const newFile = stats.files.find(f => ['A', 'R'].includes(f.status) && !testPath(f.path));
   if (newFile) return 'A new non-test file was added: ' + newFile.path;
   const lines = stats.files.reduce((sum, f) => sum + f.added + f.removed, 0);
-  const lineLimit = project.fast_lane?.lines ?? 40, fileLimit = project.fast_lane?.files ?? 3;
+  const lineLimit = project.fast_lane?.lines ?? quickChangeLimits.lines, fileLimit = project.fast_lane?.files ?? quickChangeLimits.files;
   if (lines > lineLimit) return `${lines} changed lines exceed the limit of ${lineLimit}`;
   if (stats.files.length > fileLimit) return `${stats.files.length} changed files exceed the limit of ${fileLimit}`;
 }

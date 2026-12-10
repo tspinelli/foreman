@@ -33,11 +33,10 @@ import { transition, transitionStamp } from './transitions.ts';
 import { landingNetworkRecovered, taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskInput, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
+import { storedSettings, settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
 const run = promisify(execFile);
-const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, budget: { minutes: 45, tokens: 2000000 } };
-const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG/ibird-react', subdir: '', base: 'Develop', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
+export const defaultSettings = { projects: [], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, budget: { minutes: 45, tokens: 2000000 } } satisfies Settings;
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
 async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
@@ -94,7 +93,6 @@ export class ForemanStore {
         await run('git', ['init', '--quiet', this.root], { timeout: 10000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
         await this.#write(await this.path('.gitignore'), 'secrets.json\nlogs/\n.*.tmp\n');
         await this.#write(await this.path('foreman.json'), JSON.stringify(defaultSettings, null, 2) + '\n');
-        await this.writeProject(seedProject);
       } else { await this.readSettings(); }
       const ignoreFile = await this.path('.gitignore');
       const ignores = await readFile(ignoreFile, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
@@ -280,11 +278,24 @@ export class ForemanStore {
     const { limits, ...rest } = settings;
     return rest;
   }
-  async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value, await modelCatalog(this, true)); return this.#workLimits(value); }
-  async writeSettings(settings: Settings): Promise<Settings> {
-    settingsFile(settings, await modelCatalog(this, true)); for (const p of settings.projects) projectId(p);
-    settings = this.#workLimits(settings);
-    return withLock(join(this.root, 'settings'), async () => { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); return settings; });
+  async readSettings(missingBudget?: string[]): Promise<Settings> {
+    const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings');
+    storedSettings(value, defaultSettings.budget, missingBudget, await modelCatalog(this, true));
+    return this.#workLimits(value);
+  }
+  async writeSettings(input: Settings | ((current: Settings, missingBudget: string[]) => Settings | undefined)): Promise<Settings> {
+    return withLock(join(this.root, 'settings'), async () => {
+      let settings;
+      if (typeof input === 'function') {
+        const missing: string[] = [], current = await this.readSettings(missing);
+        settings = input(current, missing);
+        if (!settings) return current;
+      } else settings = input;
+      settingsFile(settings, await modelCatalog(this, true)); for (const p of settings.projects) projectId(p);
+      settings = this.#workLimits(settings);
+      await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n');
+      return settings;
+    });
   }
   async writeTuningSettings(patch: Pick<Settings, 'model_rules_by_category' | 'auto_tune'>): Promise<void> {
     await withLock(join(this.root, 'settings'), async () => {

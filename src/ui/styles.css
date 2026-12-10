@@ -970,7 +970,7 @@ html { overflow-anchor: none; }
 :is(#rel, #rel-lead) button[data-release-stop] { color: var(--bad-ink); }
 .task-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); }
 
-.plan-approval { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); align-items: start; }
+.plan-approval, .setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); align-items: start; }
 .plan-approval > .card { min-width: 0; }
 .plan-approval ol, .plan-approval ul:not(.rows) { padding-inline-start: var(--s5); }
 .plan-call { border-color: var(--wait-line); }
@@ -1188,3 +1188,5 @@ ul.try-checks > li { display: block; padding-block: 0; }
 #p-body { overflow-wrap: anywhere; }
 .project-summary :is(form, details) { min-width: 0; max-width: 100%; }
 .project-summary select { max-width: 100%; }
+
+.setup-check { color: var(--accent); }
