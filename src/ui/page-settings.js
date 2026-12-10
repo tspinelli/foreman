@@ -10,7 +10,7 @@ function healthCard(health, openGroup) {
   const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
   const waiting = items.filter(i => i.group === "waiting");
   const timings = items.filter(i => i.group === "performance");
-  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + ", " : ""}${esc(i.title)}, <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
+  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + ", " : ""}${esc(i.title)}, <span class="state ${{ info: "info", pass: "good", warn: "", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
     <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}

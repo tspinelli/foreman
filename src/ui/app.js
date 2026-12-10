@@ -1678,7 +1678,7 @@ function notificationStatus() {
   if (!("Notification" in window)) return { label: "Not supported", tone: "", hint: "This browser can only show reply pop-ups inside Foreman." };
   if (Notification.permission === "granted") return { label: "Notifications on", tone: " good", hint: "" };
   if (Notification.permission === "denied") return { label: "Blocked", tone: " bad", hint: "Allow notifications for this site in your browser settings." };
-  return { label: "Notifications off", tone: " wait", hint: "Turn on notifications to see replies while Foreman is in the background.", canRequest: true };
+  return { label: "Notifications off", tone: "", hint: "Turn on notifications to see replies while Foreman is in the background.", canRequest: true };
 }
 function setReplyAlerts(on) {
   localStorage.setItem("foreman-chat-alerts", on ? "on" : "off");

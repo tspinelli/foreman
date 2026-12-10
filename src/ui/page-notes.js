@@ -140,7 +140,7 @@ export const notes = {
       <label for="source-tag">Filter sources by tag</label><select id="source-tag"><option value="">All tags</option>${[...new Set(list.flatMap(n => n.source?.tags || []))].sort().map(t => `<option ${t === this.tag ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
       <p class="hint">Choose a tag to show only sources with that tag.</p>
       <form id="new-note" class="form inset-top"><label for="nn">New note name</label><input id="nn" type="text" required><button>Create note</button><p class="hint">Enter a name to create a Markdown note.</p><p class="hint" id="new-note-error" role="alert"></p></form></details></aside>`;
-    const metadata = cur ? `<div class="actions flush"><span class="state ${cur.retiring_on ? "wait" : cur.retired ? "" : "good"}">${cur.retired ? "Retired" : cur.retiring_on ? "Retiring on " + esc(date(cur.retiring_on)) : "In use"}</span>
+    const metadata = cur ? `<div class="actions flush"><span class="state ${cur.retiring_on || cur.retired ? "" : "good"}">${cur.retired ? "Retired" : cur.retiring_on ? "Retiring on " + esc(date(cur.retiring_on)) : "In use"}</span>
       <span class="soft">Updated ${esc(when(cur.updated))} · ${cur.updated_by ? "By " + esc(cur.updated_by) : "Updater unknown"}</span></div>` : "";
     const usage = cur ? `<details class="adv" id="note-usage"><summary>See the tasks that used it</summary>
       ${this.historyPending ? '<p class="hint">Some older runs have no recorded usage yet.</p>' : ""}

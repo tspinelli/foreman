@@ -236,6 +236,19 @@ test('the running stage card shows one headline, a live line, one timing and qui
   assert.match(css, /button:is\(\[data-act="cancel"\][^{]+:enabled \{ color: var\(--bad-ink\)/);
 });
 
+test('status and count pills share a leading dot and informational labels stay neutral', async () => {
+  const [css, app, settings, notes, plan] = await Promise.all(
+    ['styles.css', 'app.js', 'page-settings.js', 'page-notes.js', 'page-plan-approval.js']
+      .map(file => readFile(new URL('../src/ui/' + file, import.meta.url), 'utf8')));
+  assert.match(css, /\.state, \.count, \.sec-head \.n, \.dv-count, [^{]*\.machine-meter-wait \{[^}]*--dot: var\(--soft\)[^}]*var\(--fs-2\)/);
+  assert.match(css, /:is\(\.state, \.count, \.sec-head \.n, \.dv-count\)::before, \.machine-meter-wait > span::before \{[^}]*background: var\(--dot\)/);
+  assert.doesNotMatch(css, /^\.stage-check-status \{|\.machine-meter-wait[^{]*\{[^}]*var\(--wait/m);
+  assert.match(app, /label: "Notifications off", tone: ""/);
+  assert.match(settings, /warn: ""/);
+  assert.match(notes, /cur\.retiring_on \|\| cur\.retired \? "" : "good"/);
+  assert.match(plan, /class="state">Affects testing</);
+});
+
 test('one button set: quiet reads as a button and board primary shares the primary rule', async () => {
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
   // Keep disabled buttons outside the quiet rules and let destructive hover win.

@@ -43,7 +43,7 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls }) 
       <details class="adv"><summary>Expected files (${files.length})</summary>
         ${files.length ? `<ul class="rows">${files.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul>` : '<p class="empty">The planner listed no files.</p>'}
       </details>
-      <div><h3>Testing notes</h3>${testing.length ? `<ul>${testing.map(note => `<li><span class="state wait">Affects testing</span> ${esc(note)}</li>`).join("")}</ul>`
+      <div><h3>Testing notes</h3>${testing.length ? `<ul>${testing.map(note => `<li><span class="state">Affects testing</span> ${esc(note)}</li>`).join("")}</ul>`
         : '<p class="hint">The planner listed no special testing requirements.</p>'}</div>
       <details class="adv"><summary>Left out on purpose (${omitted.length})</summary>
         ${omitted.length ? `<p class="hint">Save an item as a separate backlog task to work on it later.</p>
