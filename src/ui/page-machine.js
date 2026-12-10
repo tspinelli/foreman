@@ -28,9 +28,9 @@ function nowPanel(reading, cpuPercent, loadOne, sleptToday) {
   const current = `<div><dt>CPU in use</dt><dd>${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}</dd></div>
     <div><dt>One-minute load average</dt><dd>${number(loadOne)}</dd></div>
     <div><dt>Sleep</dt><dd>${sleep}</dd></div>`;
-  if (!reading) return `<dl class="machine-grid">${current}</dl>` + empty("Keep this page open for the breakdown by job.");
+  if (!reading) return `<dl class="totals machine-grid">${current}</dl>` + empty("Keep this page open for the breakdown by job.");
   const usage = [["Foreman’s jobs", "jobs"], ["Foreman itself", "server"], ["Everything else", "other"], ["Total", "total"]];
-  return `<dl class="machine-grid">${current}${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
+  return `<dl class="totals machine-grid">${current}${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
     <div><dt>Your activity</dt><dd>${reading.ownerActive ? "Active" : "Away"}</dd></div>
     <div><dt>Allowed for jobs</dt><dd>${cores(reading.allowed.cores)}, ${memory(reading.allowed.memoryBytes)}</dd></div></dl>`;
 }

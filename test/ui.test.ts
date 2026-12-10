@@ -249,6 +249,16 @@ test('status and count pills share a leading dot and informational labels stay n
   assert.match(plan, /class="state">Affects testing</);
 });
 
+test('tickets, projects and totals tiles share the card surface', async () => {
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  const surface = css.match(/^\.card,\s*([^{}]+)\{\s*background: var\(--sheet\); border: 1px solid var\(--line\); border-radius: var\(--r-lg\)/m);
+  assert.ok(surface, 'expected a shared card surface');
+  const selectors = surface[1].trim().split(/,\s*/);
+  for (const selector of ['.ticket', '.proj', '.totals > div']) assert.ok(selectors.includes(selector), selector);
+  assert.match(css, /^\.panel, \.card\b[^{}]*\{\s*padding: var\(--s5\);/m);
+  assert.doesNotMatch(css, /\.stat\s+b\s*\{/);
+});
+
 test('one button set: quiet reads as a button and board primary shares the primary rule', async () => {
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
   // Keep disabled buttons outside the quiet rules and let destructive hover win.
