@@ -11,7 +11,7 @@ export class LiveStream {
   #activity = new Map<string, ActivityLine>();
   #persisted = new Map<string, string>();
   #providerNotices = '';
-  #meter = JSON.stringify({ cores: null, capacity: null, running: 0, waiting: 0 });
+  #meter = JSON.stringify({ cores: null, capacity: null, memory: null, running: 0, waiting: 0 });
   #meterTimer: ReturnType<typeof setInterval>;
   #heartbeat: ReturnType<typeof setInterval>;
   #stopPowerNotices: () => void;

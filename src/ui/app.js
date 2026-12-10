@@ -2,6 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { readTryFields } from "./project-fields.js";
+import { installJump } from "./jump.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
@@ -18,19 +19,6 @@ const updatePinHeight = () => view.style.setProperty("--pin-h", `${view.querySel
 window.addEventListener("resize", updatePinHeight);
 const rail = document.querySelector(".rail");
 new ResizeObserver(() => document.documentElement.style.setProperty("--rail-h", `${rail.offsetHeight}px`)).observe(rail);
-
-const searchToggle = document.getElementById("rail-search-toggle");
-function toggleRailSearch(open) {
-  searchToggle.setAttribute("aria-expanded", String(open));
-  if (open) document.getElementById("goto-id").focus();
-}
-searchToggle.onclick = () => toggleRailSearch(searchToggle.getAttribute("aria-expanded") !== "true");
-rail.addEventListener("keydown", e => {
-  if (e.key !== "Escape" || searchToggle.getAttribute("aria-expanded") !== "true" || !searchToggle.offsetWidth) return;
-  e.preventDefault();
-  toggleRailSearch(false);
-  searchToggle.focus();
-});
 
 let diffModule;
 function mountDiff(host, options) {
@@ -59,37 +47,9 @@ const store = {
 };
 
 // ---------- small helpers ----------
-function normTaskId(value) {
-  const match = value.match(/^\s*([a-z0-9]+)-0*(\d{1,4})\s*$/i);
-  return match && Number(match[2]) > 0 ? match[1].toLowerCase() + "-" + match[2].padStart(4, "0") : null;
-}
-document.getElementById("goto").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const input = document.getElementById("goto-id"), msg = document.getElementById("goto-msg");
-  const value = input.value, id = normTaskId(value);
-  msg.textContent = "";
-  if (!id) { msg.textContent = "No task with that number"; return; }
-  try {
-    await api("/api/tasks/" + encodeURIComponent(id));
-    if (input.value !== value) return;
-    input.value = ""; go("/t/" + id);
-  } catch (ex) {
-    if (input.value === value) msg.textContent = ex.status === 404 ? "No task with that number" : ex.message;
-  }
-});
-async function loadGotoList() {
-  try {
-    const { tasks } = await api("/api/tasks");
-    document.getElementById("goto-list").innerHTML = tasks.map(t => `<option value="${esc(t.id)}">${esc(t.title)}, ${esc(projectName(t.project))}</option>`).join("");
-  } catch {}
-}
-document.getElementById("goto-id").addEventListener("focus", loadGotoList);
-document.getElementById("goto-id").addEventListener("input", (e) => {
-  document.getElementById("goto-msg").textContent = "";
-  if (Array.from(document.getElementById("goto-list").options).some(option => option.value === e.target.value)) e.target.form.requestSubmit();
-});
-
 const projectName = (id) => store.overview.projects.find((p) => p.id === id)?.name || id;
+
+installJump({ go, api, esc, projectName });
 
 const hasPlan = t => t.has_plan ?? Boolean(t.plan?.trim());
 const loadingLine = '<p class="empty" role="status">Loading…</p>';
@@ -1512,7 +1472,6 @@ async function render() {
   newItems.clear();
   revealItems.clear();
   updateNewItems();
-  toggleRailSearch(false);
   const path = location.pathname;
   let name = "missing", params = {};
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
@@ -1579,7 +1538,7 @@ function paintNav() { return holdAnchor(updateNav); }
 function updateNav() {
   document.getElementById("update-notice").hidden = !uiStale();
   document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
-  paintMachineMeter();
+  paintMachineMeter(store.machine, store.overview.mac);
   document.getElementById("mac-status").textContent = boardMac(store.overview);
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
@@ -1828,7 +1787,7 @@ function connect() {
   es.addEventListener("overview", (e) => {
     try {
       const { ui_version, project, machine } = JSON.parse(e.data);
-      if (machine) return paintMachineMeter(machine);
+      if (machine) { store.machine = machine; return paintMachineMeter(machine, store.overview.mac); }
       if (ui_version) { store.overview.ui_version = ui_version; paintNav(); showStale(); return; }
       if (project) liveProjects.add(project);
       liveOverview = overviewDirty = true; refreshSoon();

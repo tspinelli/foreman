@@ -15,21 +15,29 @@
 <body>
   <a class="skip" href="#view">Skip to content</a>
   <header class="rail">
-    <a class="wordmark" href="/">Foreman</a>
+    <a class="wordmark" href="/" aria-label="Foreman"><span>Foreman</span></a>
     <nav aria-label="Main" id="nav"></nav>
-    <a class="machine-meter" href="/machine" id="machine-meter"><span>Machine readings unavailable</span></a>
-    <button type="button" id="rail-search-toggle" aria-expanded="false" aria-controls="rail-searches">Search</button>
-    <div class="rail-searches" id="rail-searches">
-      <form class="goto" id="goto" role="search">
-        <input id="goto-id" type="text" placeholder="Go to task" aria-label="Go to task" list="goto-list" autocomplete="off" spellcheck="false" aria-describedby="goto-msg">
-        <datalist id="goto-list"></datalist>
-        <p id="goto-msg" class="hint" role="status" aria-live="polite"></p>
-      </form>
-      <a class="btn" href="/search">Search knowledge</a>
-    </div>
-    <p id="mac-status" class="rail-mac"></p>
-    <p class="link-state" id="link-state" role="status" aria-live="polite"></p>
+    <button id="jump-open" aria-label="Search or jump" aria-haspopup="dialog" aria-controls="jump">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <span>Search or jump</span><kbd>⌘K</kbd>
+    </button>
+    <button id="status-chip" popovertarget="status-pop"><span>Idle</span><span class="short">Idle</span></button>
   </header>
+  <p class="link-state" id="link-state" role="status" aria-live="polite"></p>
+  <div id="status-pop" popover>
+    <strong id="status-label">Idle</strong>
+    <p id="status-cores">Cores: Measuring</p>
+    <p id="status-memory">Memory: Measuring</p>
+    <p id="mac-status"></p>
+    <a id="machine-meter" href="/machine">Open the machine page</a>
+  </div>
+  <dialog class="folder-dialog" id="jump" aria-label="Search or jump">
+    <input type="text" role="combobox" aria-label="Search or jump" aria-controls="jump-list" aria-expanded="true" aria-autocomplete="list" aria-describedby="jump-hint" autocomplete="off" placeholder="Search or jump">
+    <p id="jump-hint" class="hint" role="status"></p>
+    <button id="jump-retry" hidden>Try again</button>
+    <div id="jump-list" role="listbox" aria-label="Search results"></div>
+    <form method="dialog"><button class="quiet">Close</button></form>
+  </dialog>
   <div id="update-notice" class="card notice meta-line" role="status" hidden><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>
   <p id="test-copy-notice" role="status" hidden>Test copy of Foreman. Agents will not run here. New tasks stay waiting.</p>
   <main id="view" tabindex="-1"><p class="empty" role="status">Loading…</p></main>

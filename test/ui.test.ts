@@ -1850,10 +1850,47 @@ test('chat accepts clipboard image items when the files list is empty', async ()
 });
 
 test('task numbers accept short and case-insensitive input', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const normalize = runInNewContext(source.slice(source.indexOf('function normTaskId('), source.indexOf('document.getElementById("goto").addEventListener')) + '; normTaskId');
+  const { normTaskId: normalize } = await import('../src/ui/jump.js');
   for (const value of ['IBIRD-23', 'ibird-0023', '  ibird-00023  ']) assert.equal(normalize(value), 'ibird-0023');
   for (const value of ['x', 'ibird-0', 'ibird-0000', 'ibird-12345', 'ibird-23 extra']) assert.equal(normalize(value), null);
+});
+
+test('jump results rank tasks before pages and the status chip describes Mac activity', async () => {
+  const { jumpItems } = await import('../src/ui/jump.js');
+  const { statusLabels } = await import('../src/ui/machine-meter.js');
+  const tasks = [{ id: 'demo-0002', title: 'Review demo-1 usage' }, { id: 'demo-0001', title: 'First task' }];
+  assert.deepEqual(jumpItems('demo-1', tasks).map(row => row.href), ['/t/demo-0001', '/t/demo-0002', '/search?q=demo-1']);
+  assert.deepEqual(jumpItems('demo-1', tasks.slice(0, 1))[0], { label: 'Open task demo-0001', href: '/t/demo-0001' });
+  assert.deepEqual(jumpItems('usage', tasks).map(row => row.href), ['/t/demo-0002', '/usage', '/search?q=usage']);
+  assert.equal(jumpItems('1', tasks)[0].href, '/t/demo-0001');
+  assert.equal(statusLabels({ agents: 1, tests: 1 }, { running: 3 }).full, '1 agent running');
+  assert.equal(statusLabels({ tests: 1 }, { running: 3, waiting: 2 }).full, '1 test running, 2 waiting');
+  assert.equal(statusLabels({}, { waiting: 2 }).full, '2 waiting for the Mac');
+  assert.equal(statusLabels({}, { running: 1 }).full, '1 job running');
+  assert.deepEqual(statusLabels({}, { running: 2, waiting: 1 }), { full: '2 jobs running, 1 waiting', short: '2 running' });
+  assert.equal(statusLabels({}).full, 'Idle');
+});
+
+test('reopening Search or jump finds a task created since the last search', async () => {
+  const { installJump, jumpItems } = await import('../src/ui/jump.js');
+  const input = { value: '', focus() {}, setAttribute() {}, oninput() {} };
+  const dialog = { open: false, querySelector: () => input, showModal() { this.open = true; } };
+  const opener = { onclick() {} };
+  const list = { innerHTML: '', children: [{ setAttribute() {} }] };
+  const elements = { jump: dialog, 'jump-open': opener, 'jump-list': list, 'jump-hint': {}, 'jump-retry': {} };
+  const document = { getElementById: (id: keyof typeof elements) => elements[id], addEventListener() {} };
+  const tasks: { id: string, title: string }[] = [];
+  const api = async () => ({ tasks: tasks.slice() });
+  runInNewContext('(' + installJump.toString() + ')({ api, esc })', { document, jumpItems, api, esc, clearTimeout, setTimeout: () => 0 });
+  opener.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  dialog.open = false;
+  tasks.push({ id: 'demo-0002', title: 'Repair the fence' });
+  opener.onclick();
+  input.value = 'fence';
+  input.oninput();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(list.innerHTML, /demo-0002 Repair the fence/);
 });
 
 test('a stale UI shows a reload notice in place of loading or errors without clearing forms', async () => {

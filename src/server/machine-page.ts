@@ -29,6 +29,7 @@ export function machineMeter(store: ForemanStore) {
   const { running, waiting } = currentJobs(store);
   return {
     cores: reading?.cores.total ?? null, capacity: reading?.logicalCores ?? null,
+    memory: reading?.memory.total ?? null,
     running: running.length, waiting: waiting.length,
   };
 }
