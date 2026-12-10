@@ -407,23 +407,19 @@ export function mountGraph(host, { project, api, go }) {
   }
   function readColors() {
     const css = getComputedStyle(root), token = name => css.getPropertyValue(`--${name}`).trim();
+    const probe = document.createElement('span');
+    root.append(probe);
     const canvasColor = name => {
-      // Resolve colour-mix tokens to a canvas-compatible colour.
-      const probe = document.createElement('span');
       probe.style.color = `var(--${name})`;
-      root.append(probe);
-      const color = getComputedStyle(probe).color;
-      probe.remove();
-      return color;
+      return getComputedStyle(probe).color;
     };
-    colors = { ink: token('ink'), sheet: token('sheet'), line: token('soft'), letter: token('graph-letter'),
-      danger: token('bad-line'), waiting: token('wait-line'), progress: token('progress'), font: token('font-ui') };
-    for (const kind of Object.keys(kinds)) colors[kind] = token(`graph-${kind}`);
+    colors = { ink: canvasColor('ink'), sheet: canvasColor('sheet'), line: canvasColor('soft'), letter: canvasColor('graph-letter'),
+      danger: canvasColor('bad-line'), waiting: canvasColor('wait-line'), progress: canvasColor('running'), font: token('font-ui') };
+    for (const kind of Object.keys(kinds)) colors[kind] = canvasColor(`graph-${kind}`);
     const toneTokens = new Set([...areaTokens, otherAreaToken,
       ...Object.values(palettes).flatMap(palette => Object.values(palette).map(([, token]) => token))]);
-    for (const name of toneTokens) {
-      colors[name] = name.startsWith('graph-') ? canvasColor(name) : token(name);
-    }
+    for (const name of toneTokens) colors[name] = canvasColor(name);
+    probe.remove();
     requestDraw();
   }
   function resize() {
