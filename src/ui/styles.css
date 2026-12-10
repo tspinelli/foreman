@@ -167,9 +167,9 @@ button, .btn { min-height: var(--control-h); font: 600 var(--fs-3)/1.3 var(--fon
   border: 1px solid var(--button-line); background: var(--sheet); color: var(--ink); display: inline-block; transition: background var(--dur-1), border-color var(--dur-1); }
 .btn { display: inline-flex; align-items: center; }
 button:hover, .btn:hover { border-color: var(--soft); text-decoration: none; }
-button.primary:enabled { background: var(--primary-bg, var(--accent)); border-color: var(--primary-border, var(--accent)); color: var(--primary-ink, var(--accent-ink)); }
-button.primary:enabled:hover { background: var(--primary-hover, var(--accent-hover)); border-color: var(--primary-hover-border, var(--accent-hover)); }
-/* Keep the first available primary action filled in document order. */
+button.primary:enabled, .btn.board-primary { background: var(--primary-bg, var(--accent)); border-color: var(--primary-border, var(--accent)); color: var(--primary-ink, var(--accent-ink)); }
+button.primary:enabled:hover, .btn.board-primary:hover { background: var(--primary-hover, var(--accent-hover)); border-color: var(--primary-hover-border, var(--accent-hover)); }
+/* Keep one filled primary per group. */
 :is(
   button.primary:enabled:not([hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *),
   :has(button.primary:enabled:not([hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *))
@@ -177,8 +177,8 @@ button.primary:enabled:hover { background: var(--primary-hover, var(--accent-hov
   --primary-bg: var(--sheet); --primary-border: var(--button-line); --primary-ink: var(--ink);
   --primary-hover: var(--sheet); --primary-hover-border: var(--soft);
 }
-button.quiet { border-color: transparent; background: transparent; color: var(--soft); font-weight: 400; padding-inline: 0.5rem; }
-button.quiet:hover { color: var(--ink); text-decoration: underline; }
+:where(button, .btn).quiet:not(:disabled) { border-color: transparent; background: transparent; color: var(--accent); font-weight: 600; }
+:where(button, .btn).quiet:not(:disabled):hover { background: var(--accent-soft); }
 button[disabled] { background: var(--bg); color: var(--soft); cursor: progress; }
 button[hidden], .card[hidden] { display: none; }
 
@@ -273,7 +273,9 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
 .ticket.stuck > .why, .status-panel.tone-bad > p:first-of-type, .tone-card.tone-bad > h2 { color: var(--bad-ink); }
 button:is([data-act="cancel"], [data-cancel], [data-context-action="cancel-edit"], [data-context-action="delete-note"],
   [data-delete-folder], [data-source="delete"], [data-kept-delete], [data-kept-copy], [data-stop], [data-try-stop], [data-release-stop],
-  [data-trial="stop"], [data-remove-file], .thumb-remove):enabled { color: var(--bad-ink); }
+  [data-trial="stop"], [data-remove-file], .thumb-remove, .danger):enabled { color: var(--bad-ink);
+  &:hover { background: var(--bad); border-color: var(--bad-line); }
+}
 @keyframes pulse { 50% { opacity: 0.25; } }
 
 /* Project cards on the board */
@@ -921,7 +923,6 @@ html { overflow-anchor: none; }
 .stage-side button { text-align: start; }
 .stage-side > #task-feature, .stage-side > .hint { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 #task-feature select { max-width: 100%; }
-.stage-running button[data-to-backlog]:enabled { color: var(--soft); }
 .stage-bar { width: min(10rem, 100%); height: var(--s1); }
 .stage-bar > span { background: var(--running); }
 @media (min-width: 48rem) {
@@ -1016,8 +1017,6 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .board-next > h2 { color: var(--wait-ink); }
 .board-next > h3 { font-size: var(--fs-5); }
 .board-next > p { max-width: var(--prose); }
-.btn.board-primary { display: inline-flex; align-items: center; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.btn.board-primary:hover { background: var(--accent-hover); }
 .board-next [data-act="cancel"], .board-failed { color: var(--bad-ink); }
 .board-rows { padding: 0; border: 0; }
 .board-rows > li { display: block; padding: 0; }

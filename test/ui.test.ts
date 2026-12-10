@@ -232,8 +232,20 @@ test('the running stage card shows one headline, a live line, one timing and qui
   assert.doesNotMatch(queued, /stage-running|data-activity|stage-timing/);
   assert.match(backlogControls({ ...task, state: 'planning' }, { card: true }), /data-card title="Planning starts again when you start this task\. Start it later from the backlog\."/);
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.stage-running button\[data-to-backlog\]:enabled \{ color: var\(--soft\)/);
+  assert.doesNotMatch(css, /\.stage-running button\[data-to-backlog\]:enabled \{ color: var\(--soft\)/);
   assert.match(css, /button:is\(\[data-act="cancel"\][^{]+:enabled \{ color: var\(--bad-ink\)/);
+});
+
+test('one button set: quiet reads as a button and board primary shares the primary rule', async () => {
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  // Keep disabled buttons outside the quiet rules and let destructive hover win.
+  assert.match(css, /:where\(button, \.btn\)\.quiet:not\(:disabled\) \{[^}]*color: var\(--accent\)/);
+  const quietHover = css.match(/:where\(button, \.btn\)\.quiet:not\(:disabled\):hover \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(quietHover, /background: var\(--accent-soft\)/);
+  assert.doesNotMatch(quietHover, /text-decoration:\s*underline/);
+  assert.match(css, /^button\.primary:enabled, \.btn\.board-primary \{/m);
+  assert.doesNotMatch(css, /^\.btn\.board-primary(?::hover)? \{/m);
+  assert.match(css, /\.danger\):enabled \{[^}]*&:hover \{ background: var\(--bad\)/);
 });
 
 test('the task top card places the feature picker beside the other side actions', () => {
