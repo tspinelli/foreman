@@ -120,7 +120,7 @@ export interface Project {
 export interface TestUpdate { file: string; test: string; reason: string }
 export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }
 export interface ChangeReport { plain_words: string; file_reasons: { file: string; reason: string }[]; tests_added?: number; outside_request?: string }
-export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
+export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned?: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   landing_fix?: NonNullable<NonNullable<Task['landing']>['failed_check']>;

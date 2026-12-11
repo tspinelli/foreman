@@ -508,6 +508,7 @@ test('login handover pauses queued starts but refuses to pause an active worker'
 
 test('inbox reaches ready with independent checks, receipts, usage, learnings, diff and accept cleanup', async t => {
   const f = await fixture(t);
+  const oldFacts = await f.store.writeNote('trial', 'trial-0000-facts.md', '# Earlier project facts\n');
   const settings = await f.store.readSettings();
   await f.store.writeSettings({ ...settings, model_rules: { ...settings.model_rules, plan: { agent: 'claude', model: 'opus', effort: 'medium' } } });
   const worker = await f.start(); const ready = await f.state('ready');
@@ -535,7 +536,10 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   assert.equal(usage.length, 2);
   assert.deepEqual(usage.find(r => r.agent === 'claude')?.usage, claudeRun.usage);
   const files = await f.store.readRunFiles(f.task.id, 2); assert.match(files.prompt, /no push/i); assert.match(files.transcript, /file_change/);
-  assert.equal((await f.store.listNotes('trial')).filter(note => note.file.startsWith('topic-')).map(note => note.content).join('\n').match(/ES modules/g)?.length, 1);
+  const factNotes = (await f.store.listNotes('trial')).filter(note => note.file.startsWith('topic-') || note.file.endsWith('-facts.md'));
+  assert.deepEqual(factNotes, [oldFacts]);
+  const lessons = await readFile(await f.store.path('projects', 'trial', 'lessons.jsonl'), 'utf8');
+  assert.ok(!lessons.trim().split('\n').some(line => JSON.parse(line).kind === 'learned'));
   await f.store.transition(f.task.id, 'accept');
   await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'worktree-removed'));
   assert.deepEqual((await f.store.getTask(ready.id)).change_report, ready.change_report);

@@ -31,7 +31,7 @@ export const notes = {
     this.list = null; this.error = null;
     this.query = ""; this.tag = ""; this.filter = "all"; this.p = p; this.file = file || null; this.editing = false; this.saved = false;
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Notes</h1>
-      <p class="lede">What this project has learned. Agents read these before they start and add to them when they finish.</p></div>
+      <p class="lede">Saved project notes and reference material.</p></div>
       <div class="stack">
       <div class="filters"><div><label for="note-find">Find</label><input type="search" id="note-find" aria-describedby="note-find-hint"></div>
       <div class="actions flush" role="group" aria-label="Filter notes">${filters.map(([label, key]) =>

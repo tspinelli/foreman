@@ -11,7 +11,6 @@ import { landingChecks } from './landing-checks.ts';
 import { refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
 import { providerQueued } from './provider-levels.ts';
 import { capacityFallback } from './capacity-fallback.ts';
-import { saveTopicLearnings } from '../core/topic-notes.ts';
 import { arbitrationChoice } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
 import { transition } from '../core/transitions.ts';
@@ -33,7 +32,7 @@ import { FinishedProposals, WorkerPass } from './worker-pass.ts';
 import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat } from './task-budget.ts';
 import { planCheckFallback, PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
-import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
+import { prepareTaskContext, selectNotes, prepareSkills } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
 import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
 import { linkReferences, mentionedWaits, oncePerRun, shareFiles } from '../core/shared.ts';
@@ -1048,7 +1047,6 @@ export class Worker {
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);
     const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-    await saveTopicLearnings(this.store, project.id, result.learned, task.plan);
     task = await this.#task(ctx);
     const check = await runPageCheck(this.store, project, task, ctx.controller.signal, this.#capturePage);
     if (check || task.page_check) await this.#save(ctx, t => savePageCheck(t, check));
@@ -1446,7 +1444,6 @@ export class Worker {
     const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final, task) : answer;
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
     if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent), { independence, step });
-    if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });
     return value;
   }
   async #waitForProvider(ctx: Context, agent: Agent, state: Awaited<ReturnType<typeof providerState>>, choice: { wait: number; why: string } | { none: true; why: string }, optional: boolean): Promise<never> {

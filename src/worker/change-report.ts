@@ -16,7 +16,7 @@ export function parseChangeReport(value: unknown): ChangeReport | undefined {
 
 export const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
 export const codeResult = (value: any, requireSteps = true): CodeResult => {
-  if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
+  if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string') throw new Error('The agent did not return the required result JSON.');
   if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
   const updates = Array.isArray(value.test_updates) ? value.test_updates.filter((u: any) =>
     u && [u.file, u.test, u.reason].every(field => typeof field === 'string')) : undefined;
@@ -27,7 +27,7 @@ export const codeResult = (value: any, requireSteps = true): CodeResult => {
     ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}),
     ...(screen_proof_flow ? { screen_proof_flow } : {}),
     ...(updates?.length ? { test_updates: updates } : {}),
-    summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for,
+    summary: value.summary, how_to_test: value.how_to_test, check_steps: value.check_steps, watch_for: value.watch_for,
   };
 };
 
@@ -40,7 +40,6 @@ export function agentResult(value: any, text: string, task: Task): any {
       summary: typeof value.summary === 'string' && value.summary.trim()
         ? value.summary : 'The fix attempt returned a decision Foreman could not use.',
       how_to_test: typeof value.how_to_test === 'string' ? value.how_to_test : previous?.how_to_test ?? '',
-      learned: Array.isArray(value.learned) ? value.learned.filter((item: unknown) => typeof item === 'string') : [],
       check_steps: checks?.check_steps?.length ? checks.check_steps : ['Open the task and check the review findings.'],
       watch_for: checks?.watch_for ?? [],
     };
@@ -52,7 +51,6 @@ export function agentResult(value: any, text: string, task: Task): any {
   return { ...value,
     summary: `${value?.summary || 'The agent left device verification to the owner.'}\n\nNeeds a device check\n${detail}`,
     how_to_test: `Needs a device check. Use Try it for this task and check the requested behaviour.\n${detail}`,
-    learned: value?.learned ?? [],
     check_steps: value?.check_steps?.length ? value.check_steps : ['Press Try it for this task, open the changed screen and check the requested behaviour.'],
     watch_for: value?.watch_for ?? [],
   };

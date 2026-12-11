@@ -46,7 +46,7 @@ async function fixture(t: TestContext, version = '2.12.0') {
   await store.writeProject(project);
   const task = await store.createTask(project.id, { title: 'Fix again: Menu', request: 'This came back after trial-0001 (Menu)' }, t => ({
     ...t, base: 'before-commit', worktree: after, worker: { epoch: 'test', spent_ms: 0, tokens: 0,
-      result: codeResult({ summary: 'Not verified on a device or simulator', how_to_test: '', check_steps: ['Open the menu.'], watch_for: [], learned: [], screen_proof_flow: yaml }) },
+      result: codeResult({ summary: 'Not verified on a device or simulator', how_to_test: '', check_steps: ['Open the menu.'], watch_for: [], screen_proof_flow: yaml }) },
   }));
   const reached: string[] = [];
   const services: Omit<Services, 'run'> = {
