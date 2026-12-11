@@ -3,7 +3,7 @@ import { textFile } from '../core/files.ts';
 import type { Change, Project, RunReceipt, Task, TaskEvent } from '../core/types.ts';
 import { queuedBuildsAhead } from '../worker/build-queue.ts';
 import { fullSuite, requiredGates } from '../worker/config.ts';
-import { baseCheckLandingQueue, landingKey, landingOrder } from '../worker/landing.ts';
+import { baseCheckLandingQueue, batchWait, landingKey, landingOrder } from '../worker/landing.ts';
 import { machineJobs } from '../worker/machine-jobs.ts';
 import type { ReleaseState } from '../worker/release.ts';
 
@@ -324,6 +324,8 @@ function pressureWait(jobs: ReturnType<typeof machineJobs>, id: string, now: num
 
 function queueReason(task: Readonly<Task>, ahead: number | undefined, live: boolean, machineWait?: string) {
   if (machineWait) return machineWait;
+  const batch = !live && batchWait(task);
+  if (batch) return batch;
   if (task.state === 'checking' && ahead !== undefined) return ahead
     ? `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead` : 'Waiting its turn';
   if (ahead) return task.state === 'landing' && !live ? 'Waiting for other tasks to land first.' : `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead`;
@@ -399,7 +401,7 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
       expected_ms: unfinished(state) ? expected.stages.get(name) : undefined,
       checks, ...(name === 'Verify' && { fix_rounds: task.gates?.reduce((sum, gate) => sum + gate.rounds, 0) ?? 0 }) };
   });
-  return { stages, current_stage: current, stage_time: total };
+  return { stages, current_stage: current, stage_time: total, batch_activity: batchWait(task) };
 }
 
 export const isStageTelemetry = (event: TaskEvent) => event.type.startsWith('stage-');

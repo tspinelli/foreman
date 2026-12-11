@@ -179,7 +179,7 @@ export const settings = {
         </div>`)}
         ${panel("mac", `<div class="card form"><div id="machine-reading">${machineReading(this.machine)}</div>
           <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
-          ${limit("landing-batch-size", "Tasks per landing batch", "Waiting tasks from one project can share checks. Choose 1 to check each task separately.", Array.from({ length: 10 }, (_, i) => i + 1), d.landing_batch_size ?? 5)}
+          ${limit("landing-batch-size", "Tasks per landing batch", "Waiting tasks from one project are tested together once and land with one restart. Four keeps finding a broken task to at most two extra test runs. Choose 1 to land each task on its own.", Array.from({ length: 10 }, (_, i) => i + 1), d.landing_batch_size ?? 4)}
           ${limit("test-files-at-once", "Test files at once", "Limit parallel test files in supported runners. Projects can override it.", testFileLimits, d.test_files_at_once ?? 4)}
           ${settingRow("terminal-app", "Terminal app", "Open in Terminal uses this app in the task’s folder.", select("terminal-app", (d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")))}
           <div id="settings-login"></div>

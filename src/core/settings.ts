@@ -122,7 +122,7 @@ export async function publicSettings(store: ForemanStore) {
     proxy_secret_set: Boolean(await readProxySecret(store).catch(() => undefined)),
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
     cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive,
-    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
+    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, landing_batch_size: settings.landing_batch_size ?? 4, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };

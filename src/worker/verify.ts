@@ -13,6 +13,7 @@ import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { firstLine, Interrupted } from './landing.ts';
+import { batchFailureContext } from './landing-bisect.ts';
 import { acceptRuling, applyRulings, arbitrate, findingPaths, noteTrimOnStart, taskPodReport } from './reviews.ts';
 import { fitPromptDiff } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
@@ -304,7 +305,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
           await host.save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
           await host.move(ctx, 'stuck', headline?.startsWith(checkSetupStop) ? headline : landingFix
-            ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${(headline ?? firstLine(detail)).replace(/[.!]+$/, '')}.`
+            ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${(headline ?? firstLine(detail)).replace(/[.!]+$/, '')}.${batchFailureContext(landingFix.batch_with)}`
             : projectProblem ? detail : `${gate.name} still fails after ${gate.key === 'launch' ? 'one fix attempt' : 'two fix attempts'}: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
           throw new Interrupted('A required gate still fails.');
         }

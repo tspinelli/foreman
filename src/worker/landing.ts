@@ -21,6 +21,9 @@ import { applyingProposalPaths, prepareProposal } from './proposal-refresh.ts';
 import { abortMergeSafely, mergeHead, mergeRetryAdvice, preparedResolution } from './merge-state.ts';
 import { BudgetStop } from './task-budget.ts';
 import { SecretScanError, scanCommits, secretsFindingText, secretsGate, secretsPassed, secretsSkipped, secretsStopText, withSecretsGate } from './secret-scan.ts';
+import { batchFailureContext, batchWait, clearBatch, markBatch, narrowBatch, type BatchCheck } from './landing-bisect.ts';
+
+export { batchWait };
 
 // Landing several waiting tasks together, moved intact from the Worker class (this. → host.).
 interface LandingHost {
@@ -31,7 +34,7 @@ interface LandingHost {
   task(ctx: Context): Promise<Task>;
   move(ctx: Context, action: 'stuck', note: string): Promise<Task>;
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
-  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: string[], options: { candidate: Task; strict: boolean; testBase: string }): Promise<{ exit: number }[]>;
+  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: string[], options: { candidate: Task; strict: boolean; testBase: string }): Promise<Check[]>;
 }
 
 export class Interrupted extends Error {}
@@ -109,7 +112,7 @@ async function recordSecretsCheck(host: Pick<LandingHost, 'event'>, id: string, 
 }
 
 export async function landBatch(host: LandingHost, ctx: Context, project: Project, first: Task): Promise<boolean> {
-  const limit = (await host.store.readSettings()).landing_batch_size ?? 5;
+  const limit = (await host.store.readSettings()).landing_batch_size ?? 4;
   if (!first.landing?.batch && (limit < 2 || !batchEligible(first))) return false;
   const tasks = await host.store.listTasks();
   const { held } = baseCheckLandingQueue(tasks, host.active);
@@ -124,6 +127,19 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
   let copy: string | undefined;
   let pushed = false;
   let pushing = false;
+  let receiptTip: string | undefined;
+  let running: Task[] = [];
+  const sameAcceptance = (current: Task, task: Task) => current.state === 'landing' && landingQueuedAt(current) === landingQueuedAt(task) &&
+    current.worktree === task.worktree && current.branch === task.branch && current.base === task.base;
+  const setAside = async (task: Task, landing: NonNullable<Task['landing']>, type: string, text: string) => {
+    await host.store.updateTask(task.id, current => {
+      if (!sameAcceptance(current, task)) throw new Interrupted('The owner changed the task.');
+      return { ...current, landing_queued_at: landingQueuedAt(task), landing };
+    });
+    clearBatch([task.id]);
+    await host.event(task.id, type, text);
+    await host.store.activity(task.id, 'Waiting to land on its own.', true);
+  };
   try {
     const base = project.base || (await resolveBase(project.repo, signal)).name;
     const ref = 'refs/heads/' + base;
@@ -161,7 +177,28 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       return landed;
     }
 
-    const members: { task: Task; source: string; commit: string; secrets: Gate }[] = [];
+    let members: { task: Task; source: string; commit: string; secrets: Gate }[] = [];
+    const squash = async (task: Task, source: string, secrets: Gate) => {
+      const parent = members.at(-1)?.commit ?? fetched;
+      try {
+        await run(['merge', '--squash', '--no-commit', source]);
+      } catch (error) {
+        signal.throwIfAborted();
+        const files = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+        if (!files.length) throw error;
+        await run(['reset', '--hard', parent]);
+        const related = (await run(['--literal-pathspecs', 'log', '--format=%H', `${fetched}..${parent}`, '--', ...files])).split('\n');
+        const siblings = members.filter(({ commit }, i) => related.includes(commit) && commit !== members[i - 1]?.commit).map(item => item.task.id);
+        await setAside(task, { checks_pending: true, conflict: true }, 'landing-batch-dropped',
+          `Dropped from the batch: ${files.join(', ')} also changed ${siblings.length ? `in ${siblings.join(', ')}` : `on ${base}`}. It will land on its own and the merge agent will combine the changes.`);
+        return;
+      }
+      // Match the single-task landing: an already included change needs no empty commit.
+      if (await run(['diff', '--cached', '--name-only'])) {
+        await run(['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`]);
+      }
+      members.push({ task, source, commit: await run(['rev-parse', 'HEAD']), secrets });
+    };
     if ((await withheldInTree(project, copy, fetched, signal)).length) return false;
     await run(['reset', '--hard', fetched]);
     for (const task of queue.slice(0, limit)) {
@@ -174,50 +211,79 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       const scan = await scanLandingSecrets(host.store, task, source, signal, fetched).catch(() => undefined);
       signal.throwIfAborted();
       if (!scan || scan.findings?.length) break;
-      const parent = await run(['rev-parse', 'HEAD']);
-      try {
-        await run(['merge', '--squash', '--no-commit', source]);
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!await run(['ls-files', '-u'])) throw error;
-        await run(['reset', '--hard', parent]);
-        await host.store.updateTask(task.id, current => current.state === 'landing' && landingQueuedAt(current) === landingQueuedAt(task)
-          ? { ...current, landing_queued_at: landingQueuedAt(task), landing: { checks_pending: true, conflict: true } } : current);
-        continue;
-      }
-      // Match the single-task landing: an already included change needs no empty commit.
-      if (await run(['diff', '--cached', '--name-only'])) {
-        await run(['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`]);
-      }
-      members.push({ task, source, commit: await run(['rev-parse', 'HEAD']), secrets: clearedSecretsGate(task, scan.skipped) });
+      await squash(task, source, clearedSecretsGate(task, scan.skipped));
     }
     if (members.length < 2) return false;
 
-    const start = Date.now();
-    const candidate = { ...first, worktree: copy, base: fetched, lane: undefined, gates: undefined, lockfiles: undefined };
-    const testBase = await run(['merge-base', '--octopus', fetched, ...new Set(members.map(({ task }) => task.base!))]);
-    const inputs = await changedFilesFrom(candidate, testBase, project.subdir, signal);
-    const checks = await host.checks(ctx, project, await workdir(copy, project.subdir), base, 'landing-batch', inputs, { candidate, strict: true, testBase }).catch(error => {
-      signal.throwIfAborted();
-      if (error instanceof Interrupted) throw error;
-      return undefined;
-    });
-    const test_ms = Date.now() - start;
-    const tip = members.at(-1)!.commit;
-    if (!checks || checks.some(check => check.exit) || await run(['rev-parse', 'HEAD']) !== tip || await run(['diff', '--name-only', 'HEAD', '--'])) {
-      for (const { task } of members) {
-        await host.store.updateTask(task.id, current => current.state === 'landing' && landingQueuedAt(current) === landingQueuedAt(task)
-          ? { ...current, landing_queued_at: landingQueuedAt(task), landing: { checks_pending: true, isolate: true } } : current);
-        await host.event(task.id, 'landing-batch-retry', 'The combined checks did not pass on the candidate. Foreman will check this task on its own.');
+    const showBatch = async () => {
+      clearBatch(running.map(task => task.id));
+      running = members.map(item => item.task);
+      markBatch(running.map(task => task.id));
+      for (const task of running) await host.store.activity(task.id, batchWait(task) ?? 'Landing the remaining task from the batch.', true);
+    };
+    const checkPrefix = async (count: number): Promise<BatchCheck | undefined> => {
+      const tip = members[count - 1].commit;
+      try {
+        if (await run(['rev-parse', 'HEAD']) !== tip) await run(['reset', '--hard', tip]);
+        const start = Date.now();
+        const candidate = { ...first, worktree: copy!, base: fetched, lane: undefined, gates: undefined, lockfiles: undefined, landing: { checks_pending: true } };
+        const testBase = await run(['merge-base', '--octopus', fetched, ...new Set(members.slice(0, count).map(({ task }) => task.base!))]);
+        const inputs = await changedFilesFrom(candidate, testBase, project.subdir, signal);
+        const checks = await host.checks(ctx, project, await workdir(copy!, project.subdir), base, 'landing-batch', inputs, { candidate, strict: true, testBase });
+        const failure = checks.find(check => check.exit);
+        if (failure?.output.startsWith("The check itself couldn't run:") || failure?.headline?.startsWith(checkSetupStop) ||
+            await run(['rev-parse', 'HEAD']) !== tip || await run(['status', '--porcelain', '--untracked-files=no'])) return;
+        return { checked: checks.length > 0, test_ms: Date.now() - start, failure };
+      } catch (error) {
+        if (signal.aborted && !(signal.reason instanceof BudgetStop)) throw signal.reason;
+        if (error instanceof Interrupted) throw error;
       }
+    };
+    await showBatch();
+    let result = await checkPrefix(members.length);
+    while (result?.failure) {
+      const culprit = await narrowBatch(members.length, checkPrefix, result.failure);
+      if (!culprit) { result = undefined; break; }
+      signal.throwIfAborted();
+      const { task } = members[culprit.index];
+      const siblings = members.filter(item => item.task.id !== task.id).map(item => item.task.id);
+      const check = firstLine(culprit.failure.headline || culprit.failure.output || culprit.failure.command).replace(/^FAIL /, '');
+      await setAside(task, { checks_pending: true, isolate: true, batch_with: siblings }, 'landing-batch-dropped', siblings.length
+        ? `Dropped from the batch: ${check} failed when it was tested together with ${siblings.join(', ')}. Foreman will check it on its own on top of the others.`
+        : `Dropped from the batch: ${check} failed. Foreman will check this task on its own.`);
+      const wasLast = culprit.index === members.length - 1;
+      members.splice(culprit.index, 1);
+      if (!members.length) return false;
+      if (wasLast) {
+        result = culprit.passed;
+      } else {
+        const rest = members;
+        members = [];
+        await run(['reset', '--hard', fetched]);
+        for (const { task, source, secrets } of rest) await squash(task, source, secrets);
+        if (!members.length) return false;
+      }
+      await showBatch();
+      if (!wasLast) result = await checkPrefix(members.length);
+    }
+    const tip = members.at(-1)!.commit;
+    if (!result) {
+      for (const { task } of members) {
+        await setAside(task, { checks_pending: true, isolate: true }, 'landing-batch-retry',
+          'Foreman could not use the combined check results. It will check this task on its own.');
+      }
+      signal.throwIfAborted();
       return false;
     }
+    const { test_ms, checked } = result;
+    const ids = members.map(item => item.task.id);
     for (const { task, commit, source, secrets } of members) {
       await host.store.updateTask(task.id, current => {
-        if (current.state !== 'landing' || landingQueuedAt(current) !== landingQueuedAt(task)) throw new Interrupted('The owner changed the task.');
+        if (!sameAcceptance(current, task)) throw new Interrupted('The owner changed the task.');
         return { ...current, gates: withSecretsGate(current.gates, secrets), landing_queued_at: landingQueuedAt(task),
-          landing: { checks_pending: false, batch: { commit, source, tip, members: members.map(item => item.task.id), test_ms, checked: checks.length > 0 } } };
+          landing: { checks_pending: false, batch: { commit, source, tip, members: ids, test_ms, checked } } };
       });
+      receiptTip = tip;
       await recordSecretsCheck(host, task.id, secrets);
     }
     // Validate the accepted branches together before publishing their shared tip.
@@ -232,7 +298,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       }
       await withLock(join(host.store.root, member.task.id), async () => {
         const current = await host.store.getTask(member.task.id);
-        if (current.state !== 'landing' || current.landing?.batch?.tip !== tip ||
+        if (!sameAcceptance(current, member.task) || current.landing?.batch?.tip !== tip ||
             await git(current.worktree!, ['rev-parse', 'HEAD'], signal) !== member.source ||
             await git(current.worktree!, ['status', '--porcelain'], signal)) throw new Interrupted('The accepted copy changed.');
         await lockAndPush(index + 1);
@@ -243,16 +309,28 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     return members.some(member => member.task.id === first.id);
   } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof Interrupted && !pushing) {
+      if (receiptTip) for (const task of running) await host.store.updateTask(task.id, current =>
+        sameAcceptance(current, task) && current.landing?.batch?.tip === receiptTip ? { ...current, landing: task.landing } : current);
+      throw error;
+    }
     const network = landingNetworkLine(error);
     if (!pushed && network) {
       await host.move(ctx, 'stuck', `${pushing ? 'The push was rejected:' : "Couldn't merge:"} ${firstLine(network)}.`);
       return true;
     }
     // A prepared receipt is reconciled against the remote before any retry can push.
-    if (pushed || (await host.store.getTask(first.id)).landing?.batch) throw new Interrupted('Rechecking the landing batch.');
+    if (pushed || receiptTip || (await host.store.getTask(first.id)).landing?.batch) throw new Interrupted('Rechecking the landing batch.');
     await host.event(first.id, 'landing-batch-skipped', `Landing separately: ${firstLine(error)}.`);
     return false;
   } finally {
+    clearBatch(running.map(task => task.id));
+    for (const task of running) {
+      const current = await host.store.getTask(task.id).catch(() => undefined);
+      if (current && sameAcceptance(current, task) && !current.landing?.conflict && !current.landing?.isolate) {
+        await host.store.activity(task.id, 'Waiting for landing to resume.', true).catch(() => {});
+      }
+    }
     if (copy) await removeCopy(host.store, project, { worktree: copy, force: true }).catch(() => {});
   }
 }
@@ -273,9 +351,11 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
     if (local?.status === 'updated' || local?.status === 'skipped') await host.event(task.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
   }
   const others = batch.members.filter(id => id !== task.id);
+  const minutes = (batch.test_ms / 60000).toFixed(1);
+  const checks = batch.checked ? `Checks ran once (${minutes} min).` : 'This project had no checks to run.';
   await host.store.transition(task.id, 'landed', undefined, { state: 'landing' }, { landed: {
     commit: batch.commit, members: batch.members, test_ms: batch.test_ms,
-    text: `Landed together with ${others.join(' and ')}. ${batch.checked ? `Checks ran once (${(batch.test_ms / 60000).toFixed(1)} min).` : 'This project had no checks to run.'}`,
+    text: others.length ? `Landed together with ${others.join(' and ')}. ${checks}` : `Landed after the batch check (${minutes} min).`,
   } });
   if (last) void prunePrepared(host.store, project.id).catch(error => host.store.changes.emit('warning', firstLine(error)));
 }
@@ -363,7 +443,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   const feature = task.feature_work;
   const syncing = feature?.action === 'sync', finishing = feature?.action === 'finish';
   let base = project.base ?? '';
-  const isolate = Boolean(task.landing?.isolate);
+  const isolate = Boolean(task.landing?.isolate), batch_with = task.landing?.batch_with;
   const stop = async (reason: string, statusSignal = signal) => {
     const inProgress = !landingNetworkLine(reason) && task.worktree && await mergeHead(task.worktree, statusSignal).catch(() => '');
     await host.move(ctx, 'stuck', inProgress ? reason + ' ' + mergeRetryAdvice(base || 'the base branch') : reason);
@@ -459,12 +539,12 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     if (check.headline?.startsWith(checkSetupStop)) return stop(check.headline);
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
       const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}\nFix this task's code or the affected tests so that both this task's change and the merged work hold.`;
-      await host.save(ctx, current => ({ ...current, landing: { checks_pending: true,
-        isolate, failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit, command: check.command } } }));
+      await host.save(ctx, current => ({ ...current, landing: { checks_pending: true, isolate, batch_with,
+        failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit, command: check.command, batch_with } } }));
     }
     const name = task.gates?.find(gate => gate.key === check.gate)?.name ??
       requiredGates(project, { ...task, lane: undefined }, []).find(gate => gate.key === check.gate)?.name ?? check.command;
-    await stop(`${landingCheckStop} ${name} failed. ${(check.headline ?? firstLine(check.output || check.command)).replace(/[.!]+$/, '')}.`);
+    await stop(`${landingCheckStop} ${name} failed. ${(check.headline ?? firstLine(check.output || check.command)).replace(/[.!]+$/, '')}.${batchFailureContext(batch_with)}`);
   };
   try {
     await ensureWorktree(project, task, signal, host.store);
@@ -599,7 +679,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             }));
           }
           if (failed) { await checkStopped(failed, fetched); return; }
-          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate, resolved_files: task.landing?.resolved_files } }));
+          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate, batch_with, resolved_files: task.landing?.resolved_files } }));
         }
         await host.task(ctx);
         if (task.landing?.resolved_files?.length) {

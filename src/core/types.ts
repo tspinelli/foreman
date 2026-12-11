@@ -257,7 +257,8 @@ export interface Task {
   landing?: {
     review_head?: string; lock_merge_pending?: boolean; resolved_files?: string[]; isolate?: boolean; conflict?: boolean;
     checks_pending: boolean;
-    failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string };
+    batch_with?: string[];
+    failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string; batch_with?: string[] };
     batch?: { commit: string; source: string; tip: string; members: string[]; test_ms: number; checked: boolean };
   };
   tests_spent_ms?: number; tests_budget_minutes?: number;

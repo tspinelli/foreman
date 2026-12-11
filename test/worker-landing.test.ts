@@ -294,17 +294,22 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as
   const landed = mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
   const commits = execFileSync('git', ['--git-dir', remote, 'log', '--reverse', '--format=%B', `${base}..main`], { encoding: 'utf8' });
   assert.deepEqual([...commits.matchAll(/^Foreman task (.+)$/gm)].map(match => match[1]), landed.map(task => task.id));
-  // A failed batch runs 3 checks for the batch, 5 for individual landing, and 3 for the automatic fix.
-  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 11 : mode === 'known baseline failure' ? 2 : 1);
+  // Each red check runs on the candidate, on the baseline, and once more to confirm.
+  // This leaves 7 runs to find the culprit, 1 for the rebuilt batch, 3 for the culprit alone, and 3 for its automatic fix.
+  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 14 : mode === 'known baseline failure' ? 2 : 1);
   for (const task of landed) {
     const current = finished.find((item: typeof f.task) => item.id === task.id);
     assert.equal(current.state, 'done');
     assert.match(execFileSync('git', ['--git-dir', remote, 'show', '-s', '--format=%B', current.landed_commit], { encoding: 'utf8' }), new RegExp(`Foreman task ${task.id}`));
     const event = (await f.store.readEvents(task.id)).find(item => item.data.action === 'landed');
-    if (mode === 'fails') assert.equal(event?.data.batch, undefined);
-    else assert.deepEqual(event?.data.batch, landed.map(task => task.id));
+    assert.deepEqual(event?.data.batch, landed.map(task => task.id));
   }
-  if (mode === 'fails') assert.match(finished[1].needs_you_reason, /broken example/);
+  if (mode === 'fails') {
+    assert.equal(finished[1].state, 'stuck');
+    assert.match(finished[1].needs_you_reason, new RegExp(`broken example.*together with ${tasks[0].id}, ${tasks[2].id}`));
+    const dropped = (await f.store.readEvents(tasks[1].id)).find(event => event.type === 'landing-batch-dropped');
+    assert.match(dropped?.text ?? '', new RegExp(`Dropped from the batch: broken example failed.*${tasks[0].id}, ${tasks[2].id}`));
+  }
   if (mode === 'conflicts') assert.match(finished[1].needs_you_reason, /answer\.js/);
 });
 

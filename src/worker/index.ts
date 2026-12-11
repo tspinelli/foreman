@@ -65,7 +65,7 @@ import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-qu
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
-import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
+import { baseCheckLandingQueue, batchWait, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
 import { planFindings, object, batchPlan } from '../core/validation.ts';
@@ -355,7 +355,7 @@ export class Worker {
         const landingWait = landingQueue.wait(task);
         if (landingWait) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', landingWait); continue; }
         if (waitingForLandingNetwork(task)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the network before trying to land again.'); continue; }
-        if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || landingQueue.nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
+        if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || landingQueue.nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', batchWait(task) ?? 'Waiting for another landing on this branch.'); continue; }
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const dependencies = task.after.map(id => tasks.find(other => other.id === id));
           const states = dependencies.map(dependencyState);
