@@ -11,7 +11,9 @@ import { createServer } from '../src/server/app.ts';
 import { Worker } from '../src/worker/index.ts';
 import { TryManager } from '../src/worker/try.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
+import { macBusy, smokeTimeoutUnderLoad } from '../src/server/smoke-gate.ts';
 import { smokeTest } from '../src/server/smoke.ts';
+import { setMachineReader } from '../src/worker/machine.ts';
 
 const run = promisify(execFile);
 async function fixture(t: test.TestContext, enabled = true) {
@@ -28,11 +30,11 @@ async function fixture(t: test.TestContext, enabled = true) {
   const store = await ForemanStore.open(join(dir, 'data'), { watch: false });
   await addSampleProject(store, root);
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: root, base: 'main' });
-  let exits = 0, idle = true, releasing = false;
-  const updater = new SelfUpdate(store, { root, smoke: async () => {}, ...(enabled ? { enabled: true } : {}), idle: async urgent => urgent || idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
+  let exits = 0, idle = true, releasing = false, busyMac = false;
+  const updater = new SelfUpdate(store, { root, smoke: async () => {}, machineBusy: async () => busyMac, ...(enabled ? { enabled: true } : {}), idle: async urgent => urgent || idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
   t.after(async () => { updater.stop(); store.close(); await rm(dir, { recursive: true, force: true }); });
   const change = async (file: string, message = 'update') => { await mkdir(join(source, file, '..'), { recursive: true }); await writeFile(join(source, file), 'new'); await git(source, 'add', '.'); await git(source, 'commit', '-m', message); await git(source, 'push', 'origin', 'main'); return git(source, 'rev-parse', 'HEAD'); };
-  return { source, root, store, updater, git, change, exits: () => exits, busy: () => { idle = false; }, free: () => { idle = true; }, release: () => { releasing = true; }, finishRelease: () => { releasing = false; } };
+  return { source, root, store, updater, git, change, exits: () => exits, busy: () => { idle = false; }, free: () => { idle = true; }, release: () => { releasing = true; }, finishRelease: () => { releasing = false; }, macBusy: (value: boolean) => { busyMac = value; } };
 }
 test('scenario: clean server update fast-forwards and requests one restart after the landing window', async t => {
   const f = await fixture(t);
@@ -399,6 +401,76 @@ test('failed smoke check keeps the live checkout and keeps one open repair', asy
   assert.equal((await f.updater.check('owner', true)).state, 'applied');
 });
 
+test('smoke timeouts can retry at the core count even when the scheduler allows startup', async t => {
+  let load = 10;
+  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0], cpuPercent: 70 }));
+  t.after(() => setMachineReader());
+  assert.equal(await macBusy(), false);
+  assert.equal(await smokeTimeoutUnderLoad(), true);
+  load = 9;
+  assert.equal(await smokeTimeoutUnderLoad(), false);
+});
+
+test('busy Mac or a preparation timeout leaves the update waiting without a Fix again task', async t => {
+  const f = await fixture(t);
+  const previous = await f.git(f.root, 'rev-parse', 'HEAD');
+  await f.change('src/ui/first.js'); await f.updater.check('landed');
+  await f.change('src/ui/next.js');
+  const checks = t.mock.method(f.updater, 'check');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const retry = async () => { t.mock.timers.tick(60000); return await checks.mock.calls.at(-1)!.result; };
+  let attempts = 0;
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    if (ms !== 180000) return timeout(ms);
+    attempts++;
+    return AbortSignal.abort();
+  });
+  f.updater.options.smoke = smokeTest;
+  f.macBusy(true);
+  assert.equal((await f.updater.check('landed')).state, 'waiting');
+  const waiting = await f.updater.check('owner', true);
+  assert.equal(waiting.message, 'Waiting for the Mac to calm down before checking the new version.');
+  assert.equal(waiting.previous, previous);
+  assert.deepEqual(waiting.actions, ['apply', 'go-back']);
+  assert.equal(attempts, 0);
+  assert.deepEqual(await f.store.listTasks(), []);
+
+  f.macBusy(false);
+  for (const count of [1, 2, 3]) {
+    const timedOut = await retry();
+    assert.equal(timedOut?.state, 'waiting');
+    assert.equal(timedOut?.failed, false);
+    assert.equal(attempts, count * 2);
+  }
+  assert.deepEqual(await f.store.listTasks(), []);
+  assert.equal(JSON.parse(await readFile(await f.store.path('self-update.json'), 'utf8')).smoke, undefined);
+  assert.match(f.updater.view().message!, /after 3 tries.*Press Update now/);
+  const calls = checks.mock.callCount();
+  t.mock.timers.tick(60000);
+  assert.equal(checks.mock.callCount(), calls);
+
+  await f.store.writeSettings({ ...await f.store.readSettings(), self_update_auto: false });
+  f.macBusy(true);
+  assert.equal((await f.updater.check('owner', true)).message, waiting.message);
+  f.macBusy(false);
+  f.updater.options.smoke = async () => {};
+  assert.equal((await retry())?.state, 'applied');
+});
+
+test('an old saved preparation-timeout block is checked again', async t => {
+  const f = await fixture(t);
+  const current = await f.change('src/ui/next.js');
+  const previous = await f.git(f.root, 'rev-parse', 'HEAD');
+  await writeFile(await f.store.path('self-update.json'), JSON.stringify({ previous, current, project: 'ibird-react', tasks: [], restart: false,
+    at: new Date().toISOString(), state: 'blocked', smoke: { commit: current, error: 'Preparing the Foreman smoke check copy exceeded 45 seconds.', fixes: [] } }));
+  let checked = false;
+  f.updater.options.smoke = async () => { checked = true; };
+  await f.updater.start();
+  assert.equal(checked, true);
+  assert.equal(f.updater.view().state, 'applied');
+});
+
 test('a rejected landing preserves the previous update and its pending restart', async t => {
   const f = await fixture(t);
   f.busy();
@@ -433,7 +505,7 @@ test('smoke gives the candidate a fresh startup window and reports a startup cra
   let preparation: AbortController | undefined;
   const mockedTimeout = t.mock.method(AbortSignal, 'timeout', (ms: number) => {
     const signal = timeout(ms);
-    if (ms === 45000 && !preparation) {
+    if (ms === 180000 && !preparation) {
       preparation = new AbortController();
       return AbortSignal.any([signal, preparation.signal]);
     }

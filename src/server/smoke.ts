@@ -8,28 +8,53 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ForemanStore } from '../core/index.ts';
 import { tryPort } from '../core/repositories.ts';
-import { overloaded, readMachine } from '../worker/machine.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
+import { smokeTimeoutUnderLoad } from './smoke-gate.ts';
 
 type Options = { code: string; data: string; project?: string; task?: string; signal?: AbortSignal };
 class SmokeTimeout extends Error {}
+export class SmokeNotRun extends SmokeTimeout {}
+
+function hitDeadline(error: unknown, deadline: AbortSignal) {
+  return deadline.aborted && (error === deadline.reason || error instanceof Error && error.cause === deadline.reason);
+}
+
+export async function installSmokeDependencies(code: string, env: NodeJS.ProcessEnv) {
+  for (const retry of [false, true]) {
+    try {
+      // Wait for the timed-out process to close before installing into the same copy again.
+      await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: code, env, timeout: 45000, killSignal: 'SIGKILL' });
+      return;
+    } catch (error: any) {
+      if (!error.killed || error.signal !== 'SIGKILL') throw error;
+      if (retry) throw new SmokeNotRun('Preparing dependencies for the Foreman smoke check exceeded 45 seconds.');
+    }
+  }
+}
+
 export async function smokeTest(options: Options) {
   try { await smokeAttempt(options); }
   catch (error) {
     if (!(error instanceof SmokeTimeout)) throw error;
     options.signal?.throwIfAborted();
-    const machine = await readMachine(true);
-    if (!overloaded(machine) && machine.load[0] < machine.cores) throw error;
-    await smokeAttempt(options);
+    if (!(error instanceof SmokeNotRun) && !await smokeTimeoutUnderLoad()) throw error;
+    try { await smokeAttempt(options); }
+    catch (retryError) {
+      options.signal?.throwIfAborted();
+      if (retryError instanceof SmokeTimeout && !(retryError instanceof SmokeNotRun) && await smokeTimeoutUnderLoad()) throw new SmokeNotRun(retryError.message);
+      throw retryError;
+    }
   }
 }
 async function smokeAttempt({ code, data, project, task, signal }: Options) {
   const cancellation = signal ? [signal] : [];
-  let deadline = AbortSignal.timeout(45000);
-  const preparing = AbortSignal.any([deadline, ...cancellation]);
+  const preparationDeadline = AbortSignal.timeout(180000);
+  let deadline = preparationDeadline;
+  const preparing = AbortSignal.any([preparationDeadline, ...cancellation]);
   const copy = await mkdtemp(join(tmpdir(), 'foreman-smoke-data-'));
   const excluded = new Set(['secrets.json', 'logs', '.git', 'telegram-state.json', 'cache', 'self-update-npm-cache', 'transcript.jsonl']);
   let child: ReturnType<typeof spawn> | undefined, closed: Promise<void> | undefined;
+  let failed = false;
   let stderr = '';
   try {
     await cp(data, copy, { recursive: true, mode: constants.COPYFILE_FICLONE, filter: async path => {
@@ -47,6 +72,7 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
            (parts.length === 3 && name === 'chat-attachments'))) return false;
       return true;
     } });
+    preparing.throwIfAborted();
     const store = await ForemanStore.open(copy, { watch: false });
     try {
       const tasks = await store.listTasks();
@@ -56,6 +82,7 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
       if (!project) throw new Error('The smoke check needs a project.');
       task ??= tasks[0]?.id ?? (await store.createTask(project, { title: 'Smoke check', request: 'Open the task page in this temporary copy.' })).id;
     } finally { store.close(); }
+    preparing.throwIfAborted();
     const port = await tryPort();
     if (port === 4317) throw new Error('Could not reserve a spare port.');
     preparing.throwIfAborted();
@@ -101,15 +128,19 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
     }
     running.throwIfAborted();
   } catch (error) {
-    if (deadline.aborted && (error === deadline.reason || error instanceof Error && error.cause === deadline.reason)) {
-      throw new SmokeTimeout(child ? 'The Foreman smoke check exceeded 45 seconds.' : 'Preparing the Foreman smoke check copy exceeded 45 seconds.');
-    }
+    failed = true;
+    if (hitDeadline(error, preparationDeadline)) throw new SmokeNotRun('Preparing the Foreman smoke check copy exceeded 3 minutes.');
+    if (hitDeadline(error, deadline)) throw new SmokeTimeout('The Foreman smoke check exceeded 45 seconds.');
     throw error;
   } finally {
     try {
-      if (child?.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error: any) { if (error.code !== 'ESRCH') throw error; }
-      await closed;
-    } finally { await rm(copy, { recursive: true, force: true }); }
+      try {
+        if (child?.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error: any) { if (error.code !== 'ESRCH') throw error; }
+        await closed;
+      } finally { await rm(copy, { recursive: true, force: true }); }
+    } catch (error) {
+      if (!failed) throw error;
+    }
   }
 }
 
