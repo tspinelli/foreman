@@ -123,6 +123,7 @@ export function cannotRun(output: string): boolean {
   const clean = stripVTControlCharacters(output);
   // Test output can contain diagnostics logged by the tests themselves.
   if (/^[ \t]*(?:(?:Test Suites|Tests):|(?:PASS|FAIL)[ \t]+[^\r\n]+\.[cm]?[jt]sx?(?=\s|$)|[✕✓][ \t]+|# tests [1-9]\d*\b|(?:not )?ok \d+\b)/m.test(clean)) return false;
+  if (/^The Mac was still busy after 10 minutes \([^\n]+\)\. The tests did not start\.\s*$/.test(clean)) return true;
   if (/^[ \t]*●[ \t]+(?:Validation Error\b|Multiple configurations found\b)/m.test(clean)) return true;
   if (/^[ \t]*●[ \t]+(?!Console[ \t]*\r?$)\S/m.test(clean)) return false;
   // Titles of tests that passed are not evidence: a test named after a failure it covers must not look like that failure.

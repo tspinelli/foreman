@@ -57,7 +57,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     const logPath = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log);
     const result = gate.key === 'build'
       ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', load_related: undefined }
-      : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work);
+      : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work, undefined, gate.key === 'tests');
     command = tests?.command ?? command;
     if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(host.store, project, tree, true, task.id);
     // Regular landings compare failures with the newer base. Feature checks use an empty baseline.
@@ -78,7 +78,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       known = problems.length - added.length;
       const confirm = before.unusable ? tests?.node : added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length;
       if (confirm) {
-        const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy);
+        const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy, gate.key === 'tests');
         output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
         if (tests?.node && flaky) {
           const failures = nodeFailures(tests, result.output, cwd);

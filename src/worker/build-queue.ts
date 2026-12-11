@@ -10,7 +10,7 @@ import { ownsCommand, stopCommand } from './command.ts';
 import { registerJob } from './scheduler-admission.ts';
 import { schedulerWaitMessage } from './machine-jobs.ts';
 import { declaredNeeds, processUsage, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
-import type { HeavyKind } from './machine.ts';
+import { MachineStillBusy, maxMachineWait, memoryPressureBusy, readMachine, type HeavyKind } from './machine.ts';
 import type { SchedulerJob } from './scheduler.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
@@ -20,7 +20,7 @@ export interface BuildOptions {
   tests?: TestSlot;
   refreshTests?: () => Promise<{ tests?: TestSlot } | undefined>;
   kind?: HeavyKind; label?: string; resource?: string; project?: string;
-  heavy?: string; landingTests?: boolean; launchCheck?: boolean;
+  heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean;
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
 }
@@ -29,13 +29,13 @@ interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string; rank?: SchedulerJob['rank'];
-  heavy?: string; landingTests?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean;
+  heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean;
   checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
 }
 interface State { holders: Job[]; pending: Job[] }
 interface Admission {
-  granted?: Job; paused?: boolean; orphan?: Job;
+  granted?: Job; paused?: boolean; orphan?: Job; testWait?: { reason: string; holder?: string };
 }
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
@@ -236,7 +236,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     state.pending.push(job);
   }, signal);
   const ownerTry = kind(job) === 'try-owner';
-  let laneIdleSince: number | undefined;
+  let laneIdleSince: number | undefined, pressureSince: number | undefined;
   const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
   // Remember the overlap even if Try it finishes before the landing check does.
   const markOwnerTryOverlap = (state: State) => {
@@ -268,6 +268,9 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           if (pending) pending.tests = job.tests;
         }, signal);
       }
+      const reading = job.testsGate && !job.build_pid ? await readMachine() : undefined;
+      const pressure = reading && (memoryPressureBusy(reading) ? 'heavy memory pressure'
+        : reading.load[0] > reading.cores * 2 ? `load ${reading.load[0].toFixed(1)} on ${reading.cores} cores` : undefined);
       const dead = await abandoned(snapshot(base), job.build_pid);
       const step: Admission = await update(base, state => {
         recover(state, dead);
@@ -303,8 +306,27 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const usesDeviceOrRelease = (other: Job) => kind(other) === 'release' || (kind(other) === 'try-owner' && other.heavy);
         const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests)
           || job.launchCheck && usesDeviceOrRelease(other) || other.launchCheck && usesDeviceOrRelease(job));
+        const tests = !job.build_pid && (state.holders.find(other =>
+          job.landingTests && (other.landingTests || other.testsGate) || job.testsGate && other.landingTests)
+          || job.testsGate && !job.landingTests && state.pending.find(other =>
+            other.landingTests && !other.parked && byArrival(other, job) < 0));
+        if (tests) {
+          pressureSince = undefined;
+          const reason = `Waiting for ${tests.id}'s tests to finish`;
+          scheduled.block(reason);
+          return { testWait: { reason, holder: tests.id } };
+        }
+        if (pressure) {
+          pressureSince ??= performance.now();
+          if (performance.now() - pressureSince >= maxMachineWait)
+            throw new MachineStillBusy(`The Mac was still busy after 10 minutes (${pressure}). The tests did not start.`);
+          const reason = `Waiting for the Mac to calm down before starting tests (${pressure})`;
+          scheduled.block(reason);
+          return { testWait: { reason } };
+        }
+        pressureSince = undefined;
         const heavy = job.landingTests && state.holders.find(other => other.heavy);
-        const landing = !ownerTry && kind(job) !== 'release' && (job.heavy || job.landingTests)
+        const landing = !ownerTry && kind(job) !== 'release' && job.heavy
           && state.holders.find(other => other.landingTests);
         const conflict = heavy ? `Waiting for ${heavy.heavy} to finish.`
           : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : undefined;
@@ -343,6 +365,12 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         continue;
       }
+      if (step.testWait) {
+        const { holder, reason } = step.testWait;
+        await notify(holder, reason, holder ? 'queue' : 'machine');
+        await sleep(250, undefined, { signal });
+        continue;
+      }
       const reason = scheduled.reason();
       await notify(undefined, laneIdleSince !== undefined && !job.build_pid && scheduled.hasPositiveBudget()
         && /^needs \S+ (cores|GB of memory), /.test(reason) ? idleBudgetWait : reason, 'machine');
@@ -372,7 +400,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
   const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, recovery: opts.recovery,
-    heavy: opts.heavy, landingTests: opts.landingTests, launchCheck: opts.launchCheck,
+    heavy: opts.heavy, landingTests: opts.landingTests, testsGate: opts.testsGate, launchCheck: opts.launchCheck,
     checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow.project ?? opts.project : undefined,
     queued_at: Date.now(), build_pid: recoveringPid };
   let reported: { holder?: string; reason: string } | undefined;

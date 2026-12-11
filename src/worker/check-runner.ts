@@ -36,9 +36,10 @@ export const buildCommand = (command: string, project?: Project) => (Boolean(com
 export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>) {
   let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
-  if (testsGate) requireTestsTime(ctx, task);
+  const budgetedTests = testsGate && origin === 'task-check';
+  if (budgetedTests) requireTestsTime(ctx, task);
   const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
-  const landingTests = origin !== 'task-check' && Boolean(tests?.full || isolate && node);
+  const landingTests = origin !== 'task-check' && Boolean(testsGate || tests?.full || isolate && node);
   const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
   const refreshTests = !isolate && !native ? refreshQueuedTests(tests, command, project) : undefined;
   const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
@@ -65,9 +66,10 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
       shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
       project: native ? undefined : project.id,
-      landingTests, launchCheck: Boolean(afterBuild), heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
+      landingTests, testsGate, launchCheck: Boolean(afterBuild),
+      heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
       tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
-      onWait: (reason, _holder, kind) => host.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
+      onWait: (reason, holder, kind) => host.store.activity(ctx.id, (kind === 'queue' && !holder ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
     });
     if (refreshTests) command = tests!.command;
     releaseTaskSlotWait(ctx);
@@ -116,7 +118,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
     result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, cache.command, {
       cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
-      stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, testsGate),
+      stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests),
       env: { ...cache.env, FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
       onSpawn: async pid => {
         processPid = pid;
@@ -136,7 +138,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
     if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
-    if (error instanceof MachineStillBusy) throw error;
+    if (error instanceof MachineStillBusy && origin === 'task-check') throw error;
     const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
     if (error instanceof ReferenceError) throw error;
     result = { exit: 1, output: outputText, busy: false, ...(afterBuild ? { setupFailure: outputText } : {}) };
@@ -264,7 +266,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
     const command = exactCommand ?? (tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command);
     if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
-    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, origin === 'task-check' && gate.key === 'tests');
+    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, gate.key === 'tests');
     // An unusable baseline can never prove the task's problems predate the change.
     if (result.load_related?.retried === false) return { problems: [], unusable: result.detail };
     const startupError = (line: string) => cannotRun(line)

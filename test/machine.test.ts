@@ -8,8 +8,12 @@ import { fixture } from './context-fixture.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, setHeavyLaneStallMs, slotUsage } from '../src/worker/build-queue.ts';
 import { processUsage, trackJob } from '../src/worker/job-needs.ts';
+import { shell } from '../src/worker/check-runner.ts';
+import { checkpointTestsTime } from '../src/worker/task-budget.ts';
+import type { Context } from '../src/worker/index.ts';
 import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
+const idleReading = () => idle;
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
 test('full swap alone does not count as a busy Mac; low free memory under pressure does', () => {
   const quiet = { ...idle, cores: 10, load: [7.6, 8, 24] };
@@ -47,12 +51,88 @@ test('landing tests and heavy jobs wait for each other by name while owner Try i
   const landingDone = await acquireBuildSlot('first', signal, undefined, tests);
   t.after(landingDone);
   const nextBuild = await waiting('next', build, 'Waiting for the landing tests for first to finish.');
+  const releaseDone = await acquireBuildSlot('release', signal, undefined, {
+    shadow: { store, project: null, kind: 'release', resource: 'machine' }, kind: 'release', heavy: 'the release',
+  });
+  await releaseDone();
   const ownerDone = await acquireBuildSlot('owner', signal, undefined, { ...build, kind: 'try-owner' });
   t.after(ownerDone);
   await ownerDone();
   await landingDone();
   assert.equal(landingDone.ownerTryOverlap, true);
   await (await nextBuild.ready)();
+});
+
+test('landing checks wait for Tests gates and each other across boards', async t => {
+  const { store } = await fixture(t);
+  const { store: otherBoard } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  liveScheduler(otherBoard, async () => ({ cores: 16, memory: 64 }));
+  const signal = AbortSignal.timeout(5000);
+  const task = { shadow: { store, project: 'trial', kind: 'test' as const }, testsGate: true };
+  const landing = { ...task, shadow: { ...task.shadow, store: otherBoard }, kind: 'landing-check' as const, landingTests: true };
+  const running = await acquireBuildSlot('checking', signal, undefined, task);
+  t.after(running);
+  const firstWait = Promise.withResolvers<string>();
+  const first = queueBuild('first', signal, undefined, { ...landing, onWait: firstWait.resolve });
+  void first.ready.then(release => { t.after(release); firstWait.reject(new Error('Started before checking finished')); }, firstWait.reject);
+  assert.equal(await firstWait.promise, "Waiting for checking's tests to finish");
+  const laterWait = Promise.withResolvers<string>();
+  const later = queueBuild('later', signal, undefined, { ...task, onWait: laterWait.resolve });
+  void later.ready.then(release => { t.after(release); laterWait.reject(new Error('Skipped the waiting landing')); }, laterWait.reject);
+  assert.equal(await laterWait.promise, "Waiting for first's tests to finish");
+  const laterDone = later.ready.then(release => release());
+  void laterDone.catch(() => {});
+  await running();
+  const firstDone = await first.ready;
+
+  const secondWait = Promise.withResolvers<string>();
+  const second = queueBuild('second', signal, undefined, { ...task, kind: 'landing-batch', landingTests: true, onWait: secondWait.resolve });
+  void second.ready.then(release => { t.after(release); secondWait.reject(new Error('Started before first finished')); }, secondWait.reject);
+  assert.equal(await secondWait.promise, "Waiting for first's tests to finish");
+  await firstDone();
+  await (await second.ready)();
+  await laterDone;
+});
+
+test('Tests gate spends its budget only after the landing and machine waits', { timeout: 10000 }, async t => {
+  const { store, repo, root } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const task = { ...await store.createTask('trial', { title: 'Check', request: 'Check' }), tests_budget_minutes: 1 };
+  const ctx: Context = { id: task.id, epoch: 'queue-test', controller: new AbortController(), spent: 0, testsSpent: 0, tokens: 0, lastSave: 0, promise: Promise.resolve() };
+  const now = performance.now.bind(performance);
+  let skipped = 0;
+  t.mock.method(performance, 'now', () => now() + skipped);
+  let reading = idle;
+  setMachineReader(() => reading);
+  t.after(() => setMachineReader(idleReading));
+  const landing = await acquireBuildSlot('landing', AbortSignal.timeout(5000), undefined, {
+    shadow: { store, project: 'trial', kind: 'test' }, kind: 'landing-check', landingTests: true,
+  });
+  t.after(landing);
+  const queueWait = Promise.withResolvers<void>(), loadWait = Promise.withResolvers<void>(), memoryWait = Promise.withResolvers<void>();
+  t.mock.method(store, 'activity', async (_id: string, reason: string) => {
+    if (reason === "Waiting for landing's tests to finish") queueWait.resolve();
+    if (reason.includes('load 100.0 on 4 cores')) loadWait.resolve();
+    if (reason.includes('heavy memory pressure')) memoryWait.resolve();
+  });
+  const result = shell({ store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false },
+    ctx, 'sleep 0.05', repo, join(root, 'tests.log'), 'task-check', undefined, false, undefined, false, true);
+  for (const wait of [queueWait, loadWait, memoryWait]) void result.then(
+    () => wait.reject(new Error('The Tests gate finished before the wait')), wait.reject);
+  await queueWait.promise;
+  skipped += 61_000;
+  assert.equal(checkpointTestsTime(ctx), 0);
+  reading = { ...idle, load: [100, 100, 100] };
+  await landing();
+  await loadWait.promise;
+  reading = { ...idle, pressure: 'critical' };
+  await memoryWait.promise;
+  skipped += 61_000;
+  assert.equal(checkpointTestsTime(ctx), 0);
+  reading = idle;
+  assert.equal((await result).exit, 0);
+  assert.ok(ctx.testsSpent > 0 && ctx.testsSpent < 60_000);
 });
 
 test('a held build slot reads usage from its marked process', async t => {

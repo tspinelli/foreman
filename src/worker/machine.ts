@@ -15,10 +15,10 @@ const backgroundJobs = new Set<HeavyKind | LightKind>(['map', 'improvement', 'he
 export function weight(kind: HeavyKind | LightKind) {
   return { background: backgroundJobs.has(kind) };
 }
-export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject', checkProject?: string) {
+export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject', checkProject?: string, heavy?: string) {
   const release = await acquireBuildSlot(label, signal, undefined, {
     shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) },
-    kind, label, heavy: kind === 'release' ? 'the release' : undefined,
+    kind, label, heavy: kind === 'release' ? 'the release' : heavy,
     onWait, checkScope: check ? store.root : undefined, checkProject, rejectOnRestart: check === 'reject',
   });
   try {

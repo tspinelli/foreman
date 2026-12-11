@@ -586,7 +586,7 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
     }
     assert.ok((await f.store.transition(ready.id, 'accept')).ok);
     if (moved) {
-      await until(async () => (await f.store.readEvents(ready.id)).some(e => e.type === 'activity' && e.text === `Waiting for a check for ${blocker.id} to release its shared resources.`), 10000);
+      await until(async () => (await f.store.readEvents(ready.id)).some(e => e.type === 'activity' && e.text === `Waiting for ${blocker.id}'s tests to finish`), 10000);
       assert.equal((await f.store.getTask(ready.id)).state, 'landing');
       assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + f.git('rev-parse', 'HEAD')));
     } else {
