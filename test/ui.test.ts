@@ -9,7 +9,7 @@ import type { Task, TaskEvent } from '../src/core/types.ts';
 import { confirmAction } from '../src/ui/confirm-dialog.js';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
-import { acceptMoveNote, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
+import { acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import { retryNote } from '../src/ui/stop-actions.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
@@ -988,6 +988,18 @@ test('a saved update has its own board strip and adds nothing to either decision
   }
 });
 
+test('base Try card counts newer commits without hashes', () => {
+  const state = { targets: ['Phone'], branch: 'develop', remote: true, short: 'deadbeef' };
+  assert.match(baseTrySection(state, String), /class="quiet"[^>]*>Try develop as it is now</);
+  for (const [newer, words] of [[1, '1 newer commit'], [3, '3 newer commits'], [undefined, 'newer commits']] as const) {
+    const copy = { id: 'demo-1', moved: true, commit: 'facefeed', newer };
+    const html = baseTrySection({ ...state, copy }, String, true);
+    assert.ok(html.includes(`Develop has ${words} since this copy was made.`));
+    assert.match(html, /class="primary"[^>]*>Refresh the copy</);
+    assert.doesNotMatch(html, /deadbeef|facefeed/);
+  }
+});
+
 test('board and project render statuses, actions and backlog from task summaries', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const projectSource = await readFile(new URL('../src/ui/page-project.js', import.meta.url), 'utf8');
@@ -1004,6 +1016,8 @@ test('board and project render statuses, actions and backlog from task summaries
   const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
   const update = taskSummary({ ...task, id: 'demo-0005', title: 'Update Species navigation', state: 'stuck', updated: '2026-11-22',
     needs_you_reason: 'Update checks failed.', feature_work: { action: 'sync', branch: 'species-navigation' } });
+  const map = { id: 'map:demo', project: 'demo', title: 'Review the map', href: '/p/demo/settings#project-map',
+    blocked: 'Agents are not using it yet.', since: task.created };
   for (const row of [needs, backlog, done]) {
     for (const key of ['request', 'plan', 'result', 'owner_notes']) assert.ok(!(key in row));
   }
@@ -1028,7 +1042,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'featuresModule = { showFeatures() {} };',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] } }).paint();',
   ].join('\n'), {
-    store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
@@ -1036,8 +1050,8 @@ test('board and project render statuses, actions and backlog from task summaries
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event, location: { hash: '' },
     pdot: () => '', compactStageRail: () => '', featureProgress() {},
   });
-  for (const id of ['home', 'p-body']) {
-    const html = nodes.get(id)!.innerHTML;
+  const projectHtml = nodes.get('p-body')!.innerHTML + nodes.get('p-more')!.innerHTML;
+  for (const html of [nodes.get('home')!.innerHTML, projectHtml]) {
     assert.match(html, /Approve the plan/);
     assert.match(html, /Finished task/);
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
@@ -1047,9 +1061,9 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /Stuck: read why, then try again or change the plan/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
-  const html = nodes.get('p-body')!.innerHTML;
-  assert.match(html, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
-  assert.match(html, /href="\/p\/demo\/tickets">Open Backlog and Jira/);
+  assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
+  assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
+  assert.match(nodes.get('p-more')!.innerHTML, /href="\/p\/demo\/tickets">Open Backlog and Jira/);
 });
 
 test('dropping a backlog handle sends the reordered task IDs, including hidden rows', async () => {
@@ -1354,9 +1368,9 @@ test('opened research reports remain reachable on the project page until finishe
     document: { getElementById: (id: string) => {
       if (id === 'c-after-list') return afterList;
       if (id === 'c-feature') return featureSelect;
-      return { querySelector: () => ({}), querySelectorAll: () => [] };
+      return { id, querySelector: () => ({}), querySelectorAll: () => [] };
     }, title: '' },
-    Event, location: { hash: '' }, featureProgress() {},
+    Event, location: { hash: '' }, featureProgress() {}, pdot: () => '',
     projectNeedsRow: (t: { id: string }) => t.id,
     api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
@@ -1365,7 +1379,11 @@ test('opened research reports remain reachable on the project page until finishe
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
     finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
     featuresModule: { showFeatures() {} },
-    patch: (element: unknown, html: string) => { if (element === afterList) afterList.innerHTML = html; else rendered = html; },
+    patch: (element: { id?: string }, html: string) => {
+      if (element === afterList) afterList.innerHTML = html;
+      if (element.id === 'p-body') rendered = html;
+      if (element.id === 'p-more') rendered += html;
+    },
   });
   let rendered = '';
   const task = { id: 'research-report', title: 'Research report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };

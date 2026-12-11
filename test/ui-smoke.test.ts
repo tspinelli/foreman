@@ -526,8 +526,11 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.match(featureCard.textContent, /3 stories/);
     assert.equal(featureCard.querySelectorAll('[data-state]').length, 3);
     assert.ok(view.querySelector('#c-feature [value="feature/species-navigation"]'));
-    assert.match(featureCard.textContent, /Try the feature.*Finish feature/s);
-    assert.match(view.querySelector('#p-body')!.textContent, /Needs you.*In motion/s);
+    assert.match(featureCard.textContent, /Finish feature.*Try the feature/s);
+    assert.deepEqual(featureCard.querySelectorAll('button.primary').map(button => button.textContent), ['Try the feature']);
+    assert.ok(featureCard.querySelector('button.danger[value="abandon"]'));
+    assert.ok(releaseCard.querySelector('a.board-primary'));
+    assert.match(view.textContent, /Needs you.*In motion.*Cut build 240.*Try the feature.*New feature.*Open Backlog and Jira/s);
   });
 
   await t.test('a broken Usage paint fails the page-open check', async subtest => {

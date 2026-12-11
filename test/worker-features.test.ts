@@ -46,7 +46,7 @@ test('base Try it prepares, reuses and refreshes a copy at the remote base tip',
   const tip = push(first, 'New remote tip');
   const state = await read();
   assert.equal(state.commit, tip);
-  assert.deepEqual(state.copy, { id: copy.id, commit: first, running: false, moved: true });
+  assert.deepEqual(state.copy, { id: copy.id, commit: first, running: false, moved: true, newer: 1 });
   assert.equal(f.git('rev-parse', 'refs/remotes/origin/Develop'), first);
   assert.equal((await read('fetch')).commit, tip);
   const conflict = await request('prepare', first);
@@ -58,6 +58,12 @@ test('base Try it prepares, reuses and refreshes a copy at the remote base tip',
   assert.equal((await f.store.getTask(copy.id)).state, 'cancelled');
   assert.equal(f.git('rev-parse', 'HEAD'), ownerHead);
   assert.equal(f.git('branch', '--show-current'), 'main');
+
+  const scratch = join(f.root, 'other-developer');
+  execFileSync('git', ['clone', '-q', '-b', 'Develop', remote, scratch]);
+  execFileSync('git', ['-C', scratch, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-q', '--allow-empty', '-m', 'Unfetched change']);
+  execFileSync('git', ['-C', scratch, 'push', '-q', 'origin', 'Develop']);
+  assert.deepEqual((await read()).copy, { id: refreshed.id, commit: tip, running: false, moved: true });
 });
 
 test('scenario: move a ready story to a feature and land both stories with the base untouched', async t => {

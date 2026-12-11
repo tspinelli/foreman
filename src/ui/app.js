@@ -1538,9 +1538,7 @@ function go(url) {
   if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url);
   render().then(() => {
     (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true });
-    const anchor = location.hash === "#project-backlog" && current === views.project
-      ? view.querySelector('#p-body [data-key="Backlog"]')
-      : location.hash && document.getElementById(location.hash.slice(1));
+    const anchor = location.hash && document.getElementById(location.hash.slice(1));
     if (anchor) anchor.scrollIntoView(); else scrollTo(0, 0);
   });
 }

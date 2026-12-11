@@ -1,7 +1,5 @@
 export function featureSection() {
-  return `<section>
-    <h2>Features</h2>
-    <details class="adv">
+  return `<details class="adv">
       <summary>New feature</summary>
       <form id="feature-create" class="stack">
         <div><label for="feature-name">Feature name</label>
@@ -10,8 +8,7 @@ export function featureSection() {
         <div><button class="quiet" type="submit">Create feature</button></div>
         <p class="hint" role="status" id="feature-message"></p>
       </form>
-    </details>
-  </section>`;
+    </details>`;
 }
 
 export function showFeatures(features, tasks, esc, patch, progress, earlierStories = [], project) {
@@ -29,13 +26,6 @@ export function showFeatures(features, tasks, esc, patch, progress, earlierStori
         : feature.ahead === undefined ? "Open. Branch comparison unavailable."
         : `Open. ${feature.ahead} ahead, ${feature.behind} behind the base`}</p>
     ${feature.reason && feature.status === "stuck" ? `<p class="board-failed">${esc(feature.reason)} Open the linked task to continue.</p>` : ""}</details>
-    ${feature.task ? `<p><a href="/t/${esc(feature.task)}">${feature.state === "updating" ? "Open feature update" : "Open feature review"}</a></p>` : ""}
-    ${["open", "updating"].includes(feature.state) ? `<form class="stack" data-feature="${esc(feature.branch)}" data-feature-actions>
-      <div class="actions"><button class="quiet" type="submit" value="try">Try the feature</button>${feature.state === "open" ? `<a href="/p/${encodeURIComponent(project)}/finish?branch=${encodeURIComponent(feature.branch)}">Finish feature</a><a href="/p/${encodeURIComponent(project)}/release?feature=${encodeURIComponent(feature.branch)}">Release this feature</a>` : ""}</div>
-      <p class="hint">Try the complete branch, or check it and review the combined changes before landing.</p>
-      ${(feature.state === "open" || feature.status === "stuck") ? '<details class="adv"><summary>Abandon this feature</summary><p class="hint">Closes unfinished stories and keeps the branch on the remote.</p><button class="quiet" type="submit" value="abandon">Abandon feature</button></details>' : ""}
-      <p class="hint" role="status"></p>
-    </form>` : ""}
     <details class="adv">
       <summary>Stories (${stories.length})</summary>
       ${stories.length ? `<ul class="rows">${stories.map(task => `<li><a href="/t/${esc(task.id)}">${esc(task.title)}</a> <span class="hint">${task.state === "done" && !task.kind ? (feature.state === "finished" ? "Landed on base" : feature.state === "undone" ? "Reverted on base" : "Done on feature") : esc(task.state.replaceAll("-", " "))}</span></li>`).join("")}</ul>` : '<p class="empty">No stories yet. Choose this feature when adding a task, or move a task here.</p>'}
@@ -45,7 +35,17 @@ export function showFeatures(features, tasks, esc, patch, progress, earlierStori
         <div><button type="submit" class="quiet">Move task</button></div>
         <p class="hint" role="status"></p>
       </form>` : ""}
-    </details></section>`;
+    </details>
+    ${feature.task ? `<a class="btn ${feature.state === "finishing" ? "board-primary" : "quiet"}" href="/t/${esc(feature.task)}">${feature.state === "updating" ? "Open feature update" : "Open feature review"}</a>` : ""}
+    ${["open", "updating"].includes(feature.state) ? `<form class="stack" data-feature="${esc(feature.branch)}" data-feature-actions>
+      ${(feature.state === "open" || feature.status === "stuck") ? '<details class="adv"><summary>Abandon this feature</summary><p class="hint">Closes unfinished stories and keeps the branch on the remote.</p><button class="quiet danger" type="submit" value="abandon">Abandon feature</button></details>' : ""}
+      <p class="hint">Try the stories together before you finish or release the feature.</p>
+      <p class="hint" role="status"></p>
+      <div class="actions compact">${feature.state === "open" ? `
+        <a class="btn quiet" href="/p/${encodeURIComponent(project)}/finish?branch=${encodeURIComponent(feature.branch)}">Finish feature</a>
+        <a class="btn quiet" href="/p/${encodeURIComponent(project)}/release?feature=${encodeURIComponent(feature.branch)}">Release this feature</a>` : ""}
+        <button class="primary" type="submit" value="try">Try the feature</button></div>
+    </form>` : ""}</section>`;
   };
   const active = features.filter(feature => ["open", "updating", "finishing"].includes(feature.state));
   const other = features.filter(feature => !active.includes(feature));
@@ -100,26 +100,28 @@ export function bindProjectFeatures(p, api, go, refresh) {
     });
 }
 
-export function baseTrySection(state, esc) {
+export function baseTrySection(state, esc, primary = false) {
   if (!state.targets.length) return `<div class="project-summary"><p class="empty">No targets are set up. <a href="/p/${esc(state.project)}/settings">Add a Try it command in Project settings</a>.</p></div>`;
-  const { branch, short, remote, copy } = state;
-  const old = copy?.commit?.slice(0, 8);
+  const { branch, remote, copy } = state;
+  const branchName = esc(branch.charAt(0).toUpperCase() + branch.slice(1));
+  const count = copy?.newer;
+  const button = `<button class="${primary ? "primary" : "quiet"}" type="button" data-base-try>${copy?.moved ? "Refresh the copy" : `Try ${esc(branch)} as it is now`}</button>`;
   return `<section class="card project-summary">
-    <button class="quiet" type="button" data-base-try>${copy?.moved ? `Refresh the copy to ${esc(short)}` :
-      `Try ${esc(branch)} as it is now${remote ? ` (${esc(short)})` : ""}`}</button>
+    ${primary ? "<h2>Try the base branch</h2>" : button}
     <p class="hint">Fetch the branch and open Try it in a separate copy.</p>
-    ${copy ? `<p>${copy.running ? "Running" : "Try it copy at"} ${esc(old)}. <a href="/t/${esc(copy.id)}#try-it">Open the Try it copy</a></p>` : ""}
-    ${copy?.moved ? `<p class="hint">${esc(branch)} has moved from ${esc(old)} to ${esc(short)} since this copy was made.</p>` : ""}
-    ${remote ? "" : `<p class="hint">${short ? `Last fetched commit: ${esc(short)}. ` : ""}The remote branch could not be reached. Use the button to try fetching it again.</p>`}
+    ${copy ? `<p>${copy.running ? "The copy is running. " : ""}<a href="/t/${esc(copy.id)}#try-it">Open the Try it copy</a></p>` : ""}
+    ${copy?.moved ? `<p class="hint">${branchName} has ${count == null ? "" : esc(count) + " "}newer commit${count === 1 ? "" : "s"} since this copy was made.</p>` : ""}
+    ${remote ? "" : '<p class="hint">The remote branch could not be reached. Use the button to try fetching it again.</p>'}
     <p class="hint" role="status"></p>
+    ${primary ? button : ""}
   </section>`;
 }
 
-export async function bindBaseTry(host, p, api, go, esc) {
+export async function bindBaseTry(host, p, api, go, esc, primary = false) {
   try {
     const state = await api(`/api/projects/${encodeURIComponent(p)}/base-try`);
     if (!host.isConnected) return;
-    host.innerHTML = baseTrySection({ ...state, project: p }, esc);
+    host.innerHTML = baseTrySection({ ...state, project: p }, esc, primary);
     const button = host.querySelector("[data-base-try]"), status = host.querySelector('[role="status"]');
     if (!button) return;
     button.onclick = async () => {
@@ -129,16 +131,16 @@ export async function bindBaseTry(host, p, api, go, esc) {
       try {
         const { commit } = await api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", body: { step: "fetch" } });
         if (!host.isConnected) return;
-        status.textContent = `Preparing the copy at ${commit.slice(0, 8)}…`;
+        status.textContent = "Preparing the copy…";
         const { task } = await prepare(commit).catch(error => {
           if (!host.isConnected || error.status !== 409 || !error.commit) throw error;
-          status.textContent = `${state.branch} moved to ${error.commit.slice(0, 8)} while fetching. Preparing that commit instead.`;
+          status.textContent = `${state.branch} changed while fetching. Preparing the latest copy.`;
           return prepare(error.commit);
         });
         if (host.isConnected) go(`/t/${encodeURIComponent(task.id)}#try-it`);
       } catch (error) {
         status.textContent = error.commit
-          ? `${state.branch} moved again to ${error.commit.slice(0, 8)}. Press the button to fetch it again.` : error.message;
+          ? `${state.branch} changed again. Press the button to fetch it again.` : error.message;
       } finally {
         button.disabled = false;
       }

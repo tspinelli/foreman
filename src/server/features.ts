@@ -284,9 +284,15 @@ export async function baseTryState(store: ForemanStore, project: Project) {
   const branch = await baseTryBranch(project, AbortSignal.timeout(5000));
   const [{ commit, remote }, tasks] = await Promise.all([latestTryCommit(project, branch), store.listTasks(project.id)]);
   const copy = baseTryCopies(tasks, branch).sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id))[0];
+  const moved = Boolean(copy && remote && copy.base !== commit);
+  let newer: number | undefined;
+  if (moved && copy.base && commit) {
+    try { newer = Number(await git(project.repo, ['rev-list', '--count', `${copy.base}..${commit}`], AbortSignal.timeout(5000))); }
+    catch { /* The remote tip may not have been fetched yet. */ }
+  }
   return { targets, branch, commit, short: commit?.slice(0, 8), remote,
-    copy: copy && { id: copy.id, commit: copy.base, running: Boolean(copy.trying?.running && !copy.trying.queued),
-      moved: Boolean(remote && copy.base !== commit) } };
+    copy: copy && { id: copy.id, commit: copy.base, running: Boolean(copy.trying?.running && !copy.trying.queued), moved,
+      ...(newer !== undefined && { newer }) } };
 }
 
 export async function baseTry(store: ForemanStore, project: Project, step: unknown, commit?: unknown) {

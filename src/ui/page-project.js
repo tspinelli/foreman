@@ -55,7 +55,7 @@ function projectRelease(href, release, count, error) {
     <p>${build ? `Build ${esc(build)}, ` : ""}${count} ${count === 1 ? "task" : "tasks"} ready to go out</p>
     ${compactStageRail(stages, esc)}
     <p class="hint${release?.state?.ok === false && !running ? " board-failed" : ""}">${error ? "Could not load build status. Open Release to try again." : !release ? "Loading build status…" : running ? "A build is running." : release.state?.ok === false ? "The last build failed. Open Release for details." : lastBuild ? `Build ${esc(lastBuild)} went out.` : "Open Release to review checks and notes."}</p>
-    <a class="btn quiet" href="${href}">${running ? "View release" : build ? `Cut build ${esc(build)}` : "Open Release"}</a></section>`;
+    <a class="btn board-primary" href="${href}">${running ? "View release" : build ? `Cut build ${esc(build)}` : "Open Release"}</a></section>`;
 }
 
 function featureProgress(stories) {
@@ -72,7 +72,7 @@ function featureProgress(stories) {
 }
 
 function projectNeedsRow(t) {
-  return needsRow(t, { showProject: false });
+  return t.stale ? waitingRow(t, true) : needsRow(t, { showProject: false });
 }
 
 export const project = {
@@ -80,16 +80,17 @@ export const project = {
     async load({ p }) {
       this.p = p; this.data = null; this.releaseData = null; this.releaseError = false; this.files = [];
       view.innerHTML = `
-        <div class="page-head project-head"><h1 class="pc-title">${pdot(p)}<span id="p-name">${esc(projectName(p))}</span></h1><nav id="p-tools" class="actions project-tabs" aria-label="Project pages"></nav></div>
+        <div class="page-head project-head"><h1 class="pc-title"><span id="p-dot">${pdot(p)}</span><span id="p-name">${esc(projectName(p))}</span></h1><nav id="p-tools" class="project-tabs" aria-label="Project pages"></nav></div>
         ${projectComposer(featuresModule.taskBranchOptions(), store.overview.projects.filter(project => project.id !== p))}
-        <div class="grid project-summaries"><div id="p-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="p-release" hidden></div><div id="feature-list"></div></div>
         <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
-        ${featuresModule.featureSection()}`;
+        <div class="grid project-summaries"><div id="p-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="p-release" hidden></div><div id="feature-list"></div></div>
+        ${featuresModule.featureSection()}
+        <div id="p-more" class="stack"></div>`;
       this.finishedLimit = 5;
       this.finishedBusy = false;
       this.finishedError = null;
       featuresModule.bindProjectFeatures(p, api, go, () => this.p === p && current === this && this.refresh());
-      void featuresModule.bindBaseTry(document.getElementById("p-base-try"), p, api, go, esc);
+      void featuresModule.bindBaseTry(document.getElementById("p-base-try"), p, api, go, esc, true);
       this.wireComposer();
       await this.refresh();
     },
@@ -284,7 +285,11 @@ export const project = {
     },
     paint() {
       const body = document.getElementById("p-body"); if (!body) return;
-      if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
+      const more = document.getElementById("p-more");
+      if (this.error) {
+        patch(more, "");
+        return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
+      }
       if (!this.data) return;
       const { project, tasks, features = [] } = this.data; remember(tasks);
       if (this.data.deep_review_budget) {
@@ -298,6 +303,7 @@ export const project = {
       laneSelect.querySelector('[value="fast"]').disabled = Boolean(project.fast_lane?.off);
       if (project.fast_lane?.off && laneSelect.value === "fast") laneSelect.value = "";
       patch(document.getElementById("p-name"), esc(project.name)); document.title = project.name + " — Foreman";
+      patch(document.getElementById("p-dot"), pdot(this.p));
       const base = `/p/${encodeURIComponent(this.p)}`;
       const tab = (href, name, count) => `<a href="${esc(href)}">${name}${count ? ` (${count})` : ""}</a>`;
       const ownerItems = (store.overview.waiting || []).filter(item => item.project === this.p);
@@ -332,8 +338,9 @@ export const project = {
       const reports = by(t => t.kind === "research" && ["ready", "done"].includes(t.state));
       const finishedRows = (items) => `<ul class="rows">${items.map(t => finishedRow(t, { where: false })).join("")}</ul>`;
       patch(body, `
-        ${needs.length || ownerItems.length ? section("Needs you", needs.length + ownerItems.length, `<ul class="rows project-needs">${needs.map(projectNeedsRow).join("")}${ownerItems.map(item => waitingRow(item, true)).join("")}</ul>`, "section-group") : ""}
-        ${section("In motion", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
+        ${needs.length || ownerItems.length ? section("Needs you", needs.length + ownerItems.length, `<ul class="rows project-needs">${[...needs, ...ownerItems].map(projectNeedsRow).join("")}</ul>`, "section-group") : ""}
+        ${section("In motion", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}`);
+      patch(more, `
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
         <p id="project-backlog" data-key="Backlog"><a href="${base}/tickets">Open Backlog and Jira</a></p>
         <details class="adv" data-key="Done this week"><summary>Done this week</summary>
@@ -346,7 +353,7 @@ export const project = {
         ${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}
         ${this.data.local_base ? `<p class="hint" role="status">${esc(this.data.local_base.text)}</p>` : ""}
         ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="${base}/settings#pf-setup-review">Set them up</a></p>` : ""}`);
-      const moreFinished = body.querySelector("[data-more-finished]");
+      const moreFinished = more.querySelector("[data-more-finished]");
       if (moreFinished) moreFinished.onclick = async () => {
         this.finishedBusy = moreFinished.disabled = true;
         moreFinished.textContent = "Loading finished tasks…";
