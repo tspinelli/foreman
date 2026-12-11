@@ -199,9 +199,15 @@ test('usage figures share the token basis and aggregate stage working and waitin
     tokens: { input, cached: 20, output: 10 },
   });
   const currentRun = run(current.task.id, 10, 210);
-  const summary = await usageHeadlines([current, previous], [currentRun, run('chat:trial', 10, 60)],
-    [run(previous.task.id, 0, 110)], { since: 11 * minute, until: 25 * minute, previousSince: 0 }, 50,
-    async () => [currentRun]);
+  const prior = run(previous.task.id, 0, 110), chat = run('chat:trial', 10, 60);
+  const summary = await usageHeadlines([current, previous], [currentRun, chat],
+    [prior], { since: 11 * minute, until: 25 * minute, previousSince: 0, tz: 'UTC' }, new Set([chat, prior]),
+    async id => [id === current.task.id ? currentRun : prior]);
+  assert.equal(summary.previous.new_tokens, 100);
+  assert.equal(summary.previous.rework_share, 1);
+  assert.deepEqual(summary.previous.average_time, summary.average_time);
+  assert.deepEqual(summary.series.map(day => [day.date, day.new_tokens, day.tokens_per_landed, day.rework_share]), [['1970-01-01', 250, 200, 0.2]]);
+  assert.equal(summary.series[0].cache[0].tokens.cached, 40);
   assert.equal(summary.new_tokens, 250);
   assert.equal(summary.tokens_per_landed, 200);
   assert.equal(summary.previous_tokens_per_landed, 100);

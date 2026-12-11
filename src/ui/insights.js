@@ -1,12 +1,14 @@
+import { figure } from "./number-format.js";
+
 // Usage interpretation and project model recommendations. Every bar also states its value in words.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const number = (n) => Number(n || 0).toLocaleString();
-const share = (n) => `${Math.round((n || 0) * 100)}%`;
-const one = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
+const number = n => figure(n ?? 0);
+const share = n => figure(n ?? 0, "percent");
 export const stepName = (s) => ({ code: 'Coding', plan: 'Planning', critic: 'Plan check', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat', arbiter: 'Resolve review findings', mapping: 'Project mapping' })[s] || s;
-export function outcomeText(group) {
+export function outcomeText(group, format) {
   if (!group.tasks) return '0 finished tasks. Waiting for results.';
-  return `${number(group.tasks)} finished tasks, ${share(group.accepted)} accepted, ${group.fixes.toFixed(2)} fix rounds per task, ${number(group.median_tokens)} median tokens per task`;
+  if (format) return `${format(group.tasks)} finished tasks, ${format(group.accepted, "percent")} accepted, ${format(group.fixes)} fix rounds per task, ${format(group.median_tokens)} median tokens per task`;
+  return `${group.tasks.toLocaleString()} finished tasks, ${Math.round(group.accepted * 100)}% accepted, ${group.fixes.toFixed(2)} fix rounds per task, ${Number(group.median_tokens || 0).toLocaleString()} median tokens per task`;
 }
 function bars(rows) {
   return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
@@ -30,17 +32,17 @@ export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = f
 export function projectMapHtml(map) {
   if (!map) return '';
   const opening = '<section class="card"><details class="adv" id="usage-project-map"><summary>Project map</summary>';
-  const cost = `<p>Mapping used ${number(map.mapping_tokens)} new tokens and ${one(map.mapping_minutes)} minutes across ${map.mapping_runs} mapping runs (0 task runs).</p>`;
+  const cost = `<p>Mapping used ${number(map.mapping_tokens)} new tokens and ${number(map.mapping_minutes)} minutes across ${number(map.mapping_runs)} mapping runs (0 task runs).</p>`;
   if (!map.approved) return `${opening}<p class="empty">No agent has been shown this map yet; approve it to start measuring</p>${cost}</details></section>`;
   const opened = map.groups.reduce((sum, g) => sum + (g.opened?.n || 0), 0);
   const cells = (a) => {
     const c = a.comparison;
-    if (!c) return `<td class="num">${a.n}</td><td colspan="5" class="hint" style="padding-left:0.9rem">Not enough tasks yet</td>`;
-    return `<td class="num">${a.n}</td><td class="num">${c.exploration === null ? 'not measured' : one(c.exploration)}</td><td class="num">${number(Math.round(c.tokens))}</td><td class="num">${one(c.minutes)}</td><td class="num">${c.fixes}</td><td class="num">${share(c.stuck)}</td>`;
+    if (!c) return `<td class="num">${number(a.n)}</td><td colspan="5" class="hint" style="padding-left:0.9rem">Not enough tasks yet</td>`;
+    return `<td class="num">${number(a.n)}</td><td class="num">${c.exploration === null ? 'not measured' : number(c.exploration)}</td><td class="num">${number(c.tokens)}</td><td class="num">${number(c.minutes)}</td><td class="num">${number(c.fixes)}</td><td class="num">${share(c.stuck)}</td>`;
   };
   const sizeTable = (g) => {
     const rows = [['Before the map', g.before], ['After the map', g.after], ['After, a map note opened', g.opened], ['After, no map note opened', g.unopened]];
-    const stored = rows.filter(([, a]) => a.backfilled).map(([label, a]) => `${label}: ${a.backfilled} runs`).join(', ');
+    const stored = rows.filter(([, a]) => a.backfilled).map(([label, a]) => `${label}: ${number(a.backfilled)} runs`).join(', ');
     return `<h3 style="margin-top:var(--s5)">${esc(g.size[0].toUpperCase() + g.size.slice(1))} tasks</h3>
       <div class="table-wrap"><table><thead><tr><th>Period</th><th class="num">Tasks</th><th class="num">Exploration steps, median</th><th class="num">New tokens, median</th><th class="num">Minutes, median</th><th class="num">Fix rounds</th><th class="num">Got stuck</th></tr></thead>
       <tbody>${rows.map(([label, a]) => `<tr><td>${label}</td>${cells(a)}</tr>`).join('')}</tbody></table></div>
@@ -51,16 +53,16 @@ export function projectMapHtml(map) {
     ${map.pending ? '<p class="hint">Backfilling stored transcripts. Refresh to see updated counts.</p>' : ''}
     ${map.approval_recorded ? map.groups.map(sizeTable).join('') : '<p class="hint">The approval date was not recorded for this map. The before-and-after comparison is unavailable.</p>'}
     <h3 style="margin-top:var(--s5)">Mapping cost and estimated savings</h3>${cost}
-    ${map.approval_recorded ? `<p>Estimated net tokens saved: ${opened < 10 ? `can’t tell yet. Only ${opened} ${opened === 1 ? 'task has' : 'tasks have'} opened a map note, so the difference between before and after comes from the tasks themselves, not from the map` : map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(Math.round(-map.net))} more` : number(Math.round(map.net))}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
+    ${map.approval_recorded ? `<p>Estimated net tokens saved: ${opened < 10 ? `can’t tell yet. Only ${number(opened)} ${opened === 1 ? 'task has' : 'tasks have'} opened a map note, so the difference between before and after comes from the tasks themselves, not from the map` : map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(-map.net)} more` : number(map.net)}. Eligible size groups contributed ${number(map.before_n)} tasks before and ${number(map.after_n)} after, including ${number(map.backfilled)} backfilled runs.</p>
     <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>` : ''}
     <h3 style="margin-top:var(--s5)">Map notes</h3>${map.notes.length ? `<div class="table-wrap"><table><thead><tr><th>Note</th><th class="num">Runs that opened it</th><th class="num">Tasks</th><th class="num">New tokens to build</th><th class="num">Mapping runs</th><th style="padding-left:1.5rem">Used in the last 30 days</th></tr></thead>
-      <tbody>${map.notes.map(n => `<tr><td>${esc(n.id)}</td><td class="num">${n.opens}</td><td class="num">${n.n}</td><td class="num">${number(n.tokens)}</td><td class="num">${n.runs}</td><td style="padding-left:1.5rem">${n.not_used ? 'No' : 'Yes'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
+      <tbody>${map.notes.map(n => `<tr><td>${esc(n.id)}</td><td class="num">${number(n.opens)}</td><td class="num">${number(n.n)}</td><td class="num">${number(n.tokens)}</td><td class="num">${number(n.runs)}</td><td style="padding-left:1.5rem">${n.not_used ? 'No' : 'Yes'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
 }
 function reworkHtml(r) {
   if (!r) return '';
   const rows = items => `<ul class="rows">${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
   const gates = Object.entries(r.fix_rounds_by_gate);
-  const quick = r.fast_lane, minutes = n => n == null ? "pending" : Number(n.toFixed(1)) + " min";
+  const quick = r.fast_lane, minutes = n => n == null ? "pending" : number(n) + " min";
   const stopCounts = counts => {
     const entries = Object.entries(counts).sort(([a], [b]) => a.localeCompare(b));
     const total = entries.reduce((sum, [, count]) => sum + count, 0);
@@ -85,7 +87,7 @@ function reworkHtml(r) {
     ${r.test_weakening ? `<p>${number(r.test_weakening.hits)} test weakenings were flagged in ${number(r.test_weakening.tasks)} tasks (${number(r.test_weakening.in_fix_rounds)} came from fix rounds, ${number(r.test_weakening.manual)} from changes you made yourself).</p>` : ''}
     <h3>Fix rounds by gate</h3><p class="hint">Each round is a coding run following a failed check or review.</p>
     ${gates.length ? rows(gates.map(([gate, count]) => esc(gate) + ': ' + number(count))) : '<p class="empty">No fix rounds in this period.</p>'}
-    <h3>Time from first stop to done</h3><p>${r.median_hours_to_done === null ? 'No previously stuck task finished in this period.' : `Median: ${Number(r.median_hours_to_done.toFixed(1))} hours. This is the middle time among previously stuck tasks that finished in this period.`}</p>
+    <h3>Time from first stop to done</h3><p>${r.median_hours_to_done === null ? 'No previously stuck task finished in this period.' : `Median: ${number(r.median_hours_to_done)} hours. This is the middle time among previously stuck tasks that finished in this period.`}</p>
     ${r.worst.length ? '<h3>Tasks with the most stops</h3><p class="hint">Open a task to see its history.</p>' + rows(r.worst.map(t => `<a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a><span class="sub">${number(t.stuck)} stops, ${esc(t.top_reason)}</span>`)) : ''}
     </details></section>`;
 }
@@ -97,10 +99,10 @@ function contextTrialsHtml(trials, project) {
     stopped: 'The trial stopped. The list stays on unless you approve turning it off.',
     off: 'You approved leaving this list out of future prompts.',
   };
-  const value = (n, format = one) => n == null ? '—' : format(n);
-  const side = (label, a) => `<div class="card"><h4>${label} (${a.n} tasks)</h4>
-    <dl class="totals"><div><dt>Exploration steps</dt><dd>${value(a.exploration)} (${a.exploration_n} measured)</dd></div>
-    <div><dt>New tokens</dt><dd>${value(a.tokens, n => number(Math.round(n)))}</dd></div>
+  const value = (n, format = number) => n == null ? '—' : format(n);
+  const side = (label, a) => `<div class="card"><h4>${label} (${number(a.n)} tasks)</h4>
+    <dl class="totals"><div><dt>Exploration steps</dt><dd>${value(a.exploration)} (${number(a.exploration_n)} measured)</dd></div>
+    <div><dt>New tokens</dt><dd>${value(a.tokens)}</dd></div>
     <div><dt>Agent minutes</dt><dd>${value(a.minutes)}</dd></div><div><dt>Fix rounds</dt><dd>${value(a.fixes)}</dd></div>
     <div><dt>Got stuck</dt><dd>${value(a.stuck, share)}</dd></div></dl></div>`;
   return `<section class="card"><details class="adv" id="usage-context-trials"><summary>Do the notes and project map help?</summary>
@@ -110,11 +112,11 @@ function contextTrialsHtml(trials, project) {
       const active = t.phase === 'trial' || t.phase === 'monitoring';
       const holdout = t.phase === 'monitoring' ? 20 : 5;
       const more = Math.ceil(Math.max(0, holdout * (15 - t.withoutCount), (15 - t.withCount) / (1 - 1 / holdout)));
-      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'}: ${t.verdict || 'No measurable difference yet'}${!t.verdict && active ? `, about ${more || holdout} more tasks needed` : ''}</summary>
-        <p>${t.withCount} tasks with the list and ${t.withoutCount} without.</p>
+      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'}: ${t.verdict || 'No measurable difference yet'}${!t.verdict && active ? `, about ${number(more || holdout)} more tasks needed` : ''}</summary>
+        <p>${number(t.withCount)} tasks with the list and ${number(t.withoutCount)} without.</p>
         ${!t.verdict && active ? '<p class="hint">This estimate is for reaching 15 finished tasks on each side or, once there, adding about one more task without the list. A verdict may take longer and needs tasks of the same size on both sides.</p>' : ''}
         <p class="hint">${phase[t.phase]} ${t.phase === 'stopped' ? `<a href="/p/${esc(project)}/context">Open Context to review the recommendation</a>.` : ''}</p>
-        ${t.groups.map(g => `<details class="adv"><summary>${esc(g.size)} tasks (${g.with.n} with, ${g.without.n} without)</summary>
+        ${t.groups.map(g => `<details class="adv"><summary>${esc(g.size)} tasks (${number(g.with.n)} with, ${number(g.without.n)} without)</summary>
           ${side('With the list', g.with)}${side('Without the list', g.without)}</details>`).join('')}</details>`;
     }).join('')}</details></section>`;
 }

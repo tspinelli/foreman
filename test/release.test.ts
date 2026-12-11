@@ -42,6 +42,12 @@ test('release stages follow App Store output and fall back to labelled elapsed e
   const deploy = releaseProgress(false, state, now);
   assert.equal(deploy.current_stage, 'Run the release command');
   assert.equal(deploy.estimated, false);
+  const at = (minutes: number) => new Date(Date.parse(since) + minutes * 60000).toISOString();
+  const done = releaseProgress(true, { ...state, running: false, ok: true, command_started: at(1),
+    stage_at: { 1: at(1), 2: at(14), 3: at(18) }, command_finished: at(20), finished: at(21) });
+  assert.deepEqual(done.stages.map(step => step.duration_ms), [1, 13, 4, 2, 1].map(minutes => minutes * 60000));
+  assert.equal(estimated.stages[2].started, null);
+  assert.equal(failure.stages[3].duration_ms, null);
 });
 
 async function fixture(t: test.TestContext) {

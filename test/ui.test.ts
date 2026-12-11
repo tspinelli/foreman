@@ -18,6 +18,8 @@ import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.
 import { bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
+import { figure, short } from '../src/ui/number-format.js';
+import { usageFigures, savings } from '../src/ui/usage-tiles.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
@@ -139,6 +141,12 @@ test('feature notes refill empty and unedited drafts and preserve edits across b
   assert.equal(page.featureNotes.text, 'Notes for B');
 });
 
+test('Usage formats counts, money and elapsed time with an exact hover value', () => {
+  assert.deepEqual([short(194000123), short(1930000000), short(3212.46, 'money'), short(5.8 * 3600000, 'time')], ['194M', '1.93B', '$3,212', '5.8 h']);
+  assert.equal(short(29.5, 'time'), 'under 1 s');
+  assert.match(figure(194000123), /title="194000123">194M</);
+});
+
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {
   const source = await readFile(new URL('../src/ui/page-usage.js', import.meta.url), 'utf8');
   const date = '2026-11-25';
@@ -155,7 +163,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
   };
   const insights = {
     headlines: {
-      new_tokens: 68.7e6, tokens_per_landed: 68.7e6, change: 0.25, rework_share: 0.2,
+      new_tokens: 68.7e6, tokens_per_landed: 68.7e6, previous: { tokens_per_landed: 68.7e6 / 1.25 }, series: [{ new_tokens: 100 }], rework_share: 0.2,
       average_time: { working_ms: 120250, waiting_ms: 10800000 },
       stages: [
         { name: 'Plan', working_ms: 250, waiting_ms: 0 },
@@ -182,8 +190,8 @@ test('Usage loads demo totals through the router and switches the token breakdow
     api: async (path: string) => path.startsWith('/api/usage?') ? data : insights,
     patch: (node: { innerHTML: string }, html: string) => { node.innerHTML = html; },
     bind: (button: typeof model, event: 'click', handler: () => void) => { button[event] = handler; },
-    stageTimeBar, insightsHtml, stepName, suggestionsHtml,
-    esc: String, tokens: String, dayLabel: String, MODELS: {},
+    stageTimeBar, insightsHtml, stepName, suggestionsHtml, figure, short, usageFigures, savings,
+    esc: String, dayLabel: String, MODELS: {},
     section: (_title: string, _action: null, html: string) => html,
     allowanceSection: () => '', cacheUsage, projectName: (id: string) => id === 'guide' ? 'Field Guide' : 'Field Atlas',
   });
@@ -191,40 +199,48 @@ test('Usage loads demo totals through the router and switches the token breakdow
   const route = { refresh() { return page.refresh.call(this); }, paint() { page.paint.call(this); } };
   await page.load.call(route);
 
-  const headlines = nodes.get('usage-headlines')!.innerHTML;
+  const html = (id: string) => nodes.get(id)!.innerHTML.replace(/<span title="[^"]*">([^<]*)<\/span>/g, '$1');
+  const headlines = html('usage-headlines'), time = html('usage-time');
   assert.match(headlines, /New tokens<\/dt><dd>68\.7M/);
   assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
-  assert.match(headlines, /Share spent on rework<\/dt><dd>20%/);
-  assert.match(headlines, /Average time per task<\/dt><dd>3 h<\/dd>[\s\S]*?2 min working, 3 h waiting per landed task/);
-  assert.match(headlines, /<section class="card stack" id="usage-saved"><h2>Saved<\/h2>/);
-  assert.match(headlines, /Share of input cached<\/dt><dd>2\.9%/);
-  assert.match(headlines, /Estimated net cache savings<\/dt><dd>\$7\.10/);
-  assert.match(headlines, /Cached input by day<\/summary>[\s\S]*?2\.0M cached input tokens/);
-  assert.match(headlines, /Field Guide<\/strong>.*notes offered in 5 runs, opened in 3 and map offered in 5 runs, opened in 2/);
-  assert.match(headlines, /first coding runs showing -3 file reads, \+1 search, -100 new tokens/);
-  assert.match(headlines, /map trial showing -2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
-  assert.match(headlines, /Field Atlas<\/strong>.*map trial showing can't tell yet \(0 with, 0 without\)/);
+  assert.match(headlines, /Rework share<\/dt><dd>20%/);
+  assert.match(headlines, /Time per task<\/dt><dd>3\.03 h<\/dd>[\s\S]*?2 min working, 3 h waiting/);
+  assert.match(headlines, /Cache savings<\/dt><dd>\$7\.1/);
+  assert.doesNotMatch(headlines, /role="img" aria-label="Daily values range from/);
+  assert.match(headlines, /What these mean[\s\S]*?popover/);
   assert.match(headlines, /Busiest day: 2026-11-25, 68\.7M new tokens/);
-  const time = nodes.get('usage-time')!.innerHTML;
+  assert.match(headlines, /usage-axis[\s\S]*tabindex="0"[\s\S]*Wed/);
+  assert.match(time, /<section class="card stack" id="usage-saved"><h2>Saved<\/h2>/);
+  assert.match(time, /Share of input cached<\/dt><dd>2\.86%/);
+  assert.match(time, /Estimated net cache savings<\/dt><dd>\$7\.1/);
+  assert.match(time, /Cached input by day<\/summary>[\s\S]*?2M cached input tokens/);
+  assert.match(time, /Field Guide<\/th><td>5 offered, 3 opened<\/td><td>5 offered, 2 opened/);
+  assert.match(time, /-3 file reads, \+1 search, -100 new tokens/);
+  assert.match(time, /-2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
+  assert.match(time, /1 project can't tell yet<\/summary>[\s\S]*Field Atlas[\s\S]*can't tell yet \(0 with, 0 without\)/);
   assert.match(time, /Build waited longest, at 3 h/);
   assert.match(time, /Stage time legend"><li>Working<\/li><li>Waiting<\/li>/);
-  assert.match(time, /Plan<\/strong><span class="hint">Under 1 s working, no waiting time<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:0\.\d+%"><\/span>\s*<\/div>/);
+  assert.match(time, /Plan<\/strong><span class="hint">under 1 s working, no waiting time<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:0\.\d+%"><\/span>\s*<\/div>/);
   assert.match(time, /2 min working, 3 h waiting<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:1\.\d+%"><\/span>\s*<span data-stage-state="wait" style="width:98\.\d+%"><\/span>/);
   assert.match(time, /Ship<\/strong><span class="hint">No working time, no waiting time<\/span><\/div><\/li>/);
-  assert.match(nodes.get('usage-breakdown')!.innerHTML, /Coding<\/span><span class="hint">68\.7M tokens \(100%\)/);
+  assert.match(html('usage-breakdown'), /Coding<\/span><span class="hint">68\.7M tokens \(100%\)/);
   model.click();
-  assert.match(nodes.get('usage-breakdown')!.innerHTML, /Codex, Default model<\/span><span class="hint">68\.7M tokens \(100%\)/);
+  assert.match(html('usage-breakdown'), /Codex, Default model<\/span><span class="hint">68\.7M tokens \(100%\)/);
   assert.equal(focused, true);
+  insights.by_model.push(...[1, 6, 4, 3, 2, 5].map(n => ({ label: 'codex model-' + n, new_tokens: n, share: n / 1e8 })));
+  route.paint();
+  assert.match(html('usage-breakdown'), /model-6[\s\S]*model-5[\s\S]*model-4[\s\S]*model-3[\s\S]*Other<\/span><span class="hint">3 tokens/);
+  assert.doesNotMatch(html('usage-breakdown'), /model-[12]</);
   data.cache[0].model = 'gpt-6.1-sol';
   data.cache.push({ model: 'opus-5-5', tokens: { input: 0, cached: 0, written: 0 } });
   route.paint();
-  const unpriced = nodes.get('usage-headlines')!.innerHTML;
+  const unpriced = html('usage-time');
   assert.match(unpriced, /Estimated net cache savings<\/dt><dd>List prices unavailable/);
   assert.match(unpriced, /Foreman has no list prices for the models with cache activity in this period/);
   data.cache[0].tokens = { input: 70e6, cached: 0, written: 0 };
   data.days[0].c = 0;
   route.paint();
-  assert.match(nodes.get('usage-headlines')!.innerHTML, /Estimated net cache savings<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
+  assert.match(html('usage-time'), /Estimated net cache savings<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
 });
 
 test('task durations use minutes, hours and days', () => {

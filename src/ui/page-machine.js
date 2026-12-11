@@ -1,5 +1,7 @@
 import { api, esc } from "./view-helpers.js";
 
+import { ago } from "./number-format.js";
+
 const number = value => Number.isFinite(value) ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value) : "Measuring";
 const cores = value => value == null ? "Measuring" : number(value) + " cores";
 const memory = value => value == null ? "Measuring" : number(value / 1024 ** 3) + " GB";
@@ -25,14 +27,26 @@ const limits = { test_files_at_once: "Test files at once" };
 function nowPanel(reading, cpuPercent, loadOne, sleptToday) {
   const minutes = Math.floor(sleptToday / 60000);
   const sleep = sleptToday ? `Slept ${minutes >= 60 ? Math.floor(minutes / 60) + " h " : ""}${minutes % 60} min today` : "Has not slept today";
-  const current = `<div><dt>CPU in use</dt><dd>${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}</dd></div>
-    <div><dt>One-minute load average</dt><dd>${number(loadOne)}</dd></div>
-    <div><dt>Sleep</dt><dd>${sleep}</dd></div>`;
-  if (!reading) return `<dl class="totals machine-grid">${current}</dl>` + empty("Keep this page open for the breakdown by job.");
-  const usage = [["Foreman’s jobs", "jobs"], ["Foreman itself", "server"], ["Everything else", "other"], ["Total", "total"]];
-  return `<dl class="totals machine-grid">${current}${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
-    <div><dt>Your activity</dt><dd>${reading.ownerActive ? "Active" : "Away"}</dd></div>
-    <div><dt>Allowed for jobs</dt><dd>${cores(reading.allowed.cores)}, ${memory(reading.allowed.memoryBytes)}</dd></div></dl>`;
+  const current = `<p class="hint">CPU in use: ${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}. One-minute load average: ${number(loadOne)}. ${sleep}.</p>`;
+  if (!reading) return current + empty("Keep this page open for the breakdown by job.");
+  const meter = (name, used, capacity, allowed, format) => {
+    const parts = [["Foreman’s jobs", used.jobs, "--running"], ["Foreman itself", used.server, "--soft"], ["Everything else", used.other, "--chart-4"]];
+    let offset = 0;
+    const bars = parts.map(([, value, color]) => {
+      const x = offset;
+      offset += value;
+      return `<rect x="${100 * x / capacity}%" width="${100 * value / capacity}%" height="100%" fill="var(${color})"/>`;
+    });
+    const mark = Math.min(99.8, 100 * allowed / capacity) + "%";
+    return `<div><dt>${name}</dt><dd>${format(used.total)} used</dd>
+      ${capacity ? `<svg width="100%" height="12" aria-hidden="true"><rect width="100%" height="100%" fill="var(--line)"/>${bars.join("")}
+        <line x1="${mark}" x2="${mark}" y2="100%" stroke="var(--ink)" stroke-width="3"/></svg>` : ""}
+      <p class="hint">${parts.map(([label, value, color]) => `<svg width="8" height="8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="var(${color})"/></svg> ${label}: ${format(value)}`).join(". ")}.</p>
+      <p class="hint">Allowed for jobs: ${format(allowed)}${capacity ? " of " + format(capacity) : ""}.</p></div>`;
+  };
+  return `<dl class="totals machine-grid">${meter("Cores", reading.cores, reading.logicalCores, reading.allowed.cores, cores)}
+    ${meter("Memory", reading.memory, reading.totalMemoryBytes, reading.allowed.memoryBytes, memory)}</dl>
+    ${current}<p class="hint">Your activity: ${reading.ownerActive ? "Active" : "Away"}.</p>`;
 }
 
 function activeCpuControl(share, reading) {
@@ -55,18 +69,25 @@ function chart({ points, from, now }, capacity) {
   const y = value => ((1 - value / top) * (height - 4) + 2).toFixed(2);
   const line = field => points.map((point, index) =>
     `${index && !point.gap ? "L" : "M"}${x(point.at)} ${y(point[field])}`).join(" ");
+  const bands = [];
+  for (const point of points) {
+    if (!bands.length || point.gap) bands.push([]);
+    bands.at(-1).push(point);
+  }
   const dots = points.filter((point, i) => point.idle && (!i || point.gap || !points[i - 1].idle));
   return `<figure class="machine-chart">
     <figcaption class="hint">Scale from zero to ${cores(top)}. The dashed line shows the share allowed at each minute’s peak job use.</figcaption>
     <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Core usage over the last 24 hours with the allowed share and points where jobs waited while idle">
-      <path d="M0 ${y(0)} H${width} M0 ${y(top / 2)} H${width} M0 ${y(top)} H${width}" class="machine-gridline"/>
-      <path d="${line("used")}" class="machine-used"/>
-      <path d="${line("allowed")}" class="machine-allowed"/>
-      <path d="${line("server")}" class="machine-server"/>
-      ${dots.map(point => `<circle cx="${x(point.at)}" cy="${y(0)}" r="3"/>`).join("")}
+      <path d="M0 ${y(0)} H${width} M0 ${y(top / 2)} H${width} M0 ${y(top)} H${width}"
+        class="machine-gridline" fill="none" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
+      ${bands.map(group => `<polygon fill="var(--chart-4)" fill-opacity=".12" points="${x(group[0].at)},${y(0)} ${group.map(p => x(p.at) + "," + y(p.allowed)).join(" ")} ${x(group.at(-1).at)},${y(0)}"/>`).join("")}
+      <path d="${line("used")}" class="machine-used" fill="none" stroke="var(--chart-1)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      <path d="${line("allowed")}" class="machine-allowed" fill="none" stroke="var(--chart-4)" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+      <path d="${line("server")}" class="machine-server" fill="none" stroke="var(--chart-4)" vector-effect="non-scaling-stroke"/>
+      ${dots.map(point => `<circle cx="${x(point.at)}" cy="${y(0)}" r="3" fill="var(--chart-1)"/>`).join("")}
     </svg>
-    <div class="machine-time hint"><span>24 hours ago</span><span>Now</span></div>
-    <p class="hint">Green is peak CPU used by Foreman’s jobs each minute. The thin solid line shows Foreman’s own peaks. Dots mark the start of an idle wait.</p>
+    <div class="machine-time hint">${[0, 6, 12, 18, 24].map(hour => `<span>${time(from + hour * 3600000)}</span>`).join("")}</div>
+    <p class="hint">The thicker solid line shows peak CPU used by Foreman’s jobs each minute. The thin solid line shows Foreman’s own peaks. Dots mark the start of an idle wait.</p>
   </figure>`;
 }
 
@@ -94,14 +115,14 @@ function cachePanel(cache, pruning, topProcess) {
     </details>`;
 }
 
-function warningsPanel(alerts) {
-  const stamp = value => value == null ? "Never" : esc(new Date(value).toLocaleString());
+function warningsPanel(alerts, now) {
+  const stamp = value => value == null ? "Never" : `<time title="${esc(new Date(value).toLocaleString())}">${ago(value, now)}</time>`;
   return `<p class="hint">See what each warning checks and choose which messages Foreman can send.</p>
     <details class="adv"><summary>How warnings work</summary><p class="prose">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review.
     Silence pauses messages for that warning. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days. Always sends marks a safety alarm: it sends as soon as it fires and cannot be silenced.</p></details>
     ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, rule, canSilence, silenced }) => {
       const trying = trial && trial.endedAt == null;
-      const status = trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : `<span title="${stamp(trial.startedAt)}">In trial since ${esc(new Date(trial.startedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}</span>`)
+      const status = trying ? (trial.days.length >= 3 ? '<span class="state tone-wait">Needs your look</span> Fired on 3 days. Read the trial message, then choose Looks right if you agree.' : `<span title="${esc(new Date(trial.startedAt).toLocaleString())}">In trial since ${esc(new Date(trial.startedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}</span>`)
         : rule ? "In use" : !canSilence ? "Always sends" : silenced ? "Silenced" : "Can send messages";
       const approve = rule ? "Looks right, use it" : "Looks right, allow messages";
       return `<div><strong class="t">${esc(title)}</strong>
@@ -126,29 +147,38 @@ export function renderMachine({ now, reading, running = [],
     ? `<a href="/t/${encodeURIComponent(job.task)}">${esc(job.task)}</a> <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
+  const warnings = warningsPanel(alerts, now);
+  const needsLook = alerts.some(a => a.firing || (a.trial && a.trial.endedAt == null && a.trial.days.length >= 3));
+  const lastWarning = alerts.reduce((last, a) => Math.max(last, a.lastFiredAt ?? 0), 0);
+  const clear = `<details class="adv" id="machine-warnings"><summary>All clear. ${lastWarning ? "Last warning " + ago(lastWarning, now) + "." : "No warnings recorded."}</summary>${warnings}</details>`;
   return `${card("Now", nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
     (cores_share_while_active === undefined ? "" : activeCpuControl(cores_share_while_active, reading)) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
-    ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
-    ${card("Warnings and limits", warningsPanel(alerts))}
     ${card("Running", list(running, job => {
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
-      return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
+      const elapsed = Math.max(0, now - job.at);
+      const [amount, unit] = duration(elapsed).split(" ");
+      const expected = duration(usual == null ? null : usual * 1000);
+      const timing = usual > 0 ? `${expected.endsWith(" " + unit) ? amount : duration(elapsed)} of about ${expected}
+        <div class="ins-track" aria-hidden="true"><span style="width:${Math.min(100, elapsed / (usual * 10))}%"></span></div>` : duration(elapsed) + " so far";
+      return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><div>${timing}</div>`;
     }, "Nothing is running. Jobs will appear here as they start.", "cols"))}
     ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
-    ${card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
-      `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
-      "Agent levels will appear when the scheduler loads them.", "cols"))}
     ${card("Waiting", `${waiting.length ? `<p class="hint">Move one waiting job to the front of the queue. It starts when its resources are free.</p>` : ""}
       ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
         <span></span><div class="row-actions">${job.front ? `<span class="hint">At the front</span>` : `<button type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`,
       "No jobs are waiting for the scheduler.", "cols")}`)}
+    ${needsLook ? card("Warnings and limits", warnings) : clear}
     ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
       <details class="adv"><summary>Time spent waiting by reason</summary>
         <p class="hint">Times are sampled. Several reasons can apply at once.</p>
         ${list(history.waiting, ([reason, ms]) => `<span>${esc(reason)}</span><strong>${duration(ms)}</strong>`, "No waiting time recorded in this window.")}
       </details>`)}
+    ${card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
+      `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
+      "Agent levels will appear when the scheduler loads them.", "cols"))}
+    ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
@@ -172,9 +202,9 @@ export const machine = {
       try {
         const data = await api("/api/machine/page");
         if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement)) return;
-        const open = new Set([...content.querySelectorAll("details[open] summary")].map(summary => summary.textContent));
+        const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
         content.innerHTML = renderMachine(data);
-        content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.querySelector("summary").textContent); });
+        content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.id || detail.querySelector("summary").textContent); });
         if (feedback.dataset.refreshError) { feedback.textContent = ""; delete feedback.dataset.refreshError; }
       } catch {
         if (!root.isConnected || document.hidden) return;

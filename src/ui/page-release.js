@@ -2,7 +2,7 @@ import {
   api, bind, current, esc, featuresModule, folderPath, go, patch, pollWhenVisible, projectName,
   recentRows, section, setupModule, tnum, trail, view, when,
 } from "./app.js";
-import { bindStageRail, releaseRail } from "./stage-rail.js";
+import { releaseStepper } from "./release-stepper.js";
 
 const duration = ms => `${Math.max(1, Math.round(ms / 60000))} min`;
 
@@ -10,14 +10,13 @@ export const release = {
   releaseClick,
   edits: new Map(),
   async load({ p }) {
-    this.selectedStage = null; this.releaseRun = null;
     this.leadFeature = new URLSearchParams(location.search).get("feature");
     this.selectedFeature = this.leadFeature; this.lead = null; this.confirmBase = false;
     this.featureNotes = { branch: null, prefill: null, text: "", loading: false, error: "" };
     this.storage = null; this.storageRequest = null; this.storageError = null;
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div>
-      <div id="rel-lead" class="stack" hidden></div><div class="stack"><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div></div>`;
+      <div id="rel-lead" class="stack" hidden></div><div class="stack"><div id="rel" class="stack"><p class="empty">Loading…</p></div><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div></div>`;
     void featuresModule.bindBaseTry(document.getElementById("rel-base-try"), p, api, go, esc);
     await this.refresh();
     if (current !== this || this.p !== p || !this.data?.command) return;
@@ -61,8 +60,6 @@ export const release = {
     try {
       const data = await api(`/api/projects/${encodeURIComponent(p)}/release`);
       if (this.p !== p || this.pendingRefresh !== refresh || current !== this) return;
-      const run = (data.feature_state?.running ? data.feature_state : data.state)?.since;
-      if (this.releaseRun !== run) { this.releaseRun = run; this.selectedStage = null; }
       const wasRunning = this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running;
       this.data = data;
       this.lead = data.features?.find(f => f.branch === this.leadFeature);
@@ -100,7 +97,8 @@ export const release = {
   checksHtml(failed, warned) {
     if (this.checking) return '<p class="hint" role="status">Checking release readiness…</p>';
     const items = this.checks || [];
-    const rows = checks => `<ul class="rows">${checks.map(c => `<li><strong>${esc(c.title)}</strong> <span class="state tone-${{ pass: "good", warn: "wait", fail: "bad" }[c.status]}">${{ pass: "Passed", warn: "Warning", fail: "Failed" }[c.status]}</span><p${c.status === "fail" ? ' class="stage-failure"' : ""}>${esc(c.detail)}</p>${c.fix ? `<p class="hint">${esc(c.fix)}</p>` : ""}${c.output ? `<details class="adv"><summary>Command output</summary><pre class="log">${esc(c.output)}</pre></details>` : ""}</li>`).join("")}</ul>`;
+    const rows = checks => `<ul class="rows">${checks.map(c => `<li><div><strong>${esc(c.title)}</strong> <span class="state tone-${{ pass: "good", warn: "wait", fail: "bad" }[c.status]}">${{ pass: "Passed", warn: "Warning", fail: "Failed" }[c.status]}</span><p${c.status === "fail" ? ' class="stage-failure"' : ""}>${esc(c.detail)}</p>
+      ${c.fix ? `<p class="hint">${esc(c.fix)}</p>` : ""}${c.output ? `<details class="adv"><summary>Command output</summary><pre class="log">${esc(c.output)}</pre></details>` : ""}</div></li>`).join("")}</ul>`;
     const again = `<button type="button" class="quiet" data-release-check ${this.busy ? "disabled" : ""}>Check again</button>`;
     if (items.length && !failed && !warned) return `<details class="adv" id="release-passing-checks"><summary>All ${items.length} passed</summary>${rows(items)}${again}</details>`;
     return `<div class="stack"><h3>Checks before you cut</h3>${items.length ? rows(items.filter(c => c.status !== "pass")) : ""}<p class="hint" role="status">${failed ? "Fix the failed checks, then check again." : warned ? "Review the warnings before choosing Cut anyway." : "Choose Check again to check release readiness."}</p><div>${again}</div></div>`;
@@ -117,9 +115,8 @@ export const release = {
     const feature = this.data.feature_state;
     const featureRun = feature?.running && !s?.running ? this.data.features?.find(f => f.branch === feature.branch)?.name || feature.branch : "";
     const live = s?.running ? s : feature?.running ? feature : null;
-    const baseLive = this.lead && !s?.running ? null : live;
-    const progress = feature?.running ? this.data.feature_progress : this.data.progress;
-    const latest = live || s;
+    const baseLive = s?.running ? s : null;
+    const progress = this.data.progress;
     const build = baseLive?.build || n;
     const label = build ? "Build " + build : "Next build";
     const listed = baseLive ? baseLive.tasks.map(id => waiting.find(t => t.id === id) || { id, title: id }) : waiting;
@@ -131,37 +128,31 @@ export const release = {
     const base = this.data.base || "the base branch";
     const cut = featuresModule.baseCutButton(this, warned, this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed || feature?.running, esc);
     const shipped = s?.carried?.length ?? ((s?.tasks?.length || 0) - (s?.skipped?.length || 0));
-    const left = progress?.remaining_ms;
-    const hasLog = Boolean(latest?.output && (latest.command_started || (!live && latest.ok === false)));
-    const stop = live ? `<button type="button" class="quiet" data-release-stop ${this.releaseAction ? "disabled" : ""}>${featureRun ? `Stop the ${esc(featureRun)} build` : "Stop release"}</button>` : "";
-    const notes = live ? `<div><h3>Notes for testers</h3>
-      ${live.notes ? `<p class="source-text">${esc(live.notes)}</p>` : `<p class="empty">${live.notes === "" ? "No tester notes were included." : "Tester notes are unavailable for this build."}</p>`}</div>` : `<div class="form" id="release-notes">
+    const stop = baseLive ? `<button type="button" class="quiet" data-release-stop ${this.releaseAction ? "disabled" : ""}>Stop release</button>` : "";
+    const notes = baseLive ? `<div><h3>Notes for testers</h3>
+      ${s.notes ? `<p class="source-text">${esc(s.notes)}</p>` : `<p class="empty">${s.notes === "" ? "No tester notes were included." : "Tester notes are unavailable for this build."}</p>`}</div>` : `<div class="form" id="release-notes">
       <div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
         ${waiting.length ? `<div><button class="quiet" data-rewrite-notes ${this.drafting ? "disabled" : ""}>Rewrite the notes</button><p class="hint">An agent writes one plain line per change testers will notice, grouped as New, Improved and Fixed. Rewrite replaces what is in the box, including your edits.</p>
         ${this.drafting ? '<p class="hint" role="status">Writing notes for testers… You can edit the notes meanwhile. Your edits are kept.</p>' : ""}
         ${this.draftError ? `<p class="hint" role="alert">Couldn't write tester notes: ${esc(this.draftError)} ${this.edits.has(this.p) ? "Your edits are kept." : "The box shows the task titles instead."} Edit the notes or press Rewrite to try again.</p>` : ""}</div>` : ""}
         ${this.draft?.left_out.length ? `<details class="adv" id="rel-left-out"><summary>Not mentioned to testers (${this.draft.left_out.length})</summary><p class="hint">These tasks are waiting for the build and have nothing testers would notice.</p><ul class="rows">${this.draft.left_out.map(t => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><p>${esc(t.why)}</p></li>`).join("")}</ul></details>` : ""}
       </div>`;
-    const summary = `<section class="card stack"><h2>${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</h2>
-      <p class="hint" role="status">${baseLive ? `Cutting build ${esc(build || "(number unknown)")} from ${esc(baseLive.branch || base)}. ${left > 0 ? `About ${duration(left)} left.` : "Taking longer than usual."}` : `Usually about ${duration(this.data.progress.total_ms)} total. Foreman checks again when you cut.`}</p>
-      ${!baseLive && s?.ok ? `<p>Build ${esc(s.build || "(number unknown)")} went out from ${esc(s.branch || base)} with ${shipped} ${shipped === 1 ? "task" : "tasks"}.</p>` : ""}
-      ${list}
-      ${live && !hasLog && live.output ? `<p class="hint" role="status">${esc(live.output)}</p>` : ""}
-      ${live ? `<div class="actions">${stop}</div>` : ""}
-      ${notes}${baseLive ? "" : `<div class="actions">${cut}</div>`}
+    const [status, tone] = baseLive ? ["Building", "info"] : failed ? ["Checks failed", "bad"]
+      : s?.ok === false ? ["Last build failed", "bad"]
+      : !listed.length ? ["Nothing to send", "quiet"] : ["Ready", "good"];
+    const stepper = releaseStepper(progress, !!baseLive, s?.output);
+    const summary = `<section class="card stack"><div class="actions"><h2>${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</h2>
+      <span class="state tone-${tone}">${status}</span></div><p class="hint">Usually about ${duration(progress.total_ms)}.</p>
+      ${baseLive ? `${stepper}<div class="actions">${stop}</div>` : ""}
+      ${list}${notes}
+      ${!baseLive ? this.checksHtml(failed, warned) + `<div class="actions">${cut}</div>` : ""}
       ${!baseLive && featureRun ? `<p class="hint">Wait for the ${esc(featureRun)} build to finish. Then you can cut from ${esc(base)}.</p>` : ""}
-      ${!baseLive ? this.checksHtml(failed, warned) : ""}
       ${!baseLive ? '<p class="hint">The release command must set the app’s build number to the exact value Foreman passes as <code>FOREMAN_BUILD</code> before uploading.</p>' : ""}
       ${!baseLive && s?.build_note ? `<p class="hint">${esc(s.build_note)}</p>` : ""}
       ${s?.pods_retry ? `<p class="hint" role="status">${esc(s.pods_retry)}</p>` : ""}
       ${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}</section>`;
-    const log = hasLog ? `<details class="adv card" id="release-log"><summary>${featureRun ? `${esc(featureRun)} build log` : "Build log"}</summary>
-      <pre class="log" data-log="release"><code>${esc(latest.output)}</code></pre>
-      ${!live ? `<button data-release-ask>Ask an agent what went wrong</button><p class="hint">Opens a draft in project chat with the latest build output.</p>` : ""}</details>` : "";
-    const railTitle = featureRun ? `Progress of the ${featureRun} build` : !live && s?.ok ? `Progress of ${s.build ? "build " + s.build : "the previous release"}`
-      : !live && s?.ok === false ? "Last release failed" : "";
-    const rail = releaseRail(progress, this.selectedStage, latest?.ok === false ? latest.result : live?.result,
-      hasLog ? `<button type="button" class="quiet" data-watch-release aria-controls="release-log">Watch the build</button>` : "", esc);
+    const log = s?.output || s?.ok === false ? `<details class="adv card" id="${feature?.running ? "base-release-log" : "release-log"}" ${s.ok === false ? "open" : ""}><summary>Build log</summary>
+      <pre class="log" data-log="release"><code>${esc(s.output || "No build output recorded.")}</code></pre></details>` : "";
     const skipped = (s?.skipped || []).map(({ id, reason }) => `<p class="hint"><a href="/t/${esc(id)}">${tnum(id)}</a> is still waiting: ${reason === "no-commit" ? "Foreman had no recorded commit for it" : "its commit isn't in the released code yet"}.</p>`).join("");
     const previous = unpushed ? `<div class="card form"><h2>Push the previous version commit</h2><p>Build ${esc(s.build)} went out. Push its version commit before cutting again.</p><pre class="log"><code>${esc(s.unpushed)}</code></pre><button data-release-push ${this.busy ? "disabled" : ""}>Push it now</button></div>` : "";
     const earlier = this.data.earlier_builds || [];
@@ -206,17 +197,16 @@ export const release = {
       ? `<p class="inline-error" role="alert">${esc(this.storageError)} Close and reopen this section to try again.</p>`
       : `<p class="hint" role="status">Loading storage…</p>`;
     const storage = `<section class="sheet"><details class="adv" id="release-storage"><summary>Kept on this Mac</summary>${kept}</details></section>`;
-    const baseHtml = `${summary}${railTitle ? `<h2>${esc(railTitle)}</h2>` : ""}${rail}${log}${preflight}${previous}${skipped}${history}`;
-    const featureHtml = featuresModule.featureReleaseSection(this.data, this, failed, warned, esc);
+    const last = !live && s?.ok ? `<details class="adv card" id="last-build"><summary>Last build ${esc(s.build || "")} ${esc(when(s.finished || s.since))}</summary>
+      <p>Build ${esc(s.build || "(number unknown)")} went out from ${esc(s.branch || base)} with ${shipped} ${shipped === 1 ? "task" : "tasks"}.</p>${stepper}${skipped}${log}</details>`
+      : s?.ok === false && !baseLive ? `<section class="card stack"><h2 class="stage-failure">Last release failed</h2>
+        <p>${esc(s.result || "Review the build log for details.")}</p>${stepper}${log}<div><button data-release-ask>Ask an agent what went wrong</button></div></section>` : baseLive ? log : "";
+    const baseHtml = `${summary}${last}${preflight}${previous}${history}`;
+    const featureHtml = featuresModule.featureReleaseSection(this.data, this, failed, warned, esc,
+      feature ? releaseStepper(this.data.feature_progress, feature.running, feature.output) : "");
     const [leadPart, basePart] = featuresModule.releaseOrder(this.lead, featureHtml, baseHtml, esc(base));
     patch(leadEl, leadPart);
     patch(el, basePart + jira + share + storage);
-    bind(el.querySelector("[data-watch-release]"), "click", () => {
-      const details = el.querySelector("#release-log");
-      details.open = true;
-      details.querySelector("summary").focus();
-      details.scrollIntoView({ block: "nearest" });
-    });
     el.querySelector("#release-storage").ontoggle = ({ target }) => {
       if (target.open && !this.storage) void this.loadStorage();
     };
@@ -227,7 +217,6 @@ export const release = {
       if (!this.selectedFeature) this.featureNotes = { ...this.featureNotes, branch: null, loading: false, error: "" };
       this.paint();
     });
-    bindStageRail(el, this, progress.current_stage);
     bind(el.querySelector("[data-release-check]"), "click", () => this.checkRelease());
     el.querySelectorAll("[data-preflight-share]").forEach((button) => bind(button, "click", async () => {
       const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();
@@ -262,8 +251,10 @@ function releaseClick(target, page) {
     api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, { method: "POST", body: { feature: push.dataset.releasePush || undefined } }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
     return true;
   }
-  if (target.closest("[data-release-ask]")) {
-    const v = page, out = (v.data?.state?.output || "").split("\n").slice(-60).join("\n");
+  const ask = target.closest("[data-release-ask]");
+  if (ask) {
+    const v = page, failed = ask.dataset.releaseAsk === "feature" ? v.data?.feature_state : v.data?.state;
+    const out = (failed?.output || "").split("\n").slice(-60).join("\n");
     try { sessionStorage.setItem("foreman-chat-draft-project-" + v.p, `The release for this project failed. Work out why from the output below, look at the code if you need to, and tell me exactly what to change: a file in the project, the release command, or the git-ignored files Foreman copies into its working copies. Do not change anything yet.\n\nLast output of the release command:\n${out}`); } catch {}
     go(`/p/${v.p}/chat`); return true;
   }

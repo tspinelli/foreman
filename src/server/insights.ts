@@ -275,7 +275,7 @@ export async function trialEvaluation(store: ForemanStore, project: Project) {
  * fixes count as rework, retries alone do not imply that earlier code was wrong.
  * Counts overlap (a fix in a retried attempt can be both). Each token counts once.
  */
-export async function usageInsights(store: ForemanStore, filters: { project?: string; days?: string | null; dashboard?: { from?: string; to?: string; previousFrom?: string } } = {}) {
+export async function usageInsights(store: ForemanStore, filters: { project?: string; days?: string | null; dashboard?: { from?: string; to?: string; previousFrom?: string; tz?: string } } = {}) {
   const days = filters.days == null || filters.days === '' ? 14 : Number(filters.days);
   if (!Number.isInteger(days) || days < 0 || days > 36500) throw new ForemanError('Choose a whole number of days from 0 to 36500. Use 0 for all time.');
   if (filters.project) await store.getProject(filters.project);
@@ -284,6 +284,11 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   localStart.setHours(0, 0, 0, 0); localStart.setDate(localStart.getDate() - days + 1);
   const since = window?.from ?? (days ? +localStart : -Infinity);
   const usage = await store.readUsage({ project: filters.project, ...(Number.isFinite(since) ? { from: new Date(since).toISOString() } : {}), to: new Date(until).toISOString() });
+  const previousFrom = filters.dashboard?.previousFrom
+    ? usagePeriod({ from: filters.dashboard.previousFrom }).from : since;
+  const previousSince = Number.isFinite(since) && previousFrom < since ? previousFrom : since;
+  const previous = Number.isFinite(previousSince) && previousSince < since
+    ? await store.readUsage({ project: filters.project, from: new Date(previousSince).toISOString(), to: new Date(since - 1).toISOString() }) : [];
   const tasks = await store.listTasks(filters.project), projects = await store.listProjects();
   const byTask = new Map(tasks.map(t => [t.id, t])), names = new Map(projects.map(p => [p.id, p.name]));
   const total = usage.reduce((n, u) => n + tokens(u), 0), input = usage.reduce((n, u) => n + u.tokens.input, 0), cached = usage.reduce((n, u) => n + u.tokens.cached, 0);
@@ -299,7 +304,10 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     own.push(u); usageByTask.set(u.task, own);
   }
   const ids = [...usageByTask.keys()].filter(id => byTask.has(id));
-  const history = new Map(await Promise.all(ids.map(async id => [id, { events: await store.readEvents(id), runs: await store.readRuns(id) }] as const)));
+  const previousByTask = Map.groupBy(previous, run => run.task);
+  const rework = new Set<Usage>();
+  const allIds = [...new Set([...ids, ...previousByTask.keys()])].filter(id => byTask.has(id));
+  const history = new Map(await Promise.all(allIds.map(async id => [id, { events: await store.readEvents(id), runs: await store.readRuns(id) }] as const)));
   const taskHistory = await Promise.all(tasks.map(async task => {
     const events = history.get(task.id)?.events ?? await store.readEvents(task.id);
     const records = await store.readReviews(task.id);
@@ -308,15 +316,17 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   }));
   const recordsByTask = new Map(taskHistory.map(({ task, records }) => [task.id, records]));
   const evidence = new Map<string, Parameters<typeof reviewSuggestions>[2]>();
-  for (const id of ids) {
-    const own = [...usageByTask.get(id)!].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
+  for (const id of allIds) {
+    const own = usageByTask.get(id) ?? [];
     const { events, runs } = history.get(id)!;
 
     // Include earlier runs so a failure consumed before the date window is not attributed twice.
     const starts = new Map(runs.map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
-    for (const u of own) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
+    for (const u of [...previousByTask.get(id) ?? [], ...own]) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
     for (const { run, fix, owner, retry, gate, failure } of flaggedRuns([...starts.values()], events)) {
       if (!run.selected) continue;
+      if (fix || owner) rework.add(run.selected);
+      if (Date.parse(run.selected.started) < since) continue;
       flags.set(run.selected, { fix, owner, retry });
       if (!fix) continue;
       gates.set(gate!, (gates.get(gate!) ?? 0) + 1);
@@ -360,7 +370,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   }).sort((a, b) => b.new_tokens - a.new_tokens || a.title.localeCompare(b.title)).slice(0, 10);
   const suggestions = (await Promise.all(projects.map(p => evidence.has(p.id) ? reviewSuggestions(store, p, evidence.get(p.id)!) : []))).flat();
   const groups = new Map<string, Sample[]>();
-  for (const [id, { events, runs }] of history) {
+  for (const id of ids) {
+    const { events, runs } = history.get(id)!;
     const task = byTask.get(id)!;
     if (!['done', 'cancelled'].includes(task.state)) continue;
     for (const sample of taskSamples(task, runs, events)) {
@@ -374,13 +385,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     return { size, step, agent, model, effort, ...metrics(group) };
   });
   const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
-  const previousFrom = filters.dashboard?.previousFrom
-    ? usagePeriod({ from: filters.dashboard.previousFrom }).from : since;
-  const previousSince = Number.isFinite(since) && previousFrom < since ? previousFrom : since;
-  const previous = Number.isFinite(previousSince) && previousSince < since
-    ? await store.readUsage({ project: filters.project, from: new Date(previousSince).toISOString(), to: new Date(since - 1).toISOString() }) : [];
   const headlines = filters.dashboard ? await usageHeadlines(taskHistory, usage, previous,
-    { since, until, previousSince }, reworkTokens, async id => history.get(id)?.runs ?? store.readRuns(id)) : undefined;
+    { since, until, previousSince, tz: filters.dashboard.tz }, rework, async id => history.get(id)?.runs ?? store.readRuns(id)) : undefined;
   return { headlines, project_test_minutes: projectTestMinutes(taskHistory, since, until), test_minutes: testMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, effort_outcomes, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id, Boolean(filters.dashboard)), tasks: taskTotals,

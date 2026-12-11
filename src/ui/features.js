@@ -250,7 +250,7 @@ export function confirmBaseCut(page) {
   return true;
 }
 
-export function featureReleaseSection(data, { busy, releaseAction, checking, checks, selectedFeature, featureNotes, lead }, failed, warned, esc) {
+export function featureReleaseSection(data, { busy, releaseAction, checking, checks, selectedFeature, featureNotes, lead }, failed, warned, esc, progress = "") {
   const fs = data.feature_state, features = data.features || [], s = data.state;
   const chosen = features.find(f => f.branch === selectedFeature);
   const base = data.base || "the base branch";
@@ -259,15 +259,19 @@ export function featureReleaseSection(data, { busy, releaseAction, checking, che
     : `${chosen.branch} is ${chosen.behind} ${chosen.behind === 1 ? "commit" : "commits"} behind ${base} and ${chosen.ahead} ahead.${chosen.behind ? ` This build will not include the newer ${base} work. You can still release it.` : ""}`;
   const build = data.next_build ? "build " + esc(data.next_build) : "the next build";
   const cut = chosen ? `Cut ${build} from ${esc(chosen.branch)}${warned ? " anyway" : ""}` : "Cut feature build";
-  const start = lead ? `<section class="card stack" id="feature-builds"><h2>${esc(lead.name)}</h2>`
+  const expanded = lead || fs?.running || fs?.ok === false;
+  const start = expanded ? `<section class="card stack" id="feature-builds"><h2>${esc(lead?.name || fs?.feature || "Feature builds")}</h2>`
     : `<section class="card"><details class="adv" id="feature-builds" data-live ${chosen ? "open" : ""} ${busy || checking || !checks || fs?.running ? "data-loading" : ""}><summary>Feature builds</summary>`;
   return features.length || fs ? `${start}
     ${fs ? `<p class="prose" role="status">${esc(fs.result || `Cutting build ${fs.build || data.next_build || "(number unknown)"} from ${fs.branch}.`)}</p>
       ${fs.pods_retry ? `<p class="hint">${esc(fs.pods_retry)}</p>` : ""}
+      ${fs.running ? '<span class="state tone-info">Building</span>' : fs.ok === false ? '<span class="state tone-bad">Build failed</span>' : ""}
+      ${progress}
       ${fs.running ? `<button type="button" data-release-stop ${releaseAction ? "disabled" : ""}>Stop feature build</button>` : ""}
       ${fs.unpushed ? `<div class="actions"><button type="button" data-release-push="${esc(fs.branch)}" ${busy || fs.running || s?.running || data.made?.running ? "disabled" : ""}>Push it now</button></div><details class="adv"><summary>Push output</summary><pre class="log">${esc(fs.unpushed)}</pre></details>` : ""}
       ${fs.tip ? `<details class="adv"><summary>Build details</summary><p>Feature tip <code>${esc(fs.tip.slice(0, 8))}</code></p><p>${fs.tickets?.length ? `Jira tickets on this branch for reference only: ${esc(fs.tickets.join(", "))}.` : "No finished stories with Jira tickets were found on this branch."}</p></details>` : ""}
-      ${fs.output ? `<details class="adv"><summary>Build output</summary><pre class="log">${esc(fs.output)}</pre></details>` : ""}` : ""}
+      ${fs.output ? `<details class="adv" id="${fs.running ? "release-log" : "feature-release-log"}" ${fs.ok === false ? "open" : ""}><summary>Build output</summary><pre class="log" data-log="feature-output">${esc(fs.output)}</pre></details>` : ""}
+      ${fs.ok === false ? '<div><button data-release-ask="feature">Ask an agent what went wrong</button></div>' : ""}` : ""}
     ${features.length ? `<form id="feature-release" class="stack">
       <div>${lead ? `<input type="hidden" id="feature-release-branch" name="branch" value="${esc(lead.branch)}">`
         : `<label for="feature-release-branch">Feature branch</label><select id="feature-release-branch" name="branch" aria-describedby="feature-release-comparison" required><option value="">Choose a feature</option>${features.map(f => `<option value="${esc(f.branch)}" ${f === chosen ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>`}
@@ -280,7 +284,7 @@ export function featureReleaseSection(data, { busy, releaseAction, checking, che
         : chosen && featureNotes.prefill === "" ? "No stories to list. You can type notes for testers here." : ""}</p></div>
       <p class="hint">Runs the release command on the chosen branch. The base release list and Jira tickets stay as they are.</p>
       <div><button type="submit" ${lead ? 'class="primary"' : ""} ${busy || checking || !checks || failed || fs?.running || fs?.unpushed || s?.running || data.made?.running ? "disabled" : ""}>${cut}</button></div></form>`
-      : '<p class="empty">Create a feature on the project page to cut another feature build.</p>'}${lead ? "" : "</details>"}</section>` : "";
+      : '<p class="empty">Create a feature on the project page to cut another feature build.</p>'}${expanded ? "" : "</details>"}</section>` : "";
 }
 
 export async function loadFeatureNotes(page, api, refill = false) {
@@ -309,7 +313,7 @@ export function bindFeatureNotes(el, page, api) {
   if (box.value !== page.featureNotes.text) box.value = page.featureNotes.text;
   box.oninput = () => { page.featureNotes.text = box.value; };
   const load = () => {
-    if ((page.lead || section.open) && el.querySelector("#feature-release-branch").value) void loadFeatureNotes(page, api);
+    if ((section.localName !== "details" || section.open) && el.querySelector("#feature-release-branch").value) void loadFeatureNotes(page, api);
   };
   section.ontoggle = load;
   el.querySelector("#feature-notes-refill").onclick = () => loadFeatureNotes(page, api, true);

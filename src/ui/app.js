@@ -1287,17 +1287,17 @@ function fallbackText(fallback, run) {
   return fallback.reason === "ceiling" ? `${fallback.from.startsWith("codex") ? "Codex" : "Claude"} is at its ceiling (${fallback.percent}% used, limit ${fallback.ceiling}%); using ${run.model || run.agent} instead of the recommended ${fallback.from}.` : `${({ limit: "Subscription limit", missing: "CLI missing", off: "Provider turned off", auth: "Sign-in needed", upgrade: "Upgrade check failed" })[fallback.reason] || "Provider unavailable"}, switched from ${fallback.from}`;
 }
 
-function allowanceSection(data) {
+function allowanceSection(data, figure) {
   const rows = Object.entries(data.allowance || {}).map(([agent, reading]) => {
     const codex = agent === "codex", name = codex ? "Codex" : "Claude";
-    const limit = reading.ceiling == null ? "No limit" : `Limit ${reading.ceiling}%`;
+    const limit = reading.ceiling == null ? "No limit" : `Limit ${figure(reading.ceiling / 100, "percent")}`;
     const unknown = codex ? "Foreman checks before the next Codex step when its limit is on. Until a reading is available, Codex can run." : "Updates after each Claude task run.";
     return `<li><div><strong>${name}</strong>, ${limit}
-      ${reading.percent != null ? `<p>${esc(reading.percent)}% used</p><div class="allowance-bar"><span class="bar" style="width:${Number(reading.percent)}%"></span>${reading.ceiling != null ? `<i style="left:${Number(reading.ceiling)}%"></i>` : ""}</div>` : `<p class="empty">${esc(reading.error || (reading.checked ? "No current reading." : "Not read yet."))} ${unknown}</p>`}
+      ${reading.percent != null ? `<p>${figure(reading.percent / 100, "percent")} used</p><div class="allowance-bar"><span class="bar" style="width:${Number(reading.percent)}%"></span>${reading.ceiling != null ? `<i style="left:${Number(reading.ceiling)}%"></i>` : ""}</div>` : `<p class="empty">${esc(reading.error || (reading.checked ? "No current reading." : "Not read yet."))} ${unknown}</p>`}
       <p class="hint">${reading.resets_at ? "Allowance reset " + esc(new Date(reading.resets_at).toLocaleString()) + ". " : ""}${reading.checked ? "Checked " + esc(new Date(reading.checked).toLocaleString()) + "." : ""} ${esc(reading.executable || "")}</p></div></li>`;
   }).join("");
   const runs = data.fallbackRuns;
-  return section("Allowance", null, `<ul class="rows allowance">${rows}</ul><details class="adv"><summary>Fallback runs (${runs.length})</summary>${runs.length ? runs.map(r => `<p><a href="/t/${esc(r.task)}">${esc(data.titles?.[r.task] || r.task)}</a> <span class="soft">(${esc(r.step === "critic" ? "Plan check" : r.step)})</span><br>${esc(fallbackText(r.fallback, r))}${r.fallback.reason === "ceiling" ? "" : " to " + esc(r.agent) + " " + esc(r.model)}</p>`).join("") : '<p class="empty">No steps switched agents in this period. Choose a longer period to see earlier runs.</p>'}</details>`);
+  return section("Allowance", null, `<ul class="rows allowance">${rows}</ul><details class="adv"><summary>Fallback runs (${figure(runs.length)})</summary>${runs.length ? runs.map(r => `<p><a href="/t/${esc(r.task)}">${esc(data.titles?.[r.task] || r.task)}</a> <span class="soft">(${esc(r.step === "critic" ? "Plan check" : r.step)})</span><br>${esc(fallbackText(r.fallback, r))}${r.fallback.reason === "ceiling" ? "" : " to " + esc(r.agent) + " " + esc(r.model)}</p>`).join("") : '<p class="empty">No steps switched agents in this period. Choose a longer period to see earlier runs.</p>'}</details>`);
 }
 
 function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {

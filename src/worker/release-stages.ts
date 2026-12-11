@@ -61,14 +61,27 @@ export function releaseProgress(appStore: boolean, release?: ReleaseState, now =
   }
   const elapsed = release ? Math.max(0, now - Date.parse(release.since)) : 0;
   const remaining_ms = release?.running ? Math.max(0, total_ms - elapsed) : undefined;
+  const starts = definitions.map((_, i) => i === 0 ? release?.since : i === last
+    ? (release?.ok || release?.command_succeeded ? release.command_finished : undefined)
+    : release?.stage_at?.[i] ?? (i === 1 ? release?.command_started : undefined));
   return {
     total_ms, remaining_ms, estimated,
     current_stage: definitions[active]?.name,
     stages: definitions.map(({ name, minutes, step }, index) => ({
+      started: starts[index] ?? null,
+      duration_ms: duration(index),
       name, step, expected_ms: minutes * minute,
       state: release?.ok || index < active ? 'done' : index === active ? failed ? 'failed' : 'in progress' : 'not started',
     })),
   };
+
+  function duration(index: number) {
+    const start = starts[index];
+    const finish = index === 0 ? release?.command_started : index === last ? release?.finished
+      : index === last - 1 ? release?.command_finished : starts[index + 1];
+    const stop = finish ?? (failed && index === active ? release?.command_finished ?? release?.finished : undefined);
+    return start && stop ? Math.max(0, Date.parse(stop) - Date.parse(start)) : null;
+  }
 }
 
 export function releasedBuilds(release?: ReleaseState) {

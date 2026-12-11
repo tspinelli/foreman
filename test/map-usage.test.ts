@@ -61,7 +61,7 @@ test('mapping expense is separate from task medians and ten tasks are required p
   await writeFile(mapPath, JSON.stringify({ status: 'review' }));
   const draft = projectMapHtml(await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set()));
   assert.ok(draft.includes('No agent has been shown this map yet; approve it to start measuring'));
-  assert.match(draft, /Mapping used 1,000 new tokens/);
+  assert.match(draft, /Mapping used <span title="1000">1K<\/span> new tokens/);
   assert.doesNotMatch(draft, /Before|After|Estimated net tokens saved/);
   await writeFile(mapPath, JSON.stringify({ status: 'approved', approved: true, approved_at: '2026-01-02T12:00:00Z' }));
   const approved = projectMapHtml(await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set()));

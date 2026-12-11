@@ -1,7 +1,8 @@
 import { ForemanError, type RunReceipt, type Task, type TaskEvent, type Usage } from '../core/types.ts';
+import { cacheByModel, trendDays, periodFigures, type Landing } from './usage-trends.ts';
 import { completedStageTimes } from './task-stages.ts';
 
-export const newTokens = (run: RunReceipt) => run.tokens.input - run.tokens.cached + run.tokens.output;
+export { newTokens } from './usage-trends.ts';
 
 type Group = { k: string; runs: number; i: number; c: number; o: number };
 
@@ -14,7 +15,6 @@ export function summarizeUsage(usage: Usage[], timeZone: string | undefined) {
   }
   const days = new Map<string, Group>(), models = new Map<string, Group>();
   const tasks = new Map<string, Group & { project: string }>();
-  const cache = new Map<string, { model: string; tokens: { input: number; cached: number; written: number } }>();
   const totals = { runs: 0, input: 0, cached: 0, output: 0 };
 
   function add<T extends Group>(groups: Map<string, T>, k: string, run: Usage, extra: Omit<T, keyof Group>) {
@@ -29,12 +29,6 @@ export function summarizeUsage(usage: Usage[], timeZone: string | undefined) {
     add(days, calendar.format(new Date(run.started)), run, {});
     add(models, `${run.agent} ${run.model || 'default'}`, run, {});
     add(tasks, run.task, run, { project: run.project });
-    const model = run.model || '';
-    const rollup = cache.get(model) ?? { model, tokens: { input: 0, cached: 0, written: 0 } };
-    rollup.tokens.input += run.tokens.input || 0;
-    rollup.tokens.cached += run.tokens.cached || 0;
-    rollup.tokens.written += run.tokens.written || 0;
-    cache.set(model, rollup);
     totals.runs++;
     totals.input += run.tokens.input || 0;
     totals.cached += run.tokens.cached || 0;
@@ -45,7 +39,7 @@ export function summarizeUsage(usage: Usage[], timeZone: string | undefined) {
     days: [...days.values()].sort((a, b) => b.k.localeCompare(a.k)),
     models: [...models.values()].sort(byTokens),
     biggest: [...tasks.values()].sort(byTokens).slice(0, 15),
-    cache: [...cache.values()],
+    cache: cacheByModel(usage),
     totals,
   };
 }
@@ -54,44 +48,38 @@ type TaskHistory = { task: Task; events: TaskEvent[] };
 
 export async function usageHeadlines(
   history: TaskHistory[], usage: Usage[], previous: Usage[],
-  period: { since: number; until: number; previousSince: number }, reworkTokens: number,
+  period: { since: number; until: number; previousSince: number; tz?: string }, rework: Set<Usage>,
   readRuns: (id: string) => Promise<RunReceipt[]>,
 ) {
-  const currentIds = new Set<string>(), previousIds = new Set<string>();
-  for (const { task, events } of history) {
-    if (task.kind === 'research') continue;
-    const landings = events.filter(event => event.data.to === 'done' && event.data.action === 'landed');
-    for (const event of landings) {
-      const at = Date.parse(event.t);
-      if (at >= period.since && at <= period.until) currentIds.add(task.id);
-      if (at >= period.previousSince && at < period.since) previousIds.add(task.id);
+  const currentLandings: Landing[] = [], previousLandings: Landing[] = [];
+  await Promise.all(history.map(async ({ task, events }) => {
+    if (task.kind === 'research') return;
+    const landed = (event: TaskEvent) => event.data.to === 'done' && event.data.action === 'landed';
+    const current = events.findLastIndex(event => landed(event) && Date.parse(event.t) >= period.since && Date.parse(event.t) <= period.until);
+    const prior = events.findLastIndex(event => landed(event) && Date.parse(event.t) >= period.previousSince && Date.parse(event.t) < period.since);
+    if (current < 0 && prior < 0) return;
+    const runs = await readRuns(task.id);
+    function measure(index: number) {
+      const at = events[index].t;
+      const stages = completedStageTimes({ ...task, state: 'done', updated: at }, events.slice(0, index + 1),
+        runs.filter(run => Date.parse(run.started) <= Date.parse(at)));
+      return { id: task.id, at, stages };
     }
-  }
-  const averageTokens = (runs: Usage[], ids: Set<string>) => ids.size
-    ? runs.reduce((sum, run) => sum + (ids.has(run.task) ? newTokens(run) : 0), 0) / ids.size : null;
-  const current = averageTokens(usage, currentIds), prior = averageTokens(previous, previousIds);
-  const measured = await Promise.all(history.filter(({ task }) => currentIds.has(task.id)).map(async ({ task, events }) => {
-    // Use the history through the landing in this period, even if the task was later reopened.
-    const last = events.findLastIndex(event => event.data.to === 'done' && event.data.action === 'landed' && Date.parse(event.t) <= period.until);
-    const landed = events[last].t;
-    const runs = (await readRuns(task.id)).filter(run => Date.parse(run.started) <= Date.parse(landed));
-    return completedStageTimes({ ...task, state: 'done', updated: landed }, events.slice(0, last + 1), runs);
+    if (current >= 0) currentLandings.push(measure(current));
+    if (prior >= 0) previousLandings.push(measure(prior));
   }));
+  const measured = currentLandings.map(landing => landing.stages);
   const stages = measured[0]?.map(({ name }, index) => measured.reduce((sum, row) => ({
     name, working_ms: sum.working_ms + row[index].working_ms, waiting_ms: sum.waiting_ms + row[index].waiting_ms,
   }), { name, working_ms: 0, waiting_ms: 0 })) ?? [];
-  const total = usage.reduce((sum, run) => sum + newTokens(run), 0);
+  const current = periodFigures(usage, currentLandings, rework);
+  const prior = periodFigures(previous, previousLandings, rework);
+  const perTask = current.tokens_per_landed, before = prior.tokens_per_landed;
   return {
-    new_tokens: total,
-    tokens_per_landed: current,
-    previous_tokens_per_landed: prior,
-    change: current !== null && prior !== null && prior > 0 ? (current - prior) / prior : null,
-    rework_share: total ? reworkTokens / total : null,
-    average_time: measured.length ? {
-      working_ms: stages.reduce((sum, row) => sum + row.working_ms, 0) / measured.length,
-      waiting_ms: stages.reduce((sum, row) => sum + row.waiting_ms, 0) / measured.length,
-    } : null,
-    landed: currentIds.size,
-    stages,
+    ...current, previous: prior,
+    series: trendDays(usage, currentLandings, rework, period),
+    previous_tokens_per_landed: before,
+    change: perTask !== null && before !== null && before > 0 ? (perTask - before) / before : null,
+    landed: currentLandings.length, stages,
   };
 }

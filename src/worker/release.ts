@@ -27,6 +27,7 @@ import type { Jira } from '../integrations/jira.ts';
 interface EarlierBuild { build: string; at: string; tasks: string[] }
 export interface ReleaseState {
   output_stage?: number;
+  stage_at?: Record<number, string>;
   earlier_builds?: EarlierBuild[];
   branch?: string;
   feature?: string;
@@ -264,7 +265,7 @@ export class ReleaseManager {
         return { ...feature, behind, ahead };
       }));
     return { progress: releaseProgress(appStore, state),
-      feature_progress: feature_state?.running || feature_state?.ok === false ? releaseProgress(appStore, feature_state) : undefined,
+      feature_progress: feature_state ? releaseProgress(appStore, feature_state) : undefined,
       earlier_builds, exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), feature_state, features, waiting: waitingForBase(tasks), jira_pending: tasks.filter(task => task.jira_pending), state };
   }
   async start(id: string, notes = '', branch?: string): Promise<ReleaseState> {
@@ -364,6 +365,9 @@ export class ReleaseManager {
     const output = (chunk: string) => {
       const stage = releaseOutputStage(stripVTControlCharacters(buffer.slice(-512) + chunk));
       if (stage > (state.output_stage ?? 0)) {
+        const now = new Date().toISOString();
+        state.stage_at ??= {};
+        for (let i = (state.output_stage ?? 0) + 1; i <= stage; i++) state.stage_at[i] = now;
         state.output_stage = stage;
         setReleasePhase(this.store, stage === 1 ? 'build' : 'upload');
       }

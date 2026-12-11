@@ -393,9 +393,8 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.equal(view.querySelector('.card')?.id, 'feature-builds');
     assert.equal(feature.querySelector('h2')?.textContent, 'Species navigation');
     assert.equal(feature.nextElementSibling?.textContent, 'Or cut a build from main');
-    const sections = view.querySelectorAll('h2, .card');
-    const nextCard = sections[sections.indexOf(feature.nextElementSibling!) + 1];
-    const tryLabel = nextCard?.querySelector('[data-base-try]')?.textContent;
+    const foot = view.querySelector('#rel')!.nextElementSibling;
+    const tryLabel = foot?.querySelector('[data-base-try]')?.textContent;
     assert.equal(feature.querySelector('button.primary')?.textContent, 'Cut build 240 from ' + branch);
     assert.equal(view.querySelectorAll('button.primary').length, 1);
     assert.ok(notes.some(note => note.feature === branch));
@@ -411,7 +410,9 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.equal(baseButton().textContent, 'Cut from main anyway');
     const editor = view.querySelector('#rel-notes')!;
     assert.equal(editor.closest('details'), null);
-    assert.equal(editor.closest('#release-notes')?.nextElementSibling, baseButton().parentNode);
+    const checks = editor.closest('#release-notes')?.nextElementSibling;
+    assert.ok(checks?.querySelector('[data-release-check]'));
+    assert.equal(checks?.nextElementSibling, baseButton().parentNode);
     editor.value = 'Try <photos> in the species list.';
     (editor as Element & { oninput: () => void }).oninput();
     page.releaseClick(baseButton(), page);
@@ -439,8 +440,12 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const base = view.querySelectorAll('#rel .card').find(card =>
       /tasks? (in this release|ready to go out)/.test(card.querySelector('h2')?.textContent ?? ''))!.textContent;
     const baseRelease = view.querySelector('#rel')!.textContent;
+    const runningFeature = view.querySelector('#feature-builds')!;
+    assert.ok(runningFeature.querySelector('.release-steps'));
+    assert.ok(runningFeature.querySelector('[data-release-stop]'));
+    assert.ok(runningFeature.querySelector('#release-log'));
     const baseDisabled = baseButton()?.hasAttribute('disabled');
-    assert.ok(view.querySelector('[data-watch-release]'));
+    assert.equal(view.querySelector('#last-build'), null);
     releasePatch = data => ({ ...data, state: { running: true, build: '240', tasks: [],
       output: 'Needs more of the Mac than is free', notes: cuts[0].notes } });
     await activeRelease.refresh();
@@ -448,22 +453,32 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const stop = view.querySelector('#rel [data-release-stop]')!;
     assert.equal(stop.textContent, 'Stop release');
     assert.ok(!stop.hasAttribute('disabled'));
-    assert.equal(view.querySelector('[data-watch-release]'), null);
+    assert.equal(stop.closest('details'), null);
+    assert.equal(view.querySelector('#rel .state')?.textContent, 'Building');
+    assert.equal(view.querySelector('#last-build'), null);
+    const tail = view.querySelector('[data-log="release-tail"]')!;
+    assert.match(tail.textContent, /Needs more of the Mac/);
+    assert.equal(tail.closest('details'), null);
     assert.equal(view.querySelector('#rel-notes'), null);
     assert.equal(view.querySelector('#rel .source-text')?.textContent, 'Try &lt;photos&gt; in the species list.');
-    releasePatch = undefined; // Return to idle so reopening the page clears the build poll.
+    releasePatch = data => ({ ...data, state: { running: false, ok: false, tasks: [], output: 'Tests failed' } });
+    await activeRelease.refresh();
+    paintFrame();
+    assert.equal(view.querySelector('#rel .tone-bad')?.textContent, 'Last build failed');
+    assert.equal(view.querySelector('#last-build'), null);
+    assert.equal(view.querySelector('[data-release-ask]')?.textContent, 'Ask an agent what went wrong');
+    assert.equal(view.querySelector('[data-release-ask]')!.closest('details'), null);
+    releasePatch = undefined;
     await open(path);
-    assert.match(baseRelease, /Progress of the Species navigation build/);
-    assert.match(baseRelease, /Stop the Species navigation build/);
-    assert.match(baseRelease, /Species navigation build log/);
+    assert.equal(view.querySelector('#last-build')?.open, false);
     assert.match(baseRelease, /Wait for the Species navigation build to finish\. Then you can cut from main\./);
     assert.deepEqual({
-      tryCardUnderBaseHeading: tryLabel?.startsWith('Try main as it is now') ?? false,
+      tryCardAtFoot: tryLabel?.startsWith('Try main as it is now') ?? false,
       showsCarriedCount: /Build 239 went out from main with 2 tasks\./.test(finished),
       showsBaseReadyCount: /tasks? ready to go out/.test(base),
       showsFeatureRunInBase: /Cutting build|in this release/.test(base),
       baseCutDisabled: baseDisabled,
-    }, { tryCardUnderBaseHeading: true, showsCarriedCount: true, showsBaseReadyCount: true, showsFeatureRunInBase: false, baseCutDisabled: true });
+    }, { tryCardAtFoot: true, showsCarriedCount: true, showsBaseReadyCount: true, showsFeatureRunInBase: false, baseCutDisabled: true });
   });
 
   await t.test('a late feature review does not redirect after leaving Finish feature', async subtest => {

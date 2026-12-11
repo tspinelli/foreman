@@ -373,10 +373,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (path === '/api/insights') {
       if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405);
-      const dashboard = url.searchParams.has('dashboard') ? {
-        from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined,
-        previousFrom: url.searchParams.get('previousFrom') || undefined,
-      } : undefined;
+      const dashboard = url.searchParams.has('dashboard') ? Object.fromEntries(url.searchParams) : undefined;
       return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days'), dashboard }));
     }
     if (path === '/api/context/rules-review' && method === 'POST') {

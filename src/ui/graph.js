@@ -895,7 +895,7 @@ export function mountGraph(host, { project, api, go }) {
       graphData = data; areas = graphAreas(data); updateLegend();
       applyGraph(first);
     } catch (error) {
-      if (!disposed && version === generation) { status.textContent = `Could not load the map: ${error.message}`; status.className = 'inline-error'; }
+      if (!disposed && version === generation) { if (!fingerprint) canvas.setAttribute('aria-label', 'Project map unavailable'); status.textContent = `Could not load the map: ${error.message}`; status.className = 'inline-error'; }
     }
   }
   readColors(); resize(); reload();

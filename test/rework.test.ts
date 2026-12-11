@@ -115,7 +115,7 @@ test('Usage counts each hiccup once in the local week when it stopped', () => {
     { week: '2026-11-23', handled: { 'The base moved during the task': 1, 'Ran out of budget': 1, "Foreman's check": 1 }, handed: { 'Temporary connection failure': 1 } },
     { week: '2026-11-16', handled: { 'The base moved while Foreman was landing': 1 }, handed: { 'Project setup': 1 } },
   ]);
-  const html = insightsHtml({ stuck, rework: {}, totals: { runs: 0 } });
+  const html = insightsHtml({ stuck, rework: {}, totals: { runs: 0 } }).replace(/<span title="[^"]*">([^<]*)<\/span>/g, '$1');
   assert.equal((html.match(/<li>Week of /g) ?? []).length, 2);
   assert.match(html, /Foreman handled 3 \([^<]+\)\. Handed to you 1 \(Temporary connection failure 1\)\./);
   assert.match(html, /Foreman handled 1 \(The base moved while Foreman was landing 1\)\. Handed to you 1 \(Project setup 1\)\./);
