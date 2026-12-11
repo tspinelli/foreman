@@ -21,6 +21,11 @@ export function unverifiedNote(t, esc) {
   return `<span class="state tone-wait">${esc(label)}</span>${reason}<p class="hint">Foreman has no before-and-after proof that this is fixed on a device or simulator. Use Try it and check it yourself before you accept.</p>`;
 }
 
+export function stageText(stages) {
+  const index = stages?.findIndex(stage => stage.current) ?? -1;
+  return index < 0 ? "" : `${stages[index].name}, ${index + 1} of ${stages.length}`;
+}
+
 // The stage names and states come from the server, including the shorter research rail.
 export function compactStageRail(stages, esc, failed = false) {
   if (!stages?.length) return "";

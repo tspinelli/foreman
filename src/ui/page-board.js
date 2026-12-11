@@ -1,5 +1,6 @@
-import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, actionsHtml, finishedRow, bind } from "./app.js";
-import { compactStageRail, mergeReady, mergeReadyHeadline } from "./stage-rail.js";
+import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, finishedRow, bind } from "./app.js";
+import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
+import { needsRow } from "./needs-row.js";
 import { api, esc, section, deepReviewLabel } from "./view-helpers.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
@@ -60,17 +61,15 @@ export const home = {
       if (overviewError) return patch(host, `<p class="empty" role="alert">${esc(overviewError)} Reload the page to try again.</p>`);
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
       const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
-      const waiting = o.waiting || [];
+      const waiting = boardWaiting(o);
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const card = (p, inFolder = false) => {
-        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = [...o.needs_you, ...waiting].filter((t) => t.project === p.id).length;
+        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = waiting.filter((t) => t.project === p.id).length;
         const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
       patch(host, `
-        ${boardSections(o, { esc, pdot, projectName, actions: t => t.state === "decision" || t.merge_review ? "" : actionsHtml(t, { singlePrimary: true }),
-          actionLabel: t => ({ questions: "Answer questions", "plan-ready": "Review plan", stuck: "Review issue", decision: "Review decision", ready: "Review result" }[t.state] || "Open task"),
-          activity: id => store.activity.get(id) })}
+        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id) })}
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
         ${(o.notices || []).map((x) => `<div class="card notice${x.kind === "battery" ? " tone-wait" : ""}"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
           `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
@@ -147,6 +146,12 @@ export const home = {
     },
   };
 
+function boardWaiting(o) {
+  const items = [...o.needs_you, ...(o.waiting || [])];
+  const ids = new Set(items.map(t => t.id));
+  return items.concat(o.running.filter(t => !ids.has(t.id) && (t.needs_you || t.stages?.some(stage => stage.current && stage.state === "waiting on you"))));
+}
+
 const duration = ms => {
   const minutes = Math.max(0, Math.round(ms / 60000));
   if (minutes >= 1440) return plural(Math.floor(minutes / 1440), "day");
@@ -160,48 +165,20 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
-export function boardSections(o, { esc, pdot, projectName, actions, actionLabel, activity }, now = Date.now()) {
+export function boardSections(o, { esc, pdot, projectName, activity }, now = Date.now()) {
   const href = t => esc(t.href || "/t/" + encodeURIComponent(t.id));
   const project = id => pdot(id) + esc(projectName(id));
   const id = t => t.href ? "" : `<span class="tnum">${esc(t.id)}</span>`;
-  const isStuck = t => t.state === "stuck" && !mergeReady(t);
-  const rail = t => compactStageRail(mergeReady(t) ? t.stages?.map(stage => stage.current ? { ...stage, state: "waiting on you" } : stage) : t.stages, esc, isStuck(t));
-  const mergeLink = t => `<a class="btn board-primary" href="${href(t)}#merge-review">Merge review</a>`;
-  const review = (t, tag = "span") => t.deep_review ? `<${tag} class="sub hint">${esc(deepReviewLabel(t))}</${tag}>` : "";
-  const link = (t, label, classes) => `<a class="${classes}" href="${href(t)}">${esc(label)}</a>`;
   const since = t => t.since || t.stage_since || t.updated || t.created;
-  const age = t => Number.isFinite(Date.parse(since(t))) ? duration(now - Date.parse(since(t))) : "an unknown time";
-  const waitingHeadline = t => mergeReady(t) ? `<span class="stage-decision">${mergeReadyHeadline}</span>. `
-    : isStuck(t) ? '<span class="stuck-segment">Stuck, needs you</span>. ' : "";
-  const waitingLink = t => mergeReady(t) ? mergeLink(t) : link(t, t.href ? "Open for review" : actionLabel(t), "btn quiet");
-  const [next, ...rest] = [...o.needs_you, ...(o.waiting || [])].sort((a, b) => time(since(a)) - time(since(b)));
-  const running = [...o.running].sort((a, b) => String(a.created).localeCompare(String(b.created)));
-  const stuck = o.needs_you.filter(isStuck).length;
+  const waiting = boardWaiting(o).sort((a, b) => time(since(a)) - time(since(b)));
+  const waitingIds = new Set(waiting.map(t => t.id));
+  const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
+  const stuck = waiting.filter(t => t.state === "stuck" && !mergeReady(t)).length;
   const active = t => t?.stages?.find(stage => stage.current);
   const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
   const estimated = pending.length && pending.every(stages => stages.length && stages.every(stage => Number.isFinite(stage.remaining_ms ?? stage.expected_ms)));
   const total = estimated && pending.flat().reduce((ms, stage) => ms + (stage.remaining_ms ?? stage.expected_ms), 0);
   const clear = estimated ? `Estimated queue time: ${duration(total)} of work, plus any waits.` : "A queue estimate will appear when there is enough timing history.";
-  const done = next?.stages?.filter(stage => stage.state === "done").map(stage => stage.name);
-  const reason = next?.blocked || next?.decision?.headline || next?.needs_you_reason || active(next)?.waiting_reason;
-  const waiting = next ? `<section class="card board-next" data-key="next-for-you"><h2>Next for you, waiting ${age(next)}</h2>
-    <p class="hint">${id(next)} ${project(next.project)}</p><h3>${link(next, next.title, "board-title")}</h3>
-    ${review(next)}
-    ${rail(next)}
-    <p>${done?.length ? esc(done.join(", ") + (done.length === 1 ? " is complete." : " are complete.")) : "No stages are complete yet."}</p>
-    ${mergeReady(next) ? `<p class="stage-decision">${mergeReadyHeadline}</p>` : ""}
-    ${reason ? `<details class="adv"><summary class="${isStuck(next) ? "board-failed" : ""}">${isStuck(next) ? "Stuck. Read the reason" : "Why it is waiting"}</summary><p class="${isStuck(next) ? "board-failed" : "hint"}">${esc(reason)}</p></details>` : ""}
-    ${mergeReady(next) ? mergeLink(next) : next.href ? link(next, "Open for review", "btn board-primary") : actions(next) || link(next, actionLabel(next), "btn board-primary")}
-    </section>` : '<p class="empty">Nothing is waiting for you.</p>';
-  const groups = new Map();
-  for (const task of rest) {
-    if (!groups.has(task.project)) groups.set(task.project, []);
-    groups.get(task.project).push(task);
-  }
-  const needed = [...groups].map(([key, tasks]) => `<div class="card board-wait-group"><div class="sec-head"><h3>${project(key)}</h3><p class="hint">${tasks.length} waiting</p></div><ul class="rows board-rows">${tasks.map(t =>
-    `<li class="board-row" data-key="${esc(t.id)}">${id(t) || '<span aria-hidden="true"></span>'}<div>${link(t, t.title, "board-title")}${review(t, "div")}</div>
-      <span>${rail(t)}</span><span class="${isStuck(t) ? "board-failed" : "hint"}">${waitingHeadline(t)}Waiting ${age(t)}</span>${waitingLink(t)}
-      ${isStuck(t) && t.needs_you_reason ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(t.needs_you_reason)}</p></details>` : ""}</li>`).join("")}</ul></div>`).join("");
   const moving = running.map(t => {
     const stage = active(t);
     const label = stage?.waiting_reason || (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
@@ -210,17 +187,16 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
     const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
       : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
-      ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${review(t)}</a>
+      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
   return `<h1>Board</h1>
-    ${waiting}
+    <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
+      ${waiting.length ? `<ul class="rows">${waiting.map(t => needsRow(t, { now, showProject: true, pdot, projectName })).join("")}</ul>`
+        : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</section>
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}
-      ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>
-    <section class="board-needs" data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
-      ${needed || '<p class="empty">No other items are waiting for you.</p>'}</section>
-    <p class="hint board-legend">Stage rail: Plan, Build, Verify, You, Ship. Solid means done, a line means in progress, a dot means waiting for you, dashed means skipped, outline means not started, and a cross marks a stuck stage. Research uses Research, You, Done.</p>`;
+      ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>`;
 }
 
 function landedTodayOpen() {

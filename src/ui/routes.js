@@ -10,6 +10,7 @@ export const routes = [
 export const pageFiles = {
   "src/ui/page-setup.js": "setup",
   "src/ui/jump.js": "home",
+  "src/ui/needs-row.js": "home",
   "src/ui/page-board.js": "home",
   "src/ui/page-check-speed.js": "task",
   "src/ui/page-check-verdicts.js": "task",

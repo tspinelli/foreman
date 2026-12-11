@@ -1,8 +1,9 @@
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow } from "./app.js";
+import { needsRow } from "./needs-row.js";
 import { compactStageRail } from "./stage-rail.js";
 import { picturesStep, picturesTask } from "./page-task-stop.js";
 import { imagePreview } from "./ui-helpers.js";
-import { esc, api, section, deepReviewLabel, tokens } from "./view-helpers.js";
+import { esc, api, section, tokens } from "./view-helpers.js";
 
 function projectComposer(branchOptions, otherProjects) {
   return `<form class="composer" id="composer" autocomplete="off">
@@ -71,15 +72,7 @@ function featureProgress(stories) {
 }
 
 function projectNeedsRow(t) {
-  const href = `/t/${esc(t.id)}`, stuck = t.state === "stuck";
-  const action = ({ questions: "Answer questions", "plan-ready": "Review plan", stuck: "Review issue", decision: "Review decision", ready: t.kind === "research" ? "Read report" : "Review result" })[t.state] || "Open task";
-  return `<li class="project-needs-row" data-key="${esc(t.id)}">
-    <span>${pdot(t.project)}${tnum(t.id)}<strong>${esc(t.title)}</strong></span>
-    ${compactStageRail(t.stages, esc, stuck)}
-    <a href="${href}" class="btn quiet" aria-label="${esc(action + " for " + t.title)}">${action}</a>
-    ${t.deep_review ? `<span class="sub">${esc(deepReviewLabel(t))}</span>` : ""}
-    ${stuck ? `<details class="adv board-failed"><summary>Stuck. Read the reason</summary><p>${esc(t.needs_you_reason || "Open the task to see what happened.")}</p></details>` : ""}
-  </li>`;
+  return needsRow(t, { showProject: false });
 }
 
 export const project = {
