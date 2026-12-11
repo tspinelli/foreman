@@ -1638,7 +1638,7 @@ addEventListener("focus", seenOpenChats); document.addEventListener("visibilityc
 function notificationStatus() {
   if (!("Notification" in window)) return { label: "Not supported", tone: "", hint: "This browser can only show reply pop-ups inside Foreman." };
   if (Notification.permission === "granted") return { label: "Notifications on", tone: " good", hint: "" };
-  if (Notification.permission === "denied") return { label: "Blocked", tone: " bad", hint: "Allow notifications for this site in your browser settings." };
+  if (Notification.permission === "denied") return { label: "Blocked", tone: "", hint: "Your browser is blocking notifications for this site. Open the site settings in your browser (the icon left of the address), allow notifications, then reload this page." };
   return { label: "Notifications off", tone: "", hint: "Turn on notifications to see replies while Foreman is in the background.", canRequest: true };
 }
 function setReplyAlerts(on) {

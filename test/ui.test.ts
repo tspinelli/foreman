@@ -286,9 +286,29 @@ test('status and count pills share a leading dot and informational labels stay n
   assert.match(css, /:is\(\.state, \.count, \.sec-head \.n, \.dv-count\)::before, \.machine-meter-wait > span::before \{[^}]*background: var\(--dot\)/);
   assert.doesNotMatch(css, /^\.stage-check-status \{|\.machine-meter-wait[^{]*\{[^}]*var\(--wait/m);
   assert.match(app, /label: "Notifications off", tone: ""/);
+  assert.match(app, /label: "Blocked", tone: ""/);
   assert.match(settings, /warn: ""/);
   assert.match(notes, /cur\.retiring_on \|\| cur\.retired \? "" : "good"/);
   assert.match(plan, /class="state">Affects testing</);
+});
+
+test('segmented choices share a selected border and section tabs scroll in one row', async () => {
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  const segments = css.match(/^([^{}\n]*\.graph-mode button\[aria-pressed="true"\][^{}]*)\{([^}]*)\}/m);
+  assert.ok(segments);
+  for (const selector of ['.usage-choices button[aria-pressed="true"]', '.task-kind-options label:has(input:checked)', '.graph-key[aria-pressed="true"]']) assert.ok(segments[1].includes(selector), selector);
+  assert.match(segments[2], /border-color: var\(--accent\)/);
+  const track = css.match(/^\.graph-mode, \.usage-choices, \.task-kind-options, \.graph-legend:not\(\.graph-task-legend\) \{([^}]*)\}/m);
+  assert.ok(track);
+  assert.match(track[1], /flex-wrap: nowrap; overflow-x: auto;/);
+  assert.match(css, /\.project-graph :is\(\.graph-mode, \.graph-legend\) > :focus-visible \{ outline-offset: -3px; \}/);
+  const compact = css.match(/^@media \(max-width: 36rem\) \{ \.graph-mode button, \.usage-choices button\.quiet, \.task-kind-options label, \.graph-key \{ padding-inline: var\(--s2\); \} \}/m);
+  assert.ok(typeof compact?.index === 'number' && typeof segments.index === 'number');
+  assert.ok(compact.index > segments.index);
+  const tabs = css.match(/^\.tabs, \.context-tabs, \.project-tabs, \.settings-nav \{([^}]*)\}/m);
+  assert.ok(tabs);
+  assert.match(tabs[1], /overflow-x: auto/);
+  assert.match(tabs[1], /flex-wrap: nowrap/);
 });
 
 test('tickets, projects and totals tiles share the card surface', async () => {
