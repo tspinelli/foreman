@@ -1,23 +1,29 @@
 import { api, esc } from "./view-helpers.js";
 
-const check = '<svg class="setup-check" width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="m3 10 4 4 10-10" fill="none" stroke="currentColor" stroke-width="2" pathLength="1" stroke-dasharray="1"/></svg>';
+function stepMarker(complete, current) {
+  const color = complete ? "--done" : current ? "--accent" : "--line";
+  const icon = complete ? '<path d="m6 12 4 4 8-9" fill="none" stroke="var(--accent-ink)" stroke-width="2" pathLength="1" stroke-dasharray="1"/>'
+    : current ? '<circle cx="12" cy="12" r="4" fill="var(--accent)"/>' : "";
+  return `<svg${complete ? ' class="setup-check"' : ""} width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="11" stroke="var(${color})" stroke-width="2" fill="${complete ? "var(--done)" : "none"}"/>${icon}</svg>`;
+}
 const settingsLink = '<a href="/settings?section=agents">Review in Settings</a>';
 const details = (summary, html) => `<details class="adv"><summary>${summary}</summary>${html}</details>`;
 
 const localHint = '<p class="hint">Open setup on the Mac running Foreman to make this change.</p>';
-const actionButton = (action, label) => `<button type="button" class="primary" data-setup-action="${action}">${label}</button>`;
+const actionButton = (action, label, style = "primary") => `<button type="button" class="${style}" data-setup-action="${action}">${label}</button>`;
 
-function providerLine(name, row, local, job) {
+function providerLine(name, row, local, job, style) {
   const state = !row.on ? "Turned off" : row.installed === false ? "Missing" : row.problem === "auth" ? "Installed, sign-in needed"
     : row.signed_in ? "Installed and signed in" : "Sign-in unknown";
   const step = name.toLowerCase(), active = job?.step === step ? job : null;
   let action = "";
   if (local && row.on) {
     if (row.installed === false || active?.state === "running" || !row.usable && ["failed", "needs you"].includes(active?.state)) {
-      action = fixAction(step, { label: "Install " + name }, active);
+      action = fixAction(step, { label: "Install " + name }, active, style);
       if (!active) action += `<p class="hint">Install ${name} on this Mac, then sign in with your subscription.</p>`;
     } else if (row.problem === "auth") {
-      action = actionButton(step, "Sign in to " + name) + '<p class="hint">Terminal opens with the sign-in command. Choose your subscription, finish there, then come back here.</p>';
+      action = actionButton(step, "Sign in to " + name, style) + '<p class="hint">Terminal opens with the sign-in command. Choose your subscription, finish there, then come back here.</p>';
       if (active?.state === "done") action = `<p role="status">${esc(active.message)}</p>` + action;
     }
   }
@@ -40,7 +46,7 @@ function recommendedBody(rec, result) {
     ${choices ? `<ul>${choices}</ul>` : ""}</div>`;
 }
 
-function fixAction(step, fix, active) {
+function fixAction(step, fix, active, style = "primary") {
   const command = active?.command || fix?.command;
   const copy = `<button type="button" class="quiet" data-copy="${esc(command)}">Copy command</button>`;
   const output = active?.output ? `<pre class="log" data-log="setup" tabindex="0" aria-label="Command output"><code>${esc(active.output)}</code></pre>` : "";
@@ -48,12 +54,13 @@ function fixAction(step, fix, active) {
   const failed = active?.state === "failed";
   const note = message ? `<p class="${failed ? "inline-error" : "hint"} setup-message" role="${failed ? "alert" : "status"}">${esc(message)}</p>` : "";
   const showCommand = command ? `<pre class="setup-message"><code>${esc(command)}</code></pre>` : "";
-  if (active?.state === "needs you") return showCommand + note + copy;
   if (active?.state === "done" && active.verified) return note;
   if (active?.state === "running") return `${showCommand}<p role="status">Running…</p>${output}`;
-  return `${showCommand}${note}${failed ? output : ""}
+  const commandHtml = showCommand && !failed && ["git", "node"].includes(step) ? details("Details", showCommand) : showCommand;
+  if (active?.state === "needs you") return commandHtml + note + copy;
+  return `${commandHtml}${note}${failed ? output : ""}
     ${failed && fix?.next ? `<p class="hint">${esc(fix.next)}</p>` : ""}
-    ${fix?.label || failed ? `<button type="button" class="primary" data-setup-fix="${step}">${failed ? "Try again" : esc(fix?.label)}</button>` : ""}
+    ${fix?.label || failed ? `<button type="button" class="${style}" data-setup-fix="${step}">${failed ? "Try again" : esc(fix?.label)}</button>` : ""}
     ${fix?.installs === false ? copy : ""}`;
 }
 
@@ -69,7 +76,7 @@ function macBody(mac, local, job, error, restart, login) {
   if (restart) {
     const repair = restart.login === "old";
     change = `<p class="hint">${repair ? "Your login item uses the old Node. Update it and restart Foreman in one step." : "The new Node is installed. Restart Foreman to use it."}</p>` +
-      actionButton(repair ? "repair" : "restart", repair ? "Start at login with the new Node" : "Restart Foreman");
+      actionButton(repair ? "repair" : "restart", repair ? "Start at login with the new Node" : "Restart Foreman", step ? "quiet" : "primary");
   }
   return status + order + action + change + paths + (error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "");
 }
@@ -83,13 +90,16 @@ export function setupHtml(status, result, job, error) {
   const defaultsReady = !recommended.fields.some(row => row.state === "missing");
   const macState = !mac.git ? "Git is missing" : status.local && status.restart ? "Restart Foreman to use the new Node"
     : !mac.nodeReady ? "Node needs an update" : `Node ${esc(mac.node.split(".")[0])} and Git are ready`;
+  const claudeLine = providerLine("Claude", providers.claude, status.local, job, "primary");
+  const codexLine = providerLine("Codex", providers.codex, status.local, job, claudeLine.includes('class="primary"') ? "quiet" : "primary");
+  const agentSettingsStyle = (claudeLine + codexLine).includes('class="primary"') ? "quiet" : "board-primary";
   const steps = [
     ["mac", "This Mac", macState, mac.nodeReady && mac.git, "Node runs the board on this Mac. Git gives each task a separate copy of your code.",
       macBody(mac, status.local, job, error, status.restart, login)],
     ["agents", "Agents", agents ? available.join(" and ") + " available" : "No agent available yet", agents > 0, "Claude and Codex use your subscriptions, never API keys. One signed-in agent can take your first task.",
-      `<ul>${providerLine("Claude", providers.claude, status.local, job)}${providerLine("Codex", providers.codex, status.local, job)}</ul>
+      `<ul>${claudeLine}${codexLine}</ul>
       ${agents === 1 ? "<p>Foreman still works with one agent. Reviews use another model or a fresh session with that agent. When it hits a limit, work waits.</p>" : ""}
-      <a class="btn board-primary" href="/settings?section=agents">Check agents in Settings</a>${!status.local ? localHint : ""}`],
+      <a class="btn ${agentSettingsStyle}" href="/settings?section=agents">Check agents in Settings</a>${!status.local ? localHint : ""}`],
     ["project", "First project", projects ? `${projects} ${projects === 1 ? "project" : "projects"} connected` : "No projects yet", projects > 0, "A project connects a local Git folder to the board. It gives your first task a place to run.",
       `<a class="btn board-primary" href="/projects/new">Add a project</a><p class="hint">Review what Foreman finds in your folder, then save it. Return to this checklist from Settings.</p>`],
     ["defaults", "Recommended settings", defaultsReady ? "Settings in place" : "Some values are missing", defaultsReady,
@@ -110,15 +120,20 @@ export function setupHtml(status, result, job, error) {
   const required = steps.slice(0, 3);
   const next = result ? "defaults" : steps.find(step => !step[3])?.[0];
   const row = ([id, title, state, complete, description, body]) => `<details class="adv setup-step" id="setup-step-${id}" name="setup-steps"${id === next ? " open" : ""}>
-    <summary>${complete ? check : '<span class="setup-circle" aria-hidden="true"></span>'} <strong>${title}</strong> <span class="setup-state">${state}</span></summary>
+    <summary${id === next ? ' class="is-current"' : ""}>${stepMarker(complete, id === next)} <strong>${title}</strong> <span class="setup-state">${state}</span></summary>
     <div class="prose"><p>${description}</p>${body}</div></details>`;
-  const groups = `<h2>To get started</h2>${required.map(row).join("")}
-    <details class="adv" id="setup-later"${ready || result ? " open" : ""}><summary><h2>Later</h2></summary>${steps.slice(3).map(row).join("")}</details>`;
-  return `<div class="setup-list">${ready
-    ? `<div class="setup-ready"><h1>You're set up.</h1> <a href="/">Go to the board</a></div>
-      <details class="adv"${result ? " open" : ""}><summary>Setup checklist</summary>${groups}</details>`
-    : `<h1>Set up Foreman</h1><p class="lede">Welcome! Foreman is a local board that hands coding tasks to Claude and Codex on your subscriptions, checks their work and waits for you to accept it.</p>
-      <p>${required.filter(step => step[3]).length} of 3 done</p>${groups}`}</div>`;
+  const groups = `<div class="card"><h2>To get started</h2>${required.map(row).join("")}
+    <details class="adv" id="setup-later"${ready || result ? " open" : ""}><summary><h2>Later</h2></summary>${steps.slice(3).map(row).join("")}</details></div>`;
+  const done = required.filter(step => step[3]).length;
+  const progress = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="3" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" stroke="var(--line)"/>
+    <circle class="setup-ring" cx="12" cy="12" r="9" stroke="var(--accent)" pathLength="3" stroke-dasharray="3" stroke-dashoffset="${3 - done}" transform="rotate(-90 12 12)"/></svg>`;
+  return `<div class="setup-list"><header class="setup-header"><svg class="setup-mark" width="24" height="24" aria-hidden="true"><rect width="100%" height="100%" rx="5" fill="var(--accent)"/></svg>
+    <h1>${ready ? "You're set up." : "Set up Foreman"}</h1>
+    ${ready ? "" : '<p class="lede">Welcome! Foreman is a local board that hands coding tasks to Claude and Codex on your subscriptions, checks their work and waits for you to accept it.</p>'}
+    ${ready ? "" : `<div class="setup-progress actions flush">${progress}<span>${done} of 3 done</span></div>`}
+    ${ready ? '<a class="btn board-primary" href="/">Go to the board</a>' : ""}
+    </header>${ready ? `<details class="adv"${result ? " open" : ""}><summary>Setup checklist</summary>${groups}</details>` : groups}</div>`;
 }
 
 export function setupActionReady(action, target, status, stable = target) {
@@ -146,6 +161,7 @@ export const setup = {
     const { view, patch } = ui;
     document.title = "Set up Foreman — Foreman";
     let status, result, job, error, timer, revision = 0, starting = false, refreshAgents = "";
+    let lastReady, celebrated = false;
     const paint = () => {
       const previous = new Set([...view.querySelectorAll(".setup-step:has(.setup-check)")].map(step => step.id));
       const hadSteps = Boolean(view.querySelector(".setup-step"));
@@ -163,10 +179,15 @@ export const setup = {
       const defaults = view.querySelector("#setup-defaults");
       if (defaults) defaults.onclick = apply;
       if (hadSteps && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
+        if (lastReady === false && status.ready && !celebrated) {
+          view.querySelector(".setup-mark")?.animate?.([{ transform: "scale(.9)" }, { transform: "scale(1)" }], 320);
+        }
         for (const mark of view.querySelectorAll(".setup-check")) {
-          if (!previous.has(mark.closest(".setup-step").id)) mark.firstElementChild.animate?.([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], 240);
+          if (!previous.has(mark.closest(".setup-step").id)) mark.lastElementChild.animate?.([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], 240);
         }
       }
+      if (lastReady === false && status.ready) celebrated = true;
+      lastReady = status.ready;
     };
     const refresh = async (full = true) => {
       if (starting || ui.current !== this) return;

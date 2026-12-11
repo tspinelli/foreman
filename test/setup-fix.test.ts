@@ -176,6 +176,13 @@ test('This Mac shows the action, copy fallback and live or failed output', () =>
     providers: { claude: {}, codex: {} }, projects: 0, copies: {}, login: null, extras: {},
     recommended: { fields: [], quickChangeLimits: {}, customLimits: [], quickChangesOff: [] } };
   assert.match(setupHtml(status), /brew install node[\s\S]*data-setup-fix="node">Update Node to 26/);
+  const manual = { ...status, mac: { ...status.mac, fix: { node: setupPlan('node', machine('/old/node')) } } };
+  for (const job of [null, { step: 'node', state: 'done', message: 'After installing Node, come back here.' },
+    { step: 'node', state: 'needs you', message: 'Copy the command and run it in Terminal.' }]) {
+    const html = setupHtml(manual, null, job);
+    const note = job?.message ?? 'Download the macOS installer';
+    assert.ok(html.match(/<\/code><\/pre><\/details><p class="hint setup-message" role="status">([^<]+)<\/p>\s*(?:<button[^>]+>[^<]+<\/button>\s*)?<button[^>]+data-copy=/)?.[1].includes(note));
+  }
   const remote = setupHtml({ ...status, local: false });
   assert.match(remote, /Open setup on the Mac/);
   assert.doesNotMatch(remote, /brew install node|Copy command/);

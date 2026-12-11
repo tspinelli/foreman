@@ -50,7 +50,8 @@ test('one usable agent can finish setup and optional connections only expose the
   const html = setupHtml(data);
   assert.match(html, /Installed, sign-in needed/);
   assert.match(html, /another model or a fresh session.*hits a limit, work waits/);
-  assert.match(html, /<a href="\/">Go to the board<\/a>/);
+  assert.match(html, /<a class="btn board-primary" href="\/">Go to the board<\/a>/);
+  assert.doesNotMatch(html, /setup-ring|setup-progress/);
   assert.equal(data.extras.jira, 'ibird-react');
   assert.ok(!JSON.stringify(data).includes(dummy));
   const marker = await readFile(await store.path('setup.json'), 'utf8');
