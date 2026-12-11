@@ -4,7 +4,8 @@ import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
-import { taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
+import { planFindings } from "./page-plan-approval.js";
+import { checkList, taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
 import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
@@ -12,7 +13,8 @@ import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
 
 function reviewNotes(groups = {}) {
-  const rows = notes => `<ul class="rows">${notes.map(note => `<li><span class="sub">${esc(note.text)}</span></li>`).join("")}</ul>`;
+  const rows = notes => `<ul class="rows">${notes.map(note => `<li><span>${esc(note.text.replace(/\bW-[0-9a-f]{6}\b\s*/gi, ""))}</span>
+    ${note.file ? `<span class="sub"><code>${esc(note.file)}</code></span>` : ""}</li>`).join("")}</ul>`;
   const lists = [["review", "Review notes"], ["security", "Security review notes"]].map(([gate, label]) => {
     const notes = groups[gate] ?? [];
     if (!notes.length) return "";
@@ -20,7 +22,7 @@ function reviewNotes(groups = {}) {
     return `<h3>${label}</h3>${rows(notes.slice(0, 3))}${more > 0
       ? `<details class="adv" id="${gate}-overview-notes"><summary>${more} more ${more === 1 ? "note" : "notes"}</summary>${rows(notes.slice(3))}</details>` : ""}`;
   }).join("");
-  return lists && `<div class="card">${lists}<p class="hint">These notes do not block landing. Read them in case one points to a fault.</p></div>`;
+  return lists && `<div class="card review-notes">${lists}<p class="hint">These notes do not block landing. Read them in case one points to a fault.</p></div>`;
 }
 
 function landingPosition({ place, behind }) {
@@ -128,7 +130,7 @@ export const task = {
       this.conflictPanel = panel;
       this.paint();
     },
-    async load({ id }) { this.id = id; this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) { this.id = id; this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><div id="task-rest" class="stack"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     landingPriorityControl(task, disabled) { return task.id === this.id ? landingPriorityControl(task, disabled) : ""; },
     async refresh(taskOnly = false, tabOnly = false, immediate = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
@@ -396,7 +398,6 @@ export const task = {
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
         ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}
-        ${tab === "overview" ? reviewNotes(this.data.review_notes) : ""}
         ${tabBar}
         ${showingChanges && remarks.length ? `<details class="adv card" id="test-review-remarks" open><summary>What the reviewer said about tests</summary>
           <p class="hint">These notes do not block landing. Read them in case one points to a fault.</p>
@@ -447,13 +448,15 @@ export const task = {
       });
       const pages = {
         overview: () => `${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
+          ${reviewNotes(this.data.review_notes)}
+          ${!t.result?.trim() && !t.owner_notes?.trim() && !Object.values(this.data.review_notes || {}).some(notes => notes.length) ? '<p class="empty">The result appears here when the work is done.</p>' : ""}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
-        checks: () => `${section("Checks", null, visibleGates.length ? (`<ul class="rows">${visibleGates.map((g) => `<li><span class="t">${esc(g.name)}</span>
+        checks: () => `${section("Checks", null, visibleGates.length ? checkList(visibleGates, g => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
           <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>
           ${g.key === "launch" && g.status === "skipped" && g.detail?.startsWith("Not set up") ? `<p class="sub"><a href="/p/${encodeURIComponent(t.project)}/settings#release-launch">Set up the release build launch check</a></p>` : ""}
-          ${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
-        plan: () => `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
+          ${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
+        plan: () => `${t.state === "plan-ready" ? "" : planFindings(t, esc)}${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
         history: () => history + adversarialRounds.slice(0, -1).filter(round => round.notes.length).map(round =>
           `<details class="adv"><summary>Suggested follow-up tasks from review round ${esc(round.round)}</summary>${suggestionList("tasks", t.id, "review", "review-" + round.round)}</details>`).join("") + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
           ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),

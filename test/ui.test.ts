@@ -14,8 +14,8 @@ import { retryNote } from '../src/ui/stop-actions.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
-import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
+import { planApproval, planApprovalActions, planFindings } from '../src/ui/page-plan-approval.js';
+import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
 import { figure, short } from '../src/ui/number-format.js';
@@ -24,7 +24,7 @@ import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
-import { cacheUsage, deepReviewLabel, esc } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel, esc, md } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 
 test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
@@ -383,7 +383,7 @@ test('the task top card places the feature picker beside the other side actions'
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
       picture_update: 'cd client && npm run test:visual:update',
-      latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : [],
+      latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : ['Older activity', 'Copy ready', 'Planning', 'Copy ready'].map((text, i) => ({ text, t: String(i) })),
     };
     return taskTop({ data, featureMove }, {
       esc: String, clock: String, md: empty, breadcrumb: '', projectName: (id: string) => id === 'trial' ? 'Trial' : 'Other project',
@@ -395,6 +395,11 @@ test('the task top card places the feature picker beside the other side actions'
     });
   };
   const html = render();
+  assert.doesNotMatch(html, /What you asked for|Older activity/);
+  assert.match(html, /<details class="adv" id="task-request"><summary>Read the full request/);
+  assert.match(html, /<details class="adv card stack" id="task-details"><summary>Details/);
+  assert.equal(html.match(/Copy ready/g)?.length, 1);
+  assert.match(html, /datetime="3">3<\/time><span>Copy ready \(twice\)[\s\S]*Planning[\s\S]*View full history/);
   assert.match(html, /data-check-status="yours">Yours<\/span>\s*<span>Plan<\/span>\s*<span class="hint">waiting 3 days 17 h<\/span>/);
   assert.match(html, /Waiting for your approval/);
   assert.match(html, /<h2>Plan ready for your approval<\/h2>[\s\S]*?<div class="stage-side">/);
@@ -730,7 +735,7 @@ test('Project settings give every existing field one home across six sections', 
     assert.match(enabled.match(checkbox)?.[0] ?? '', /\bchecked\b/);
     const task = await readFile(new URL('page-task.js', ui), 'utf8');
     assert.match(task, /const visibleGates = .*\.filter\(g => g\.key !== "launch" \|\| this\.project\?\.release_launch_check === true\)/);
-    assert.match(task, /checks: .*visibleGates\.map\(/);
+    assert.match(task, /checks: .*checkList\(visibleGates,/);
     assert.match(task, /if \(!localSkip && flags.size === 1 && !t.gates\?\.some\(g => g.key === "launch"\)\) return;/);
     const builds = await readFile(new URL('../src/server/builds.ts', import.meta.url), 'utf8');
     assert.match(builds, /release_launch_check: project.release_launch_check/);
@@ -2200,19 +2205,31 @@ test('Notes counts matching kinds, selects a row, and removes a kept note from R
   ]);
 });
 
+test('task checks collapse after passing and put failures and waiting work first', () => {
+  const render = (statuses: string[]) => checkList(statuses.map(status => ({ status })), (check: { status: string }) => `<li>${check.status}</li>`);
+  assert.match(render(['passed', 'not needed', 'skipped']), /^<details class="adv"><summary>All 3 checks passed<\/summary>/);
+  assert.equal(render(['passed', 'pending', 'failed', 'running', 'overridden']),
+    '<ul class="rows"><li>failed</li><li>pending</li><li>running</li><li>passed</li><li>overridden</li></ul>');
+});
+
 test('plan approval shows steps, expected files, testing notes and separate follow-ups', () => {
   const task = {
-    plan: '## Outcome\n\nCode changes\n\n## Steps\n\n1. Check contrast.\n2. Update the legend.\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
+    state: 'plan-ready', plan_findings: [{ problem: 'Contrast is low.', suggestion: 'Use a darker label.' }],
+    plan: '## Outcome\n\nCode changes\n\n## Steps\n\n1. Check **contrast**.\n   - Adjust `ink`.\n2. Update the legend.\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
     files: ['ios/Map.swift'],
     stages: [
       { name: 'Plan', state: 'waiting on you', working_ms: 120000 },
       { name: 'Build', state: 'not started', expected_ms: 2400000 },
     ],
   };
-  const services = { esc: String, md: String, duration, actions: '', controls: '', more: '' };
-  const html = planApproval(task, { author: 'Codex', check: 'The plan check found no remaining issues.' }, services);
+  const services = { esc, md, duration, actions: '', controls: '', more: '' };
+  const html = planApproval(task, { author: 'Codex', check: 'The plan check found one issue.' }, services);
   assert.match(html, /Written by Codex\. 2 min of planning\./);
-  assert.match(html, /<ol[^>]*><li>Check contrast\.<\/li><li>Update the legend\.<\/li><\/ol>/);
+  assert.match(html, /<ol[^>]*><li>Check <strong>contrast<\/strong>\.<ul><li>Adjust <code>ink<\/code>\.<\/li><\/ul><\/li><li>Update the legend\.<\/li><\/ol>/);
+  assert.match(html, /card notice tone-wait"><h3>Open plan check findings[\s\S]*Contrast is low\.[\s\S]*Suggested fix: Use a darker label\.[\s\S]*Ask for changes/);
+  assert.match(planFindings({ ...task, state: 'running' }, esc), /class="card"><h3>Plan check findings<\/h3>[\s\S]*These were open when the plan was approved\./);
+  assert.match(planFindings({ ...task, state: 'planning' }, esc), /class="card"><h3>Plan check findings<\/h3>[\s\S]*Foreman is updating the plan\./);
+  assert.equal(planFindings({}, esc), '');
   assert.match(html, /Expected files \(1\)[\s\S]*?ios\/Map\.swift/);
   assert.match(html, /Affects testing<\/span> Try it needs a native rebuild/);
   assert.match(html, /Add range patterns\.[\s\S]*?Create follow-up task/);

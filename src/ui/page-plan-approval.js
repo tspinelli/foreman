@@ -15,12 +15,23 @@ export function planApprovalActions(stale) {
   ];
 }
 
+export function planFindings(t, esc) {
+  if (!t.plan_findings?.length) return "";
+  const waiting = t.state === "plan-ready";
+  let hint = "These findings came from the last plan check.";
+  if (waiting) hint = t.plan_stale ? "Choose Update the plan to address the findings, or Run as planned."
+    : "Approve the plan as is, or choose Ask for changes to address the findings.";
+  else if (t.state === "planning") hint = "Foreman is updating the plan. These findings are from the previous check.";
+  else if (["queued", "running", "checking", "ready", "landing", "done"].includes(t.state)) hint = "These were open when the plan was approved.";
+  return `<section class="${waiting ? "card notice tone-wait" : "card"}"><h3>${waiting ? "Open plan check findings" : "Plan check findings"}</h3>
+    <ul class="rows">${t.plan_findings.map(f => `<li><span>${esc(f.problem)}</span><span class="sub">Suggested fix: ${esc(f.suggestion)}</span></li>`).join("")}</ul>
+    <p class="hint">${hint}</p></section>`;
+}
+
 export function planApproval(t, meta, { esc, md, duration, actions, controls, more }) {
-  const items = heading => {
-    const content = t.plan?.match(new RegExp("^## " + heading + "[ \\t]*\\r?\\n([\\s\\S]*?)(?=^#{1,2} |(?![\\s\\S]))", "m"))?.[1];
-    return [...(content || "").matchAll(/^\s*(?:[-*]|\d+[.)]) +(.+)$/gm)].map(match => match[1].trim());
-  };
-  const steps = items("Steps");
+  const sectionText = heading => t.plan?.match(new RegExp("^## " + heading + "[ \\t]*\\r?\\n([\\s\\S]*?)(?=^#{1,2} |(?![\\s\\S]))", "m"))?.[1] || "";
+  const items = heading => [...sectionText(heading).matchAll(/^\s*(?:[-*]|\d+[.)]) +(.+)$/gm)].map(match => match[1].trim());
+  const steps = sectionText("Steps");
   const testing = items("Testing notes");
   const omitted = items("Left out");
   const files = t.files || [];
@@ -40,7 +51,8 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls, mo
       <h2>The plan</h2>
       <p class="hint">${author ? `Written by ${esc(author)}` : "Planner not recorded"}. ${planTime ? duration(planTime) + " of planning" : "Planning time unavailable"}.</p>
       <p>${esc(check)}</p>
-      ${steps.length ? `<ol class="prose">${steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>`
+      ${planFindings(t, esc)}
+      ${steps.trim() ? `<div class="prose">${md(steps)}</div>`
         : t.plan?.trim() ? `<details class="adv"><summary>Read the saved plan</summary><div class="prose">${md(t.plan)}</div></details>` : '<p class="empty">There is no saved plan to read.</p>'}
       <details class="adv"><summary>Expected files (${files.length})</summary>
         ${files.length ? `<ul class="rows">${files.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul>` : '<p class="empty">The planner listed no files.</p>'}

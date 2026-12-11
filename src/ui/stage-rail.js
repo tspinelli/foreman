@@ -112,6 +112,14 @@ function stageLine(stage, status) {
     ? `${status}. About ${duration(left)} left` : line;
 }
 
+export function checkList(checks, row, classes = "rows", taskChecks = true) {
+  const priority = status => status === "failed" ? 0 : ["running", "pending", "next", "yours"].includes(status) ? 1 : 2;
+  const ordered = taskChecks ? [...checks].sort((a, b) => priority(a.status) - priority(b.status)) : checks;
+  const list = `<ul class="${classes}">${ordered.map(row).join("")}</ul>`;
+  return taskChecks && checks.length && checks.every(c => ["passed", "skipped", "not needed"].includes(c.status))
+    ? `<details class="adv"><summary>All ${checks.length} ${checks.length === 1 ? "check" : "checks"} passed</summary>${list}</details>` : list;
+}
+
 function checkTime(check) {
   const elapsed = check.duration_ms == null ? "" : duration(check.duration_ms);
   const estimate = check.remaining_ms != null ? `about ${duration(check.remaining_ms)} left`
@@ -211,11 +219,11 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
           ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
-          ${stage === running && !stage.checks?.length ? "" : `<ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
+          ${stage === running && !stage.checks?.length ? "" : checkList(checks, check => `<li data-key="${esc(check.key)}">
             <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
             <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
             <span class="hint">${esc(checkTime(check))}</span>
-          </li>`).join("")}</ul>`}
+          </li>`, "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
           ${stage === running ? (showActions ? runningActions() : "") + "</div>" : ""}
         </section>`;
@@ -243,12 +251,19 @@ export function releaseRail(progress, selected, reason, side, esc) {
 }
 
 function taskBrief(request, events, id, { esc, clock }) {
-  return `<div class="task-brief">
-    <section class="card stack"><h2>What you asked for</h2>${request}</section>
-    <section class="card stack"><h2>Latest</h2>
-      ${events.length ? `<ol class="log">${events.slice(-4).reverse().map(event => {
-        const text = event.type === "left-out" ? event.text.split("\n", 1)[0] : event.text;
-        return `<li><time datetime="${esc(event.t)}">${esc(clock(event.t))}</time><span>${esc(text)}</span></li>`;
+  const groups = new Map();
+  for (const event of events.slice(-3).reverse()) {
+    const text = event.type === "left-out" ? event.text.split("\n", 1)[0] : event.text;
+    const group = groups.get(text);
+    if (group) group.count++;
+    else groups.set(text, { time: event.t, count: 1 });
+  }
+  return `<div class="task-brief stack">
+    <details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>
+    <section class="stack"><h2>Latest</h2>
+      ${groups.size ? `<ol class="log">${[...groups].map(([text, { time, count }]) => {
+        const repeats = count === 1 ? "" : count === 2 ? " (twice)" : ` (${count} times)`;
+        return `<li><time datetime="${esc(time)}">${esc(clock(time))}</time><span>${esc(text)}${repeats}</span></li>`;
       }).join("")}</ol>`
         : '<p class="empty">Task activity will appear here as work begins.</p>'}
       <p><a href="/t/${esc(id)}#task-rest" data-task-history>View full history</a></p>
@@ -365,8 +380,7 @@ export function taskTop(page, {
     }) + howTo : skipped ? actionArea({ title: "Your local branch was not updated",
       why: skipped.text.replace(/ Pull when ready\.$/, " Pull it in your own folder when you are ready.") }) + howTo : ""}
     ${mergeReview}
-    ${taskBrief(approving ? `<details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>` : t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
-      latest, t.id, { esc, clock })}
+    ${taskBrief(request, latest, t.id, { esc, clock })}
     ${details}`;
 }
 

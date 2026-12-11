@@ -927,9 +927,9 @@ html { overflow-anchor: none; }
 .stage-steps .stage-button::before { order: 1; height: var(--s1); margin: 0; }
 .stage-steps strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-steps [data-skipped] { color: var(--soft); }
-.stage-current { max-width: var(--prose); overflow-wrap: anywhere; }
+.stage-current, .task-brief, .review-notes { max-width: var(--prose); overflow-wrap: anywhere; }
 .stage-label { color: var(--soft); font-size: var(--fs-2); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stage-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+.stage-detail, .plan-approval { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 .running-card, .stage-checks, .stage-detail section > p, .task-brief .prose { max-width: var(--prose); }
 .stage-detail[hidden], .stage-detail section[hidden] { display: none; }
 .stage-side, .stage-side .actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s1) var(--s2); }
@@ -942,7 +942,7 @@ html { overflow-anchor: none; }
 @media (min-width: 48rem) {
   .stage-detail:has(> .stage-side) { grid-template-columns: minmax(0, 1fr) minmax(0, 13rem); }
 }
-.stage-checks, .task-brief .log { border: 0; border-radius: 0; padding: 0; }
+.stage-checks, .task-brief .log { border: 0; background: transparent; padding: 0; }
 .stage-checks li { grid-template-columns: minmax(0, 6rem) minmax(0, 1fr) auto; gap: var(--s2); padding-block: var(--s2); }
 .stage-checks .stage-check-status { justify-self: start; white-space: normal; }
 @media (max-width: 30rem) {
@@ -952,9 +952,11 @@ html { overflow-anchor: none; }
 :is(#rel, #rel-lead) { overflow-wrap: anywhere; }
 #rel .stage-label, [data-plan-rail] .stage-label, .stage-button[data-stage-stop] .stage-label { white-space: normal; }
 :is(#rel, #rel-lead) button[data-release-stop] { color: var(--bad-ink); }
-.task-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); }
+@media (max-width: 40rem) {
+  :is(#task, #task-rest) summary, [data-task-history] { min-height: 44px; align-content: center; }
+  [data-task-history] { display: inline-block; }
+}
 
-.plan-approval { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 .action-bar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: start; }
 .action-bar > .actions { display: contents; }
 .action-area #try-it button.primary:enabled { background: var(--sheet); border-color: var(--button-line); color: var(--ink); }
