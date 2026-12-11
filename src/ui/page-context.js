@@ -13,7 +13,7 @@ const tabs = [
 export const context = {
     async load({ p }) {
       clearTimeout(this.timer);
-      this.p = p; this.data = null; this.status = null; this.topicProposal = null; this.proposals = []; this.picked = new Set(); this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
+      this.p = p; this.data = null; this.status = null; this.proposals = []; this.picked = new Set(); this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
       this.editor = null; this.expanded = new Set(); this.evaluation = null; this.selected = new Set(); this.evaluationLoaded = false; this.linkUrl = ""; this.linkSkill = null; this.linkError = null; this.linkBusy = null;
       this.pageToken = {}; this.tab = "waiting";
       document.title = "Context — " + projectName(p);
@@ -119,15 +119,6 @@ export const context = {
           await api(`/api/projects/${p}/context/retired-note`, { method: "POST", body: { file: id, action: action.split("-")[0] } });
           if (this.pageToken !== token) return;
           this.notice = action === "keep-note" ? "The note will stay eligible for prompts for another 30 days." : action === "restore-note" ? "The note can appear in prompts again." : "The note was deleted.";
-        } else if (action === "preview-topic-notes") {
-          this.topicProposal = (await api(`/api/projects/${p}/context/topic-notes`)).proposal;
-        } else if (action === "approve-topic-notes") {
-          await api(`/api/projects/${p}/context/topic-notes`, { method: "POST", body: { token: this.topicProposal.token } });
-          if (this.pageToken !== token) return;
-          const fold = document.getElementById("context-topic-notes");
-          if (fold) fold.open = false;
-          this.topicProposal = null;
-          this.notice = "Topic notes saved. The original task notes remain searchable.";
         } else if (action === "rules-review") {
           const result = await api("/api/context/rules-review", { method: "POST", body: { project: this.p } });
           this.notice = `${result.proposals.length} rules changes waiting for approval. ${result.dropped} invalid proposals dropped.`;
@@ -164,7 +155,7 @@ export const context = {
       const contents = {
         waiting: this.waitingPanel(open),
         rules: this.rulesPanel(),
-        notes: contextNotes(this.data, this.topicProposal, this.busy, esc),
+        notes: contextNotes(this.data, this.busy, esc),
         skills: this.skillsPanel(),
       };
       patch(el, `<div class="tabs context-tabs" role="tablist" aria-label="Project context">${tabs.map(([id, label]) => `<button type="button" role="tab" id="context-tab-${id}" data-context-tab="${id}" aria-selected="${this.tab === id}" aria-controls="context-panel-${id}" tabindex="${this.tab === id ? 0 : -1}"${id === "waiting" && open.length ? ' class="context-waiting"' : ""}>${label}${id === "waiting" ? ` (${open.length})` : ""}</button>`).join("")}</div>

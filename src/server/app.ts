@@ -76,7 +76,7 @@ import { stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
 import type { ForemanStore, Action, Task, Change } from '../core/index.ts';
-import { approveTopicProposal, taskNote, topicProposal } from '../core/topic-notes.ts';
+import { taskNote } from '../core/topic-notes.ts';
 import { changeRetiredNote, noteSettings, noteUsage, retirementDate, retiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, staticFile, contentType } from './http.ts';
@@ -418,10 +418,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         if (contextCache.get(id) === entry) contextCache.delete(id);
         throw error;
       }
-    }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/topic-notes$/))) {
-      if (method === 'GET') return send(res, { proposal: await topicProposal(store, match[1]) });
-      if (method === 'POST') return send(res, await approveTopicProposal(store, match[1], (await body(req)).token));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/retired-note$/)) && method === 'POST') {
       const project = await store.getProject(match[1]);

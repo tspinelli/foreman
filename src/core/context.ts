@@ -135,7 +135,7 @@ export async function selectNotes(store: ForemanStore, project: Project, mode: '
     ((opened.get(n.file)?.count ?? 0) >= 2 || Object.hasOwn(pins, n.file)))
     .sort((a, b) => Number(Object.hasOwn(pins, b.file)) - Number(Object.hasOwn(pins, a.file)) || (opened.get(b.file)?.count ?? 0) - (opened.get(a.file)?.count ?? 0));
   if (!task) return general;
-  const candidates = new Map(active.filter(n => !general.includes(n)).map(n => [n.file, n]));
+  const candidates = new Map(active.filter(n => !general.includes(n) && (!taskNote(n.file) || Object.hasOwn(pins, n.file))).map(n => [n.file, n]));
   const restored = [...candidates.values()].filter(n => Object.hasOwn(pins, n.file)).slice(0, 5);
   const paths = [...new Set([...(task.files ?? []), ...(task.plan.match(/[\w.-]+(?:\/[\w.-]+)+/g) ?? [])])];
   const query = [...paths.map(path => '"' + path + '"'), task.title, task.request, task.owner_notes].join(' ');
@@ -350,5 +350,5 @@ export async function projectContext(store: ForemanStore, id: string) {
       reason: header.reason, description_stale: header.description_stale === true };
   }) : [];
   return { map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
-    can_fold_notes: !notePrefs.folded && allNotes.some(n => taskNote(n.file)), receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents, skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+    receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents, skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }

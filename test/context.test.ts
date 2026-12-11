@@ -6,6 +6,7 @@ import { Worker } from '../src/worker/index.ts';
 import { promptFor } from '../src/worker/prompts.ts';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { changeRetiredNote } from '../src/core/note-usage.ts';
 import { fixture, skill } from './context-fixture.ts';
 import { managedEdit, contextIndex, selectNotes, prepareTaskContext, prepareSkills, projectContext } from '../src/core/context.ts';
 
@@ -203,6 +204,7 @@ await import(${JSON.stringify(new URL('./fixtures/agent.mjs', import.meta.url).h
 test('task files select relevant notes and reviews only list notes named in the plan', async t => {
   const { store } = await fixture(t), project = await store.getProject('trial');
   await store.writeNote('trial', 'trial-0009-facts.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
+  await store.writeNote('trial', 'research/scroll.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
   await store.writeNote('trial', 'research/other.md', '# Salmon streams\n');
   await store.writeNote('trial', 'expired.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
   const past = new Date(Date.now() - 31 * 86400000);
@@ -218,9 +220,13 @@ test('task files select relevant notes and reviews only list notes named in the 
     exit: 0, tokens: { input: 1, cached: 0, output: 1 }, commits: [], session_id: 'read-note' }, { prompt: code, transcript });
   assert.deepEqual((await store.readRunReceipt(task.id, 1)).notes_opened, ['trial-0009-facts.md']);
   assert.equal((await projectContext(store, 'trial')).note_activity.find(note => note.file === 'trial-0009-facts.md')?.count, 1);
-  assert.match(code, /trial-0009-facts\.md:/);
+  assert.match(code, /research\/scroll\.md:/);
+  assert.doesNotMatch(code, /trial-0009-facts\.md:/);
   assert.doesNotMatch(code, /research\/other\.md:|expired\.md:/);
   assert.equal((await projectContext(store, 'trial')).note_activity.find(note => note.file === 'expired.md')?.retired, true);
+  await changeRetiredNote(store, 'trial', 'trial-0009-facts.md', 'retire');
+  await changeRetiredNote(store, 'trial', 'trial-0009-facts.md', 'restore');
+  assert.match(await promptFor(store, project, task, 'code'), /trial-0009-facts\.md:/);
   task.files = ['notes/trial-0009-facts.md'];
   for (const step of ['review', 'security', 'critic'] as const) {
     assert.doesNotMatch(await promptFor(store, project, task, step), /Notes index/);

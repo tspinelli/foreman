@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto';
-import { atomicWrite, frontMatter, markdown, withLock } from './files.ts';
-import { noteSettings, noteSettingsPath } from './note-usage.ts';
-import { ForemanError } from './types.ts';
+import { markdown, withLock } from './files.ts';
+import { noteSettingsPath } from './note-usage.ts';
 import type { ForemanStore } from './store.ts';
 
 const topics = [
@@ -47,48 +45,5 @@ export async function saveTopicLearnings(store: ForemanStore, project: string, l
       const file = topicFile(topic), previous = notes.get(file);
       await store.writeNote(project, file, (previous ?? topicStart(topic)).trimEnd() + '\n\n' + lines.join('\n') + '\n', previous ?? '');
     }
-  });
-}
-
-export async function topicProposal(store: ForemanStore, project: string) {
-  if ((await noteSettings(store, project)).folded) return null;
-  const notes = await store.listNotes(project, false);
-  const originals = notes.filter(note => taskNote(note.file));
-  if (!originals.length) return null;
-  const groups = new Map<typeof topics[number], string[]>();
-  for (const note of originals) {
-    let body = note.content;
-    if (/^---\r?\n/.test(body)) {
-      try { body = frontMatter(body).body; } catch { /* Keep malformed note text in the proposal. */ }
-    }
-    for (const block of body.trim().split(/\n\s*\n/)) {
-      if (!block || /^# [^\n]+$/.test(block)) continue;
-      const topic = topicFor(block), group = groups.get(topic) ?? [];
-      group.push('From ' + note.file + '\n\n' + block); groups.set(topic, group);
-    }
-  }
-  const changes = [...groups].map(([topic, blocks]) => {
-    const file = topicFile(topic), before = notes.find(note => note.file === file)?.content ?? '';
-    return { file, before, addition: blocks.join('\n\n'), start: topicStart(topic) };
-  });
-  const token = createHash('sha256').update(JSON.stringify([originals, changes])).digest('hex');
-  return { token, changes, originals: originals.map(note => note.file) };
-}
-
-export async function approveTopicProposal(store: ForemanStore, project: string, token: unknown) {
-  const path = await noteSettingsPath(store, project);
-  return withLock(path, async () => {
-    const proposal = await topicProposal(store, project);
-    if (!proposal || proposal.token !== token) throw new ForemanError('The notes changed. Preview the topic proposal again.', 409);
-    for (const { file, before, start, addition } of proposal.changes) {
-      if (!before.includes('\n\n' + addition + '\n')) {
-        await store.writeNote(project, file, (before || start).trimEnd() + '\n\n' + addition + '\n', before);
-      }
-    }
-    const prefs = await noteSettings(store, project);
-    for (const file of proposal.originals) prefs.pins[file] = { folded: true };
-    await atomicWrite(path, JSON.stringify({ ...prefs, folded: true }));
-    store.changes.emit('change', { path, project });
-    return { approved: true };
   });
 }
