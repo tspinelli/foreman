@@ -8,6 +8,7 @@ import { renderResearch } from '../src/core/research.ts';
 import { existsSync } from 'node:fs';
 import { createServer } from '../src/server/app.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
+import { TaskStages } from '../src/server/task-stages.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
@@ -748,6 +749,38 @@ for (const request of ['report-decision', 'report-options']) test(request + ' wa
   assert.ok((await f.state('done')).result.includes(waiting.decision.report));
   assert.ok((await f.store.readEvents(waiting.id)).some(e => e.data.action === 'nothing-to-land'));
 });
+test('scenario: a full landing queue holds new builds while planning continues', async t => {
+  const { store, task: build, start } = await fixture(t, 'Fix answer.js', true);
+  const project = await store.getProject(build.project);
+  await store.writeProject({ ...project, gates: { landing_limit: 2 }, fast_lane: { off: false } });
+  const ready = [];
+  for (const title of ['First ready task', 'Second ready task']) {
+    const task = await store.createTask(project.id, { title, request: 'Fix answer.js', lane: 'full' });
+    ready.push(await store.updateTask(task.id, current => ({ ...current, state: 'ready', needs_you: true, needs_you_reason: 'Ready for review.' })));
+  }
+  const fast = await store.createTask(project.id, { title: 'Quick change', request: 'Fix answer.js', lane: 'fast' });
+  const plan = await store.createTask(project.id, { title: 'Plan a change', request: 'Fix answer.js', lane: 'full' });
+
+  const worker = await start();
+  await until(async () => (await store.readRuns(plan.id)).some(run => run.step === 'plan'), 15000);
+  const stages = new TaskStages(store, id => worker.live().active.includes(id));
+  const line = 'Waiting: 2 tasks are already on their way to landing';
+  const records = await store.listTasks(project.id);
+  const board = await stages.board({ needs_you: ready, recent: [] }, task => ({ id: task.id }), records, 0);
+  for (const task of [build, fast]) {
+    const current = await store.getTask(task.id);
+    assert.equal(current.state, task.state);
+    assert.ok(!worker.live().active.includes(task.id));
+    assert.ok(!liveScheduler(store).waitingTasks().includes(task.id));
+    assert.equal(machineJobs(store).find(job => job.task === task.id && job.waiting)?.reason, line);
+    assert.equal(board.running.find(row => row.id === task.id)?.stages.find(stage => stage.current)?.waiting_reason, line);
+    assert.equal((await stages.detail(current)).staged.stages.find(stage => stage.name === 'Build')?.waiting_reason, line);
+  }
+
+  await store.updateTask(ready[0].id, current => ({ ...current, state: 'done', needs_you: false, needs_you_reason: '' }));
+  await until(async () => (await store.getTask(build.id)).started_at, 15000);
+});
+
 test('scenario: a pending restart lets queued work start while a command runs (new)', async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'case "$PWD" in *-0001) touch .fake-setup-started; until test -f .fake-setup-continue; do sleep 0.05; done;; esac');
   liveScheduler(f.store, async () => ({ cores: 4, memory: 16 }));

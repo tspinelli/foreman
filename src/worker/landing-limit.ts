@@ -1,0 +1,39 @@
+import { isCodeTask } from '../core/decision.ts';
+import type { ForemanStore } from '../core/store.ts';
+import type { Task } from '../core/types.ts';
+
+type LandingTask = Pick<Task, 'state' | 'kind' | 'backlog'>;
+
+export const onTheWay = (task: LandingTask) =>
+  !task.backlog && !task.kind && ['checking', 'ready', 'landing'].includes(task.state);
+
+export const onTheWayCount = (tasks: readonly LandingTask[]) => tasks.filter(onTheWay).length;
+
+export function isNewBuild(task: Readonly<Task>) {
+  return isCodeTask(task) && !task.backlog && (task.state === 'inbox' && task.lane === 'fast' ||
+    task.state === 'queued' && Boolean(task.plan.trim()) && !task.replan && !task.started_at && !task.worker?.result && !task.worker?.landing_fix);
+}
+
+const waitPrefix = 'Waiting: ';
+const waitEnd = 'on their way to landing';
+const waitLine = (count: number) => `${waitPrefix}${count} ${count === 1 ? 'task is' : 'tasks are'} already ${waitEnd}`;
+export const isLandingLimitWait = (reason?: string) => reason?.startsWith(waitPrefix) && reason.endsWith(waitEnd);
+
+async function projectWait(store: Pick<ForemanStore, 'getProject' | 'listTaskSummaries'>, project: string) {
+  const limit = (await store.getProject(project)).gates?.landing_limit ?? 4;
+  if (limit === 0) return;
+  const tasks = await store.listTaskSummaries(project, ({ state, kind, backlog }) => ({ state, kind, backlog }));
+  const count = onTheWayCount(tasks);
+  if (count >= limit) return waitLine(count);
+}
+
+export async function landingLimitHolds(store: Pick<ForemanStore, 'getProject' | 'listTaskSummaries'>, candidates: readonly Task[]) {
+  const projects = new Map<string, Promise<string | undefined>>();
+  const held = new Map<string, string>();
+  await Promise.all(candidates.filter(isNewBuild).map(async task => {
+    if (!projects.has(task.project)) projects.set(task.project, projectWait(store, task.project));
+    const line = await projects.get(task.project);
+    if (line) held.set(task.id, line);
+  }));
+  return held;
+}

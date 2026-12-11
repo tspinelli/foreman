@@ -336,12 +336,16 @@ export const project = {
       const thisWeek = finished.filter(t => t.kind !== "research" && t.state === "done" && Date.parse(t.updated) >= +weekStart);
       const older = finished.filter(t => (t.kind !== "research" || t.state === "cancelled") && !thisWeek.includes(t));
       const reports = by(t => t.kind === "research" && ["ready", "done"].includes(t.state));
+      const limit = project.gates?.landing_limit ?? 4;
+      const onTheWay = tasks.filter(t => !t.backlog && !t.kind && ["checking", "ready", "landing"].includes(t.state)).length;
+      const landingHint = limit ? `<p class="hint">${onTheWay} of ${limit} tasks on their way to landing${onTheWay >= limit ? ". Approved tasks wait to start." : ""}</p>` : "";
+      const queueLine = t => t.stages?.find(stage => stage.waiting_reason?.startsWith("Waiting: "))?.waiting_reason;
       const finishedRows = (items) => `<ul class="rows">${items.map(t => finishedRow(t, { where: false })).join("")}</ul>`;
       patch(body, `
         ${needs.length || ownerItems.length ? section("Needs you", needs.length + ownerItems.length, `<ul class="rows project-needs">${[...needs, ...ownerItems].map(projectNeedsRow).join("")}</ul>`, "section-group") : ""}
-        ${section("In motion", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}`);
+        ${section("In motion", working.length || null, landingHint + (working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true, sub: queueLine(t) })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`))}`);
       patch(more, `
-        ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
+        ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true, sub: queueLine(t) }), "rows", "waiting-more")) : ""}
         <p id="project-backlog" data-key="Backlog"><a href="${base}/tickets">Open Backlog and Jira</a></p>
         <details class="adv" data-key="Done this week"><summary>Done this week</summary>
           ${thisWeek.length ? finishedRows(thisWeek) : '<p class="empty">No completed tasks this week.</p>'}

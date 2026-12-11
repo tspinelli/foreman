@@ -29,7 +29,10 @@ function projectPanels(project, branches, path, lfs) {
         <p class="hint">${esc(lfs.message)}</p><code>${esc(lfs.fix)}</code>
         <p class="hint">After changing .gitattributes, open Settings, expand Remotes under Health check and choose Check remotes.</p></div></div>` : ""}
       ${fields.basics}`)),
-    panel("checks", card(`${fields.tests}<details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
+    panel("checks", card(`${fields.tests}<div class="setting-row"><div><label for="pf-landing-limit">Tasks on their way to landing</label></div><div class="setting-control">
+      <select id="pf-landing-limit" class="short-field" aria-describedby="pf-landing-limit-hint">${Array.from({ length: 11 }, (_, n) => `<option value="${n}" ${n === (project.gates?.landing_limit ?? 4) ? "selected" : ""}>${n || "No limit"}</option>`).join("")}</select>
+      <p class="hint" id="pf-landing-limit-hint">When this many tasks are in checks, ready for review or landing, approved tasks wait before they start building. Planning goes on.</p></div></div>
+      <details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
       <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>
       <div class="stack" data-isolation-list><p class="empty">Loading learned tests…</p></div><p class="hint" data-isolation-status role="status"></p></details>
       <details class="adv"><summary>Tests that failed under load</summary>
@@ -122,6 +125,7 @@ export const projectSettings = {
       };
       const read = () => {
         const fields = readProjectFields(project.prepare);
+        fields.gates.landing_limit = Number(form.querySelector("#pf-landing-limit").value);
         const reference = form.querySelector("#pf-reference").value.split("\n").map(path => path.trim()).filter(Boolean);
         return { ...fields, reference, jira: fields.jira ?? null, share_agents: fields.share_agents ?? {}, project_map: form.querySelector("#pf-map").checked };
       };

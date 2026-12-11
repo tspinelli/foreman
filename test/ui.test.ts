@@ -1398,12 +1398,12 @@ test('opened research reports remain reachable on the project page until finishe
   assert.match(afterList.innerHTML, /type="checkbox" value="research-report"[^>]*> research-report Research report/);
   task.needs_you = false;
   paint.call(page);
-  assert.match(rendered, /In motion:<ul class="rows">research-report<\/ul>/);
+  assert.match(rendered, /In motion:<p class="hint">0 of 4 tasks on their way to landing<\/p><ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /Needs you:/);
   task.state = 'done';
   paint.call(page);
   assert.match(rendered, /<summary>Research reports<\/summary>\s*<ul class="rows">research-report<\/ul>/);
-  assert.doesNotMatch(rendered, /In motion:<ul/);
+  assert.doesNotMatch(rendered, /In motion:(?:<p class="hint">[^<]*<\/p>)?<ul/);
   assert.match(afterList.innerHTML, /No open tasks to wait for/);
 
 });

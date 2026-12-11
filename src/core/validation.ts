@@ -120,7 +120,14 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
 }
 export const validCoresShare = (value: unknown): value is number => typeof value === 'number' && value >= 0.3 && value <= 0.9;
 export const testFileConcurrency = (value: any) => Number.isInteger(value) && value >= 1 && value <= 16;
-export const gatePolicy = (value: any) => object(value) && Object.keys(value).every(key => ['types', 'lint', 'tests', 'tests_full', 'tests_full_at_landing', 'test_files_at_once', 'tests_always', 'tests_alone', 'sensitive'].includes(key)) && (value.tests_full_at_landing === undefined || typeof value.tests_full_at_landing === 'boolean') && (value.test_files_at_once === undefined || testFileConcurrency(value.test_files_at_once)) && ['tests_always', 'tests_alone'].every(key => value[key] === undefined || fileList(value[key])) && ['types', 'lint', 'tests', 'tests_full'].every(key => value[key] === undefined || typeof value[key] === 'string') && (value.sensitive === undefined || strings(value.sensitive));
+const gateKeys = ['types', 'lint', 'tests', 'tests_full', 'tests_full_at_landing', 'test_files_at_once', 'landing_limit', 'tests_always', 'tests_alone', 'sensitive'];
+export const gatePolicy = (value: any) => object(value) && Object.keys(value).every(key => gateKeys.includes(key))
+  && (value.tests_full_at_landing === undefined || typeof value.tests_full_at_landing === 'boolean')
+  && (value.test_files_at_once === undefined || testFileConcurrency(value.test_files_at_once))
+  && (value.landing_limit === undefined || Number.isInteger(value.landing_limit) && value.landing_limit >= 0 && value.landing_limit <= 10)
+  && ['tests_always', 'tests_alone'].every(key => value[key] === undefined || fileList(value[key]))
+  && ['types', 'lint', 'tests', 'tests_full'].every(key => value[key] === undefined || typeof value[key] === 'string')
+  && (value.sensitive === undefined || strings(value.sensitive));
 export const tryTargets = (value: any) => Array.isArray(value) && value.every(target => object(target) && typeof target.name === 'string' && target.name.trim() && typeof target.full === 'string' && target.full.trim() && (target.fast === undefined || typeof target.fast === 'string' && target.fast.trim()) && (target.native === undefined || strings(target.native)))
   && value.every(target => target.clean_flag === undefined || typeof target.clean_flag === 'string')
   && new Set(value.map(target => target.name)).size === value.length && value.filter(target => target.full.includes('{device}')).length <= 1

@@ -1,7 +1,8 @@
 import type { ForemanStore, Task } from '../core/index.ts';
-import { landingKey } from './landing.ts';
 import { declaredNeeds, shadowJobNeeds, type Job } from './job-needs.ts';
-
+import { isLandingLimitWait, landingLimitHolds } from './landing-limit.ts';
+import { landingKey } from './landing.ts';
+import { machineJobs } from './machine-jobs.ts';
 import { registerJob } from './scheduler-admission.ts';
 
 const tasks = new WeakMap<ForemanStore, Map<string, ReturnType<typeof shadowJobNeeds>>>();
@@ -64,7 +65,23 @@ export function taskStartOrder(tasks: Task[]) {
 }
 
 export async function admitTaskStarts(store: ForemanStore, candidates: Task[], launch: (task: Task) => Promise<void>) {
-  const entries = candidates.map(task => ({ task, admission: taskStart(store, task) }));
+  const held = await landingLimitHolds(store, candidates);
+  const previous = new Map(machineJobs(store).filter(job => job.waiting && isLandingLimitWait(job.reason)).map(job => [job.task, job.reason]));
+  for (const id of held.keys()) finishTaskStart(store, id);
+  const entries = candidates.flatMap(task => {
+    const line = held.get(task.id);
+    if (line) {
+      taskShadow(store, task, 'wait', line);
+      return [];
+    }
+    if (previous.has(task.id)) taskShadow(store, task, 'wait', 'Waiting for available resources.');
+    return [{ task, admission: taskStart(store, task) }];
+  });
+  // A change in this wait can happen without a change to the task record.
+  const changed = candidates.filter(task => held.get(task.id) !== previous.get(task.id));
+  await Promise.all(changed.map(async task => {
+    store.changes.emit('change', { path: await store.taskFile(task.id), taskId: task.id, project: task.project });
+  }));
   await Promise.all(entries.map(({ admission }) => admission.measure()));
   for (const { task, admission } of entries) {
     if (await admission.poll() !== 'new') return;

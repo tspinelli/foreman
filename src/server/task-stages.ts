@@ -4,6 +4,7 @@ import type { Change, Project, RunReceipt, Task, TaskEvent } from '../core/types
 import { queuedBuildsAhead } from '../worker/build-queue.ts';
 import { fullSuite, requiredGates } from '../worker/config.ts';
 import { baseCheckLandingQueue, batchWait, landingKey, landingOrder } from '../worker/landing.ts';
+import { isLandingLimitWait } from '../worker/landing-limit.ts';
 import { machineJobs } from '../worker/machine-jobs.ts';
 import type { ReleaseState } from '../worker/release.ts';
 
@@ -318,9 +319,14 @@ function waitingReason(task: Readonly<Task>, state: StageState) {
 }
 
 function pressureWait(jobs: ReturnType<typeof machineJobs>, id: string, now: number) {
+  const held = jobs.find(job => job.waiting && job.task === id && isLandingLimitWait(job.reason));
+  if (held) return held.reason;
   const job = jobs.find(job => job.waiting && job.task === id && /^The Mac is busy \([^)]*\b(?:warn|critical) memory pressure\b/.test(job.reason));
   if (job) return `${job.reason.replace(/\.$/, '')}. Waiting for ${minutes(now - job.at)} min.`;
 }
+
+const stageMachineWait = (state: StageState, reason?: string) =>
+  state === 'in progress' || state === 'not started' && isLandingLimitWait(reason) ? reason : undefined;
 
 function queueReason(task: Readonly<Task>, ahead: number | undefined, live: boolean, machineWait?: string) {
   if (machineWait) return machineWait;
@@ -351,7 +357,7 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
   return { stages: names.map((name, index) => {
     const state = stageState(task, name, current, index < currentIndex, true, quick);
     const active = name === current;
-    const reason = active ? waitingReason(task, state) ?? queueReason(task, ahead, live, state === 'in progress' ? machineWait : undefined) : undefined;
+    const reason = active ? waitingReason(task, state) ?? queueReason(task, ahead, live, stageMachineWait(state, machineWait)) : undefined;
     const holder = state === 'waiting on you' || name === 'You' ? 'you'
       : active && state === 'in progress' && agentRunning && !reason ? { agent: task.agent, model: task.model } : 'foreman';
     const activity = name === 'Verify' ? check?.name : task.state === 'setup' && name === 'Build' ? 'Getting the project ready' : undefined;
@@ -385,7 +391,7 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
     const activityReason = state === 'in progress' && activity && (activity.data.wait_kind || /^(?:waiting|paused)\b/i.test(activity.text)) &&
       !history.runs.some(run => run.process_started && run.process_started >= activity.t) ? oneLine(activity.text) : undefined;
     const queued = queueReason(task, queueAhead, live);
-    const reason = name === current ? waitingReason(task, state) ?? (state === 'in progress' ? machineWait : undefined) ??
+    const reason = name === current ? waitingReason(task, state) ?? stageMachineWait(state, machineWait) ??
       (name === 'Verify' && !activity?.data.wait_kind ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
     const run = history.runs.findLast(run => {
       const at = timestamp(run.process_started ?? run.started);
@@ -563,11 +569,13 @@ export class TaskStages {
   }
 
   async board<T>(overview: { needs_you: Readonly<Task>[]; recent: Readonly<Task>[] }, base: (task: Readonly<Task>) => T, records: Readonly<Task>[], today: number, now = Date.now()) {
+    const jobs = machineJobs(this.#store);
+    const held = new Set(jobs.filter(job => job.waiting && isLandingLimitWait(job.reason)).map(job => job.task));
     const moving = records.filter(task => !task.needs_you && !task.backlog &&
-      (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state) || task.kind === 'research' && task.state === 'ready'));
+      (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state) ||
+        task.kind === 'research' && task.state === 'ready' || task.state === 'inbox' && task.lane === 'fast' && held.has(task.id)));
     const finished = records.filter(task => task.state === 'done' && !task.declined && !task.unlanded && timestamp(task.updated) >= today);
     const queued = queuedBuildsAhead(new Set(moving.filter(task => this.#live(task.id)).map(task => task.id)));
-    const jobs = machineJobs(this.#store);
     const projects = new Map<string, Promise<Project>>();
     const row = async (task: Readonly<Task>) => {
       const live = this.#live(task.id);
