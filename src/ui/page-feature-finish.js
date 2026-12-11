@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirm-dialog.js";
 import { api, esc } from "./view-helpers.js";
 import { landingPriorityControl } from "./page-task-changes.js";
 import { compactStageRail, duration } from "./stage-rail.js";
@@ -158,8 +159,8 @@ export function bindFeatureFinish(root, { project, review, task, go, refresh }) 
     if (event.submitter) void submit(event.submitter.value, event.submitter);
   };
   const cancel = root.querySelector("[data-feature-cancel]");
-  if (cancel) cancel.onclick = () => {
-    if (window.confirm("Cancel this feature review and remove its working copy?")) void submit("cancel", cancel);
+  if (cancel) cancel.onclick = async () => {
+    if (await confirmAction({ action: "Cancel this review", message: "Foreman removes this review's working copy, which cannot be undone." }, cancel)) void submit("cancel", cancel);
   };
   const focus = (selector, target) => {
     const button = root.querySelector(selector);

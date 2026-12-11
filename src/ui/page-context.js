@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirm-dialog.js";
 import { view, patch, tnum, projectName, trail, current, mountDiff, pollWhenVisible } from "./app.js";
 import { api, esc, tokens } from "./view-helpers.js";
 import { contextNotes } from "./context-notes.js";
@@ -96,7 +97,7 @@ export const context = {
         this.editor = { id, content }; this.paint(); document.getElementById("context-edit")?.focus(); return;
       }
       if (action === "cancel-edit") { this.editor = null; this.paint(); return; }
-      if (action === "delete-note" && !confirm(`Permanently delete ${id}?`)) return;
+      if (action === "delete-note" && !(await confirmAction({ action: "Delete note", message: `This permanently deletes ${id}, which cannot be undone.` }, button))) return;
       const token = this.pageToken, tab = this.tab;
       const hadFocus = document.activeElement === button;
       this.busy = action + (id || ""); this.error = null; this.notice = null; this.paint();

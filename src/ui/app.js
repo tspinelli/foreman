@@ -1,6 +1,7 @@
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { confirmAction } from "./confirm-dialog.js";
 import { readTryFields } from "./project-fields.js";
 import { installJump } from "./jump.js";
 import { snoozed } from "./needs-row.js";
@@ -724,7 +725,7 @@ const selfUpdateCard = (u) => {
 };
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-self-update]"); if (!button) return;
-  if (button.dataset.selfUpdate === "go-back" && !confirm("Switch to a branch at the previous version and restart Foreman? Updates will pause until you switch back to the base branch.")) return;
+  if (button.dataset.selfUpdate === "go-back" && !(await confirmAction({ action: "Go back a version", message: "Foreman switches to the previous version and restarts, and updates pause until you switch back, so you can undo this later." }, button))) return;
   button.disabled = true;
   try { const result = await api(`/api/self-update/${button.dataset.selfUpdate}`, { method: "POST" }); store.overview.self_update = result; if (current?.fetch) await current.fetch(); else current?.paint?.(); }
   catch (error) { button.closest("section").insertAdjacentHTML("beforeend", `<p role="alert">${esc(error.message)}</p>`); }
@@ -905,13 +906,13 @@ async function rememberDependencies(tasks, loaded) {
   }));
 }
 
-async function act(taskId, key, note) {
+async function act(taskId, key, note, trigger = document.activeElement) {
   const t = knownTasks.get(taskId);
   if (!t) return;
   const a = actionsFor(t).find((x) => x.key === key);
   if (!a || ["accept", "accept-anyway"].includes(a.action) && current?.featureMove?.id === taskId && current.featureMove.state === "pending") return;
-  if (key === "finish-unlanded" && !confirm(`Finish without landing the code? ${t.unlanded ? t.unlanded + (t.unlanded === 1 ? " changed file stays" : " changed files stay") : "The changed files stay"} on branch ${t.branch} without being merged into the base. You can land them later from this task with Land it now.`)) return;
-  if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
+  if (key === "finish-unlanded" && !(await confirmAction({ action: "Finish without landing", message: `The changed files stay on branch ${t.branch} without being merged, and you can still land them later from this task.` }, trigger))) return;
+  if (key === "cancel" && !(await confirmAction({ action: "Cancel this task", message: "Foreman stops this task and permanently deletes its working folder and branch (history and usage are kept), which cannot be undone." }, trigger))) return;
   const draft = note === undefined ? store.drafts.get(taskId) : { key, text: note, files: store.drafts.get(taskId)?.key === key ? store.drafts.get(taskId).files : [] };
   const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
   const acceptFollowUp = a.label === "Accept and put the rest in a follow-up task";
@@ -968,7 +969,7 @@ document.addEventListener("click", async (e) => {
   const backlog = e.target.closest("[data-to-backlog], [data-start-dependency], [data-drop-dependency]");
   if (backlog) {
     const { toBacklog, startDependency, dropDependency, task } = backlog.dataset;
-    if (backlog.hasAttribute("data-stop") && !confirm(backlog.hasAttribute("data-card") ? `Move this task to the backlog? Foreman stops this run. ${backlog.title}` : "Stop this run and move the task to the backlog? Any work on its branch is kept.")) return;
+    if (backlog.hasAttribute("data-stop") && !(await confirmAction({ action: "Move to backlog", message: "Foreman stops this run but keeps the work on its branch, so you can start it again later." }, backlog))) return;
     const id = toBacklog || task;
     const body = dropDependency ? { after: knownTasks.get(id).after.filter(dep => dep !== dropDependency) } : toBacklog ? { backlog: true, stop_running: backlog.hasAttribute("data-stop") } : { backlog: false };
     backlog.disabled = true;
@@ -980,7 +981,7 @@ document.addEventListener("click", async (e) => {
   }
   if (tryPage?.handleTryClick(e, { api, current, refreshAll, act, go })) return;
   const actBtn = e.target.closest("[data-act]");
-  if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
+  if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act, undefined, actBtn); return; }
   const tabBtn = e.target.closest("[data-tab]");
   if (tabBtn && current === views.task) {
     if (current.tab === tabBtn.dataset.tab && !current.tabError) return;
@@ -1011,7 +1012,7 @@ document.addEventListener("click", async (e) => {
   }
   const clearBuild = e.target.closest('[data-clear-build]');
   if (clearBuild) {
-    if (!confirm("Clear this project's build folder and build copy? The next try or release does a full build, which is slower.")) return;
+    if (!(await confirmAction({ action: "Clear build folder", message: "Foreman deletes the build folder and build copy, which cannot be undone, but the next try or release simply rebuilds them more slowly." }, clearBuild))) return;
     clearBuild.disabled = true;
     api(`/api/projects/${encodeURIComponent(clearBuild.dataset.clearBuild)}/build-artifacts`, { method: 'DELETE' }).then(async () => { clearBuild.textContent = 'Build copy and build folder cleared'; await refreshAll(); }).catch(error => { clearBuild.disabled = false; clearBuild.textContent = error.message; });
     return;
@@ -1028,7 +1029,7 @@ document.addEventListener("click", async (e) => {
     }).catch(error => { cleanup.disabled = false; cleanup.textContent = error.message; }); return;
   }
   const clearPrepared = e.target.closest("[data-clear-prepared]");
-  if (clearPrepared) { if (!confirm("Clear prepared files? Foreman reinstalls them before the next task, which makes it slower.")) return; clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
+  if (clearPrepared) { if (!(await confirmAction({ action: "Clear prepared files", message: "Foreman deletes the prepared files, which cannot be undone, but it reinstalls them before the next task." }, clearPrepared))) return; clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
   const copyId = e.target.closest("[data-copy-id]");
   if (copyId) {
     const id = copyId.dataset.copyId;

@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirm-dialog.js";
 import { view, patch, projectName, trail, current, pollWhenVisible, go } from "./app.js";
 import { api, esc, when, md } from "./view-helpers.js";
 import { showKnowledge } from "./page-search.js";
@@ -178,8 +179,8 @@ export const notes = {
     else if (focused?.matches("[data-note-link]")) {
       [...body.querySelectorAll("[data-note-link]")].find(link => link.href === focused.href)?.focus({ preventScroll: true });
     }
-    const select = link => {
-      if (this.editing && !confirm("Discard your unsaved changes to open another note?")) return;
+    const select = async link => {
+      if (this.editing && !(await confirmAction({ action: "Discard changes", message: "Your unsaved edits to this note are thrown away, which cannot be undone." }, link))) return;
       this.editing = false; this.saved = false; this.draft = null;
       this.file = decodeURIComponent(link.pathname.split("/").at(-1));
       if (location.pathname !== link.pathname) history.pushState(null, "", link.pathname);
@@ -247,9 +248,9 @@ export const notes = {
       };
       body.querySelector("#source-agents").onchange = e => act("update", { agents: e.target.checked }, e.target);
       body.querySelector("#source-rename form").onsubmit = e => { e.preventDefault(); act("update", { title: e.target.querySelector("input").value }, e.submitter); };
-      for (const button of body.querySelectorAll("[data-source]")) button.onclick = () => {
+      for (const button of body.querySelectorAll("[data-source]")) button.onclick = async () => {
         const action = button.dataset.source;
-        if (action !== "delete" || confirm("Delete this source note and its saved original?")) act(action, {}, button);
+        if (action !== "delete" || await confirmAction({ action: "Delete source note", message: "This permanently deletes the source note and its saved original, which cannot be undone." }, button)) act(action, {}, button);
       };
     }
     document.getElementById("new-note").addEventListener("submit", async (e) => {

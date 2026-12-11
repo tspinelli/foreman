@@ -6,6 +6,7 @@ import { taskSummary } from '../src/server/task-summary.ts';
 import { taskActivity } from '../src/server/task-stages.ts';
 import { testsBudgetStop } from '../src/core/stuck-reasons.ts';
 import type { Task, TaskEvent } from '../src/core/types.ts';
+import { confirmAction } from '../src/ui/confirm-dialog.js';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
 import { acceptMoveNote, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
@@ -23,6 +24,44 @@ import { contextNotes } from '../src/ui/context-notes.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
+
+test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
+  const ui = new URL('../src/ui/', import.meta.url);
+  for (const file of await readdir(ui)) {
+    if (/\.(js|html)$/.test(file)) assert.doesNotMatch(await readFile(new URL(file, ui), 'utf8'), /\bconfirm\s*\(/, file);
+  }
+  for (const choice of ['Escape', 'Not now', 'Delete note']) {
+    const trigger = { isConnected: true, focus() { document.activeElement = trigger; } };
+    const button = () => ({ onclick() {}, focus() { document.activeElement = this; }, textContent: '' });
+    const buttons = [button(), button()];
+    const paragraph = { textContent: '' };
+    const attrs = new Map<string, string>();
+    const dialog = {
+      innerHTML: '', returnValue: '', removed: false, onclose() {}, oncancel(_event: object) {}, onkeydown(_event: object) {},
+      setAttribute(name: string, value: string) { attrs.set(name, value); },
+      querySelector: () => paragraph, querySelectorAll: () => buttons,
+      showModal() { buttons[0].focus(); }, remove() { this.removed = true; },
+      close(value = '') { this.returnValue = value; this.onclose(); },
+    };
+    const document = { activeElement: trigger as object, createElement: () => dialog, body: { append() {} } };
+    const open = runInNewContext('(' + confirmAction.toString() + ')', { document });
+    const message = 'This permanently deletes the note, which cannot be undone.';
+    const result = open({ action: 'Delete note', message });
+    assert.equal(attrs.get('aria-label'), 'Delete note');
+    assert.ok(dialog.innerHTML.includes('id="' + attrs.get('aria-describedby') + '"'));
+    assert.equal(paragraph.textContent, message);
+    assert.match(dialog.innerHTML, /class="quiet" autofocus>Not now<.*class="quiet danger"/);
+    assert.equal(buttons[1].textContent, 'Delete note');
+    assert.equal(document.activeElement, buttons[0]);
+    dialog.onkeydown({ key: 'Tab', preventDefault() {} });
+    assert.equal(document.activeElement, buttons[1]);
+    if (choice === 'Escape') dialog.oncancel({ preventDefault() {} });
+    else buttons[choice === 'Not now' ? 0 : 1].onclick();
+    assert.equal(await result, choice === 'Delete note');
+    assert.ok(dialog.removed);
+    assert.equal(document.activeElement, trigger);
+  }
+});
 
 test('the optional release build card shows the enabled launch gate result', () => {
   const view = { targets: [] };

@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirm-dialog.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { fitText, imagePreview } from "./ui-helpers.js";
 export { imagePreview } from "./ui-helpers.js";
@@ -69,10 +70,10 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     if (state.messages) for (const message of pending.splice(0)) receive(message);
     if (host.isConnected && !state.earlier) onSeen?.(scope, id, state.messages);
   }
-  async function switchConversation(choice) {
+  async function switchConversation(choice, trigger) {
     if (state.switching || state.sending || state.applying || host.querySelector("foreman-suggestions[aria-busy=true]")) return;
     if (choice === "new" && scope === "project" && state.changes &&
-      !confirm("Start a new conversation and discard the unconverted code changes? Your messages will be saved.")) return;
+      !(await confirmAction({ action: "Start new conversation", message: "Unconverted code changes are discarded for good, which cannot be undone, but your messages are saved." }, trigger))) return;
     state.switching = true; state.error = null; paint();
     try {
       if (choice === "new") {
@@ -205,7 +206,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   host.addEventListener('drop', e => { if (!e.target.closest('.chat-form') || state.sending || state.switching) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
   host.addEventListener('click', async e => {
     const conversation = e.target.closest("[data-conversation]");
-    if (conversation) { await switchConversation(conversation.dataset.conversation); return; }
+    if (conversation) { await switchConversation(conversation.dataset.conversation, conversation); return; }
     if (e.target.closest("[data-convert]") && onConvert) {
       state.switching = true; state.error = null; paint();
       try { await onConvert(); } catch (error) { state.error = error.message; }
