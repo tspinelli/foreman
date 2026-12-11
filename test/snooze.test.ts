@@ -9,10 +9,13 @@ test('a waiting task can snooze until a deadline, Wake or a change in what needs
   const saved = async () => (await store.getTask(id)).snooze;
   assert.equal((await post('day')).status, 409);
   const waiting = { state: 'ready' as const, needs_you: true, needs_you_reason: 'Read the report.' };
-  await store.updateTask(id, task => ({ ...task, ...waiting }));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { updated } = await store.updateTask(id, task => ({ ...task, ...waiting }));
+  t.mock.timers.setTime(Date.now() + 1000);
   for (const [duration, days] of [['day', 1], ['week', 7]] as const) {
     const start = Date.now(), offset = days * 86_400_000;
     assert.equal((await post(duration)).status, 200);
+    assert.equal((await store.getTask(id)).updated, updated);
     const snooze = await saved();
     assert.equal(snooze?.state, waiting.state);
     assert.equal(snooze?.reason, waiting.needs_you_reason);
@@ -21,7 +24,9 @@ test('a waiting task can snooze until a deadline, Wake or a change in what needs
   }
   assert.equal((await post('wake')).status, 200);
   assert.equal(await saved(), undefined);
+  assert.equal((await store.getTask(id)).updated, updated);
   assert.equal((await post('reopen')).status, 200);
+  assert.equal((await store.getTask(id)).updated, updated);
   await json('/api/tasks/' + id + '/seen', 'POST');
   assert.deepEqual(await saved(), { state: waiting.state, reason: waiting.needs_you_reason });
   await store.updateTask(id, task => ({ ...task, state: 'questions' }));

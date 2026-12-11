@@ -12,6 +12,6 @@ export async function snoozeTask(store: ForemanStore, id: string, input: Record<
       if (duration !== 'reopen') task.snooze.until = new Date(Date.now() + (duration === 'day' ? 1 : 7) * 86_400_000).toISOString();
     }
     return task;
-  });
+  }, undefined, { preserveUpdated: true });
   return { snooze: task.snooze };
 }

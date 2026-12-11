@@ -24,16 +24,26 @@ export function needsRow(item, { now = Date.now(), showProject = false, snooze =
   const since = Date.parse(item.since || item.stage_since || item.updated || item.created);
   const stages = merge ? item.stages?.map(stage => stage.current ? { ...stage, state: "waiting on you" } : stage) : item.stages;
   const asleep = snooze && snoozed(item, now);
-  const controls = !snooze || !item.needs_you ? "" : asleep ? '<button type="button" data-snooze="wake">Wake</button>'
-    : `<details class="adv"><summary>Snooze</summary><p class="hint">Hides it from Needs you. It comes back when the time is up, when the task changes, or when you press Wake.</p>
-      <div class="actions"><button type="button" data-snooze="day">For 1 day</button><button type="button" data-snooze="week">For 1 week</button><button type="button" data-snooze="reopen">Until I reopen it</button></div></details>`;
+  const deadline = asleep && item.snooze.until
+    ? new Date(item.snooze.until).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    : "you reopen it";
+  const controls = !snooze || !item.needs_you ? "" : asleep ? '<button class="quiet" type="button" data-snooze="wake">Wake</button>'
+    : `<details class="adv snooze-control"><summary>Snooze</summary><div class="snooze-options">
+      <p class="hint">Hides it from Needs you. It returns when the time is up, the task changes, or you press Wake.</p>
+      <button class="quiet" type="button" data-snooze="day">For 1 day</button>
+      <button class="quiet" type="button" data-snooze="week">For 1 week</button>
+      <button class="quiet" type="button" data-snooze="reopen">Until I reopen it</button>
+    </div></details>`;
+  const age = `<span>Waiting ${Number.isFinite(since) ? duration(Math.max(0, now - since)) : "an unknown time"}</span>`;
+  const timing = asleep ? `${age}<span>Snoozed until ${esc(deadline)}</span>${controls}`
+    : controls ? `<div class="snooze-meta">${age}${controls}</div>` : age;
   return `<li class="needs-row" data-key="${esc(item.id)}"><div><a class="t" href="${href}">${esc(item.title)}</a>
     <p class="stage-decision">${esc(line)}</p>
     ${stages?.length ? `<span class="stage-text">${compactStageRail(stages, esc, stuck)}${esc(stageText(stages))}</span>` : ""}
     ${item.deep_review ? `<p class="hint">${esc(deepReviewLabel(item))}</p>` : ""}
     ${stuck ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(reason || "Open the task to see what happened.")}</p>${retry ? `<p><strong>Try again</strong> — ${esc(retry)}</p>` : ""}</details>` : ""}
-    ${controls}${controls ? '<p class="hint" role="alert"></p>' : ""}</div>
+    ${controls ? '<p class="hint" role="alert"></p>' : ""}</div>
     <div class="meta">${showProject ? `<span>${pdot(item.project)}${esc(projectName(item.project))}</span>` : ""}
-      ${item.href ? "" : `<span>${esc(item.id)}</span>`}<span>Waiting ${Number.isFinite(since) ? duration(Math.max(0, now - since)) : "an unknown time"}</span>${asleep ? `<span>Snoozed until ${item.snooze.until ? esc(new Date(item.snooze.until).toLocaleString()) : "you reopen it"}</span>` : ""}</div>
+      ${item.href ? "" : `<span>${esc(item.id)}</span>`}${timing}</div>
     <a class="btn" href="${href}" aria-label="${esc(action + " for " + item.title)}">${esc(action)}</a></li>`;
 }

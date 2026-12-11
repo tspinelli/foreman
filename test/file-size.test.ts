@@ -4,7 +4,7 @@ import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 
 const byteLimits: Record<string, number> = {
-  'src/core/store.ts': 89768,
+  'src/core/store.ts': 89842,
   'src/server/app.ts': 92061,
   'src/ui/app.js': 140425,
   'src/ui/graph.js': 62535,

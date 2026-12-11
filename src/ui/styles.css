@@ -1037,12 +1037,21 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .board-rows a.board-row:hover strong:first-child { text-decoration: underline; }
 .board-rows a.board-row .board-activity { color: var(--ink); font-size: var(--fs-2); }
 .board-project { display: block; }
-.rows .needs-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; align-items: center; gap: var(--s3); overflow-wrap: anywhere; }
+.rows .needs-row { position: relative; grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; align-items: center; gap: var(--s3); overflow-wrap: anywhere; }
 .board-update { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); overflow-wrap: anywhere; }
 [data-key="snoozed"] .stage-decision { color: var(--soft); }
 [data-key="snoozed"] .stage-rail [data-state="waiting on you"] { background: var(--sheet); color: var(--soft); border-color: var(--soft); }
 .needs-row [role="alert"]:empty { display: none; }
-.needs-row .meta { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.needs-row .meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.snooze-meta { display: flex; align-items: center; gap: var(--s2); }
+.needs-row .snooze-control > summary { align-content: center; padding: 0 var(--s1); color: var(--accent); font-weight: 400; }
+.needs-row .snooze-control[open] > summary { margin: 0; }
+.snooze-options {
+  position: absolute; inset-inline-end: 0; z-index: 2;
+  display: grid; width: min(100%, 16rem); padding: var(--s3); gap: var(--s1);
+  background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.snooze-options button { justify-content: start; text-align: start; }
 .needs-row .t { text-decoration: underline; }
 .board-failed, .needs-row .board-stuck, .needs-row .board-stuck summary { color: var(--bad-ink); }
 .stage-text { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s2); font-size: var(--fs-2); color: var(--soft); }

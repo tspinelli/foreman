@@ -166,7 +166,7 @@ function boardUpdateLine(u) {
   if (u.dismissed) return "";
   const tasks = u.tasks || [];
   const stamp = u.updates > 1 ? `${u.updates} updates since ${clock(u.since || u.at)}` : `Foreman updated at ${clock(u.at)}`;
-  return `<section class="card board-update" aria-label="Updates"><span>${esc(stamp)}, ${plural(tasks.length, "task")}.</span>
+  return `<section class="card board-update" aria-label="Updates"><span>${esc(stamp)}${tasks.length ? ", " + plural(tasks.length, "task") : ""}.</span>
     <details class="adv" data-key="update-changes"><summary>What changed</summary>${tasks.length ? updateList(tasks, "update-more") : '<p class="hint">No finished tasks in this update.</p>'}
       <p class="hint">Version ${esc(u.current.slice(0, 7))}, previous ${esc(u.previous.slice(0, 7))}</p></details>
     ${u.actions?.includes("go-back") ? '<button data-self-update="go-back">Go back to the previous version</button>' : ""}
@@ -202,7 +202,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
   const awake = waiting.filter(t => !snoozed(t, now)), sleeping = waiting.filter(t => snoozed(t, now));
   const rows = items => `<ul class="rows">${items.map(t => needsRow(t, { now, snooze: true, showProject: true, pdot, projectName })).join("")}</ul>`;
-  const stuck = waiting.filter(t => t.state === "stuck" && !mergeReady(t)).length;
+  const stuck = awake.filter(t => t.state === "stuck" && !mergeReady(t)).length;
   const active = t => t?.stages?.find(stage => stage.current);
   const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
   const estimated = pending.length && pending.every(stages => stages.length && stages.every(stage => Number.isFinite(stage.remaining_ms ?? stage.expected_ms)));

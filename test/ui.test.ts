@@ -875,6 +875,7 @@ test('a saved update has its own board strip and adds nothing to either decision
   assert.equal(mac.textContent, '0 test runs, 0 agents');
   tasks.length = 0;
   paint();
+  assert.match(board, /Foreman updated at [^<,]+\.<\/span>/);
   assert.match(board, /No finished tasks in this update\./);
   for (const [state, action, label] of [['available', 'apply', 'Update now'], ['restart-pending', 'restart', 'Restart now']]) {
     Object.assign(self_update, { state, actions: [action], message: label });
@@ -1018,12 +1019,14 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.doesNotMatch(html, /Next for you|Stage rail:/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
 
-  const sleeping = { ...owner('sleeping', 40), needs_you: true, snooze: { until: new Date(now + 1000).toISOString() } };
+  const sleeping = { ...owner('sleeping', 40), state: 'stuck', needs_you: true, snooze: { until: new Date(now + 1000).toISOString() } };
   const renderWait = (at: number) => boardSections({ needs_you: [sleeping], running: [sleeping] }, deps, at);
   const [awake, group] = renderWait(now).split('<details class="adv" data-key="snoozed">');
   assert.doesNotMatch(awake, /Review sleeping/);
-  assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*data-snooze="wake"[\s\S]*Snoozed until/);
-  assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*data-snooze="day"/);
+  assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*Snoozed until [^<\d]+\d{1,2}[^<\d:]+\d{1,2}:\d{2}(?: [^<\d:]+)?<\/span>[\s\S]*data-snooze="wake"/);
+  assert.match(group, /0 in motion, 0 stuck/);
+  assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*class="snooze-meta"><span>Waiting [^<]+<\/span><details class="adv snooze-control"><summary>Snooze<\/summary>[\s\S]*data-snooze="day"/);
+  assert.match(renderWait(now + 1000), /0 in motion, 1 stuck/);
   assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
 
   const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);

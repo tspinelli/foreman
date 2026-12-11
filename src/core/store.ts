@@ -792,12 +792,12 @@ export class ForemanStore {
     const [file] = this.#attachments([attachment], maxBytes);
     return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });
   }
-  async updateTask(id: string, update: (task: Task) => Task | Promise<Task>, move?: { locks: string[]; waiters: Map<Task, Task> }): Promise<Task> {
+  async updateTask(id: string, update: (task: Task) => Task | Promise<Task>, move?: { locks: string[]; waiters: Map<Task, Task> }, options?: { preserveUpdated: boolean }): Promise<Task> {
     return withLock(join(this.root, id), () => withWaiterLocks(this.root, move?.locks ?? [], async () => {
       const task = await this.getTask(id); const next = await update(structuredClone(task));
       if (next.id !== task.id || next.project !== task.project) throw new ForemanError('A task cannot change its id or project.');
       if (task.state !== 'stuck' && next.state === 'stuck') throw new ForemanError('A task can only be stopped through the stop sorter.');
-      next.updated = new Date().toISOString();
+      next.updated = options?.preserveUpdated ? task.updated : new Date().toISOString();
       if (move?.waiters.size) await saveFeatureMove(this, task, next, move.waiters, (path, record) => this.#saveTask(path, record));
       else await this.#saveTask(await this.taskFile(id), next);
       return this.getTask(id);
