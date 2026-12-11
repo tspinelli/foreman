@@ -1,4 +1,5 @@
-import { applyRecommended, setupStatus } from './first-run.ts';
+import { setupRoutes } from './setup-routes.ts';
+import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
 import { machinePage } from './machine-page.ts';
@@ -238,7 +239,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       notices: [...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
-  const guard = remoteGuard(store);
+  const guard = remoteGuard(store), setup = setupRoutes(store, loginItem);
   async function route(req: IncomingMessage, res: ServerResponse) {
     await guard(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -329,7 +330,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (path === '/api/machine/costs' && method === 'GET') return send(res, await machineCosts(store));
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));
-    if (path === '/api/setup' && method === 'GET') return send(res, await setupStatus(store, loginItem, url.searchParams.has('finished')));
+    if (path === '/api/setup' && method === 'GET') return setup.status(req, res, url);
+    if (path === '/api/setup/fix' && ['GET', 'POST'].includes(method)) return setup.fix(req, res);
     if (path === '/api/setup/defaults' && method === 'POST') return send(res, await applyRecommended(store));
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);

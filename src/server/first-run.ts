@@ -9,6 +9,7 @@ import { quickChangeLimits } from '../worker/config.ts';
 import { providerState } from '../worker/providers.ts';
 import { findGitleaks } from '../worker/secret-scan.ts';
 import { timeMachineAdvice, timeMachineStatus } from './disk-health.ts';
+import { fixPreview } from './setup-fix.ts';
 import type { LoginItem } from './login-item.ts';
 
 const routingLabels = { plan: 'Planning', execute: 'Coding', review: 'Review', research: 'Research' };
@@ -87,7 +88,8 @@ export async function setupStatus(store: ForemanStore, loginItem: LoginItem, fin
     })),
   ]);
   return {
-    mac, providers, ready, finished, projects: projects.length, tasks: tasks.length, firstProject: projects[0]?.id,
+    mac: { ...mac, fix: { node: mac.nodeReady ? null : fixPreview('node'), git: git ? null : fixPreview('git') } },
+    providers, ready, finished, projects: projects.length, tasks: tasks.length, firstProject: projects[0]?.id,
     copies: { folder, backup: backup ?? 'unknown', advice: timeMachineAdvice(folder) }, login,
     extras: { jira: connections.find(row => row.jira)?.project, telegram: connections.find(row => row.telegram)?.project, gitleaks: Boolean(scanner) },
     recommended: {
