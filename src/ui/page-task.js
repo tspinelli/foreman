@@ -368,7 +368,7 @@ export const task = {
       patch(root, `
         ${finish}
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
-        ${taskTop(this, { esc, clock, md, projectName, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
+        ${taskTop(this, { esc, clock, md, projectName, stateWord, stateClass, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
           latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}

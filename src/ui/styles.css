@@ -293,7 +293,7 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
 .ticket.tone-wait > .why { color: var(--wait-ink); }
 .ticket.stuck > .why, .status-panel.tone-bad > p:first-of-type, .tone-card.tone-bad > h2 { color: var(--bad-ink); }
 button:is([data-act="cancel"], [data-cancel], [data-context-action="cancel-edit"], [data-context-action="delete-note"],
-  [data-delete-folder], [data-source="delete"], [data-kept-delete], [data-kept-copy], [data-stop], [data-try-stop], [data-release-stop],
+  [data-delete-folder], [data-source="delete"], [data-kept-delete], [data-kept-copy], [data-stop]:not(:where([data-to-backlog][data-card])), [data-try-stop], [data-release-stop],
   [data-trial="stop"], [data-remove-file], .thumb-remove, .danger):enabled { color: var(--bad-ink);
   &:hover { background: var(--bad); border-color: var(--bad-line); }
 }
@@ -925,6 +925,13 @@ html { overflow-anchor: none; }
 :is(.stage-button, .stage-receipt)[data-stage-state="failed"] { --stage-bar: var(--bad-line); }
 .stage-button[aria-pressed="true"] { border-color: var(--ink); }
 .stage-button[aria-pressed="true"] strong { text-decoration: underline; text-underline-offset: var(--s1); }
+.stage-steps { display: flex; gap: var(--s1); }
+.stage-steps .stage-button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: var(--s1) 0; align-content: end;
+  background: transparent; border: 0; border-radius: 0; color: var(--accent); text-align: center; }
+.stage-steps .stage-button::before { order: 1; height: var(--s1); margin: 0; }
+.stage-steps strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-steps [data-skipped] { color: var(--soft); }
+.stage-current { max-width: var(--prose); overflow-wrap: anywhere; }
 .stage-label { color: var(--soft); font-size: var(--fs-2); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 .running-card, .stage-checks, .stage-detail section > p, .task-brief .prose { max-width: var(--prose); }

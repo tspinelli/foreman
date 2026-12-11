@@ -241,7 +241,9 @@ test('the running stage card shows one headline, a live line, one timing and qui
     expected_ms: 180000, waiting_ms: 180000, holder: { agent: 'codex', model: 'gpt-6.2-sol' } };
   const task = { id: 'trial-0001', current_stage: 'Build', state: 'running', stages: [stage] };
   const panel = (activity?: string, live = true, latest_activity?: string) => taskTop({ data: { task, latest_activity } }, {
-    esc: String, md: empty, clock: empty, projectName: empty, breadcrumb: '', featureControls: '', updateHint: '',
+    esc: String, md: empty, clock: empty, projectName: empty, stateWord: String, stateClass: empty, breadcrumb: '', featureControls: '', updateHint: '',
+    categoryControls: '', trialBadge: '', latestRetry: null, reviewGate: null, activeRounds: [],
+    statusSentence: empty, folderPath: empty, reviewFindings: empty, imagePreview: empty, tnum: empty,
     activity, live, agentNote: empty, backlogControls, taskLinks: empty, taskEditor: empty,
     actionsHtml: (_: unknown, { stagePart }: { stagePart: string }) => stagePart === 'side'
       ? '<button class="quiet" data-act="cancel">Cancel and clean up</button>' : '',
@@ -272,7 +274,7 @@ test('the running stage card shows one headline, a live line, one timing and qui
   assert.doesNotMatch(queued, /stage-running|data-activity|stage-timing/);
   assert.match(backlogControls({ ...task, state: 'planning' }, { card: true }), /data-card title="Planning starts again when you start this task\. Start it later from the backlog\."/);
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  assert.doesNotMatch(css, /\.stage-running button\[data-to-backlog\]:enabled \{ color: var\(--soft\)/);
+  assert.match(css, /\[data-stop\]:not\(:where\(\[data-to-backlog\]\[data-card\]\)\)/);
   assert.match(css, /button:is\(\[data-act="cancel"\][^{]+:enabled \{ color: var\(--bad-ink\)/);
 });
 
@@ -316,7 +318,7 @@ test('the task top card places the feature picker beside the other side actions'
   const render = (feature?: string, featureMove?: { id: string; branch: string; name: string; state: string }, state = 'plan-ready', also_read?: string[], merge_review?: object, title?: string) => {
     const data = {
       task: {
-        id: 'trial-0001', state, current_stage: 'Plan', feature, also_read, merge_review, title,
+        id: 'trial-0001', project: 'trial', stage_time: { working_ms: 480000, waiting_ms: 3600000 }, state, current_stage: 'Plan', feature, also_read, merge_review, title,
         stages: [{ name: 'Plan', state: 'waiting on you', label: 'Waiting for plan approval', waiting_ms: 5370 * 60000 }],
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
@@ -324,7 +326,8 @@ test('the task top card places the feature picker beside the other side actions'
       latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : [],
     };
     return taskTop({ data, featureMove }, {
-      esc: String, clock: String, md: empty, breadcrumb: '', projectName: () => 'Other project', categoryControls: '', trialBadge: '',
+      esc: String, clock: String, md: empty, breadcrumb: '', projectName: (id: string) => id === 'trial' ? 'Trial' : 'Other project',
+      stateWord: (t: { state: string }) => t.state === 'done' ? 'Done' : 'Plan ready for you', stateClass: () => 'tone-quiet', categoryControls: '', trialBadge: '',
       featureControls: taskFeatureControls(data, String), latestRetry: null, reviewGate: null, activeRounds: [],
       updateHint: '', live: false, statusSentence: empty, folderPath: empty, reviewFindings: empty, agentNote: empty,
       actionsHtml: empty, backlogControls: () => '<button>Move to backlog</button>',
@@ -338,12 +341,13 @@ test('the task top card places the feature picker beside the other side actions'
   assert.match(html, /<div class="stage-side">(?:(?!<\/div>)[\s\S])*Move to backlog[\s\S]*?Add a note[\s\S]*?<summary>Add to a feature<\/summary>/);
   assert.match(html, /<option value="feature\/offline">Offline reading<\/option>/);
   const moved = render('feature/offline', { id: 'trial-0001', branch: 'feature/offline', name: 'Offline reading', state: 'done' });
-  assert.match(moved, /trial-0001<\/button>\s*<span>Offline reading<\/span>/);
+  assert.match(moved, /1 h 8 min in total<\/span>\s*<span>Offline reading<\/span>/);
   assert.match(moved, /role="status">Moved to Offline reading<\/p>/);
   assert.match(moved, /<summary>Move to another feature<\/summary>/);
-  assert.doesNotMatch(html, /class="state good">Finished<\/span>/);
+  assert.match(html, /trial-0001<\/button>\s*<span>Trial<\/span>\s*<span>Full process<\/span>\s*<span class="state tone-quiet">Plan ready for you<\/span>\s*<span title="8 min working, 1 h waiting">1 h 8 min in total<\/span>/);
+  assert.doesNotMatch(html, /Work has not started|Started <time|waiting so far/);
   assert.doesNotMatch(html, /Can also read/);
-  assert.match(render(undefined, undefined, 'done'), /<header class="page-head task-heading">[\s\S]*?class="state good">Finished<\/span>[\s\S]*?<\/header>/);
+  assert.match(render(undefined, undefined, 'done'), /<header class="page-head task-heading">[\s\S]*?class="state tone-quiet">Done<\/span>[\s\S]*?<\/header>/);
   assert.match(render(undefined, undefined, 'done', ['other']), /<span>Can also read: Other project<\/span>/);
   const merge = render(undefined, undefined, 'stuck', undefined, { checks: { passed: ['Tests'] } });
   assert.match(merge, /data-stage-state="wait"[\s\S]*Merge ready for your review[\s\S]*href="#merge-review">Merge review/);
@@ -414,22 +418,25 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
     Verify: { checks: [{ key: 'tests', name: 'Tests', status: 'running', duration_ms: 30000, remaining_ms: 60000 }] },
   });
   assert.equal((running.match(/data-task-stage=/g) || []).length, 5);
-  assert.match(running, /data-task-stage="Build"[^>]*aria-current="step"[^>]*title="In progress\. About 2 min left\. 0 min working, 0 min waiting\."[^>]*>[\s\S]*?<span class="stage-label">In progress\. About 2 min left<\/span>/);
+  assert.match(running, /class="stage-track stage-steps"/);
+  assert.doesNotMatch(running, /class="stage-label"/);
+  assert.match(running, /aria-current="step"\s+aria-label="Build, In progress\. About 2 min left"\s+title="In progress\. About 2 min left\. 0 min working, 0 min waiting\."[^>]*>\s*<strong>Build<\/strong>\s*<\/button>/);
+  assert.match(running, /<\/div>\s*<p class="stage-current hint">About 2 min left<\/p>/);
   assert.match(running, /data-task-stage="Verify"[\s\S]*?aria-pressed="true"/);
   assert.match(running, /data-check-status="running">Running[\s\S]*?Tests[\s\S]*?1 min so far, about 1 min left/);
 
   const ready = rail('ready', 'You', null, {
-    You: { state: 'waiting on you', holder: 'you', label: 'Waiting for your review.' },
+    You: { state: 'waiting on you', holder: 'you', waiting_ms: 9 * 86400000, label: 'Waiting for your review.' },
   }, { controls: '<button class="primary">Accept</button>' });
   assert.match(ready, /data-task-stage="You"[\s\S]*?data-stage-state="wait" aria-pressed="true"/);
-  assert.match(ready, /id="task-stage-you-panel" aria-labelledby="task-stage-you">[\s\S]*?Held by you[\s\S]*?Yours[\s\S]*?Accept/);
+  assert.match(ready, /id="task-stage-you-panel" aria-labelledby="task-stage-you">[\s\S]*?Waiting on you for 9 days[\s\S]*?Yours[\s\S]*?Accept/);
 
   const approving = rail('plan-ready', 'Plan', null, {
     Plan: { state: 'waiting on you', holder: 'you', label: 'Plan ready' },
     Build: { expected_ms: 2400000 },
   }, { compact: true });
-  assert.match(approving, /data-stage-state="wait" aria-pressed="false"[\s\S]*?Waiting for your approval<\/span>/);
-  assert.match(approving, /data-task-stage="Build"[\s\S]*?About 40 min<\/span>/);
+  assert.match(approving, /data-stage-state="wait" aria-pressed="false"[\s\S]*?Waiting for your approval<\/p>/);
+  assert.match(approving, /data-task-stage="Build"[\s\S]*?aria-label="Build, About 40 min"/);
   assert.match(approving, /class="card stage-detail" hidden/);
 
   const stuck = rail('stuck', 'Verify', null, {
@@ -442,16 +449,16 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
     Plan: { state: 'skipped', label: 'Skipped, quick change' },
     Build: { state: 'in progress', label: 'Build in progress' },
   });
-  assert.match(quick, /data-task-stage="Plan"[\s\S]*?data-stage-state="idle" aria-pressed="true"[\s\S]*?Skipped, quick change/);
+  assert.match(quick, /data-task-stage="Plan"[\s\S]*?data-stage-state="idle" aria-pressed="true"[^>]*?Skipped, quick change[^>]*?data-skipped/);
   assert.match(quick, /id="task-stage-plan-panel" aria-labelledby="task-stage-plan">[\s\S]*?Not needed/);
-  assert.match(quick, /data-task-stage="Build"[^>]*>(?:(?!<\/button>)[\s\S])*?<span class="stage-label">In progress<\/span>/);
+  assert.match(quick, /<p class="stage-current hint">In progress<\/p>/);
 
   const landed = rail('done', 'Ship', null, Object.fromEntries(
     ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => [name, { state: 'done', label: 'Done, took 1 min', working_ms: 60000 }]),
   ));
   assert.equal((landed.match(/data-stage-state="done"/g) || []).length, 5);
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?1 min working/);
-  assert.match(landed, /<span class="stage-label">Done, took 1 min<\/span>/);
+  assert.match(landed, /<p class="stage-current hint">Done, took 1 min<\/p>/);
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?<p>Took 1 min\.<\/p>/);
 });
 

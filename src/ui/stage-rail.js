@@ -77,21 +77,21 @@ export function stageStatePill(state) {
     : `<span class="state good">${stageWords.done}</span>`;
 }
 
-function taskHeading(task, breadcrumb, { esc, clock, featureName, projectName }) {
-  const { id, title, lane, started_at, stage_time } = task;
+function taskHeading(task, breadcrumb, { esc, featureName, projectName, stateWord, stateClass }) {
+  const { id, title, lane, stage_time = {} } = task;
+  const total = (stage_time.working_ms || 0) + (stage_time.waiting_ms || 0);
   return `<header class="page-head task-heading">${breadcrumb}<h1>${esc(title)}</h1>
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(id)}" aria-label="Copy task number ${esc(id)}" aria-live="polite">${esc(id)}</button>
+      <span>${esc(projectName(task.project))}</span>
+      <span>${task.kind === "research" ? "Research" : lane === "fast" ? "Quick change" : "Full process"}</span>
+      <span class="state ${stateClass(task)}">${esc(stateWord(task))}</span>
+      <span title="${measured(stage_time)}">${duration(total)} in total</span>
       ${featureName ? `<span>${esc(featureName)}</span>` : ""}
       ${task.also_read?.length ? `<span>Can also read: ${esc(task.also_read.map(projectName).join(", "))}</span>` : ""}
-      <span>${lane === "fast" ? "Quick change" : "Full process"}</span>
-      ${task.state === "done" ? '<span class="state good">Finished</span>' : ""}
-      ${started_at ? `<span>Started <time datetime="${esc(started_at)}">${esc(clock(started_at))}</time></span>` : "<span>Work has not started</span>"}
-      <span>${measured(stage_time || {})} so far</span>
     </div></header>`;
 }
 
-function stageTime(stage) {
-  const actual = measured(stage);
+function stageTime(stage, actual = measured(stage)) {
   if (stage.expected_ms == null || stage.state === "waiting on you") return `${actual}.`;
   const expected = `Usually takes ${duration(stage.expected_ms)}`;
   const left = stage.expected_ms - (stage.working_ms || 0);
@@ -149,27 +149,34 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   const id = stage => subject.toLowerCase() + "-stage-" + stage.name.toLowerCase().replaceAll(" ", "-");
   const running = live && stages.find(stage => subject === "Task" && present(stage) && stage.state === "in progress" && !failed(stage) && !stop);
   const showActions = live && running?.name === active && runningActions;
+  const slim = subject === "Task" && task.kind !== "batch";
+  let currentLine = "";
   return `<section class="task-stages stack" aria-label="${esc(subject)} progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
-    <div class="stage-track" role="group" aria-label="${esc(subject)} stages">
+    <div class="stage-track${slim ? " stage-steps" : ""}" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
         const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
         const line = mergeWait(stage) ? mergeReadyHeadline : present(stage) && stop ? `${status}. ${stop.reason}`
           : labelFor ? labelFor(stage, status) : compact && present(stage) ? "Waiting for your approval"
           : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);
+        if (slim && present(stage)) currentLine = line.startsWith(status + ". ") ? line.slice(status.length + 2) : line;
         return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
           data-stage-state="${failed(stage) ? "failed" : mergeWait(stage) || present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
           aria-controls="${id(stage)}-panel"${present(stage) && stop ? " data-stage-stop" : ""}${present(stage) ? ' aria-current="step"' : ""}
+          ${slim ? `aria-label="${esc(stage.name + ", " + line)}"${stage.state === "skipped" ? " data-skipped" : ""}` : ""}
           title="${esc(labelFor ? line : `${line.replace(/\.$/, "")}. ${/\bleft\b/.test(line) ? measured(stage) + "." : stageTime(stage)}`)}">
           <strong>${esc(stage.name)}</strong>
-          <span class="stage-label">${esc(line)}</span>
+          ${slim ? "" : `<span class="stage-label">${esc(line)}</span>`}
         </button>`;
       }).join("")}
     </div>
+    ${currentLine ? `<p class="stage-current hint">${esc(currentLine)}</p>` : ""}
     <div class="card stage-detail${running && running.name === active ? " running-card" : ""}"${active ? "" : " hidden"}>
       <div>${stages.map(stage => {
         const selected = stage.name === active;
         const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
           : [stage.holder?.agent, stage.holder?.model].filter(Boolean).join(", ") || "Foreman";
+        const holderLine = slim && stage.state === "waiting on you" ? `Waiting on you for ${duration(stage.waiting_ms)}.`
+          : `Held by ${holder}. ${stageTime(stage, slim && !stage.working_ms ? duration(stage.waiting_ms) + " waiting" : measured(stage))}`;
         const activeStop = present(stage) && stop;
         const explanation = activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took ");
         const step = {
@@ -187,9 +194,9 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         }
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
           ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
-          ${showHolder && !activeStop ? `<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}
+          ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
           ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
-          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}`}
+          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">${esc(holderLine)}</p>` : ""}`}
           ${activeStop && stop.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command, then press Run checks again.</p>` : ""}
           ${stage === running && !stage.checks?.length ? "" : `<ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
             <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
@@ -274,7 +281,7 @@ export function runningActionRow(t, backlogControls, sideActions, featureControl
 }
 
 export function taskTop(page, {
-  esc, clock, md, breadcrumb, projectName, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
+  esc, clock, md, breadcrumb, projectName, stateWord, stateClass, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
   updateHint, live, activity = page.data.latest_activity, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
   taskLinks, taskEditor, imagePreview, tnum, mergeReview = "",
 }) {
@@ -320,7 +327,7 @@ export function taskTop(page, {
     </details>`;
   const request = `<div class="prose">${md(t.request) || '<p class="empty">No details were given.</p>'}</div>`;
   return `
-    ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data), projectName })}
+    ${taskHeading(t, breadcrumb, { esc, featureName: taskFeatureName(data), projectName, stateWord, stateClass })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
     ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
       controls: approving ? "" : (reviewingMerge ? '<div class="actions"><a class="btn board-primary" href="#merge-review">Merge review</a></div>' : "") + stageControls, side: approving ? "" : stageSide, compact: approving })}
