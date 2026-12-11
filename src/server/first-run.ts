@@ -57,7 +57,7 @@ export async function applyRecommended(store: ForemanStore) {
   return { applied, kept };
 }
 
-export async function setupStatus(store: ForemanStore, loginItem: LoginItem, finishOnly = false) {
+export async function setupStatus(store: ForemanStore, loginItem: LoginItem, finishOnly = false, refreshAgents = false, local = true) {
   const marker = await store.path('setup.json');
   const recorded = async () => Boolean(JSON.parse(await textFile(marker, '{}')).finished_at);
   const saved = await recorded();
@@ -69,7 +69,7 @@ export async function setupStatus(store: ForemanStore, loginItem: LoginItem, fin
   if (finishOnly && !projects.length) return { finished: false };
   const missing: string[] = [], settings = await store.readSettings(missing), folder = worktreeRoot(settings);
   const [providers, git] = await Promise.all([
-    providerState(store, settings, false, tasks),
+    providerState(store, settings, refreshAgents, tasks),
     promisify(execFile)('git', ['--version'], { timeout: 5000 }).then(() => true, () => false),
   ]);
   const mac = { node: process.versions.node, nodeReady: Number.parseInt(process.versions.node) >= 26, git };
@@ -88,7 +88,7 @@ export async function setupStatus(store: ForemanStore, loginItem: LoginItem, fin
     })),
   ]);
   return {
-    mac: { ...mac, fix: { node: mac.nodeReady ? null : fixPreview('node'), git: git ? null : fixPreview('git') } },
+    mac: { ...mac, fix: local ? { node: mac.nodeReady ? null : fixPreview('node'), git: git ? null : fixPreview('git') } : undefined },
     providers, ready, finished, projects: projects.length, tasks: tasks.length, firstProject: projects[0]?.id,
     copies: { folder, backup: backup ?? 'unknown', advice: timeMachineAdvice(folder) }, login,
     extras: { jira: connections.find(row => row.jira)?.project, telegram: connections.find(row => row.telegram)?.project, gitleaks: Boolean(scanner) },

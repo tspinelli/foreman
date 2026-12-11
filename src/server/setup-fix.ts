@@ -1,9 +1,11 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { chmod } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import type { IncomingMessage } from 'node:http';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { shellQuote } from '../core/files.ts';
+import { atomicWrite, shellQuote } from '../core/files.ts';
 import { ForemanError } from '../core/types.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 import { body } from './http.ts';
@@ -20,12 +22,12 @@ export function fromThisMac(req: Pick<IncomingMessage, 'method' | 'headers' | 's
   return origin === 'http://' + host.toLowerCase() || origin === 'https://' + host.toLowerCase();
 }
 
-type Step = 'node' | 'git';
+type Step = 'node' | 'git' | 'claude' | 'codex';
 type Command = [string, ...string[]];
 const quote = (s: string) => /^[\w@/:.=-]+$/.test(s) ? s : shellQuote(s);
 const display = (cmd: Command) => cmd.map(quote).join(' ');
 const startWith = (binary: string) => `PATH=${quote(dirname(binary))}:"$PATH" npm start`;
-const childEnv = () => ({ ...subscriptionEnvironment(), NONINTERACTIVE: '1', SUDO_ASKPASS: '/usr/bin/false' });
+const childEnv = (): NodeJS.ProcessEnv => ({ ...subscriptionEnvironment(), NONINTERACTIVE: '1', SUDO_ASKPASS: '/usr/bin/false' });
 const machine = {
   home: homedir(), executable: process.execPath, exists: existsSync,
   miseData: resolve(process.env.MISE_DATA_DIR || join(homedir(), '.local/share/mise')), node: process.versions.node,
@@ -41,7 +43,7 @@ const machine = {
   }).trim(),
 };
 type Machine = typeof machine;
-type Plan = { manager: string; label: string; command: string; installs: boolean; next: string; commands: Command[]; executable?: () => string };
+type Plan = { manager: string; label: string; command: string; installs: boolean; next: string; commands: Command[]; binary?: string; stable?: string; executable?: () => string };
 const probes = new WeakMap<Machine, Map<string, string>>();
 
 function probe(mac: Machine, command: Command) {
@@ -57,20 +59,42 @@ function probe(mac: Machine, command: Command) {
   return results.get(key)!;
 }
 
+// Compare against the executable Node will report after restart, including behind a Volta shim.
+function installedNode(binary: string, version: string, mac = machine) {
+  if (binary === join(mac.home, '.volta/bin/node')) {
+    const release = version.match(/^v(\d+\.\d+\.\d+)$/)?.[1];
+    if (!release) throw new Error('Could not identify the Node version installed by Volta. Check the output and try again.');
+    binary = join(mac.home, '.volta/tools/image/node', release, 'bin/node');
+    if (!mac.exists(binary)) throw new Error('Could not find the Node installed by Volta. Check the install and try again.');
+  }
+  return mac.resolve(binary);
+}
+
 function plan(manager: string, label: string, commands: Command[], next: string, executable?: () => string): Plan {
   return { manager, label, commands, command: commands.map(display).join(' && '), next, installs: Boolean(executable) || manager === 'apple', executable };
 }
 
 export function setupPlan(step: Step, mac: Machine = machine): Plan {
   if (step === 'git') return plan('apple', 'Install Git', [['/usr/bin/xcode-select', '--install']], 'macOS shows its own install window. Follow it, then come back here.');
+  if (step === 'claude' || step === 'codex') {
+    const brew = mac.findCommand('brew') ?? ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'].find(mac.exists);
+    const name = step === 'claude' ? 'Claude' : 'Codex';
+    const npm = join(dirname(mac.executable), 'npm');
+    if (!brew && !mac.exists(npm)) throw new ForemanError('Homebrew and npm are missing. Install one on this Mac, then try again.');
+    const command: Command = brew ? [brew, 'install', '--cask', step === 'claude' ? 'claude-code' : 'codex']
+      : [npm, 'install', '-g', step === 'claude' ? '@anthropic-ai/claude-code' : '@openai/codex'];
+    return plan(brew ? 'homebrew' : 'npm', 'Install ' + name, [command], name + ' is installed. Sign in next.',
+      () => mac.findCommand(step) ?? join(dirname(brew ?? npm), step));
+  }
   const path = mac.resolve(mac.executable), install = nodeInstallPlan(mac, path);
   let preferred: string | undefined;
   try { preferred = install.executable?.(); } catch { /* No installed binary in this manager's folder. */ }
   for (const binary of new Set([preferred, '/opt/homebrew/bin/node', '/opt/homebrew/opt/node/bin/node', '/usr/local/bin/node', '/usr/local/opt/node/bin/node'])) {
-    if (!binary || !mac.exists(binary) || mac.resolve(binary) === path) continue;
-    const major = Number(probe(mac, [binary, '--version']).match(/^v(\d+)\./)?.[1]);
-    if (major >= 26) return { manager: 'existing', label: '', commands: [], installs: false, command: startWith(binary),
-      next: `Node ${major} is already installed at ${binary}, but Foreman was started with Node ${mac.node} from ${mac.executable}. Press Control-C in the Terminal running Foreman, then run this command in the Foreman folder. A Restart Foreman button comes in a later update.` };
+    if (!binary || !mac.exists(binary)) continue;
+    const version = probe(mac, [binary, '--version']);
+    const major = Number(version.match(/^v(\d+)\./)?.[1]);
+    if (major >= 26) return { manager: 'existing', binary: installedNode(binary, version, mac), stable: binary, label: '', commands: [], installs: false, command: startWith(binary),
+      next: `Node ${major} is already installed at ${binary}, but Foreman was started with Node ${mac.node} from ${mac.executable}. Use the setup button below to switch to it.` };
   }
   return install;
 }
@@ -128,27 +152,58 @@ export function fixPreview(step: Step) {
   return { label, command, installs, next };
 }
 
-export function restartText(binary: string, preferBinary = false, mac = machine, uid = process.getuid!()) {
-  const plist = join(mac.home, 'Library/LaunchAgents/dev.foreman.plist');
-  const intro = `Node 26 or newer is installed at ${binary}. Foreman needs to restart to use it. `;
-  if (!mac.exists(plist)) {
-    const start = preferBinary ? startWith(binary) : 'npm start';
-    return intro + `Press Control-C in the Terminal running Foreman, open a new Terminal window, then run ${start} in the Foreman folder.`;
+export function loginNode(home = machine.home, mac = machine) {
+  const plist = join(home, 'Library/LaunchAgents/dev.foreman.plist');
+  if (mac.exists(plist)) {
+    try { return mac.readCommand(['/usr/bin/plutil', '-extract', 'ProgramArguments.0', 'raw', '-o', '-', plist]); } catch { /* Unreadable login item. */ }
   }
-  const domain = 'gui/' + uid;
-  if (mac.readCommand(['/usr/bin/plutil', '-extract', 'ProgramArguments.0', 'raw', '-o', '-', plist]) === binary)
-    return intro + `The login item already uses this Node. Run this in Terminal:\nlaunchctl kickstart -k ${domain}/dev.foreman`;
-  return intro + `Foreman starts at login with the old Node. In the Foreman folder, run:\nlaunchctl bootout ${domain}/dev.foreman\n${quote(binary)} scripts/install-login-item.ts\nlaunchctl bootstrap ${domain} ~/Library/LaunchAgents/dev.foreman.plist`;
+  return '';
 }
 
-type Job = { step: Step; state: 'running' | 'done' | 'failed' | 'needs you'; command: string; output: string; message: string; verified?: string };
-const launch = (cmd: Command) => spawn(cmd[0], cmd.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd: homedir(), env: childEnv() });
+// A login item on a stable link (Homebrew's bin/node) already runs the new Node once the link points at it.
+export function loginUses(node: string, target: string, stable = target, mac = machine) {
+  return Boolean(node && target && (node === stable || mac.resolve(node) === target));
+}
+
+export function restartText(binary: string, mac = machine, stable = binary) {
+  const node = loginNode(mac.home, mac);
+  return `Node 26 or newer is installed at ${binary}. ` + (node && !loginUses(node, binary, stable, mac)
+    ? 'Choose Start at login with the new Node to update the login item and restart Foreman.'
+    : 'Choose Restart Foreman to use it.');
+}
+
+export async function signIn(agent: unknown, cacheDir: string, open = (cmd: string, args: string[]): Promise<unknown> =>
+  promisify(execFile)(cmd, args, { env: childEnv() })) {
+  if (agent !== 'claude' && agent !== 'codex') throw new ForemanError('Choose Claude or Codex.');
+  const path = join(cacheDir, `sign-in-${agent}.command`);
+  await atomicWrite(path, '#!/bin/zsh -l\n' + (agent === 'claude' ? 'claude /login' : 'codex login') + '\n');
+  await chmod(path, 0o755);
+  await open('/usr/bin/open', ['-a', 'Terminal', path]);
+}
+
+type Job = { step: Step; state: 'running' | 'done' | 'failed' | 'needs you'; command: string; output: string; message: string; verified?: string; stable?: string };
+const launch = (cmd: Command) => {
+  const env = childEnv();
+  // npm's shebang also needs the Node beside this npm on PATH.
+  if (cmd[0] === join(dirname(process.execPath), 'npm')) env.PATH = dirname(process.execPath) + delimiter + (env.PATH ?? '');
+  return spawn(cmd[0], cmd.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd: homedir(), env });
+};
 export class SetupFix {
   job: Job | null = null;
+  #node() {
+    if (this.job?.verified) return { verified: this.job.verified, stable: this.job.stable ?? this.job.verified };
+    const existing = Number.parseInt(machine.node) < 26 ? setupPlan('node') : undefined;
+    return existing?.binary ? { verified: existing.binary, stable: existing.stable ?? existing.binary } : undefined;
+  }
+  /** The resolved Node that Foreman reports as its path after restarting. */
+  restartTarget() { return this.#node()?.verified ?? ''; }
+  /** The unresolved path to write into the login item, so a Homebrew upgrade does not remove it. */
+  loginTarget() { return this.#node()?.stable ?? ''; }
+  loginCurrent(node: string) { return loginUses(node, this.restartTarget(), this.loginTarget() || undefined); }
   async request(req: IncomingMessage) {
     if (!fromThisMac(req)) throw new ForemanError('Open setup on this Mac to run that command.', 403);
     const { step } = await body(req);
-    if (step !== 'node' && step !== 'git') throw new ForemanError('Choose Node or Git.');
+    if (step !== 'node' && step !== 'git' && step !== 'claude' && step !== 'codex') throw new ForemanError('Choose Node, Git, Claude or Codex.');
     if (step === 'node' && Number.parseInt(process.versions.node) >= 26) throw new ForemanError('This Node is already ready.', 409);
     return this.start(step, setupPlan(step));
   }
@@ -205,11 +260,14 @@ export class SetupFix {
       if (fix.executable) {
         const binary = fix.executable();
         const version = await execute([binary, '--version']);
-        if (!(Number(version.match(/^v(\d+)\./)?.[1]) >= 26)) throw new Error(`Expected Node 26 or newer at ${binary}, but found ${version || 'no version'}.`);
-        job.verified = binary;
-        job.message = restart(binary, ['official', 'none'].includes(fix.manager));
+        if (step === 'node') {
+          if (!(Number(version.match(/^v(\d+)\./)?.[1]) >= 26)) throw new Error(`Expected Node 26 or newer at ${binary}, but found ${version || 'no version'}.`);
+          job.verified = installedNode(binary, version);
+          job.stable = binary;
+          job.message = restart(job.verified, undefined, binary);
+        }
       } else if (step === 'node') {
-        job.message += ' After installing Node, restart Foreman from a new Terminal window to use it.';
+        job.message += ' After installing Node, come back here to restart Foreman.';
       }
       job.state = 'done';
     })().catch(error => {

@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import type { spawn } from 'node:child_process';
+import { LoginItem, reloadCommand } from '../src/server/login-item.ts';
+import { SetupFix } from '../src/server/setup-fix.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -113,4 +117,43 @@ test('disabling the launchd-owned process responds before bootout can stop it', 
   while (f.exits() !== 1 && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
   await assert.rejects(readFile(f.state), { code: 'ENOENT' });
   assert.equal(f.exits(), 1);
+});
+
+test('a verified Node rewrites the login item and reloads it; other paths are refused', async t => {
+  const f = await loginFixture(t), node = '/verified/bin/node';
+  t.mock.method(SetupFix.prototype, 'restartTarget', () => node);
+  t.mock.method(SetupFix.prototype, 'loginTarget', () => '/stable/bin/node');
+  // The HTTP fixture can use an in-memory socket with no peer address.
+  f.server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
+  const change = (path: string, headers: Record<string, string> = {}) => f.fetch(f.base + '/api/settings/login-item', {
+    method: 'POST', headers: { Origin: f.base, ...headers }, body: JSON.stringify({ enabled: true, node: path }),
+  });
+  assert.equal((await change(node, { 'X-Forwarded-For': '192.0.2.1' })).status, 403);
+  assert.equal((await change('/unverified/node')).status, 400);
+  await assert.rejects(readFile(f.plist), { code: 'ENOENT' });
+  await writeFile(f.state, '999999');
+  assert.equal((await change(node)).status, 200);
+  assert.ok((await readFile(f.plist, 'utf8')).includes('<key>ProgramArguments</key><array><string>/stable/bin/node</string>'));
+  const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(calls.slice(-2), [['bootout', 'gui/501/dev.foreman'], ['bootstrap', 'gui/501', f.plist]]);
+
+  await writeFile(f.state, String(process.pid));
+  const child = Object.assign(new EventEmitter(), { unref: t.mock.fn() });
+  const spawnReload = t.mock.fn(() => child);
+  const item = new LoginItem({ home: f.root, checkout: f.root, launchctl: join(f.root, 'launchctl'), uid: 501,
+    loginPath: '/usr/bin', spawnReload: spawnReload as unknown as typeof spawn });
+  const result = await item.change(true, node);
+  assert.equal(result.stop, true);
+  assert.equal(result.reload, f.plist);
+  assert.equal(await readFile(f.state, 'utf8'), String(process.pid));
+  assert.equal(spawnReload.mock.callCount(), 0);
+  const failed = t.mock.fn();
+  item.afterResponse(true, result.reload, failed);
+  const command = reloadCommand(item.job, item.domain, f.plist);
+  assert.deepEqual(command, ['/bin/sh', ['-c', '/bin/sleep 1; /bin/launchctl bootout "$1" && /bin/launchctl bootstrap "$2" "$3"', 'foreman-reload', 'gui/501/dev.foreman', 'gui/501', f.plist]]);
+  assert.deepEqual(spawnReload.mock.calls[0].arguments, [...command, { detached: true, stdio: 'ignore' }]);
+  assert.equal(child.unref.mock.callCount(), 1);
+  child.emit('close', 1);
+  assert.equal(failed.mock.callCount(), 1);
+  assert.ok(item.needsReload);
 });

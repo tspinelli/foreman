@@ -1,7 +1,7 @@
 import { realpath, readFile, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -14,7 +14,8 @@ import type { RunningCheck } from '../worker/build-queue.ts';
 
 type Receipt = { previous: string; since: string; updates: number; tasks: { id: string; title: string }[] };
 type Update = { pending_since?: string; pending_latest?: string; pending_changes?: number; restart_requested?: boolean; restart_notice?: string; prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
-type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean) => void; reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; restartBlocked?: () => string | undefined; restartBusy?: () => boolean; restartWork?: () => RunningCheck[]; resume?: () => void; refreshUi?: () => void };
+type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean, node?: string) => void;
+  reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; restartBlocked?: () => string | undefined; restartBusy?: () => boolean; restartWork?: () => RunningCheck[]; resume?: () => void; refreshUi?: () => void };
 const minute = 60000;
 const restartWait = 5 * minute;
 const minimumCheckLimit = 60 * minute;
@@ -51,6 +52,11 @@ function scratchUpdates(root: string) {
       return path && path !== '..' && !path.startsWith('../') && !isAbsolute(path);
     });
   } catch { return false; }
+}
+export function reexecNode(node = process.execPath) {
+  const env = node === process.execPath ? process.env : { ...process.env,
+    PATH: [dirname(node), process.env.PATH].filter(Boolean).join(delimiter) };
+  process.execve!(node, [node, ...process.execArgv, ...process.argv.slice(1)], env);
 }
 export class SelfUpdate {
   store: ForemanStore; options: Options; root: string; enabled: boolean;

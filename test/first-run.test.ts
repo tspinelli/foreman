@@ -6,7 +6,7 @@ import { updateSecrets } from '../src/core/settings.ts';
 import { defaultSettings } from '../src/core/store.ts';
 import { quickChangeLimits } from '../src/worker/config.ts';
 import { recordProviderProbe } from '../src/worker/providers.ts';
-import { setupHtml } from '../src/ui/page-setup.js';
+import { setupActionReady, setupHtml, waitForSetup } from '../src/ui/page-setup.js';
 import { addSampleProject, fixture } from './server-fixture.ts';
 
 const fresh = (t: test.TestContext) => fixture(t, undefined, { sample: false, inMemory: true });
@@ -41,7 +41,7 @@ test('only the next unfinished step opens and Later starts folded until setup is
 });
 
 test('one usable agent can finish setup and optional connections only expose their status', async t => {
-  const { store, dir, json } = await fresh(t);
+  const { store, dir, json, server } = await fresh(t);
   await addSampleProject(store, dir);
   await recordProviderProbe(store, await store.readSettings(), 'claude', { installed: true, signed_in: false });
   const dummy = 'private-fixture-value';
@@ -56,11 +56,29 @@ test('one usable agent can finish setup and optional connections only expose the
   const marker = await readFile(await store.path('setup.json'), 'utf8');
   assert.ok(Date.parse(JSON.parse(marker).finished_at));
   await recordProviderProbe(store, await store.readSettings(), 'codex', { installed: false });
-  assert.equal((await json('/api/setup')).data.ready, false);
+  const missing = (await json('/api/setup')).data;
+  assert.equal(missing.ready, false);
+  const local = setupHtml({ ...missing, local: true, login: { active: false } });
+  assert.match(local, /Sign in to Claude/);
+  assert.match(local, /Install Codex/);
+  assert.match(local, /Turn on start at login/);
+  assert.doesNotMatch(local, /Copy login command/);
+  const remote = setupHtml({ ...missing, local: false });
+  assert.match(remote, /Open setup on the Mac/);
+  assert.doesNotMatch(remote, /data-setup-action|data-setup-fix|Node paths/);
+  assert.equal(missing.mac.path, undefined);
+  assert.equal(missing.login?.node, undefined);
+  assert.equal(missing.restart, undefined);
+  server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
+  const refreshed = (await json('/api/setup?agents=1')).data;
+  assert.equal(refreshed.mac.path, process.execPath);
+  assert.equal(refreshed.providers.claude.signed_in, true);
+  assert.equal(refreshed.providers.codex.installed, true);
   assert.equal((await json('/api/setup?finished')).data.finished, true);
   assert.equal(await readFile(await store.path('setup.json'), 'utf8'), marker);
   const complete = setupHtml({ ...data, copies: { ...data.copies, backup: 'excluded' }, login: { active: true, installed: true }, extras: { ...data.extras, telegram: 'ibird-react', gitleaks: true } });
   assert.match(complete, /You're set up/);
+  assert.doesNotMatch(complete, /Turn on start at login/);
   assert.match(complete, /<details class="adv"><summary>Setup checklist/);
 });
 
@@ -103,4 +121,21 @@ test('a board with existing tasks stays finished without a marker or a usable ag
   assert.equal(data.finished, true);
   assert.equal(data.ready, false);
   await assert.rejects(readFile(await store.path('setup.json')), { code: 'ENOENT' });
+});
+
+test('waitForSetup keeps polling through errors and stale answers', async () => {
+  const target = '/new/node', ready = (s: unknown) => setupActionReady('repair', target, s);
+  const status = (path: string, node: string, active = true) => ({ mac: { path, nodeReady: true }, login: { node, active } });
+  const updated = status(target, target);
+  const replies = [new Error('Restarting'), status('/old/node', target), status(target, '/old/node'), status(target, target, false), updated];
+  const options = {
+    wait: async (ms: number) => { assert.equal(ms, 2000); }, current: () => true, ready,
+    call: async (path: string) => { assert.equal(path, '/api/setup'); const next = replies.shift(); if (next instanceof Error) throw next; return next; },
+  };
+  assert.deepEqual(await waitForSetup(options), { status: updated });
+  assert.equal(replies.length, 0);
+  assert.ok(setupActionReady('repair', target, status(target, '/stable/node'), '/stable/node'));
+  const timeout = await waitForSetup({ ...options, call: async () => status('/old/node', target), tries: 2 });
+  assert.ok(timeout.message);
+  assert.match(timeout.message, /Reopen setup to check its status/);
 });

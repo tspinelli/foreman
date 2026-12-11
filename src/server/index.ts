@@ -1,4 +1,4 @@
-import { SelfUpdate } from './self-update.ts';
+import { reexecNode, SelfUpdate } from './self-update.ts';
 import { LoginItem } from './login-item.ts';
 import { readFile } from 'node:fs/promises';
 import { Telegram } from '../integrations/telegram.ts';
@@ -41,8 +41,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     trying = new TryManager(store);
     await trying.recover();
     worker = new Worker(store);
-    const exit = (reexec?: boolean) => { setTimeout(() => { void stop().finally(() => {
-      if (reexec) process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)]);
+    const exit = (reexec?: boolean, node?: string) => { setTimeout(() => { void stop().finally(() => {
+      if (reexec) reexecNode(node);
       process.exit(0);
     }); }, 100); };
     selfUpdate = new SelfUpdate(store, { exit, reexec: typeof process.execve === 'function', launchd: async () => { try { return (await new LoginItem().inspect()).own; } catch { return false; } } });

@@ -4,10 +4,24 @@ const check = '<svg class="setup-check" width="18" height="18" viewBox="0 0 20 2
 const settingsLink = '<a href="/settings?section=agents">Review in Settings</a>';
 const details = (summary, html) => `<details class="adv"><summary>${summary}</summary>${html}</details>`;
 
-function providerLine(name, row) {
+const localHint = '<p class="hint">Open setup on the Mac running Foreman to make this change.</p>';
+const actionButton = (action, label) => `<button type="button" class="primary" data-setup-action="${action}">${label}</button>`;
+
+function providerLine(name, row, local, job) {
   const state = !row.on ? "Turned off" : row.installed === false ? "Missing" : row.problem === "auth" ? "Installed, sign-in needed"
     : row.signed_in ? "Installed and signed in" : "Sign-in unknown";
-  return `<li><strong>${name}</strong>: ${state}${row.on && row.problem && !["auth", "missing"].includes(row.problem) ? ". " + esc(row.why) : ""}</li>`;
+  const step = name.toLowerCase(), active = job?.step === step ? job : null;
+  let action = "";
+  if (local && row.on) {
+    if (row.installed === false || active?.state === "running" || !row.usable && ["failed", "needs you"].includes(active?.state)) {
+      action = fixAction(step, { label: "Install " + name }, active);
+      if (!active) action += `<p class="hint">Install ${name} on this Mac, then sign in with your subscription.</p>`;
+    } else if (row.problem === "auth") {
+      action = actionButton(step, "Sign in to " + name) + '<p class="hint">Terminal opens with the sign-in command. Choose your subscription, finish there, then come back here.</p>';
+      if (active?.state === "done") action = `<p role="status">${esc(active.message)}</p>` + action;
+    }
+  }
+  return `<li><strong>${name}</strong>: ${state}${row.on && row.problem && !["auth", "missing"].includes(row.problem) ? ". " + esc(row.why) : ""}${action ? `<div>${action}</div>` : ""}</li>`;
 }
 
 function recommendedBody(rec, result) {
@@ -26,51 +40,56 @@ function recommendedBody(rec, result) {
     ${choices ? `<ul>${choices}</ul>` : ""}</div>`;
 }
 
-function macBody(mac, local, job, error) {
-  const version = esc(mac.node);
-  const node = local && job?.verified ? `Foreman is still running Node ${version}` : `Node ${version} ${mac.nodeReady ? "is ready" : "needs an update to version 26 or newer"}`;
-  const status = `<p>${node}. ${mac.git ? "Git is installed." : "Git is missing."}</p>`;
-  const pending = ["git", "node"].filter(step => mac.fix?.[step]);
-  const steps = local ? [job?.state === "running" ? job.step : pending[0]].filter(Boolean) : pending;
-  const actions = steps.map(step => {
-    const fix = mac.fix[step], active = local && job?.step === step ? job : null;
-    const command = active?.state === "running" || active?.state === "needs you" ? active.command : fix?.command;
-    const copy = `<button type="button" class="quiet" data-copy="${esc(command)}">Copy command</button>`;
-    const output = active?.output ? `<pre class="log" data-log="setup" tabindex="0" aria-label="Command output"><code>${esc(active.output)}</code></pre>` : "";
-    const message = active?.message || fix?.next;
-    const failed = active?.state === "failed";
-    const note = message ? `<p class="${failed ? "inline-error" : "hint"} setup-message" role="${failed ? "alert" : "status"}">${esc(message)}</p>` : "";
-    const showCommand = `<pre><code>${esc(command)}</code></pre>`;
-    if (!local) return `${showCommand}<p class="hint">Run this command in Terminal on the Mac running Foreman.</p>${note}${copy}`;
-    if (active?.state === "needs you") return showCommand + note + copy;
-    if (active?.state === "done" && active.verified) return note;
-    if (active?.state === "running") return `${showCommand}<p role="status">Running…</p>${output}`;
-    return `${showCommand}${note}${failed ? output : ""}
-      ${failed && fix?.next ? `<p class="hint">${esc(fix.next)}</p>` : ""}
-      ${fix?.label || failed ? `<button type="button" class="primary" data-setup-fix="${step}">${failed ? "Try again" : esc(fix?.label)}</button>` : ""}
-      ${fix?.installs === false ? copy : ""}`;
-  });
-  const order = local && pending.length === 2 ? '<p class="hint">Install Git first. When it is ready, you can update Node here.</p>' : "";
-  return status + order + actions.join("") + (error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "");
+function fixAction(step, fix, active) {
+  const command = active?.command || fix?.command;
+  const copy = `<button type="button" class="quiet" data-copy="${esc(command)}">Copy command</button>`;
+  const output = active?.output ? `<pre class="log" data-log="setup" tabindex="0" aria-label="Command output"><code>${esc(active.output)}</code></pre>` : "";
+  const message = active?.message || fix?.next;
+  const failed = active?.state === "failed";
+  const note = message ? `<p class="${failed ? "inline-error" : "hint"} setup-message" role="${failed ? "alert" : "status"}">${esc(message)}</p>` : "";
+  const showCommand = command ? `<pre class="setup-message"><code>${esc(command)}</code></pre>` : "";
+  if (active?.state === "needs you") return showCommand + note + copy;
+  if (active?.state === "done" && active.verified) return note;
+  if (active?.state === "running") return `${showCommand}<p role="status">Running…</p>${output}`;
+  return `${showCommand}${note}${failed ? output : ""}
+    ${failed && fix?.next ? `<p class="hint">${esc(fix.next)}</p>` : ""}
+    ${fix?.label || failed ? `<button type="button" class="primary" data-setup-fix="${step}">${failed ? "Try again" : esc(fix?.label)}</button>` : ""}
+    ${fix?.installs === false ? copy : ""}`;
+}
+
+function macBody(mac, local, job, error, restart, login) {
+  const status = `<p>Node ${esc(mac.node)} ${mac.nodeReady ? "is ready" : "needs an update to version 26 or newer"}. ${mac.git ? "Git is installed." : "Git is missing."}</p>`;
+  if (!local) return status + localHint;
+  const paths = mac.path ? details("Node paths", `<p>Foreman runs <code class="file">${esc(mac.path)}</code>.</p>` +
+    (login?.node ? `<p>The login item uses <code class="file">${esc(login.node)}</code>.</p>` : "")) : "";
+  const step = job?.state === "running" && ["node", "git"].includes(job.step) ? job.step : mac.fix?.git ? "git" : mac.fix?.node && !restart ? "node" : "";
+  const action = step ? fixAction(step, mac.fix?.[step], job?.step === step ? job : null) : "";
+  const order = mac.fix?.git && mac.fix?.node ? '<p class="hint">Install Git first. When it is ready, you can update Node here.</p>' : "";
+  let change = "";
+  if (restart) {
+    const repair = restart.login === "old";
+    change = `<p class="hint">${repair ? "Your login item uses the old Node. Update it and restart Foreman in one step." : "The new Node is installed. Restart Foreman to use it."}</p>` +
+      actionButton(repair ? "repair" : "restart", repair ? "Start at login with the new Node" : "Restart Foreman");
+  }
+  return status + order + action + change + paths + (error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "");
 }
 
 export function setupHtml(status, result, job, error) {
   const { mac, providers, projects, firstProject, copies, login, extras, recommended, ready } = status;
-  const command = "npm run install-login-item";
   const available = ["Claude", "Codex"].filter(name => providers[name.toLowerCase()].usable);
   const agents = available.length;
   const projectUrl = id => id ? "/p/" + encodeURIComponent(id) + "/settings?section=connections" : "/projects/new";
   const extraLink = (name, project) => `<a href="${projectUrl(project || firstProject)}">${firstProject ? name + " settings" : "Add a project for " + name}</a>`;
   const defaultsReady = !recommended.fields.some(row => row.state === "missing");
-  const macState = !mac.git ? "Git is missing" : status.local && job?.state === "done" && job.verified ? "Restart Foreman to use the new Node"
+  const macState = !mac.git ? "Git is missing" : status.local && status.restart ? "Restart Foreman to use the new Node"
     : !mac.nodeReady ? "Node needs an update" : `Node ${esc(mac.node.split(".")[0])} and Git are ready`;
   const steps = [
     ["mac", "This Mac", macState, mac.nodeReady && mac.git, "Node runs the board on this Mac. Git gives each task a separate copy of your code.",
-      macBody(mac, status.local, job, error)],
+      macBody(mac, status.local, job, error, status.restart, login)],
     ["agents", "Agents", agents ? available.join(" and ") + " available" : "No agent available yet", agents > 0, "Claude and Codex use your subscriptions, never API keys. One signed-in agent can take your first task.",
-      `<ul>${providerLine("Claude", providers.claude)}${providerLine("Codex", providers.codex)}</ul>
+      `<ul>${providerLine("Claude", providers.claude, status.local, job)}${providerLine("Codex", providers.codex, status.local, job)}</ul>
       ${agents === 1 ? "<p>Foreman still works with one agent. Reviews use another model or a fresh session with that agent. When it hits a limit, work waits.</p>" : ""}
-      <a class="btn board-primary" href="/settings?section=agents">Check agents in Settings</a><p class="hint">Install and sign in to Claude Code or Codex in Terminal, then test its sign-in in Settings.</p>`],
+      <a class="btn board-primary" href="/settings?section=agents">Check agents in Settings</a>${!status.local ? localHint : ""}`],
     ["project", "First project", projects ? `${projects} ${projects === 1 ? "project" : "projects"} connected` : "No projects yet", projects > 0, "A project connects a local Git folder to the board. It gives your first task a place to run.",
       `<a class="btn board-primary" href="/projects/new">Add a project</a><p class="hint">Review what Foreman finds in your folder, then save it. Return to this checklist from Settings.</p>`],
     ["defaults", "Recommended settings", defaultsReady ? "Settings in place" : "Some values are missing", defaultsReady,
@@ -80,8 +99,8 @@ export function setupHtml(status, result, job, error) {
       ${details("Check the backup setting", `<p>${esc(copies.advice)}.</p>`)}
       <button class="primary" data-copy="${esc(copies.folder)}">Copy folder path</button>`],
     ["login", "Start at login", login === null ? "Start-at-login status is unavailable" : login.active ? "Start at login is on" : login.installed ? "Installed, but the login item is inactive" : "Start at login is off", login?.active === true, "Foreman can open when you sign in to your Mac. Your board will be available without starting it in Terminal.",
-      `<code>${command}</code><p class="hint">Run this in Terminal from the Foreman folder. Reload this page to check the result.</p>
-      <button type="button" class="primary" data-copy="${command}">Copy login command</button>`],
+      login?.active ? "" : !status.local ? localHint : actionButton("login", "Turn on start at login") +
+        '<p class="hint">Foreman will open automatically each time you log in to this Mac.</p>'],
     ["extras", "Optional extras", `${Object.values(extras).filter(Boolean).length} of 3 set up`, Boolean(extras.jira && extras.telegram && extras.gitleaks),
       "These tools connect tickets, send updates and check code for secrets. You can add any of them when you need it.",
       details("Check optional connections", `<ul><li><strong>Jira</strong>: ${extras.jira ? "Set up" : "Not set up"}. Bring tickets onto your board. ${extraLink("Jira", extras.jira)}</li>
@@ -102,13 +121,31 @@ export function setupHtml(status, result, job, error) {
       <p>${required.filter(step => step[3]).length} of 3 done</p>${groups}`}</div>`;
 }
 
+export function setupActionReady(action, target, status, stable = target) {
+  if (action === "login") return status.login?.active;
+  if (status.mac.path !== target || !status.mac.nodeReady) return false;
+  return action === "restart" || status.login?.active && status.login.node === stable;
+}
+
+export async function waitForSetup({ call, wait, current, ready, tries = 60 }) {
+  for (let i = 0; i < tries && current(); i++) {
+    await wait(2000);
+    if (!current()) return {};
+    try {
+      const status = await call("/api/setup");
+      if (ready(status)) return { status };
+    } catch { /* The old process can stop before the new one answers. */ }
+  }
+  return { message: "Foreman hasn't confirmed the change yet. Reopen setup to check its status." };
+}
+
 export const setup = {
   async load() {
     const ui = await import("./app.js");
     if (ui.current !== this) return;
     const { view, patch } = ui;
     document.title = "Set up Foreman — Foreman";
-    let status, result, job, error, timer, revision = 0, starting = false;
+    let status, result, job, error, timer, revision = 0, starting = false, refreshAgents = "";
     const paint = () => {
       const previous = new Set([...view.querySelectorAll(".setup-step:has(.setup-check)")].map(step => step.id));
       const hadSteps = Boolean(view.querySelector(".setup-step"));
@@ -118,8 +155,11 @@ export const setup = {
         const next = view.querySelector(".setup-step:not(:has(.setup-check))");
         if (next) next.open = true;
       }
-      const fix = view.querySelector("[data-setup-fix]");
-      if (fix) fix.onclick = () => start(fix);
+      for (const fix of view.querySelectorAll("[data-setup-fix]")) {
+        fix.disabled = job?.state === "running";
+        fix.onclick = () => start(fix);
+      }
+      for (const button of view.querySelectorAll("[data-setup-action]")) button.onclick = () => perform(button);
       const defaults = view.querySelector("#setup-defaults");
       if (defaults) defaults.onclick = apply;
       if (hadSteps && window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) {
@@ -134,8 +174,11 @@ export const setup = {
       const request = ++revision;
       try {
         const latest = await api("/api/setup/fix");
-        const next = full || latest?.state !== "running" ? await api("/api/setup") : status;
+        const agentDone = latest?.state === "done" && ["claude", "codex"].includes(latest.step) && (job?.state !== "done" || job.step !== latest.step);
+        const probe = refreshAgents || agentDone;
+        const next = full || latest?.state !== "running" ? await api(`/api/setup${probe ? "?agents=1" : ""}`) : status;
         if (ui.current !== this || request !== revision) return;
+        if (probe && latest?.state !== "running" && next.providers[refreshAgents]?.problem !== "auth") refreshAgents = "";
         status = next;
         job = latest;
         error = "";
@@ -156,6 +199,7 @@ export const setup = {
       const step = button.dataset.setupFix;
       try {
         job = await api("/api/setup/fix", { method: "POST", body: { step } });
+        if (["claude", "codex"].includes(step)) refreshAgents = step;
       } catch (ex) {
         if (ui.current !== this) return;
         if (ex.status !== 409) {
@@ -167,6 +211,45 @@ export const setup = {
       if (ui.current !== this) return;
       paint();
       await refresh(job?.state !== "running");
+    };
+    const perform = async button => {
+      if (starting) return;
+      const action = button.dataset.setupAction, target = status.restart?.target, stable = status.restart?.node;
+      const signIn = action === "claude" || action === "codex";
+      const feedback = document.createElement("p");
+      feedback.className = "hint";
+      feedback.setAttribute("role", "status");
+      button.parentNode.querySelector("[data-setup-feedback]")?.remove();
+      feedback.dataset.setupFeedback = "";
+      button.after(feedback);
+      starting = button.disabled = true;
+      ++revision;
+      clearTimeout(timer);
+      try {
+        if (signIn) {
+          await api("/api/setup/sign-in", { method: "POST", body: { agent: action } });
+          refreshAgents = action;
+          feedback.textContent = "Finish signing in through Terminal, then return here.";
+        } else {
+          const restart = action === "restart", repair = action === "repair";
+          await api(`/api/${restart ? "setup/restart" : "settings/login-item"}`, { method: "POST",
+            body: restart ? {} : { setup: true, enabled: true, node: repair ? target : undefined } });
+          feedback.textContent = action === "login" ? "Checking start at login…" : "Foreman is restarting…";
+          const result = await waitForSetup({ call: api, wait: ms => new Promise(done => setTimeout(done, ms)), current: () => ui.current === this,
+            ready: s => setupActionReady(action, target, s, stable) });
+          if (ui.current !== this) return;
+          if (result.status) { status = result.status; job = null; paint(); }
+          else feedback.textContent = result.message;
+        }
+      } catch (ex) {
+        feedback.className = "inline-error";
+        feedback.setAttribute("role", "alert");
+        feedback.textContent = ex.message + " Try again.";
+      } finally {
+        starting = button.disabled = false;
+        if (signIn && !document.hidden && document.hasFocus() && feedback.className === "hint") void refresh();
+        else if (ui.current === this && job?.state === "running") timer = setTimeout(() => refresh(false), 1000);
+      }
     };
     const apply = async () => {
       const button = view.querySelector("#setup-defaults");

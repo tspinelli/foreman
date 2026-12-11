@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { installLoginItem } from '../scripts/install-login-item.ts';
+import { reexecNode, SelfUpdate } from '../src/server/self-update.ts';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import { PassThrough } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
-import { fromThisMac, restartText, SetupFix, setupPlan } from '../src/server/setup-fix.ts';
+import { fromThisMac, restartText, SetupFix, setupPlan, signIn } from '../src/server/setup-fix.ts';
 import { setupHtml } from '../src/ui/page-setup.js';
 import { fixture } from './server-fixture.ts';
 
@@ -134,18 +138,17 @@ test('restart guidance uses the verified path and the first login item argument'
   const binary = home + '/Library/Application Support/fnm/node-versions/v26.1.0/installation/bin/node';
   const plist = home + '/Library/LaunchAgents/dev.foreman.plist';
   const mac = machine('/old/bin/node');
-  assert.match(restartText(binary, false, mac, 502), /open a new Terminal window, then run npm start/);
-  assert.ok(restartText('/opt/homebrew/bin/node', true, mac, 502).includes('PATH=/opt/homebrew/bin:"$PATH" npm start'));
+  assert.ok(restartText(binary, mac).includes(binary));
+  assert.match(restartText(binary, mac), /Choose Restart Foreman/);
   mac.exists = p => p === plist;
   const readCommand = (command: string[]) => {
     assert.deepEqual(command, ['/usr/bin/plutil', '-extract', 'ProgramArguments.0', 'raw', '-o', '-', plist]);
     return mac.executable;
   };
   const installed = { ...mac, readCommand };
-  const message = restartText(binary, false, installed, 502);
-  assert.ok(message.includes("launchctl bootout gui/502/dev.foreman\n'" + binary + "' scripts/install-login-item.ts\nlaunchctl bootstrap gui/502 ~/Library/LaunchAgents/dev.foreman.plist"));
+  assert.match(restartText(binary, installed), /Choose Start at login with the new Node/);
   mac.executable = binary;
-  assert.match(restartText(binary, false, installed, 502), /already uses this Node[\s\S]*launchctl kickstart -k gui\/502\/dev.foreman/);
+  assert.match(restartText(binary, installed), /Choose Restart Foreman/);
 });
 
 test('setup writes require a loopback peer, local Host, matching Origin and no proxy headers', () => {
@@ -174,16 +177,19 @@ test('This Mac shows the action, copy fallback and live or failed output', () =>
     recommended: { fields: [], quickChangeLimits: {}, customLimits: [], quickChangesOff: [] } };
   assert.match(setupHtml(status), /brew install node[\s\S]*data-setup-fix="node">Update Node to 26/);
   const remote = setupHtml({ ...status, local: false });
-  assert.match(remote, /brew install node[\s\S]*Copy command/);
+  assert.match(remote, /Open setup on the Mac/);
+  assert.doesNotMatch(remote, /brew install node|Copy command/);
   assert.doesNotMatch(remote, /data-setup-fix/);
   const existing = setupPlan('node', machine('/old/node', ['/opt/homebrew/bin/node'], 'v26.13.1'));
-  const restart = setupHtml({ ...status, mac: { ...status.mac, fix: { node: existing } } });
-  assert.match(restart, /Node 26 is already installed[\s\S]*Copy command/);
+  const updated = { ...status, restart: { target: existing.binary, login: 'none' }, mac: { ...status.mac, fix: { node: existing } } };
+  const restart = setupHtml(updated);
+  assert.match(restart, /data-setup-action="restart">Restart Foreman/);
+  assert.match(setupHtml({ ...updated, restart: { ...updated.restart, login: 'old' } }), /data-setup-action="repair">Start at login with the new Node/);
   assert.doesNotMatch(restart, /data-setup-fix/);
   const job = { step: 'node', state: 'running', command: fix.command, output: 'Starting <install>', message: '' };
   assert.match(setupHtml(status, null, job), /Running…[\s\S]*Starting &lt;install&gt;/);
-  const done = setupHtml(status, null, { ...job, state: 'done', verified: '/new/bin/node', message: 'Restart with /new/bin/node.' });
-  assert.match(done, /Restart Foreman to use the new Node[\s\S]*Restart with \/new\/bin\/node/);
+  const done = setupHtml(updated, null, { ...job, state: 'done', verified: '/new/bin/node', message: 'Restart with /new/bin/node.' });
+  assert.match(done, /Restart Foreman to use the new Node[\s\S]*data-setup-action="restart"/);
   assert.doesNotMatch(done, /data-setup-fix/);
   assert.match(setupHtml(status, null, { ...job, state: 'failed', message: 'Install failed' }), /inline-error[\s\S]*Install failed[\s\S]*Starting &lt;install&gt;[\s\S]*Try again/);
 });
@@ -245,6 +251,92 @@ test('the runner streams bounded output, checks the installed version and report
     assert.deepEqual(calls, [[brew, 'install', 'node'], ['/opt/homebrew/bin/node', '--version']]);
     assert.equal(job.output.split('\n').length, 200);
     assert.equal(job.state, version.startsWith('v26') ? 'done' : 'failed');
-    assert.ok(job.message.includes('/opt/homebrew/bin/node'));
+    assert.ok(job.message.includes(job.verified ?? '/opt/homebrew/bin/node'));
+    if (job.verified) assert.equal(runner.restartTarget(), job.verified);
+    if (job.verified) assert.equal(runner.loginTarget(), '/opt/homebrew/bin/node');
   }
+});
+
+test('agent installs use Homebrew or npm and never sudo', async () => {
+  for (const step of ['claude', 'codex'] as const) {
+    const name = step === 'claude' ? 'Claude' : 'Codex';
+    for (const useBrew of [true, false]) {
+      const npm = '/installed/bin/npm', mac = machine('/installed/bin/node', useBrew ? [brew, npm] : [npm]);
+      const fix = setupPlan(step, mac), calls: string[][] = [];
+      const command = useBrew ? [brew, 'install', '--cask', step === 'claude' ? 'claude-code' : 'codex']
+        : [npm, 'install', '-g', step === 'claude' ? '@anthropic-ai/claude-code' : '@openai/codex'];
+      assert.equal(fix.label, 'Install ' + name);
+      const job = new SetupFix().start(step, fix, cmd => {
+        calls.push(cmd);
+        const child = fakeChild();
+        queueMicrotask(() => { child.stdout.write('1.0.0'); child.emit('close', 0); });
+        return child as unknown as ReturnType<Launch>;
+      });
+      await setImmediate();
+      assert.deepEqual(calls, [command, [(useBrew ? '/opt/homebrew/bin/' : '/installed/bin/') + step, '--version']]);
+      assert.equal(job.state, 'done');
+      assert.equal(job.message, name + ' is installed. Sign in next.');
+      assert.equal(job.verified, undefined);
+    }
+  }
+});
+
+test('sign-in writes a fixed command file and opens Terminal only from this Mac', async t => {
+  const f = await fixture(t, undefined, { inMemory: true, sample: false });
+  const cache = await f.store.path('cache', 'setup');
+  for (const agent of ['claude', 'codex']) {
+    const post = await f.fetch(f.base + '/api/setup/sign-in', { method: 'POST', headers: { Origin: f.base }, body: JSON.stringify({ agent }) });
+    assert.equal(post.status, 403);
+    const path = join(cache, 'sign-in-' + agent + '.command');
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+    const open = t.mock.fn(async () => {});
+    await signIn(agent, cache, open);
+    assert.deepEqual(open.mock.calls[0].arguments, ['/usr/bin/open', ['-a', 'Terminal', path]]);
+    assert.equal((await stat(path)).mode & 0o777, 0o755);
+    assert.equal(await readFile(path, 'utf8'), '#!/bin/zsh -l\n' + (agent === 'claude' ? 'claude /login' : 'codex login') + '\n');
+  }
+  await assert.rejects(signIn('../elsewhere', cache, async () => assert.fail()), { status: 400 });
+});
+
+test('restart refuses without a verified Node and hands the verified Node to exit', async t => {
+  let target = '', managed = false;
+  t.mock.method(SetupFix.prototype, 'restartTarget', () => target);
+  const verified = '/verified/bin/node';
+  const launches: { binary: string; path?: string }[] = [];
+  t.mock.method(process, 'execve', (binary: string, _argv: string[], env: NodeJS.ProcessEnv) => {
+    launches.push({ binary, path: env.PATH });
+  }, {});
+  const exit = t.mock.fn((reexec?: boolean, node?: string) => { if (reexec) reexecNode(node); });
+  const f = await fixture(t, store => ({ selfUpdate: new SelfUpdate(store, { enabled: false, reexec: true, launchd: async () => managed, exit }) }), { inMemory: true });
+  const restart = () => f.fetch(f.base + '/api/setup/restart', { method: 'POST', headers: { Origin: f.base } });
+  assert.equal((await restart()).status, 403);
+  f.server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
+  assert.equal((await restart()).status, 409);
+  target = verified;
+  const task = await f.store.createTask('ibird-react', { title: 'Busy board', request: '' });
+  await f.store.updateTask(task.id, task => ({ ...task, state: 'running' }));
+  assert.partialDeepStrictEqual(await (await restart()).json(), { error: 'Wait until nothing is running, then restart.' });
+  await f.store.updateTask(task.id, task => ({ ...task, state: 'done' }));
+  managed = true;
+  const install = (node: string) => installLoginItem({ node, home: f.dir, checkout: f.dir, loginPath: '/usr/bin' });
+  await install('/old/node');
+  const old = await restart();
+  assert.equal(old.status, 409);
+  assert.partialDeepStrictEqual(await old.json(), { error: 'Choose Start at login with the new Node first.' });
+  assert.equal(exit.mock.callCount(), 0);
+  // A login item on a stable link that already points at the new Node needs no repair.
+  const real = join(f.dir, 'node-26'), link = join(f.dir, 'node');
+  await writeFile(real, '');
+  await symlink(real, link);
+  target = await realpath(real);
+  await install(link);
+  assert.equal((await restart()).status, 200);
+  assert.deepEqual(exit.mock.calls[0].arguments, [false, undefined]);
+  target = verified;
+
+  const standalone = await fixture(t, store => ({ selfUpdate: new SelfUpdate(store, { enabled: false, reexec: true, launchd: async () => false, exit }) }), { inMemory: true, sample: false });
+  standalone.server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
+  assert.equal((await standalone.fetch(standalone.base + '/api/setup/restart', { method: 'POST', headers: { Origin: standalone.base } })).status, 200);
+  assert.deepEqual(exit.mock.calls[1].arguments, [true, target]);
+  assert.deepEqual(launches, [{ binary: verified, path: ['/verified/bin', process.env.PATH].filter(Boolean).join(':') }]);
 });

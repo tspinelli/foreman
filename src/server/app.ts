@@ -205,7 +205,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const holdsChecks = () => selfUpdate.holdsChecks();
   const restartWork = () => runningChecks(store.root);
   const restartBusy = () => agentRunsActive() || commandsActive();
-  Object.assign(selfUpdate.options, { exit: (reexec?: boolean) => { changingLoginItem = true; updateExit?.(reexec); }, idle: async urgent => {
+  Object.assign(selfUpdate.options, { exit: (reexec?: boolean, node?: string) => { changingLoginItem = true; updateExit?.(reexec, node); }, idle: async urgent => {
     if (cliReserved || cliMaintenance || changingLoginItem || activeRequests || restartBlocked() || !urgent && restartBusy()) return false;
     restartDraining = changingLoginItem = true;
     options.worker?.pauseForRestart();
@@ -239,7 +239,16 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       notices: [...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
-  const guard = remoteGuard(store), setup = setupRoutes(store, loginItem);
+  const guard = remoteGuard(store), setup = setupRoutes(store, loginItem, {
+    idle: async setup => !(setup && (activeRequests > 1 || restartBusy())) && await idle(),
+    reserve() {
+      if (restartDraining) throw new ForemanError('Foreman is waiting to restart. Try again in a moment.', 409);
+      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
+      changingLoginItem = true;
+    },
+    release(paused) { changingLoginItem = false; if (paused) options.worker?.resume(); },
+    update: selfUpdate.options,
+  });
   async function route(req: IncomingMessage, res: ServerResponse) {
     await guard(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -337,27 +346,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const settings = await publicSettings(store);
       return send(res, { ...settings, proxy_status: await proxy.status(), health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
     }
-    if (path === '/api/settings/login-item' && method === 'POST') {
-      const { enabled } = await body(req);
-      if (typeof enabled !== 'boolean') throw new ForemanError('Choose whether to start Foreman when you log in.');
-      if (restartDraining) throw new ForemanError('Foreman is waiting to restart. Try again in a moment.', 409);
-      // Reserve the handover across filesystem and launchctl awaits, including queued worker starts.
-      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
-      changingLoginItem = true;
-      let paused = false;
-      try {
-        if (enabled) {
-          paused = await idle();
-          if (!paused) throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
-        }
-        const { stop, ...result } = await loginItem.change(enabled);
-        if (stop) res.once('finish', () => loginItem.afterResponse(enabled));
-        else { changingLoginItem = false; if (paused) options.worker?.resume(); }
-        return send(res, result);
-      } catch (error) {
-        changingLoginItem = false; if (paused) options.worker?.resume(); throw error;
-      }
-    }
+    if (method === 'POST' && path === '/api/settings/login-item') return setup.login(req, res);
+    if (method === 'POST' && path === '/api/setup/restart') return setup.restart(req, res);
+    if (method === 'POST' && path === '/api/setup/sign-in') return setup.signIn(req, res);
     if (method === 'POST' && path === '/api/cli-updates/check') return send(res, await cliUpdates.check());
     if (method === 'POST' && path === '/api/cli-updates/test') {
       const { agent } = await body(req);
