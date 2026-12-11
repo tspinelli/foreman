@@ -270,6 +270,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.files === undefined || fileList(value.files) && value.files.length <= 100, 'planned files');
   const prior = value.replan;
   validFile(prior === undefined || object(prior) && ['small', 'medium', 'large'].includes(prior.size) && (prior.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(prior.outcome)) && (prior.files === undefined || fileList(prior.files)) && typeof prior.plan === 'string' && (prior.same_scope === undefined || typeof prior.same_scope === 'boolean'), 'previous plan');
+  validFile(prior?.refresh === undefined || typeof prior.refresh === 'boolean', 'plan refresh');
   validFile(plannedAreas(value.areas, value.files), 'planned areas');
   validFile(value.feature === undefined || typeof value.feature === 'string' && /^feature\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.feature), 'feature branch');
   const featureWork = value.feature_work;

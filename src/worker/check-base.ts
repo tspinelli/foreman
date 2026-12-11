@@ -47,23 +47,23 @@ export async function latestTaskBase(project: Project, task: Task, signal: Abort
   return { name: base.name, commit: await run(['rev-parse', ref]) };
 }
 
-type DependencyBase = { retryAt: number; latest?: Awaited<ReturnType<typeof latestTaskBase>> };
+type DependencyBase = { checkedAt?: number; ready?: Promise<void>; latest?: Awaited<ReturnType<typeof latestTaskBase>> };
 const dependencyBases = new WeakMap<MergeHost['store'], Map<string, DependencyBase>>();
 
-function dependencyBase(store: MergeHost['store'], project: Project, task: Task, wake: () => void) {
+export function dependencyBase(store: MergeHost['store'], project: Project, task: Task, wake: () => void, maxAgeMs = 5000) {
   let bases = dependencyBases.get(store);
   if (!bases) dependencyBases.set(store, bases = new Map());
   const key = JSON.stringify([project.repo, project.base, task.feature]);
   const previous = bases.get(key);
-  if (previous && Date.now() < previous.retryAt) return previous;
-  const next: DependencyBase = { retryAt: Infinity };
+  if (previous && (previous.checkedAt === undefined || Date.now() - previous.checkedAt < (previous.latest ? maxAgeMs : 5000))) return previous;
+  const next: DependencyBase = {};
   bases.set(key, next);
   // A slow fetch must not hold up the scheduler or start another fetch on every poll.
-  void latestTaskBase(project, task, AbortSignal.timeout(20000)).then(
+  next.ready = latestTaskBase(project, task, AbortSignal.timeout(20000)).then(
     latest => { next.latest = latest; },
     () => {},
   ).finally(() => {
-    next.retryAt = Date.now() + 5000;
+    next.checkedAt = Date.now();
     wake();
   });
   return next;
@@ -73,7 +73,7 @@ export async function landedDependencies(store: MergeHost['store'], project: Pro
   const revision = (dependency: Task) => dependency.project === task.project ? dependency.landed_commit : undefined;
   if (!dependencies.some(revision)) return dependencies.map(dependency => dependency.id);
   const signal = AbortSignal.timeout(20000);
-  const { latest, retryAt } = dependencyBase(store, project, task, wake);
+  const { latest, checkedAt } = dependencyBase(store, project, task, wake);
   const landed: string[] = [];
   for (const dependency of dependencies) {
     const commit = revision(dependency);
@@ -82,7 +82,7 @@ export async function landedDependencies(store: MergeHost['store'], project: Pro
     }
   }
   const waiting = dependencies.filter(dependency => !landed.includes(dependency.id)).map(dependency => dependency.id);
-  if (waiting.length && retryAt !== Infinity) {
+  if (waiting.length && checkedAt !== undefined) {
     const ids = waiting.join(', ');
     await store.activity(task.id, latest
       ? `Waiting for ${ids} to reach ${latest.name} before starting this task.`
@@ -91,13 +91,20 @@ export async function landedDependencies(store: MergeHost['store'], project: Pro
   return landed;
 }
 
-export async function freshStart(host: MergeHost, ctx: Context, project: Project, task: Task): Promise<Task> {
+export async function freshStart(host: MergeHost, ctx: Context, project: Project, task: Task, checked?: { name: string; commit: string }): Promise<Task> {
   const tree = task.worktree!, signal = ctx.controller.signal;
-  if (!task.base || await preparationGit(tree, ['rev-parse', 'HEAD'], signal) !== task.base) return task;
-  const latest = await latestTaskBase(project, task, signal, tree);
-  if (latest.commit === task.base || await preparationGit(tree, ['status', '--porcelain', '--untracked-files=all'], signal)) return task;
+  if (!task.base) return task;
+  const head = await preparationGit(tree, ['rev-parse', 'HEAD'], signal);
+  if (head !== task.base && (!task.replan?.refresh || task.from_branch_copied?.commits || task.started_at)) return task;
+  const latest = checked ?? await latestTaskBase(project, task, signal, tree);
+  if (latest.commit === task.base) return task;
+  const keepCopy = () => {
+    if (task.replan?.refresh) throw new Error(`The task copy cannot fast-forward to ${latest.name} for the plan refresh. Resolve the changes in the copy and choose Try again.`);
+    return task;
+  };
+  if (head !== task.base || await preparationGit(tree, ['status', '--porcelain', '--untracked-files=all'], signal)) return keepCopy();
   try { await git(tree, ['merge-base', '--is-ancestor', task.base, latest.commit], signal); }
-  catch { signal.throwIfAborted(); return task; }
+  catch { signal.throwIfAborted(); return keepCopy(); }
   await preparationGit(tree, ['merge', '--ff-only', latest.commit], signal, 'merge --ff-only');
   const updated = await host.save(ctx, current => ({ ...current, base: latest.commit }));
   await host.event(task.id, 'fresh-start', `Started from the latest ${latest.name}.`);

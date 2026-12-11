@@ -9,7 +9,7 @@ const byteLimits: Record<string, number> = {
   'src/ui/app.js': 140425,
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 88257,
-  'src/worker/index.ts': 132687,
+  'src/worker/index.ts': 132176,
 };
 
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.
@@ -87,9 +87,10 @@ for (const root of ['src', 'scripts']) {
     if (!entry.isFile() || !/\.(ts|js|css|html)$/.test(entry.name)) continue;
     const path = join(entry.parentPath, entry.name);
     const file = relative(project, path).split(sep).join('/');
-    test(`${file} stays within its size and line-length ceilings`, async () => {
+    test(`${file} stays within its size and line-length ceilings`, async t => {
       const source = await readFile(path);
       const ceiling = byteLimits[file] ?? 60000;
+      if (file in byteLimits) t.diagnostic(`${file}: ${(ceiling - source.length).toLocaleString('en-US')} bytes left under its ceiling`);
       assert.ok(source.length <= ceiling, `${file} has ${source.length} bytes (limit ${ceiling}). Put new code in a smaller module.`);
 
       const [allowed, longest, limit = 400] = lineLimits[file] ?? [0, 400];

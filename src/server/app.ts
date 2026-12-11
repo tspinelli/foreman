@@ -1,3 +1,4 @@
+import { hotFiles } from '../core/hot-files.ts';
 import { setupRoutes } from './setup-routes.ts';
 import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
@@ -930,6 +931,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const planRun = task.state === 'plan-ready' ? runs.findLast(run => (!planStarted || run.started >= planStarted.t) && run.exit === 0 && (run.step === 'plan' || run.step === 'chat' && run.chat_step === 'plan')) : undefined;
       const planCheck = task.state === 'plan-ready' ? events.findLast(event => event.type === 'plan-critic' && (!planStarted || event.t >= planStarted.t)) : undefined;
       const plan_approval = task.state === 'plan-ready' ? {
+        hot_files: hotFiles(task, await store.listTaskSummaries(task.project, ({ id, project, state, files, change_report }) => ({ id, project, state, files, change_report }))),
         author: planRun && [planRun.agent, planRun.model].filter(Boolean).join(', '),
         follow_ups: (await store.listTaskSummaries(task.project, child => child.links?.includes(task.id) && child.state !== 'cancelled'
           ? { id: child.id, title: child.title, request: child.request } : null)).filter(child => child !== null),

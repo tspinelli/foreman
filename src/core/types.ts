@@ -217,7 +217,7 @@ export interface Task {
   proposal_id?: string; proposal_ids?: string[]; proposal_applied?: boolean; proposal_head?: string;
   declined?: boolean;
   after?: string[];
-  replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean };
+  replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean; refresh?: boolean };
   after_hint?: string[];
   review_scope?: Partial<Record<'review' | 'security', { waived?: string[]; block_only?: 'P1' }>>;
   decision?: { gate?: string; headline?: string; report: string; choices: { label: string; effect: string; action?: string; waive?: string[]; block_only?: 'P1' }[] };

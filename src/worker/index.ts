@@ -50,6 +50,8 @@ import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
+import { buildHold } from './build-hold.ts';
+import { buildStartBase, refreshNote, replanChanges } from './plan-freshness.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
 import { type Confirmation } from './test-isolation.ts';
@@ -379,10 +381,8 @@ export class Worker {
           }
           continue;
         }
-        if (task.overlap) {
-          await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
-          await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
-        }
+        const hold = await buildHold(this.store, task, tasks, candidates, this.#active, () => this.#pass.request());
+        if (hold) { this.#pass.keepPolling(); shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', hold); continue; }
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
           this.#pass.keepPolling();
@@ -831,6 +831,8 @@ export class Worker {
       await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
     }
     if (task.state === 'inbox') task = await this.#move(ctx, task.lane === 'fast' ? 'quick' : 'start-planning');
+    const checkedBase = await buildStartBase(this.store, project, task);
+    if (checkedBase === false) return;
     if (task.state === 'queued' && !task.worker?.result && !task.worker?.landing_fix &&
         (!task.plan.trim() || task.replan || planSentBack(await this.store.readEvents(ctx.id)))) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
@@ -842,7 +844,7 @@ export class Worker {
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       await ensureWorktree(project, task, ctx.controller.signal, this.store);
-      task = await this.#freshStart(ctx, project, task);
+      task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
       task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
       const plan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
@@ -863,22 +865,23 @@ export class Worker {
       if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
       let findings: NonNullable<Task['plan_findings']> = [];
       const attempts = await planAttempts(this.store, task, ctx.controller.signal);
-      let sameScope = false;
+      let sameScope = Boolean(task.replan?.refresh && project.plan_critic === false && value.same_scope === true);
       if (project.plan_critic !== false) {
         let count = 0;
         let failure = '';
         try {
           const open = (await this.store.listTasks()).filter(other => other.id !== task.id && !['done', 'cancelled'].includes(other.state));
-          const check = await this.#agentTurn(ctx, project, 'critic', cwd, `Proposed plan: ${JSON.stringify(value)}${task.replan ? `\nApproved plan: ${task.replan.plan}\nInclude same_scope (boolean): does the new plan deliver the same behaviour and deliverables as the approved plan?` : ''}\nConfigured checks: ${JSON.stringify({ checks: project.checks, gates: project.gates })}\nOpen tasks: ${JSON.stringify(open.map(({ id, title }) => ({ id, title })))}`, undefined, false, true);
+          const check = await this.#agentTurn(ctx, project, 'critic', cwd, `Proposed plan: ${JSON.stringify(value)}\nConfigured checks: ${JSON.stringify({ checks: project.checks, gates: project.gates })}\nOpen tasks: ${JSON.stringify(open.map(({ id, title }) => ({ id, title })))}`, undefined, false, true);
           if (!planFindings(check?.findings)) throw new Error('The plan check returned invalid findings.');
           findings = [...check.findings, ...rootCauseFindings(value, attempts)];
           count = findings.length;
-          sameScope = !count && check.same_scope === true;
+          sameScope = check.same_scope === true && (!count || Boolean(task.replan?.refresh));
           if (count) {
             const revised = await this.#agentTurn(ctx, project, 'plan', cwd, `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}`, undefined, false, true);
             validatePlan(revised);
             if (!planFindings(revised.unresolved)) throw new Error('The revised plan did not list its remaining findings.');
             value = revised;
+            if (task.replan?.refresh) sameScope &&= revised.same_scope === true;
             findings = revised.unresolved;
           }
         } catch (error) {
@@ -893,14 +896,7 @@ export class Worker {
       const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
       const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
       const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
-      const changes: string[] = [];
-      if (task.replan) {
-        const prior = task.replan;
-        if (prior.outcome !== outcome) changes.push(`outcome was ${prior.outcome ?? 'unspecified'}, now ${outcome}`);
-        if (prior.size !== value.size) changes.push(`size was ${prior.size}, now ${value.size}`);
-        if (JSON.stringify([...(prior.files ?? [])].sort()) !== JSON.stringify([...(files ?? [])].sort())) changes.push(`files were ${prior.files?.join(', ') || 'unspecified'}, now ${files?.join(', ') || 'unspecified'}`);
-        if (!changes.length && !sameScope) changes.push(`could not confirm the same deliverables. Previous plan:\n${prior.plan}\nNew plan:\n${value.plan_markdown}`);
-      }
+      const changes = replanChanges(task.replan, outcome, value.size, files, sameScope, value.plan_markdown);
       const fileSection = files?.length ? '\n\n## Files expected to change\n\n' + files.map(file => `- \`${file}\``).join('\n') : '';
       const lockfiles: string[] = value.lockfiles ?? [];
       const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
@@ -911,7 +907,9 @@ export class Worker {
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
       task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       if (changes.length) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
+      const refreshed = refreshNote(task);
       task = await this.#move(ctx, 'plan-ready');
+      if (refreshed && task.state === 'queued') await this.#event(ctx.id, 'plan-refreshed', refreshed);
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
     if (task.state === 'queued' && task.plan_version !== PLAN_VERSION) {
@@ -950,7 +948,7 @@ export class Worker {
           }
           task = await this.#save(ctx, current => ({ ...current, stopping: undefined }));
         }
-        if (!task.worker?.result) task = await this.#freshStart(ctx, project, task);
+        if (!task.worker?.result) task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
         task = await this.#copyFromBranch(ctx, task);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await this.#prepareTaskCopy(ctx, project, task);

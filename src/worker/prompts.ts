@@ -1,3 +1,4 @@
+import { sizeHeadroom } from './size-headroom.ts';
 import { blockingRule } from '../core/review-finish-line.ts';
 import { isCodeTask } from '../core/decision.ts';
 import { earlierAttempts, fixAgainCodePrompt, fixAgainCriticPrompt, fixAgainPlanPrompt, isFixAgain, nativeBuildCheck, screenProofPrompt } from './fix-again.ts';
@@ -59,6 +60,14 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
         ? '\nIf the request asks for screenshots of pages the page check will not cover, name those pages under “Before you approve”.' : '') +
       (step === 'critic' ? '\nFlag plans that miss this guidance.' : '')
     : '';
+  if (step === 'plan' || step === 'critic') {
+    if (step === 'critic' && task.replan) extra += `\nApproved plan: ${task.replan.plan}\nInclude same_scope (boolean): does the new plan deliver the same behaviour and deliverables as the approved plan?`;
+    const room = await sizeHeadroom(join(task.worktree ?? project.repo, project.subdir));
+    if (room) extra += '\n' + room;
+    if (task.replan?.refresh) extra += step === 'critic'
+      ? '\nItems under Before you approve in the approved plan were accepted by the owner. Raise one again only if the newer code changes its answer.'
+      : '\nRefresh the approved plan against the current code. Keep the approved choices and deliverables, and drop work that has already landed. Include same_scope (boolean) in the completed plan, true only if it keeps the approved deliverables.';
+  }
   const copied = task.from_branch_copied;
   const boundaries = `Never cherry-pick, rebase, merge or read the history or log of other branches. Your sandbox cannot do this, and Foreman does it itself.
 If your sandbox or permissions stop you (for example, no network, a denied path, or a CLI that will not start), return only {"sandbox_blocked":{"what":"operation you could not perform","why":"reason"}}. Never turn a sandbox limit into a decision. Report unavailable Git history only if the task truly cannot be done without it. Report other limits only when they block something the task itself needs. Help you chose to look for (a skill, a guide or any file outside this project and the folders listed in this prompt) is optional: if you cannot read it, carry on without it and do not report it. Everything needed for this step is in this prompt.
