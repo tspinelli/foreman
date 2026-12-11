@@ -172,16 +172,8 @@ button, .btn { min-height: var(--control-h); font: 600 var(--fs-3)/1.3 var(--fon
   border: 1px solid var(--button-line); background: var(--sheet); color: var(--ink); display: inline-block; transition: background var(--dur-1), border-color var(--dur-1); }
 .btn { display: inline-flex; align-items: center; }
 button:hover, .btn:hover { border-color: var(--soft); text-decoration: none; }
-button.primary:enabled, .btn.board-primary { background: var(--primary-bg, var(--accent)); border-color: var(--primary-border, var(--accent)); color: var(--primary-ink, var(--accent-ink)); }
-button.primary:enabled:hover, .btn.board-primary:hover { background: var(--primary-hover, var(--accent-hover)); border-color: var(--primary-hover-border, var(--accent-hover)); }
-/* Keep one filled primary per group. */
-:is(
-  button.primary:enabled:not([hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *),
-  :has(button.primary:enabled:not([hidden], [hidden] *, details:not([open]) *, dialog:not([open]) *))
-) ~ * {
-  --primary-bg: var(--sheet); --primary-border: var(--button-line); --primary-ink: var(--ink);
-  --primary-hover: var(--sheet); --primary-hover-border: var(--soft);
-}
+button.primary:enabled, .btn.board-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.primary:enabled:hover, .btn.board-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 :where(button, .btn).quiet:not(:disabled) { border-color: transparent; background: transparent; color: var(--accent); font-weight: 600; }
 :where(button, .btn).quiet:not(:disabled):hover { background: var(--accent-soft); }
 button[disabled] { background: var(--bg); color: var(--soft); cursor: progress; }
@@ -289,7 +281,7 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
 .ticket.tone-wait > .why { color: var(--wait-ink); }
 .ticket.stuck > .why, .status-panel.tone-bad > p:first-of-type, .tone-card.tone-bad > h2 { color: var(--bad-ink); }
 button:is([data-act="cancel"], [data-cancel], [data-context-action="cancel-edit"], [data-context-action="delete-note"],
-  [data-delete-folder], [data-source="delete"], [data-kept-delete], [data-kept-copy], [data-stop]:not(:where([data-to-backlog][data-card])), [data-try-stop], [data-release-stop],
+  [data-delete-folder], [data-source="delete"], [data-kept-delete], [data-kept-copy], [data-stop]:not([data-to-backlog]), [data-try-stop], [data-release-stop],
   [data-trial="stop"], [data-remove-file], .thumb-remove, .danger):enabled { color: var(--bad-ink);
   &:hover { background: var(--bad); border-color: var(--bad-line); }
 }
@@ -729,7 +721,6 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .graph-sliders > label { display: grid; gap: .4rem; font-size: .78rem; min-width: 7rem; }
 .project-graph input[type="range"] { accent-color: var(--accent); width: 8rem; padding: 0; min-height: 24px; cursor: pointer; }
 .graph-switch { display: inline-flex; align-items: center; gap: var(--s2); cursor: pointer; }
-.graph-switch input { width: 1rem; height: 1rem; accent-color: var(--accent); }
 .graph-sliders .soft { font-size: .75rem; }
 .graph-stage { position: relative; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--sheet); overflow: hidden; }
 .graph-canvas { display: block; width: 100%; height: var(--graph-height); min-height: 420px; touch-action: none; cursor: grab; background: var(--sheet); }

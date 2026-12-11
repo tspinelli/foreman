@@ -54,7 +54,7 @@ function comparison(place, task, newer) {
   };
   const proposed = linesHtml(textLines(join(place.base ?? place.ours), join(place.result)));
   return `<div class="mc-versions merge-versions">
-    <section class="card"><h4>This task</h4><p class="hint">${esc(task.id)} · ${esc(task.title)}</p>${rows(place.ours, place.theirs)}</section>
+    <section class="card"><h4>This task</h4><p class="hint">${esc(task.id)}, ${esc(task.title)}</p>${rows(place.ours, place.theirs)}</section>
     <section class="card"><h4>Newer work on main</h4><p class="hint">${newer}</p>${rows(place.theirs, place.ours)}</section>
     <section class="card merge-proposed"><h4>Proposed result</h4><p class="hint">${place.base === null ? "Changes from this task’s version." : "Changes from before either task."}</p>${proposed}</section>
   </div>
@@ -87,10 +87,10 @@ export async function mountMergeReview(host, { task, api, mountDiff }) {
     const list = places(data.files);
     if (!list.length) throw new Error("There are no saved files to review.");
     const count = list.reduce((sum, place) => sum + place.count, 0);
-    const source = [data.newer?.id, data.from].filter(Boolean).join(" · ");
+    const source = [data.newer?.id, data.from].filter(Boolean).join(", ");
     const landed = data.newer?.landed;
     const newer = (source ? esc(source) : "Task unknown") +
-      (landed ? ` · Landed <time datetime="${esc(landed)}">${esc(new Date(landed).toLocaleString())}</time>` : " · Landing time unavailable");
+      (landed ? `, landed <time datetime="${esc(landed)}">${esc(new Date(landed).toLocaleString())}</time>` : ", landing time unavailable");
     const checks = task.merge_review?.checks;
     const passed = checks?.passed.length ? `Passed checks include ${esc(checks.passed.join(", "))}.`
       : checks?.failed?.length ? "" : checks ? "No checks apply to these files." : "Check results are unavailable for this proposal.";
@@ -103,7 +103,7 @@ export async function mountMergeReview(host, { task, api, mountDiff }) {
         <p>${source ? esc(source) : "Newer work on main"} changed the same lines in ${count} ${count === 1 ? "place" : "places"} as this task. Nothing lands until you approve.</p>
       </div>
       <article class="mc-card">
-        <h3 tabindex="-1">${current + 1} of ${list.length} · ${esc(file.name)}</h3>
+        <h3 tabindex="-1">${current + 1} of ${list.length}, ${esc(file.name)}</h3>
         ${checks?.failed?.length ? `<div class="card merge-wait">
           <p role="alert">This resolution fails ${esc(checks.failed.map(check => check.name).join(", "))}. Approving it would land code that does not pass.</p>
           <details class="adv"><summary>See check failures</summary>

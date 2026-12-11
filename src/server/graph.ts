@@ -32,7 +32,7 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   for (const note of notes) {
     const source = note.file.startsWith('sources/') ? frontMatter(note.content).header : null;
     const label = source?.title ?? title(note.content, note.file);
-    add({ id: `note:${note.file}`, kind: 'note', label, href: `${home}/notes/${encodeURIComponent(note.file)}`, detail: source ? 'Source · ' + (source.url || source.original) : note.file },
+    add({ id: `note:${note.file}`, kind: 'note', label, href: `${home}/notes/${encodeURIComponent(note.file)}`, detail: source ? 'Source: ' + (source.url || source.original) : note.file },
       note.content, [note.file, note.file.replace(/\.md$/, ''), source ? label : title(note.content, ''), source?.url || source?.original]);
   }
   for (const skill of skills) add({ id: `skill:${skill.name}`, kind: 'skill', label: skill.name, href: `${home}/context`, detail: skill.description }, skill.content, [skill.name]);

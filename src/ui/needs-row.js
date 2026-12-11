@@ -41,7 +41,7 @@ export function needsRow(item, { now = Date.now(), showProject = false, snooze =
     <p class="stage-decision">${esc(line)}</p>
     ${stages?.length ? `<span class="stage-text">${compactStageRail(stages, esc, stuck)}${esc(stageText(stages))}</span>` : ""}
     ${item.deep_review ? `<p class="hint">${esc(deepReviewLabel(item))}</p>` : ""}
-    ${stuck ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(reason || "Open the task to see what happened.")}</p>${retry ? `<p><strong>Try again</strong> — ${esc(retry)}</p>` : ""}</details>` : ""}
+    ${stuck ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(reason || "Open the task to see what happened.")}</p>${retry ? `<p><strong>Try again</strong>: ${esc(retry)}</p>` : ""}</details>` : ""}
     ${controls ? '<p class="hint" role="alert"></p>' : ""}</div>
     <div class="meta">${showProject ? `<span>${pdot(item.project)}${esc(projectName(item.project))}</span>` : ""}
       ${item.href ? "" : `<span>${esc(item.id)}</span>`}${timing}</div>

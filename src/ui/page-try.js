@@ -122,7 +122,7 @@ function trySteps(target, run) {
   ];
 }
 
-function targetRow(target, info, run, project, local, disabled, esc) {
+function targetRow(target, info, run, project, local, disabled, esc, startStyle) {
   const { name } = target;
   const active = !run?.devices && run?.target === name ? run : undefined;
   const web = active?.testCopy ?? info?.testCopy;
@@ -134,15 +134,15 @@ function targetRow(target, info, run, project, local, disabled, esc) {
   else if (active?.running) [label, tone] = [active.queued ? "Waiting to start" : address || active.mode === "fast" ? "Running" : "Building…", "quiet"];
 
   const busy = run?.running && !active ? "disabled" : disabled;
-  const button = (label, mode, cls = "quiet") => `<button class="${cls}" data-try-start="${esc(name)}" data-mode="${mode}" ${busy}>${label}</button>`;
+  const button = (label, mode, preferred = false) => `<button class="${preferred && !busy ? startStyle() : "quiet"}" data-try-start="${esc(name)}" data-mode="${mode}" ${busy}>${label}</button>`;
   let actions = "";
   if (active?.running) {
     if (address && !active.queued) actions += `<a href="${esc(address)}" target="_blank" rel="noopener">Open</a>`;
     actions += `<button class="quiet" data-try-stop ${disabled}>Stop</button>`;
-    if (active.mode === "fast") actions += button(failed ? "Build and try" : "Do a full build instead", "full", failed ? "primary" : "quiet");
+    if (active.mode === "fast") actions += button(failed ? "Build and try" : "Do a full build instead", "full", failed);
   } else if (!failed && ["ready", "test"].includes(info?.status)) {
-    actions = button("Try it now", "", "primary") + (web && !target.fast ? "" : button("Full build", "full"));
-  } else if (failed || info || local.statusError || run?.running) actions = button("Build and try", "full", "primary");
+    actions = button("Try it now", "", true) + (web && !target.fast ? "" : button("Full build", "full"));
+  } else if (failed || info || local.statusError || run?.running) actions = button("Build and try", "full", true);
 
   const speed = project?.build_speed;
   let detail = info?.status === "ready" ? "Usually a few seconds." : speed?.last ? "Last full build took " + duration(speed.last.ms) + "." : "";
@@ -159,7 +159,7 @@ function targetRow(target, info, run, project, local, disabled, esc) {
     ${details ? `<div class="sub">${details}</div>` : ""}</li>`;
 }
 
-function connectedDevices(local, run, project, projectId, esc, disabled, launchCheck) {
+function connectedDevices(local, run, project, projectId, esc, disabled, launchCheck, installStyle) {
   const configured = deviceTarget(project);
   if (!configured) return "";
   const active = run?.running || local.busy;
@@ -194,7 +194,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
         return `<li data-key="device-${esc(d.id)}"><div><label class="pick">
           <input type="checkbox" data-keep="try-device-${esc(d.id)}" data-try-device="${esc(d.id)}" ${local.devices.has(d.id) ? "checked" : ""} ${busy}> ${esc(d.name)}</label>
           <p class="hint">${esc([d.model, hints[d.status]].filter(Boolean).join(". "))}</p></div>
-          <div><span class="state tone-${d.status === "locked" ? "wait" : "quiet"}">${esc(d.status)}</span></div>
+          <div><span class="state tone-${d.pickable ? "quiet" : "wait"}">${esc(d.status)}</span></div>
           <div>${progress ? installStatus(progress) : ""}</div>
           <div class="row-actions"><button class="quiet" data-try-install data-try-one="${esc(d.id)}" aria-label="Install on ${esc(d.name)}" ${busy}>Install</button></div></li>`;
       }).join("")}</ul>`;
@@ -210,9 +210,9 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
       ${run.running ? elapsedSpan(run.since, esc) : ""}
       ${run.running && estimate ? `This usually takes about ${duration(estimate.ms)}.` : ""}
       ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>` : ""}</p>` : ""}
-    <div class="actions"><button class="${retryClean ? "quiet" : "primary"}" data-keep="try-install" data-try-install${installDisabled}>${count && !launchCheck
+    <div class="actions"><button class="${retryClean ? "quiet" : installStyle}" data-keep="try-install" data-try-install${installDisabled}>${count && !launchCheck
       ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
-      ${canClean ? `<button class="${retryClean ? "primary" : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
+      ${canClean ? `<button class="${retryClean ? installStyle : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
       ${active ? `<p class="hint" role="status">${esc(activity)}. You can install${again} when it finishes.</p>` : ""}
       ${canClean ? "" : `<p class="hint">To offer a clean build, set the device target’s clean build flag in <a href="/p/${esc(encodeURIComponent(projectId))}/settings?section=release">Project settings</a>.</p>`}
       ${last ? `<p class="hint">Last install ${duration(last.ms)} (${last.clean ? "clean build" : "incremental"})${!last.clean && times.clean ? `, last clean build ${duration(times.clean.ms)}` : ""}.</p>` : ""}
@@ -230,7 +230,14 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const disabled = local.busy || pending ? "disabled" : "";
   const check = task.launch_check;
   const deviceFirst = task.state === "ready" && check?.target && check.target === deviceTarget(project)?.name;
-  const devices = connectedDevices(local, run, project, task.project, esc, disabled, deviceFirst);
+  let primaryAvailable = !deviceFirst;
+  const startStyle = () => {
+    if (!primaryAvailable) return "quiet";
+    primaryAvailable = false;
+    return "primary";
+  };
+  const rows = targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc, startStyle)).join("");
+  const devices = connectedDevices(local, run, project, task.project, esc, disabled, deviceFirst, deviceFirst || primaryAvailable ? "primary" : "quiet");
   const steps = task.check_steps || [];
   const prefix = /^(On your screen:\s*)?(On a test copy \(Try it\)\s*[:,]\s*)?/;
   const first = steps[0]?.match(prefix)[0];
@@ -245,7 +252,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
     ${deviceFirst ? devices : ""}
     ${deviceFirst && targets.length ? '<p class="hint">Simulator builds here do not install the release build on your phone.</p>' : ""}
     ${targets.length ? `<div class="card">${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
-      <ul class="rows flat cols">${targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc)).join("")}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
+      <ul class="rows flat cols">${rows}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
     ${run?.running && (run.devices || !targets.some(t => t.name === run.target)) ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
     ${deviceFirst ? "" : devices}
     ${buildLog(local, run, id, esc, webLinks)}

@@ -30,7 +30,7 @@ export function researchPage(page, {
           ${featureName ? `<p class="hint">Part of ${esc(featureName)}.</p>` : ""}${categoryControls}${trialBadge}
           ${taskLinks(t)}${taskEditor(t)}
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}</details>
-    ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = page.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`;
+    ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = page.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a>, ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`;
 }
 
 function verdictCard(verdicts, esc) {

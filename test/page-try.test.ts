@@ -208,14 +208,19 @@ test('one target has one row and shared check instructions preserve the original
   assert.match(render(), /data-try-check="1"[^>]+checked> <span>On your screen: On a test copy \(Try it\): open it\./);
 });
 
-test('building and failed targets keep progress and recovery beside the target', async () => {
-  const project = { try: [{ name: 'A' }, { name: 'B' }] };
+test('building and failed targets keep progress and recovery beside the target', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const project = { try: [{ name: 'A' }, { name: 'B' }, { name: 'Phone', full: '{device}' }] };
   const task = { id: 'build-rows', state: 'ready' };
   const painted = Promise.withResolvers<void>();
   loadTryTargets(task, project, { api: async () => ({ targets: [{ name: 'A', status: 'ready' }, { name: 'B', status: 'build' }] }), paint: painted.resolve });
   await painted.promise;
   const running = { target: 'A', mode: 'full', running: true, since: new Date().toISOString() };
   const render = (trying: object) => tryHtml({ ...task, trying }, project, helpers);
+  const primaryLabels = (html: string) => Array.from(html.matchAll(/<button class="primary"[^>]*>([^<]*)/g), match => match[1]);
+  assert.deepEqual(primaryLabels(render({})), ['Try it now']);
+  const deviceFirst = tryHtml({ ...task, launch_check: { target: 'Phone' } }, project, helpers);
+  assert.deepEqual(primaryLabels(deviceFirst), ['Install on selected devices']);
   const html = render(running);
   const [a, b] = html.split('<li data-key="target-').slice(1);
   assert.match(a, /Building…[^]*?role="status"[^]*?data-elapsed[^]*?data-try-stop/);
@@ -237,10 +242,12 @@ test('the locked device row can install just that device and displays its progre
   const project = { try: [{ full: '{device}' }] };
   const device = { id: 'phone', name: 'Phone', status: 'locked', device: true, pickable: true };
   const painted = Promise.withResolvers<void>();
-  loadTryTargets(task, project, { api: async () => ({ targets: [device] }), paint: painted.resolve });
+  const untrusted = { ...device, id: 'tablet', status: 'not trusted', pickable: false };
+  loadTryTargets(task, project, { api: async () => ({ targets: [device, untrusted] }), paint: painted.resolve });
   await painted.promise;
   const render = () => tryHtml(task, project, helpers);
-  assert.match(render(), /tone-wait">locked[^]*?data-try-one="phone" aria-label="Install on Phone"\s*>Install/);
+  assert.match(render(), /tone-wait">not trusted/);
+  assert.match(render(), /tone-quiet">locked[^]*?data-try-one="phone" aria-label="Install on Phone"\s*>Install/);
   const button = { dataset: { tryOne: 'phone' }, hasAttribute: (attr: string) => attr === 'data-try-install',
     closest: () => ({ dataset: { tryTask: task.id } }) };
   const trying = { running: true, step: 'Installing on Phone', devices: [{ ...device, status: 'installing', message: 'Copying app' }] };

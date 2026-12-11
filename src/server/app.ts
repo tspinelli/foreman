@@ -946,7 +946,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const planRun = task.state === 'plan-ready' ? runs.findLast(run => (!planStarted || run.started >= planStarted.t) && run.exit === 0 && (run.step === 'plan' || run.step === 'chat' && run.chat_step === 'plan')) : undefined;
       const planCheck = task.state === 'plan-ready' ? events.findLast(event => event.type === 'plan-critic' && (!planStarted || event.t >= planStarted.t)) : undefined;
       const plan_approval = task.state === 'plan-ready' ? {
-        author: planRun && [planRun.agent, planRun.model].filter(Boolean).join(' · '),
+        author: planRun && [planRun.agent, planRun.model].filter(Boolean).join(', '),
         follow_ups: (await store.listTaskSummaries(task.project, child => child.links?.includes(task.id) && child.state !== 'cancelled'
           ? { id: child.id, title: child.title, request: child.request } : null)).filter(child => child !== null),
         check: planCheck && (planCheck.text.includes('Using the original plan.') ? 'The plan check could not finish. Review the plan before approving.' : planCheck.data.unresolved ? `${planCheck.data.unresolved} plan check finding(s) still open. See the saved plan for details.` : 'The plan check found no remaining issues.'),

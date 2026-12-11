@@ -34,9 +34,9 @@ class Host {
 test('one place shows all three versions, the landing attribution and the test status', async () => {
   const host = new Host();
   await mountMergeReview(host, { task, api: async () => proposal, mountDiff() {} });
-  assert.match(host.innerHTML, /demo-0001 · Keep the saved guide changed the same lines in 1 place/);
+  assert.match(host.innerHTML, /demo-0001, Keep the saved guide changed the same lines in 1 place/);
   assert.match(host.innerHTML, /Nothing lands until you approve/);
-  assert.match(host.innerHTML, /This task.*demo-0002 · Add a retry button.*Retry &lt;soon&gt;/);
+  assert.match(host.innerHTML, /This task.*demo-0002, Add a retry button.*Retry &lt;soon&gt;/);
   assert.match(host.innerHTML, /Newer work on main.*datetime="2026-11-25T12:00:00Z"/);
   assert.match(host.innerHTML, /Proposed result.*Open saved guide or retry soon/);
   assert.match(host.innerHTML, /Why this result.*Passed checks include Type check, Related tests/);
@@ -57,16 +57,16 @@ test('several places step in order, and a new proposal starts at the first place
   syncMergeReview(host, task, api, () => {});
   await Promise.resolve();
   assert.match(host.innerHTML, /2 places/);
-  assert.match(host.innerHTML, /1 of 2 · download.js/);
+  assert.match(host.innerHTML, /1 of 2, download.js/);
   assert.match(host.innerHTML, /Review the remaining places to approve the whole merge/);
   assert.ok(!host.attributes.has('data-approval-ready'));
   host.step(1);
-  assert.match(host.innerHTML, /2 of 2 · status.js/);
+  assert.match(host.innerHTML, /2 of 2, status.js/);
   assert.ok(host.focused);
   assert.ok(host.attributes.has('data-approval-ready'));
   assert.doesNotMatch(host.innerHTML, /Review the remaining places/);
   host.step(-1);
-  assert.match(host.innerHTML, /1 of 2 · download.js/);
+  assert.match(host.innerHTML, /1 of 2, download.js/);
   assert.ok(!host.attributes.has('data-approval-ready'));
 
   host.step(1);
@@ -79,7 +79,7 @@ test('several places step in order, and a new proposal starts at the first place
   assert.ok(fresh);
   assert.ok(!fresh.attributes.has('data-approval-ready'));
   await Promise.resolve();
-  assert.match(fresh.innerHTML, /1 of 2 · download.js/);
+  assert.match(fresh.innerHTML, /1 of 2, download.js/);
 });
 
 test('the merge review offers manual resolution and the task then shows its folder controls', async () => {

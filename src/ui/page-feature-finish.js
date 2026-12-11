@@ -91,7 +91,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
     <div class="card project-summary"><dt>Stories accepted</dt><dd>${accepted} of ${counted.length}</dd></div>
     <div class="card project-summary"><dt>Size</dt><dd>${size ? `${size.files} files, +${size.added} lines, −${size.removed} lines` : "Size unavailable"}</dd></div>
     <div class="card project-summary"><dt>Checks on the whole</dt><dd>${checks?.length ? `${passed} of ${checks.length}` : esc(checkSummary)}
-      ${checks?.length ? `<details class="adv"><summary>Check names and results</summary><ul class="rows">${checks.map(check => `<li>${esc(check.name)} — ${check.passed ? "Passed" : "Failed"}</li>`).join("")}</ul></details>` : ""}</dd></div>
+      ${checks?.length ? `<details class="adv"><summary>Check names and results</summary><ul class="rows">${checks.map(check => `<li>${esc(check.name)}: ${check.passed ? "Passed" : "Failed"}</li>`).join("")}</ul></details>` : ""}</dd></div>
     <div class="card project-summary"><dt>Build</dt><dd>${review.build ? `Build ${esc(review.build)}` : nextBuild ? `Expected in build ${esc(nextBuild)}` : "No build number assigned"}</dd></div>
   </dl>
   <details class="adv card" open id="feature-stories"><summary>What is in it</summary>

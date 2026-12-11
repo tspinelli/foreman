@@ -1,13 +1,10 @@
 // Shared category settings for the global and project Settings pages.
 import { patch } from "./app.js";
 import { api, esc } from "./view-helpers.js";
-import { changeSentence, ruleText as sharedRuleText } from "./insights.js";
+import { changeSentence, ruleText } from "./insights.js";
 import { proposalsHtml } from "./model-proposals.js";
 
 const steps = { plan: "Planning", execute: "Coding", review: "Review" };
-function ruleText(rule) {
-  return sharedRuleText(rule).replace(/^(Claude|Codex) · (.*) · (.*)$/s, "$1, $2, $3");
-}
 
 function actions(key) {
   if (!key) return "";

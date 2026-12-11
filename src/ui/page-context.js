@@ -191,12 +191,12 @@ export const context = {
     waitingPanel(open) {
       const applying = this.proposals.filter(p => p.status === "applying");
       const resolved = this.proposals.filter(p => p.status === "closed" && p.resolution);
-      const bulk = open.length > 1 ? `<div class="actions"><button class="primary" data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Select several changes to approve them together. Selected repository changes land in one task. The rest stay here.</p>` : "";
+      const bulk = open.length > 1 ? `<div class="actions"><button data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Select several changes to approve them together. Selected repository changes land in one task. The rest stay here.</p>` : "";
       const history = resolved.length ? `<details class="adv" id="context-proposal-history"><summary>Previous proposal outcomes</summary><ul class="rows flat">${resolved.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">${esc(p.resolution)} ${p.task ? `<a href="/t/${esc(p.task)}">Open the original task</a>` : ""}</span></li>`).join("")}</ul></details>` : "";
-      return `${open.length ? `<ul class="rows flat context-rows">${open.map(p => this.proposalRow(p, open.length > 1)).join("")}</ul>` : '<p class="empty">Nothing is waiting for you. A project review can suggest changes.</p>'}${bulk}
+      return `${open.length ? `<ul class="rows flat context-rows">${open.map((p, i) => this.proposalRow(p, open.length > 1, i === 0)).join("")}</ul>` : '<p class="empty">Nothing is waiting for you. A project review can suggest changes.</p>'}${bulk}
         ${applying.length ? `<ul class="rows flat">${applying.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress.</span></li>`).join("")}</ul>` : ""}${history}`;
     },
-    proposalRow(p, canPick) {
+    proposalRow(p, canPick, first) {
       const listOff = p.kind === "context-list-off", rule = p.kind.startsWith("rule-"), disabled = this.busy ? "disabled" : "";
       const approve = p.refresh_of ? "Approve refreshed edit" : "Approve";
       return `<li data-key="proposal-${esc(p.id)}">
@@ -213,7 +213,7 @@ export const context = {
           ${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
           ${rule && this.data.rules.claude_warning ? '<p class="hint">Approving also adds @AGENTS.md to CLAUDE.md so Claude reads these rules.</p>' : ""}
         </details>
-        <div class="actions context-row-action"><button class="primary" aria-label="${approve} ${esc(p.title)}" data-context-action="approve" data-id="${esc(p.id)}" ${disabled}>${approve}</button><button class="quiet" aria-label="Reject ${esc(p.title)}" data-context-action="reject" data-id="${esc(p.id)}" ${disabled}>Reject</button></div>
+        <div class="actions context-row-action"><button ${first ? 'class="primary" ' : ""}aria-label="${approve} ${esc(p.title)}" data-context-action="approve" data-id="${esc(p.id)}" ${disabled}>${approve}</button><button class="quiet" aria-label="Reject ${esc(p.title)}" data-context-action="reject" data-id="${esc(p.id)}" ${disabled}>Reject</button></div>
         ${canPick ? `<label class="pick context-row-detail"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${disabled}> Include in “Approve selected”</label>` : ""}
       </li>`;
     },
@@ -224,7 +224,7 @@ export const context = {
         <h3>Your Foreman rules</h3><p class="hint">Edits save immediately and apply to future runs.</p>${this.fileEditor("managed", rules.managed, "Your Foreman rules")}
         <h3>Repository rules</h3>
         <ul class="rows flat">${(this.data.rule_files || []).map(f => `<li><code>${esc(f.path)}</code><span class="sub">${esc(f.note)}</span></li>`).join("")}</ul>
-        <p>Base branch file <code>${esc(rules.path)}</code> · ${esc(rules.whole_lines)} lines</p>
+        <p>Base branch file <code>${esc(rules.path)}</code>, ${esc(rules.whole_lines)} lines</p>
         ${rules.over_budget ? '<p class="hint">Aim for 150 lines or fewer so agents can find the rules that matter.</p>' : ""}
         ${rules.read_error ? `<p class="inline-error">${esc(rules.read_error)} Check the project's base branch and refresh this page.</p>` : ""}
         ${rules.claude_warning ? `<p class="hint">${esc(rules.claude_warning)}</p>` : ""}
@@ -247,12 +247,12 @@ export const context = {
       };
       return `${receives.length ? "" : '<p class="empty">Prompt costs are unavailable. Refresh Context to try again.</p>'}
         <ul class="rows flat context-rows">${receives.map(r => `<li data-key="${esc(r.label)}"><strong>${esc(r.label.replace(" index", " list"))}</strong><span class="meta">About ${Math.round(r.bytes / 4).toLocaleString()} tokens</span>
-          <span class="sub">${esc(r.note)}</span><span class="sub"><code>${esc(r.path || "Turned off")}</code> · ${esc(r.lines)} lines${r.avg_bytes_30d == null ? "" : ` · About ${Math.round(r.avg_bytes_30d / 4).toLocaleString()} tokens per run over the last 30 days`}</span>
+          <span class="sub">${esc(r.note)}</span><span class="sub"><code>${esc(r.path || "Turned off")}</code>, ${esc(r.lines)} lines${r.avg_bytes_30d == null ? "" : `, about ${Math.round(r.avg_bytes_30d / 4).toLocaleString()} tokens per run over the last 30 days`}</span>
           ${extras[r.label] || ""}</li>`).join("")}
           <li><strong>Hand-off files blocked</strong><span class="meta">0 tokens</span><span class="sub">Foreman keeps personal hand-off files out of agent prompts.</span></li>
         </ul>
         <details class="adv" id="context-agent-files" ${saving && editing?.startsWith("agent:") ? "data-loading" : ""}><summary>Agent files (${agents.length})</summary><p class="hint">Agents can read these files when relevant.</p>
-          ${agents.length ? `<ul class="rows flat context-rows">${agents.map(agent => `<li><strong>${esc(agent.name)}</strong><span class="sub">${esc(agent.description)} · <code>${esc(agent.path)}</code> · ${esc(agent.lines)} lines</span>
+          ${agents.length ? `<ul class="rows flat context-rows">${agents.map(agent => `<li><strong>${esc(agent.name)}</strong><span class="sub">${esc(agent.description)}, <code>${esc(agent.path)}</code>, ${esc(agent.lines)} lines</span>
             <details class="adv context-row-detail" id="context-agent-${esc(agent.id)}" ${saving && editing === "agent:" + agent.id ? "data-loading" : ""}><summary>Read or edit this agent</summary><p class="hint">Saving creates a proposal for your approval.</p>${this.fileEditor("agent:" + agent.id, agent.content, agent.name)}</details></li>`).join("")}</ul>` : '<p class="empty">No agent files on the base branch. Add an agent from a link under Skills.</p>'}</details>
         <details class="adv" id="context-scorecard"><summary>Project scorecard</summary>${this.scorecard(scorecard)}</details>`;
     },
@@ -262,7 +262,7 @@ export const context = {
       return `${skills.length ? `<ul class="rows flat context-rows">${skills.map(skill => {
         const result = this.skillTexts.get(skill.name);
         return `<li data-key="skill-${esc(skill.name)}">
-          <div><strong>${esc(skill.name)}</strong><p>${esc(skill.description || "No description yet.")}</p><p class="hint">${skill.scope === "shared" ? "Shared skill" : "Project skill"} · Opened in ${esc(skill.used)} of the last ${esc(skill.recent_runs)} runs</p></div>
+          <div><strong>${esc(skill.name)}</strong><p>${esc(skill.description || "No description yet.")}</p><p class="hint">${skill.scope === "shared" ? "Shared skill" : "Project skill"}, opened in ${esc(skill.used)} of the last ${esc(skill.recent_runs)} runs</p></div>
           <button type="button" class="context-switch context-row-action" role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" aria-disabled="${Boolean(this.busy)}">${skill.enabled ? "On" : "Off"}</button>
           <details class="adv context-row-detail" id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}" ${result?.content == null && !result?.error ? "data-loading" : ""}><summary>Read this skill</summary>
             ${skill.last_used ? `<p class="hint">Last opened ${esc(new Date(skill.last_used).toLocaleString())}.</p>` : ""}
@@ -314,14 +314,14 @@ export const context = {
     linkBox() {
       const k = this.linkSkill;
       return `<div class="stack"><div class="form"><div><label for="sk-url">Git repository, folder, skill or agent link</label>
-        <div class="field-row"><input id="sk-url" class="path" type="text" data-keep="sk-url" value="${esc(this.linkUrl || "")}" placeholder="https://github.com/owner/repo"><button type="button" class="primary" id="context-evaluate" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "evaluate" ? "Evaluating…" : "Evaluate"}</button></div>
+        <div class="field-row"><input id="sk-url" class="path" type="text" data-keep="sk-url" value="${esc(this.linkUrl || "")}" placeholder="https://github.com/owner/repo"><button type="button" ${k || this.evaluation ? "" : 'class="primary" '}id="context-evaluate" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "evaluate" ? "Evaluating…" : "Evaluate"}</button></div>
         <p class="hint" role="status">${this.linkBusy === "evaluate" ? "Reading the link and comparing it with recent work. This uses one agent run." : "Uses this Mac’s git sign-in for private repositories. Compare files with recent work using one agent run. Nothing is installed until you approve a proposal."}</p></div>
         ${this.linkError ? `<p class="inline-error" role="alert">${esc(this.linkError)}</p>` : ""}
         <details class="adv" id="context-without-evaluation" ${this.linkBusy ? "data-loading" : ""}><summary>Add without evaluating</summary><p class="hint">For one skill: paste its folder or SKILL.md link above, then fetch it to read before proposing it.</p><button type="button" id="sk-fetch" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "fetch" ? "Fetching…" : "Fetch a single skill"}</button>
         ${k ? `<div><p><strong>${esc(k.name)}</strong> <span class="soft">from ${esc(k.source)}</span></p>
           <div class="prose">${this.fileViewer("single-skill", k.content, k.name)}</div>
           ${this.companionFiles(k.files, "single-skill")}${k.installable === false ? `<p class="inline-error">Too large to install here.</p>` : ""}${k.cautions?.length ? `<ul>${k.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}${k.skipped?.length ? `<p class="hint">${esc(k.skipped.join("\n"))}</p>` : ""}
-          <div class="actions"><button type="button" class="primary" id="sk-add" ${this.linkBusy || k.installable === false ? "disabled" : ""}>${this.linkBusy === "add" ? "Adding…" : "Add it to the changes waiting for you"}</button><button type="button" class="quiet" id="sk-drop">Discard</button></div>
+          <div class="actions"><button type="button" ${this.evaluation ? "" : 'class="primary" '}id="sk-add" ${this.linkBusy || k.installable === false ? "disabled" : ""}>${this.linkBusy === "add" ? "Adding…" : "Add it to the changes waiting for you"}</button><button type="button" class="quiet" id="sk-drop">Discard</button></div>
           <p class="hint">It then appears under Waiting for you. Approve there to put it in this project's repository; Reject to drop it.</p></div>` : ""}</details></div>${this.evaluationBox()}</div>`;
     },
     evaluationBox() {

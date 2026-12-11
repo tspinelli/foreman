@@ -125,7 +125,7 @@ export function mountGraph(host, { project, api, go }) {
     <div class="graph-legend" role="group" aria-label="Show or hide kinds of items">${Object.entries(kinds).map(([kind, [name, letter]]) => `<button type="button" class="graph-key graph-${kind}" data-kind="${kind}" aria-pressed="${!hidden.has(kind)}"><b aria-hidden="true">${letter}</b> ${name} <span data-kind-count="${kind}">0</span></button>`).join('')}</div>
     <div class="graph-actions" data-folders hidden><button type="button" class="quiet" data-files aria-describedby="graph-folder-hint">Show all files</button><span class="hint" id="graph-folder-hint"></span></div>
     <div class="graph-actions graph-motion"><label>Colour by <select data-colour>${colourModes.map(mode => `<option ${mode === settings.colour ? 'selected' : ''}>${mode}</option>`).join('')}</select></label>
-      <label class="graph-switch"><input type="checkbox" data-idle ${settings.idle ? '' : 'checked'} aria-describedby="graph-motion-hint"> Pause motion</label>
+      <label class="graph-switch"><input type="checkbox" role="switch" data-idle ${settings.idle ? '' : 'checked'} aria-describedby="graph-motion-hint"> Pause motion</label>
       <span class="hint" id="graph-motion-hint" data-motion></span></div>
     <div class="graph-legend graph-task-legend" aria-label="Task colours" data-task-legend></div>
     <p class="hint">Amber ring: waiting on you. Red ring: stuck or failed. Soft pulse: in progress while idle.</p>

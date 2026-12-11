@@ -134,7 +134,7 @@ export const notes = {
     }
     document.getElementById("note-find").disabled = this.editing || this.retirementBusy;
     const side = `<aside class="card note-nav"><nav aria-label="Notes"><ul class="rows note-rows">${visible.map(n => `<li><a data-note-link href="${href(n.file)}" ${n === cur ? 'aria-current="true"' : ""}>
-      <strong>${esc(title(n))}</strong><span>${esc(n.kind)} · ${n.runs} ${n.runs === 1 ? "run" : "runs"} · Updated ${esc(when(n.updated))}</span></a></li>`).join("")}</ul>
+      <strong>${esc(title(n))}</strong><span>${esc(n.kind)}, ${n.runs} ${n.runs === 1 ? "run" : "runs"}, updated ${esc(when(n.updated))}</span></a></li>`).join("")}</ul>
       ${visible.length ? "" : '<p class="empty">No matching notes. Change Find or choose All.</p>'}
       ${this.filter === "soon" && this.historyPending ? '<p class="hint">The retirement dates need older run records. Open the project’s Context page to refresh that history.</p>' : ""}</nav>
       <details class="adv" id="note-tools"><summary>New note and source tags</summary>
@@ -142,7 +142,7 @@ export const notes = {
       <p class="hint">Choose a tag to show only sources with that tag.</p>
       <form id="new-note" class="form inset-top"><label for="nn">New note name</label><input id="nn" type="text" required><button>Create note</button><p class="hint">Enter a name to create a Markdown note.</p><p class="hint" id="new-note-error" role="alert"></p></form></details></aside>`;
     const metadata = cur ? `<div class="actions flush"><span class="state ${cur.retiring_on || cur.retired ? "" : "good"}">${cur.retired ? "Retired" : cur.retiring_on ? "Retiring on " + esc(date(cur.retiring_on)) : "In use"}</span>
-      <span class="soft">Updated ${esc(when(cur.updated))} · ${cur.updated_by ? "By " + esc(cur.updated_by) : "Updater unknown"}</span></div>` : "";
+      <span class="soft">Updated ${esc(when(cur.updated))}</span> <span class="soft">${cur.updated_by ? "By " + esc(cur.updated_by) : "Updater unknown"}</span></div>` : "";
     const usage = cur ? `<details class="adv" id="note-usage"><summary>See the tasks that used it</summary>
       ${this.historyPending ? '<p class="hint">Some older runs have no recorded usage yet.</p>' : ""}
       ${cur.tasks.length ? `<ul class="rows">${cur.tasks.map(id => `<li><a href="/t/${encodeURIComponent(id)}">${esc(id)}</a></li>`).join("")}</ul>`
@@ -162,7 +162,7 @@ export const notes = {
         <p role="status">${h.summary === "done" ? esc(h.description) : h.summary === "pending" ? "Writing summary and tags…" : esc(h.error)}</p>
         ${h.tags.length ? `<p>Tags: ${esc(h.tags.join(", "))}</p>` : ""}
         <details class="adv" id="source-text"><summary>Read extracted text</summary><div class="source-text">${esc(cur.content)}</div></details>
-        <label><input id="source-agents" type="checkbox" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Allow this reference to appear in the notes list when it matches a task.</p>
+        <label><input id="source-agents" type="checkbox" role="switch" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Allow this reference to appear in the notes list when it matches a task.</p>
         <details class="adv" id="source-rename"><summary>Rename</summary><form class="form"><label>Source title <input required maxlength="200" value="${esc(h.title)}"></label><button>Save title</button></form></details>
         <div class="actions"><button id="note-edit">Edit note</button>${h.url ? '<button data-source="refresh">Refresh page</button>' : ""}${h.summary === "error" ? '<button data-source="summarise">Summarise again</button>' : ""}<button class="quiet note-delete" data-source="delete">Delete source</button></div>
         ${usage}${retirement}<p class="inline-error" role="alert" id="source-error"></p></div>`;

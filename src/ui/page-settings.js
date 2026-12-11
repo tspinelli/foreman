@@ -197,7 +197,7 @@ export const settings = {
           <section class="card form" id="work"><div id="global-routing">${routingRows(this.providers)}</div>
             <details class="adv"><summary>When a task keeps failing</summary><div class="form">
               ${settingRow("retry-on", "Raise coding effort or switch models", "Move up one setting when a fix fails again or a task gets stuck twice for the same reason.", toggle("retry-on", !d.escalation?.off))}
-              ${["codex", "claude"].map(agent => settingRow("retry-limit-" + agent, "Strongest retry model for " + (agent === "codex" ? "Codex" : "Claude"), "Foreman can retry with models up to this one.", select("retry-limit-" + agent, `<option value="">Default (${esc(d.default_escalation_ceiling?.[agent] || "")})</option>${d.escalation?.ceiling?.[agent] && !d.retry_models?.[agent]?.includes(d.escalation.ceiling[agent]) ? `<option selected disabled value="${esc(d.escalation.ceiling[agent])}">Saved limit unavailable — choose another</option>` : ""}${(this.models?.agents?.[agent] || []).filter(m => d.retry_models?.[agent]?.includes(m.id)).map(m => `<option value="${esc(m.id)}" ${m.id === d.escalation?.ceiling?.[agent] ? "selected" : ""}>${esc(m.name)}</option>`).join("")}`))).join("")}
+              ${["codex", "claude"].map(agent => settingRow("retry-limit-" + agent, "Strongest retry model for " + (agent === "codex" ? "Codex" : "Claude"), "Foreman can retry with models up to this one.", select("retry-limit-" + agent, `<option value="">Default (${esc(d.default_escalation_ceiling?.[agent] || "")})</option>${d.escalation?.ceiling?.[agent] && !d.retry_models?.[agent]?.includes(d.escalation.ceiling[agent]) ? `<option selected disabled value="${esc(d.escalation.ceiling[agent])}">Saved limit unavailable. Choose another</option>` : ""}${(this.models?.agents?.[agent] || []).filter(m => d.retry_models?.[agent]?.includes(m.id)).map(m => `<option value="${esc(m.id)}" ${m.id === d.escalation?.ceiling?.[agent] ? "selected" : ""}>${esc(m.name)}</option>`).join("")}`))).join("")}
               <div id="coding-ladder"></div>
             </div></details><div id="model-warnings"></div>
           </section><section id="kind-models" class="card form"></section>`)}
@@ -431,7 +431,7 @@ export const settings = {
         const choices = (models.agents?.[agent] || []).filter(m => data.retry_models?.[agent]?.includes(m.id));
         input.replaceChildren(new Option(`Default (${data.default_escalation_ceiling?.[agent] || ""})`, ""));
         if (active && !choices.some(m => m.id === active)) {
-          const unavailable = new Option("Saved limit unavailable — choose another", active);
+          const unavailable = new Option("Saved limit unavailable. Choose another", active);
           unavailable.disabled = true;
           input.add(unavailable);
         }

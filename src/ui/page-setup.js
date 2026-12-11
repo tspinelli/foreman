@@ -7,7 +7,7 @@ const details = (summary, html) => `<details class="adv"><summary>${summary}</su
 function providerLine(name, row) {
   const state = !row.on ? "Turned off" : row.installed === false ? "Missing" : row.problem === "auth" ? "Installed, sign-in needed"
     : row.signed_in ? "Installed and signed in" : "Sign-in unknown";
-  return `<li><strong>${name}</strong> — ${state}${row.on && row.problem && !["auth", "missing"].includes(row.problem) ? ". " + esc(row.why) : ""}</li>`;
+  return `<li><strong>${name}</strong>: ${state}${row.on && row.problem && !["auth", "missing"].includes(row.problem) ? ". " + esc(row.why) : ""}</li>`;
 }
 
 function recommendedBody(rec, result) {
@@ -84,9 +84,9 @@ export function setupHtml(status, result, job, error) {
       <button type="button" class="primary" data-copy="${command}">Copy login command</button>`],
     ["extras", "Optional extras", `${Object.values(extras).filter(Boolean).length} of 3 set up`, Boolean(extras.jira && extras.telegram && extras.gitleaks),
       "These tools connect tickets, send updates and check code for secrets. You can add any of them when you need it.",
-      details("Check optional connections", `<ul><li><strong>Jira</strong> — ${extras.jira ? "Set up" : "Not set up"}. Bring tickets onto your board. ${extraLink("Jira", extras.jira)}</li>
-      <li><strong>Telegram</strong> — ${extras.telegram ? "Set up" : "Not set up"}. Get a message when a task needs you. ${extraLink("Telegram", extras.telegram)}</li>
-      <li><strong>Secrets scan</strong> — ${extras.gitleaks ? "Set up" : "Not set up"}. Gitleaks checks changes for accidentally included secrets. <a href="https://github.com/gitleaks/gitleaks#installing">Gitleaks installation guide</a></li></ul>`) + `<a class="btn board-primary" href="${projectUrl(firstProject)}">${firstProject ? "Open connection settings" : "Add a project"}</a>`],
+      details("Check optional connections", `<ul><li><strong>Jira</strong>: ${extras.jira ? "Set up" : "Not set up"}. Bring tickets onto your board. ${extraLink("Jira", extras.jira)}</li>
+      <li><strong>Telegram</strong>: ${extras.telegram ? "Set up" : "Not set up"}. Get a message when a task needs you. ${extraLink("Telegram", extras.telegram)}</li>
+      <li><strong>Secrets scan</strong>: ${extras.gitleaks ? "Set up" : "Not set up"}. Gitleaks checks changes for accidentally included secrets. <a href="https://github.com/gitleaks/gitleaks#installing">Gitleaks installation guide</a></li></ul>`) + `<a class="btn board-primary" href="${projectUrl(firstProject)}">${firstProject ? "Open connection settings" : "Add a project"}</a>`],
   ];
   const required = steps.slice(0, 3);
   const next = result ? "defaults" : steps.find(step => !step[3])?.[0];

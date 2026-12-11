@@ -243,7 +243,7 @@ export const task = {
         controls: actionsHtml(t, { stop }) + agentNote(t, this.data.reviews) }) : "";
       if (t.kind === "batch") {
         const featureName = featuresModule.taskFeatureName(this.data);
-        const taskBarTitle = featureName ? featureName + " · " + t.title : t.title;
+        const taskBarTitle = featureName ? featureName + ", " + t.title : t.title;
         const taskBar = `<div class="page-head pinned task-bar" id="task-bar"><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite" title="${esc(t.id)}">${esc(t.id)}</button><span class="task-bar-title" title="${esc(taskBarTitle)}">${esc(taskBarTitle)}</span><span class="state ${stateClass(t)}" title="${esc(stateWord(t))}">${esc(stateWord(t))}</span></div>${featuresModule.taskFeatureStatus(t, this.featureMove, esc)}${featuresModule.taskFeatureControls(this.data, esc)}`;
         const b = t.batch, ready = t.state === "ready";
         if (ready && !this.batchOrder) this.batchOrder = [...b.order];
@@ -261,7 +261,7 @@ export const task = {
               ${ready ? `<div class="actions"><label class="pick"><input type="checkbox" data-keep-item="${esc(id)}" aria-label="Keep ${esc(title(id))}" ${this.batchDrops.has(id) ? "" : "checked"}> Keep</label>${[-1, 1].map(d => `<button class="quiet" data-move="${i}" data-by="${d}" aria-label="Move ${esc(title(id))} ${d < 0 ? "up" : "down"}" ${!order[i+d] ? "disabled" : ""}>Move ${d < 0 ? "up" : "down"}</button>`).join("")}</div>` : ""}</li>`;
           }).join("")}</ol>
           ${b.notes ? `<details class="adv" id="batch-notes"><summary>Planning notes</summary><div class="prose">${md(b.notes)}</div></details>` : ""}
-          ${ready ? '<button class="primary" id="approve-batch">Approve batch</button>' : ""}${stopRail ? "" : actionsHtml(t)}
+          ${ready ? '<button class="primary" id="approve-batch">Approve batch</button>' : ""}${stopRail ? "" : actionsHtml(t, { quiet: ready })}
           ${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>`);
         if (stopRail) bindStageRail(root, this);
         wireTaskControls();
@@ -438,7 +438,7 @@ export const task = {
         overview: () => `${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: () => `${section("Checks", null, visibleGates.length ? (`<ul class="rows">${visibleGates.map((g) => `<li><span class="t">${esc(g.name)}</span>
-          <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
+          <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
           <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>
           ${g.key === "launch" && g.status === "skipped" && g.detail?.startsWith("Not set up") ? `<p class="sub"><a href="/p/${encodeURIComponent(t.project)}/settings#release-launch">Set up the release build launch check</a></p>` : ""}
           ${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,

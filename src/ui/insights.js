@@ -110,7 +110,7 @@ function contextTrialsHtml(trials, project) {
       const active = t.phase === 'trial' || t.phase === 'monitoring';
       const holdout = t.phase === 'monitoring' ? 20 : 5;
       const more = Math.ceil(Math.max(0, holdout * (15 - t.withoutCount), (15 - t.withCount) / (1 - 1 / holdout)));
-      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'} — ${t.verdict || 'No measurable difference yet'}${!t.verdict && active ? ` · about ${more || holdout} more tasks needed` : ''}</summary>
+      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'}: ${t.verdict || 'No measurable difference yet'}${!t.verdict && active ? `, about ${more || holdout} more tasks needed` : ''}</summary>
         <p>${t.withCount} tasks with the list and ${t.withoutCount} without.</p>
         ${!t.verdict && active ? '<p class="hint">This estimate is for reaching 15 finished tasks on each side or, once there, adding about one more task without the list. A verdict may take longer and needs tasks of the same size on both sides.</p>' : ''}
         <p class="hint">${phase[t.phase]} ${t.phase === 'stopped' ? `<a href="/p/${esc(project)}/context">Open Context to review the recommendation</a>.` : ''}</p>
@@ -154,5 +154,5 @@ export function ruleText(rule) {
   if (!rule) return "No rule";
   if (rule === "inherited") return "Inherited setting";
   const effort = rule.effort === "auto" ? "automatic effort" : rule.effort ? rule.effort + " effort" : "agent default effort";
-  return [rule.agent === "codex" ? "Codex" : "Claude", rule.model || "default", effort].join(" · ");
+  return [rule.agent === "codex" ? "Codex" : "Claude", rule.model || "default", effort].join(", ");
 }

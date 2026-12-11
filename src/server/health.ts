@@ -269,7 +269,7 @@ export class HealthCheck {
     const items: Item[] = [];
     if (!group || group === 'secrets') {
       for (const project of projects) {
-        const row = { group: 'secrets' as const, id: 'secrets-' + project.id, project: project.id, title: project.name + ' · Secret files readable by agents' };
+        const row = { group: 'secrets' as const, id: 'secrets-' + project.id, project: project.id, title: project.name + ': Secret files readable by agents' };
         try {
           const names = await readableSecretFiles(project);
           items.push({ ...row, status: names.length ? 'fail' : 'pass', message: names.length

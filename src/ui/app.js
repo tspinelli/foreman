@@ -800,7 +800,7 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, stop, move } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, quiet = false, stop, move } = {}) {
   if (stagePart === "merge" && t.merge_review?.checks?.failed?.length) stop = undefined;
   const quietPrimary = stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
@@ -831,6 +831,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
   const accepts = a => ["accept", "accept-anyway"].includes(a.action);
   const acceptNote = move && featuresModule.acceptMoveNote(t, move);
   const disabled = a => busy || accepts(a) && move?.state === "pending";
+  const quietAction = a => quiet || (quietPrimary && !accepts(a));
   const noteId = `accept-move-${esc(t.id)}`;
   const noteAttrs = a => accepts(a) && acceptNote ? ` aria-describedby="${noteId}"` : "";
   const moveHint = a => accepts(a) && acceptNote ? `<span class="hint" id="${noteId}" role="status">${esc(acceptNote)}</span>` : "";
@@ -842,15 +843,15 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${!stop || open === recommended ? (quietPrimary && !accepts(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(busy || open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
+        <button class="${!stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(busy || open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${isPrimary(a) && (!quietPrimary || accepts(a)) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
+      `<button class="${isPrimary(a) && !quietAction(a) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
       moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : "")).join("") +
       (busy && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
-    for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
+    for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong>: ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
   }
   const err = store.errors.get(t.id);
@@ -1166,7 +1167,7 @@ function waitingRow(item, onProject) {
     ${onProject && item.stale ? `<p class="hint">This draft is out of date. Its source is ${item.stale.behind} ${item.stale.behind === 1 ? "commit" : "commits"} and ${item.stale.days} ${item.stale.days === 1 ? "day" : "days"} behind the base. Refresh it to prepare a new draft for your approval.</p><button type="button" class="quiet" data-refresh-map="${esc(item.id)}">${esc(item.action.label)}</button><span class="inline-error" role="alert"></span>` : ""}</div></li>`;
 }
 // Where you are, as a trail of sheets you can step back through.
-const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
+const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join("")}</nav>`;
 function lazyPage(importPage) {
   return {
     async load(params) {
@@ -1295,7 +1296,7 @@ function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as 
   const inherit = inherited ? (step === "research" ? inheritLabel : `${inheritLabel} (currently ${modelLabel(inherited)})`) : "";
   return `<div class="two"><div><label for="mr-${prefix}-a">${modelStepName(step)} agent</label><select id="mr-${prefix}-a">${inherit ? `<option value="__inherit" ${!rule ? "selected" : ""}>${esc(inherit)}</option>` : ""}${["claude", "codex"].map((a) => `<option value="${a}" ${rule?.agent === a ? "selected" : ""}>${a === "claude" ? "Claude" : "Codex"}</option>`).join("")}</select></div>
     <div><label for="mr-${prefix}-m">Model</label><span id="mr-${prefix}-slot">${modelPicker(step, rule?.agent || inherited?.agent || "claude", rule ? rule.model : inherited ? "__inherit" : "", prefix, inherit)}</span></div></div>
-    <label for="mr-${prefix}-e">Effort</label><select id="mr-${prefix}-e">${[["", inherited && !rule ? `${inheritLabel} (currently ${inherited.effort === "auto" ? "Auto" : inherited.effort || "agent default"})` : "Agent default"], ["auto", "Auto — Foreman picks from the task"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([value, label]) => `<option value="${value}" ${rule?.effort === value ? "selected" : ""}>${label}</option>`).join("")}</select>
+    <label for="mr-${prefix}-e">Effort</label><select id="mr-${prefix}-e">${[["", inherited && !rule ? `${inheritLabel} (currently ${inherited.effort === "auto" ? "Auto" : inherited.effort || "agent default"})` : "Agent default"], ["auto", "Auto, Foreman picks from the task"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([value, label]) => `<option value="${value}" ${rule?.effort === value ? "selected" : ""}>${label}</option>`).join("")}</select>
     <p class="hint">Auto chooses low for small routine edits and high for sensitive changes, large tasks and reviews. Pick a level to always use it for this step. A step that uses “Same as…” for its model takes that effort too; to set a different effort here, pick an agent and model for this step.</p>`;
 }
 function readModelRule(prefix) {

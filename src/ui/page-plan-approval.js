@@ -36,7 +36,7 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls }) 
   return `<div class="plan-approval">
     <section class="card stack">
       <h2>The plan</h2>
-      <p class="hint">${author ? `Written by ${esc(author)}` : "Planner not recorded"} · ${planTime ? duration(planTime) + " of planning" : "Planning time unavailable"}</p>
+      <p class="hint">${author ? `Written by ${esc(author)}` : "Planner not recorded"}. ${planTime ? duration(planTime) + " of planning" : "Planning time unavailable"}.</p>
       <p>${esc(check)}</p>
       ${steps.length ? `<ol class="prose">${steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>`
         : t.plan?.trim() ? `<details class="adv"><summary>Read the saved plan</summary><div class="prose">${md(t.plan)}</div></details>` : '<p class="empty">There is no saved plan to read.</p>'}

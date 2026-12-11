@@ -12,7 +12,7 @@ test('feature finish shows the combined evidence and offers one landing action w
   const html = featureFinishHtml(review, { ...project, task, nextBuild: '42' });
   assert.match(html, /Offline mode is ready to land as one commit/);
   assert.match(html, /1 of 1 stories accepted\. 1 of 1 checks passed\. Up to date with main/);
-  assert.match(html, /Full test suite — Passed/);
+  assert.match(html, /Full test suite: Passed/);
   assert.match(html, /Expected in build 42/);
   assert.match(html, /value="land">Land on main/);
   assert.match(html, /textarea id="feature-message"/);

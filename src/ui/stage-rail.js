@@ -117,7 +117,7 @@ function checkTime(check) {
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
 
-function runningHeader(task, stage, activity, live, esc) {
+function runningHeader(task, stage, activity, live, controls, esc) {
   const reviewing = stage.checks?.some(check => ["review", "security"].includes(check.key) && check.status === "running");
   const heading = { Plan: "Planning", Build: "Building", Verify: reviewing ? "Reviewing" : "Checking", Ship: "Landing", Research: "Researching" }[stage.name];
   const agent = stage.holder?.agent;
@@ -130,7 +130,8 @@ function runningHeader(task, stage, activity, live, esc) {
        ${/^\d+ min$/.test(usual) ? elapsed.replace(/^(\d+) min$/, "$1") : elapsed} of about ${usual}`
     : `${elapsed} so far`;
   const fallback = stage.waiting_reason || "Getting started.";
-  return `<div class="head-row"><h2>${heading}</h2>${live ? '<button type="button" class="primary" data-task-open="console-detail">Watch the agent</button>' : ""}</div>
+  const watchStyle = /<(?:button|a)\b[^>]* class="(?:primary|btn board-primary)"/.test(controls) ? "quiet" : "primary";
+  return `<div class="head-row"><h2>${heading}</h2>${live ? `<button type="button" class="${watchStyle}" data-task-open="console-detail">Watch the agent</button>` : ""}</div>
     <p class="stage-live"><span data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}">${esc(activity || fallback)}</span></p>
     <div class="stage-timing sec-head hint" data-key="stage-timing-${esc(task.id)}">${timing}</div>
     <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
@@ -193,7 +194,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           checks.push({ ...step, name: "Choose what happens next", duration_ms: stage.waiting_ms });
         }
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
-          ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
+          ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
           ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
           ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">${esc(holderLine)}</p>` : ""}`}
@@ -225,7 +226,7 @@ export function releaseRail(progress, selected, reason, side, esc) {
   }));
   return stageRail({ stages, current_stage: progress.current_stage }, selected, {
     esc, reason, side, subject: "Release", showHolder: false, showExplanation: false,
-    labelFor: (stage, status) => `${progress.estimated && stage.name === progress.current_stage ? "About here · " : ""}${status} · Usually about ${duration(stage.expected_ms)}`,
+    labelFor: (stage, status) => `${progress.estimated && stage.name === progress.current_stage ? "About here, " : ""}${status}, usually about ${duration(stage.expected_ms)}`,
   });
 }
 

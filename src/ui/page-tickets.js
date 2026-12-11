@@ -50,7 +50,7 @@ export function selectionBar({ count, mode, feature, features, name, autoPlan, j
       </select><p class="hint" id="queue-feature-hint">Choose where the finished changes should go.</p></div>
     </div>
     ${feature === "new" ? `<div><label for="queue-name">New feature name</label><input id="queue-name" type="text" maxlength="100" required value="${esc(name)}"></div>` : ""}
-    ${jiraCount && mode !== "batch" ? `<details class="adv"><summary>Jira plan approval</summary><label class="pick"><input id="queue-auto" type="checkbox" ${autoPlan ? "checked" : ""}> Don't stop for me to approve each Jira plan</label></details>` : ""}
+    ${jiraCount && mode !== "batch" ? `<details class="adv"><summary>Jira plan approval</summary><label class="pick"><input id="queue-auto" type="checkbox" role="switch" ${autoPlan ? "checked" : ""}> Don't stop for me to approve each Jira plan</label></details>` : ""}
     <div><button type="submit" class="primary" ${busy || mode === "batch" && (count < 2 || count > 10) ? "disabled" : ""}>${busy ? "Starting…" : "Start these"}</button></div>
   </form>`;
 }

@@ -92,7 +92,7 @@ function savedCard(data, cache) {
     <section><h3>Notes and map</h3>
       <p class="hint">Offers and openings count only recorded first coding runs in the selected dates. The map trial includes finished tasks across all dates. Each comparison matches tasks by size, with changes shown for the group that received the list. The first-run comparison needs 5 matched runs on each side and the trial needs 15 matched tasks on each side.</p>
       ${projects.length ? `<ul class="rows flat usage-context">${projects.map(row => `<li><p>
-        <strong>${esc(row.name)}</strong> — notes ${activity(row.notes)} and map ${activity(row.map)}, with first coding runs showing ${comparison(row)}${row.trial ? ` and the map trial showing ${comparison(row.trial)}` : ""}.
+        <strong>${esc(row.name)}</strong>: notes ${activity(row.notes)} and map ${activity(row.map)}, with first coding runs showing ${comparison(row)}${row.trial ? ` and the map trial showing ${comparison(row.trial)}` : ""}.
       </p></li>`).join("")}</ul>` : `<p class="empty">${cantTell}. Add a project and finish a coding run to see activity here.</p>`}
     </section>
   </section>`;

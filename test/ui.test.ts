@@ -9,7 +9,7 @@ import type { Task, TaskEvent } from '../src/core/types.ts';
 import { confirmAction } from '../src/ui/confirm-dialog.js';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
-import { acceptMoveNote, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
+import { acceptMoveNote, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import { retryNote } from '../src/ui/stop-actions.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
@@ -262,6 +262,11 @@ test('the running stage card shows one headline, a live line, one timing and qui
   assert.match(html, /class="primary" data-task-open="console-detail"/);
   assert.match(html, /class="quiet" data-to-backlog="trial-0001" data-stop data-card title="Keeps the plan and any work on its branch\. Start it later from the backlog\."/);
   assert.match(html, /data-act="cancel" title="Stops all work and deletes/);
+  const withAction = stageRail(task, 'Build', {
+    esc, live: true, controls: '<button class="primary">Continue</button>',
+    activity: undefined, labelFor: undefined, reason: undefined, runningActions: undefined,
+  });
+  assert.match(withAction, /class="quiet" data-task-open="console-detail"/);
   delete (stage as Partial<typeof stage>).expected_ms;
   stage.waiting_ms = 29999;
   const elapsed = panel('');
@@ -274,7 +279,7 @@ test('the running stage card shows one headline, a live line, one timing and qui
   assert.doesNotMatch(queued, /stage-running|data-activity|stage-timing/);
   assert.match(backlogControls({ ...task, state: 'planning' }, { card: true }), /data-card title="Planning starts again when you start this task\. Start it later from the backlog\."/);
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\[data-stop\]:not\(:where\(\[data-to-backlog\]\[data-card\]\)\)/);
+  assert.match(css, /\[data-stop\]:not\(\[data-to-backlog\]\)[^{]+:enabled \{ color: var\(--bad-ink\)/);
   assert.match(css, /button:is\(\[data-act="cancel"\][^{]+:enabled \{ color: var\(--bad-ink\)/);
 });
 
@@ -290,6 +295,24 @@ test('status and count pills share a leading dot and informational labels stay n
   assert.match(settings, /warn: ""/);
   assert.match(notes, /cur\.retiring_on \|\| cur\.retired \? "" : "good"/);
   assert.match(plan, /class="state">Affects testing</);
+});
+
+test('breadcrumbs and note metadata use plain separators and the three on/off controls are switches', async () => {
+  const source = (name: string) => readFile(new URL('../src/ui/' + name + '.js', import.meta.url), 'utf8');
+  const [app, notes, graph, tickets] = await Promise.all(['app', 'page-notes', 'graph', 'page-tickets'].map(source));
+  const trail = runInNewContext(app.match(/^const trail = .*$/m)![0] + '\ntrail', { esc, pdot: () => '' });
+  assert.doesNotMatch(trail(['/p/demo', 'Demo'], ['/p/demo/notes', 'Notes']), /›/);
+  assert.doesNotMatch(notes, / · /);
+  for (const [page, control] of [[notes, 'id="source-agents"'], [graph, 'data-idle'], [tickets, 'id="queue-auto"']]) {
+    assert.match(page.match(new RegExp('<input [^>]*' + control + '[^>]*>'))?.[0] || '', /role="switch"/);
+  }
+});
+
+test('primary fills come from the card and moving to backlog is excluded from destructive styling', async () => {
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /Keep one filled primary|--primary-bg/);
+  assert.match(css, /^button\.primary:enabled, \.btn\.board-primary \{ background: var\(--accent\)/m);
+  assert.deepEqual(css.match(/\[data-stop\][^,\n]*/g), ['[data-stop]:not([data-to-backlog])']);
 });
 
 test('segmented choices share a selected border and section tabs scroll in one row', async () => {
@@ -942,7 +965,7 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
   assert.match(nodes.get('home')!.innerHTML, /Update checks failed/);
-  assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong> — Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
+  assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Stuck: read why, then try again or change the plan/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
@@ -1568,17 +1591,22 @@ test('the UI sends the selected artifact in a DELETE request body', async () => 
 
 test('research page uses task styling, live history and usage without note metadata or repeated sources', async () => {
   const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const actionsHtml = runInNewContext(app.slice(app.indexOf('function actionsFor('), app.indexOf('function tryHtml('))
+    + app.slice(app.indexOf('function actionsHtml('), app.indexOf('function agentNote(')) + '\nactionsHtml', {
+    esc, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+  });
   const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
   const start = source.indexOf('    paint(immediate', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
-    bind() {}, api() {}, researchModule: { researchPage }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, api() {}, researchModule: { researchPage }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: ([href, name]: string[]) => `<nav><a href="${href}">${name}</a></nav>`, projectName: (id: string) => id === 'other' ? 'Other project' : 'Trial',
-    stateClass: () => 'tone-info', stateWord: (t: { state: string }) => t.state === 'ready' ? 'Report ready' : 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '', backlogControls: () => '',
+    stateClass: () => 'tone-info', stateWord: (t: { state: string }) => t.state === 'ready' ? 'Report ready' : 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml, backlogControls: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
   });
   const page = { data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'ready', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { note: 'research/answer.md', report: { short_answer: 'Answer', flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } };
@@ -1602,6 +1630,9 @@ test('research page uses task styling, live history and usage without note metad
   assert.match(elements.task.innerHTML, /<span>Can also read: Other project<\/span>/);
   assert.match(elements['task-rest'].innerHTML, /Reading official docs/);
   assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
+
+  paint.call({ data: { task: { id: 'b', kind: 'batch', project: 'trial', state: 'ready', batch: { order: [] } }, events: [], runs: [] } });
+  assert.deepEqual(elements.task.innerHTML.match(/<button class="primary"[^>]*>[^<]*/g), ['<button class="primary" id="approve-batch">Approve batch']);
 });
 
 test('research report renders findings, empty suggestions and older reports', () => {
@@ -2079,7 +2110,7 @@ test('plan approval shows steps, expected files, testing notes and separate foll
   };
   const services = { esc: String, md: String, duration: () => '2 min', actions: '', controls: '' };
   const html = planApproval(task, { author: 'Codex', check: 'The plan check found no remaining issues.' }, services);
-  assert.match(html, /Written by Codex · 2 min of planning/);
+  assert.match(html, /Written by Codex\. 2 min of planning\./);
   assert.match(html, /<ol[^>]*><li>Check contrast\.<\/li><li>Update the legend\.<\/li><\/ol>/);
   assert.match(html, /Expected files \(1\)[\s\S]*?ios\/Map\.swift/);
   assert.match(html, /Affects testing<\/span> Try it needs a native rebuild/);

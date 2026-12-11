@@ -157,7 +157,7 @@ function mountTestIsolation(section, url) {
     list.innerHTML = learned.length ? learned.map(entry => `<div class="card prose">
       <strong>${esc(entry.file)}</strong>
       <p>Learned ${date(entry.at)} on task ${esc(entry.task)}. Expires ${date(entry.expires)}.</p>
-      <p>${esc(entry.test)} · ${esc(entry.failure)}</p>
+      <p>${esc(entry.test)}, ${esc(entry.failure)}</p>
       <button type="button" class="quiet" data-undo-isolation="${esc(entry.file)}" aria-label="Undo isolation for ${esc(entry.file)}">Undo</button>
     </div>`).join("") : '<p class="empty">No learned tests are running alone. Foreman will show them here if it learns any.</p>';
   };
