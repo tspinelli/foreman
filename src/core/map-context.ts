@@ -8,8 +8,6 @@ import { frontMatter, markdown } from './files.ts';
 import { agentsMayRead } from './secrets.ts';
 import { mapOn, type Note, type Project } from './types.ts';
 
-export const mapIndexHeading = 'Project map index (at the task base):';
-const mapIndexBytes = 1400;
 const run = promisify(execFile);
 export const isMapNote = (note: Note) => note.file.startsWith('map/');
 const areaLabels: Record<string, string> = {
@@ -105,17 +103,6 @@ export async function lintMap(project: Project, notes: Note[], root?: string, co
     return { ...note, content: parsed ? markdown(parsed.header, body) : body };
   };
   return { paths, notes: notes.map(keep), stale };
-}
-
-export function renderMapIndex(paths: string[], notes: Note[], notesDir: string) {
-  const more = notes.find(n => n.file === 'map/layout.md') ?? notes.find(isMapNote);
-  if (!more || !paths.length) return '';
-  const lines = [mapIndexHeading, 'More in ' + join(notesDir, more.file)];
-  for (const { folder, label, files, entry } of mapAreas(paths)) {
-    const line = `${folder} — ${label}, ${files.length} ${files.length === 1 ? 'file' : 'files'}${entry ? ', entry ' + entry : ', no conventional entry'}`;
-    if (Buffer.byteLength([...lines, line].join('\n')) <= mapIndexBytes) lines.push(line);
-  }
-  return lines.length > 2 ? lines.join('\n') : '';
 }
 
 export function mapAreas(paths: string[]) {

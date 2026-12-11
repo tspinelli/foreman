@@ -13,7 +13,7 @@ import { noteRetiringSoon, noteSettings, noteUsage, retiredNote } from './note-u
 import { taskNote } from './topic-notes.ts';
 import { searchKnowledge } from './knowledge.ts';
 import { skillUsage } from './skill-usage.ts';
-import { isMapNote, lintMap, mapIndexHeading, renderMapIndex } from './map-context.ts';
+import { isMapNote, lintMap } from './map-context.ts';
 
 export const start = '<!-- foreman:start -->', end = '<!-- foreman:end -->';
 const lines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
@@ -165,14 +165,11 @@ export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>,
 }
 
 export async function taskNoteIndex(store: ForemanStore, project: Project, notesDir: string, notes: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment, base?: { root?: string; commit?: string; index?: boolean }) {
-  const loadMap = base && base.index !== false && mapOn(project);
-  const showMap = loadMap && assignment?.map !== 'without' && (await contextTrialState(store, project.id)).map?.phase !== 'off';
-  const candidates = loadMap ? (await store.listNotes(project.id, false)).filter(isMapNote) : notes.filter(isMapNote);
+  const candidates = base && base.index !== false && mapOn(project) ? (await store.listNotes(project.id, false)).filter(isMapNote) : notes.filter(isMapNote);
   const map = await lintMap(project, candidates, base?.root, base?.commit);
   const byFile = new Map(map.notes.map(n => [n.file, n]));
   const selected = notes.flatMap(n => isMapNote(n) ? byFile.get(n.file) ?? [] : n);
-  const mapIndex = showMap ? renderMapIndex(map.paths, map.notes.filter(n => enabledNote(project, n)), notesDir) : '';
-  return { index: [renderNotesIndex(selected, notesDir, assignment), mapIndex].filter(Boolean).join('\n\n'), stale: map.stale };
+  return { index: renderNotesIndex(selected, notesDir, assignment), stale: map.stale };
 }
 
 export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes'), includeSources = true, selected?: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment, base?: { root?: string; commit?: string; index?: boolean }) {
@@ -275,8 +272,7 @@ function indexParts(index: string) {
   const skillsIndex = index.split('Skills index (read SKILL.md when relevant):\n')[1]?.split('\n\nAgents index')[0] ?? '';
   const lines = notesIndex.split('\n');
   return { notesIndex, notes_index: lines.filter(line => !line.startsWith('map/')).join('\n'),
-    map_index: [lines.filter(line => line.startsWith('map/')).join('\n'),
-      index.split(mapIndexHeading + '\n')[1]?.split('\n\n')[0] ?? ''].filter(Boolean).join('\n'), skills_index: skillsIndex };
+    map_index: lines.filter(line => line.startsWith('map/')).join('\n'), skills_index: skillsIndex };
 }
 
 export function contextSizes(shared: string, projectRules: string[], index: string) {

@@ -18,8 +18,8 @@ test('trials independently draw and keep the notes and map assignments across pl
   const draws: number[] = [];
   assert.deepEqual(assignContextLists({ map: { phase: 'monitoring' } }, new Set(['notes', 'map']), n => {
     draws.push(n); return n === 5 ? 0 : 1;
-  }), { notes: 'without', map: 'with' });
-  assert.deepEqual(draws, [5, 20]);
+  }), { notes: 'without' });
+  assert.deepEqual(draws, [5]);
 
   const { store } = await fixture(t);
   const project = { ...await store.getProject('trial'), project_map: true };
@@ -27,6 +27,7 @@ test('trials independently draw and keep the notes and map assignments across pl
   await store.writeNote('trial', 'layout.md', '# Verify a layout');
   await store.writeNote('trial', 'map/checks.md', '# Verify a layout');
   const task = await store.createTask('trial', { title: 'Verify a layout', request: 'Verify a layout' });
+  assert.equal(task.context_trial?.map, undefined);
   assert.equal((await contextTrialState(store, 'trial')).map?.phase, 'trial');
   const assigned = await store.updateTask(task.id, latest => ({ ...latest, context_trial: { notes: 'without', map: 'with' } }));
   assert.deepEqual((await store.getTask(task.id)).context_trial, assigned.context_trial);

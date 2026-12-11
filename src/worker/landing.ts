@@ -9,7 +9,6 @@ import { prunePrepared, removeCopy, temporaryCopy } from './cleanup.ts';
 import { changedFilesFrom, ensureWorktree, featureHead, git, resolveBase, workdir } from './git.ts';
 import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
-import { landedProjectMap } from './map-refresh.ts';
 import { appendLesson } from '../core/context.ts';
 import { oncePerRun, shareFiles, withheldBaseAdvice, withheldEditedAdvice, withheldHistoryAdvice, withheldInTaskHistory, withheldInTree } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
@@ -279,7 +278,6 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
     text: `Landed together with ${others.join(' and ')}. ${batch.checked ? `Checks ran once (${(batch.test_ms / 60000).toFixed(1)} min).` : 'This project had no checks to run.'}`,
   } });
   if (last) void prunePrepared(host.store, project.id).catch(error => host.store.changes.emit('warning', firstLine(error)));
-  if (last) void landedProjectMap(host.store, project, task, batch.tip, batch.members);
 }
 
 export interface Check { gate: string; sorted?: string; headline?: string; command: string; exit: number; output: string }
@@ -690,7 +688,6 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
     task = await host.save(ctx, task => ({ ...task, landed_commit: landed }));
     await host.move(ctx, 'landed');
-    if (remote && !syncing) void landedProjectMap(host.store, project, task, landed);
     host.featureUpdates.landed(task, syncing);
     void prunePrepared(host.store, project.id).catch(error => host.store.changes.emit('warning', firstLine(error)));
   } catch (error) {

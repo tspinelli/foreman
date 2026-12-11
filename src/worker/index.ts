@@ -50,7 +50,6 @@ import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
-import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
@@ -213,7 +212,7 @@ export class Worker {
     pruneShadowTasks(this.store, new Set(), new Set(), this.#active);
     await this.#cleanup; await this.#nightly.stop();
     for (const chat of this.#chats.values()) chat.controller.abort();
-    await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise))); await stopProjectMaps(this.store);
+    await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise)));
   }
   #chatEnded = (id: string) => { this.#endingChats.delete(id); };
   #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
@@ -245,7 +244,6 @@ export class Worker {
         this.#nextSample = Date.now() + 60000;
         await sample(this.store).catch(error => this.store.changes.emit('warning', firstLine(error)));
       }
-      pollProjectMaps(this.store, tasks);
       const featurePoll = this.#featureUpdates.poll(this.store, tasks, settings);
       if (featurePoll) tasks = await featurePoll;
       const waiting = new Set<string>();

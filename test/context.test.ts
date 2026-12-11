@@ -251,7 +251,7 @@ test('planning and coding offer a checked map of the task base even after the ch
   const workNote = '---\ndescription: How to work here\n---\n- Open `app.js` and run `node src/ui/app.js`.\n';
   await store.writeNote('trial', 'map/layout.md', note);
   await store.writeNote('trial', 'map/how-to-work.md', workNote);
-  const created = await store.createTask('trial', { title: 'Unrelated task', request: '' });
+  const created = await store.createTask('trial', { title: 'Check the layout', request: '' });
   const task = { ...created, worktree: repo, base, context_trial: { notes: 'without' as const, map: 'with' as const } };
   await prepareTaskContext(store, project, task, repo);
   const copy = join(repo, '.foreman/context/notes/map/layout.md');
@@ -261,21 +261,20 @@ test('planning and coding offer a checked map of the task base even after the ch
   assert.equal((await store.readNote('trial', 'map/layout.md')).content, note);
 
   for (const [i, step] of (['plan', 'code'] as const).entries()) {
-    const bytes: Record<string, number> = {};
-    const prompt = await promptFor(store, project, task, step, '', [], bytes);
-    assert.match(prompt, /Project map index \(at the task base\):/);
-    assert.match(prompt, /src\/ui — User interface, 1 file, entry src\/ui\/app\.js/);
+    const prompt = await promptFor(store, project, task, step);
+    assert.doesNotMatch(prompt, /^Project map index \(at the task base\):/m);
+    assert.match(prompt, /^map\/layout\.md: Layout/m);
     const holdout = await promptFor(store, project, { ...task, context_trial: { map: 'without' } }, step);
     assert.doesNotMatch(holdout, /Project map index|^map\//m);
     assert.ok(prompt.includes(copy));
     assert.doesNotMatch(prompt, /removed\.js|new\.js/);
-    assert.ok(bytes.map_index > 0 && bytes.map_index <= 1400);
     const run = i + 1;
     await store.recordRun(task.id, { run, agent: 'codex', model: '', step, started: task.created, ended: task.created,
       exit: 0, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' }, { prompt });
-    assert.equal((await store.readRunReceipt(task.id, run)).map_index, true);
+    assert.equal((await store.readRunReceipt(task.id, run)).map_index, /^map\//m.test(prompt));
   }
   const context = await projectContext(store, 'trial');
+  assert.doesNotMatch(context.notesIndex, /^map\/layout\.md:/m);
   assert.match(context.map_stale[0].reason, /src\/ui\/removed\.js/);
   assert.deepEqual(context.map_stale.map(note => note.file), ['map/layout.md']);
 });

@@ -29,7 +29,7 @@ export function assignContextLists(state: State, available: Set<ContextList>, dr
   const assignment: ContextAssignment = {};
   for (const list of contextLists) {
     const phase = state[list]?.phase;
-    if (available.has(list) && phase !== 'stopped' && phase !== 'off') {
+    if (list !== 'map' && available.has(list) && phase !== 'stopped' && phase !== 'off') {
       assignment[list] = draw(phase === 'monitoring' ? 20 : 5) === 0 ? 'without' : 'with';
     }
   }
@@ -109,7 +109,8 @@ function passesPermutationCheck(strata: { with: Sample[]; without: Sample[] }[],
 }
 
 export async function advanceContextTrial(store: ForemanStore, project: string, list: ContextList, report: ReturnType<typeof contextTrialReport>) {
-  if (!report.verdict) return;
+  // The owner ended the map trial on Dec 11, 2026.
+  if (list === 'map' || !report.verdict) return;
   const path = await statePath(store, project);
   await withLock(path, async () => {
     const state = await contextTrialState(store, project), phase = state[list]?.phase ?? 'trial';

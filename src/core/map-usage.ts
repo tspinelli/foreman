@@ -1,4 +1,3 @@
-import { mapIndexHeading } from './map-context.ts';
 import { stat } from 'node:fs/promises';
 import type { ForemanStore } from './store.ts';
 import type { RunFiles, Usage } from './types.ts';
@@ -53,7 +52,7 @@ export function recordMapUsage({ prompt, transcript }: RunFiles) {
       if (!edited && /^(?:rg|grep|find|ls|fd)(?:\s|$|['"]$)/.test(cmd)) searches++;
     }
   }
-  return { exploration: { reads, searches, edited }, notes_opened: [...opened].sort(), notes_index_chars: index.length, map_notes_opened: [...opened].filter(file => file.startsWith('map/')).sort(), map_index: prompt.split('\n').includes(mapIndexHeading) || /^map\/[a-z0-9-]+\.md:/m.test(index) };
+  return { exploration: { reads, searches, edited }, notes_opened: [...opened].sort(), notes_index_chars: index.length, map_notes_opened: [...opened].filter(file => file.startsWith('map/')).sort(), map_index: /^map\/[a-z0-9-]+\.md:/m.test(index) };
 }
 
 type Entry = ReturnType<typeof recordMapUsage> & { backfilled: true };
