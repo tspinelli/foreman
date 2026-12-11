@@ -219,7 +219,11 @@ export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
 }
 export const safeBranch = (name: unknown): name is string => typeof name === 'string' && /^[\w./-]+$/.test(name) && !name.includes('..') && !name.startsWith('-');
+export function dropStaleSnooze(task: Task) {
+  if (task.snooze && (!task.needs_you || task.snooze.state !== task.state || task.snooze.reason !== task.needs_you_reason)) delete task.snooze;
+}
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.snooze === undefined || object(value.snooze) && states.includes(value.snooze.state) && typeof value.snooze.reason === 'string' && (value.snooze.until === undefined || date(value.snooze.until)), 'task snooze');
   validFile(value.also_read === undefined || strings(value.also_read), 'Also read projects');
   validFile(value.lane === undefined || ['fast', 'full'].includes(value.lane), 'task lane');
   validFile(value.lane_source === undefined || ['owner', 'auto'].includes(value.lane_source), 'task lane choice');

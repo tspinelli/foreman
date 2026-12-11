@@ -1,4 +1,5 @@
 import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
@@ -179,7 +180,7 @@ export const task = {
       if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
         try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
       } else this.buildDetails = null;
-      if (this.data?.task.kind === "research" && this.data.task.state === "ready" && !this.data.task.research?.seen) {
+      if (this.data?.task.kind === "research" && this.data.task.state === "ready" && !this.data.task.research?.seen && !snoozed(this.data.task)) {
         try { this.data.task = (await api(`/api/tasks/${encodeURIComponent(this.id)}/seen`, { method: "POST" })).task; } catch {}
       }
       this.paint(immediate);

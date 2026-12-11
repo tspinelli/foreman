@@ -1,6 +1,6 @@
-import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, finishedRow, bind } from "./app.js";
+import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, updateList, paintNav, finishedRow, bind } from "./app.js";
 import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
-import { needsRow } from "./needs-row.js";
+import { needsRow, snoozed } from "./needs-row.js";
 import { api, esc, section, deepReviewLabel } from "./view-helpers.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
@@ -55,33 +55,36 @@ export const home = {
       if (current === this) this.paint();
     },
     async refresh() { this.paint(); },
-    paint() {
+    paint(immediate = false) {
       const host = document.getElementById("home");
       if (!host) return;
       if (overviewError) return patch(host, `<p class="empty" role="alert">${esc(overviewError)} Reload the page to try again.</p>`);
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
       const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
-      const waiting = boardWaiting(o);
+      const now = Date.now(), waiting = boardWaiting(o);
+      clearTimeout(this.snoozeTimer);
+      const ends = waiting.map(t => Date.parse(t.snooze?.until)).filter(end => end > now);
+      if (ends.length) this.snoozeTimer = setTimeout(() => { this.paint(true); paintNav(); }, Math.max(0, Math.min(...ends) - Date.now()));
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const card = (p, inFolder = false) => {
-        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = waiting.filter((t) => t.project === p.id).length;
+        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = waiting.filter((t) => t.project === p.id && !snoozed(t, now)).length;
         const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
       patch(host, `
-        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id) })}
+        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id) }, now)}
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
         ${(o.notices || []).map((x) => `<div class="card notice${x.kind === "battery" ? " tone-wait" : ""}"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
           `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${o.self_update?.restart_notice && !o.self_update.dismissed ? `<p class="hint" role="status">${esc(o.self_update.restart_notice)}</p>` : ""}
-        ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
+        ${o.self_update?.state === "applied" ? boardUpdateLine(o.self_update) : !updateNeedsRecovery && ["available", "restart-pending"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         <details class="adv"><summary>Backlog</summary><p class="hint">Open a project’s backlog to start or reorder saved tasks.</p>
           ${o.projects.length ? `<ul class="rows">${o.projects.map(p => `<li><a href="/p/${encodeURIComponent(p.id)}/tickets">${pdot(p.id)}${esc(p.name)} backlog</a></li>`).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         <details class="adv" data-key="recently-finished"><summary>Recently finished</summary>${o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
-        ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`);
+        ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
       const landed = document.getElementById("landed-today");
       if (landed) landed.ontoggle = () => {
         try { localStorage.setItem("foreman-landed-today-open", String(landed.open)); } catch {}
@@ -98,6 +101,19 @@ export const home = {
           await api("/api/machine/front", { method: "POST", body: { id: button.dataset.boardFront } });
           feedback.textContent = "Moved to the front of the queue.";
         } catch (error) { feedback.textContent = error.message; }
+        finally { button.disabled = false; }
+      }));
+      host.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
+        const row = button.closest("li"), id = row.dataset.key;
+        button.disabled = true;
+        try {
+          const result = await api(`/api/tasks/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze } });
+          const latest = store.overview;
+          for (const task of [...latest.needs_you, ...latest.running]) {
+            if (task.id === id) task.snooze = result.snooze;
+          }
+          this.paint(true); paintNav();
+        } catch (error) { row.querySelector('[role="alert"]').textContent = error.message; }
         finally { button.disabled = false; }
       }));
       const more = document.getElementById("recent-more");
@@ -146,6 +162,17 @@ export const home = {
     },
   };
 
+function boardUpdateLine(u) {
+  if (u.dismissed) return "";
+  const tasks = u.tasks || [];
+  const stamp = u.updates > 1 ? `${u.updates} updates since ${clock(u.since || u.at)}` : `Foreman updated at ${clock(u.at)}`;
+  return `<section class="card board-update" aria-label="Updates"><span>${esc(stamp)}, ${plural(tasks.length, "task")}.</span>
+    <details class="adv" data-key="update-changes"><summary>What changed</summary>${tasks.length ? updateList(tasks, "update-more") : '<p class="hint">No finished tasks in this update.</p>'}
+      <p class="hint">Version ${esc(u.current.slice(0, 7))}, previous ${esc(u.previous.slice(0, 7))}</p></details>
+    ${u.actions?.includes("go-back") ? '<button data-self-update="go-back">Go back to the previous version</button>' : ""}
+    <button class="quiet" data-self-update="dismiss">Dismiss</button></section>`;
+}
+
 function boardWaiting(o) {
   const items = [...o.needs_you, ...(o.waiting || [])];
   const ids = new Set(items.map(t => t.id));
@@ -173,6 +200,8 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   const waiting = boardWaiting(o).sort((a, b) => time(since(a)) - time(since(b)));
   const waitingIds = new Set(waiting.map(t => t.id));
   const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
+  const awake = waiting.filter(t => !snoozed(t, now)), sleeping = waiting.filter(t => snoozed(t, now));
+  const rows = items => `<ul class="rows">${items.map(t => needsRow(t, { now, snooze: true, showProject: true, pdot, projectName })).join("")}</ul>`;
   const stuck = waiting.filter(t => t.state === "stuck" && !mergeReady(t)).length;
   const active = t => t?.stages?.find(stage => stage.current);
   const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
@@ -192,8 +221,9 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   }).join("");
   return `<h1>Board</h1>
     <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
-      ${waiting.length ? `<ul class="rows">${waiting.map(t => needsRow(t, { now, showProject: true, pdot, projectName })).join("")}</ul>`
+      ${awake.length ? rows(awake)
         : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</section>
+    ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>`;

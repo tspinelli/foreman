@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixture } from './server-fixture.ts';
+
+test('a waiting task can snooze until a deadline, Wake or a change in what needs review', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const { id } = await store.createTask('ibird-react', { title: 'Review a report', request: '', kind: 'research' });
+  const post = (duration: string) => json('/api/tasks/' + id + '/snooze', 'POST', { for: duration });
+  const saved = async () => (await store.getTask(id)).snooze;
+  assert.equal((await post('day')).status, 409);
+  const waiting = { state: 'ready' as const, needs_you: true, needs_you_reason: 'Read the report.' };
+  await store.updateTask(id, task => ({ ...task, ...waiting }));
+  for (const [duration, days] of [['day', 1], ['week', 7]] as const) {
+    const start = Date.now(), offset = days * 86_400_000;
+    assert.equal((await post(duration)).status, 200);
+    const snooze = await saved();
+    assert.equal(snooze?.state, waiting.state);
+    assert.equal(snooze?.reason, waiting.needs_you_reason);
+    const until = Date.parse(snooze!.until!);
+    assert.ok(until >= start + offset && until <= Date.now() + offset);
+  }
+  assert.equal((await post('wake')).status, 200);
+  assert.equal(await saved(), undefined);
+  assert.equal((await post('reopen')).status, 200);
+  await json('/api/tasks/' + id + '/seen', 'POST');
+  assert.deepEqual(await saved(), { state: waiting.state, reason: waiting.needs_you_reason });
+  await store.updateTask(id, task => ({ ...task, state: 'questions' }));
+  await store.updateTask(id, task => ({ ...task, ...waiting }));
+  assert.equal(await saved(), undefined);
+  await post('reopen');
+  await store.updateTask(id, task => ({ ...task, needs_you_reason: 'Review the revised report.' }));
+  assert.equal(await saved(), undefined);
+});

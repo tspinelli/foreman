@@ -20,7 +20,7 @@ import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.j
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
-import { needsRow } from "../src/ui/needs-row.js";
+import { needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 
@@ -785,13 +785,13 @@ test('a saved update has its own board strip and adds nothing to either decision
   const nav = { innerHTML: '' }, mac = { textContent: '' };
   let board = '';
   const tasks = Array.from({ length: 14 }, (_, i) => ({ id: 'task-' + i, title: 'Rough, title ' + i }));
-  const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
+  const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', actions: ['go-back'], at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
   const paint = () => runInNewContext([
     part('function recentRows(', '// Where you are'), part('const updateSentence', 'document.addEventListener'),
-    boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('const duration')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
+    boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('export function boardSections')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
     'home.paint(); paintNav();',
   ].join('\n'), {
-    bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
+    clearTimeout, snoozed, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}, { snooze: {} }], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : { querySelectorAll: () => [] }, querySelectorAll: () => [] }, location: { pathname: '/' },
     landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
@@ -801,14 +801,15 @@ test('a saved update has its own board strip and adds nothing to either decision
   assert.match(board, /<h1>Board<\/h1>/);
   assert.match(nav.innerHTML, /aria-label="1 need you">1</);
   assert.match(board, /Waiting task<\/p>\s*<section[^>]+aria-label="Updates"/);
-  assert.match(board, /<h3>Foreman updated at [^<]+<\/h3>\s*<p>14 finished tasks are now running\.<\/p>/);
-  assert.doesNotMatch(board.match(/<h3>Foreman updated[^<]*/)?.[0] ?? '', /Rough|abcdef/);
-  assert.equal((board.split('<details')[0].match(/<li>/g) ?? []).length, 5);
+  assert.match(board, /Foreman updated at [^<]+, 14 tasks\.<\/span>/);
+  assert.doesNotMatch(board.split('<details')[0], /<li>|Rough|abcdef/);
+  assert.match(board, /<summary>What changed<\/summary>[\s\S]*Rough, title 0[\s\S]*Version abcdef1, previous abcdef0<\/p><\/details>\s*<button data-self-update="go-back">Go back to the previous version<\/button>/);
+  assert.equal((board.split('What changed</summary>')[1].split('<details')[0].match(/<li>/g) ?? []).length, 5);
   assert.match(board, /<summary>Show all 14<\/summary>/);
   assert.equal(mac.textContent, '0 test runs, 0 agents');
   tasks.length = 0;
   paint();
-  assert.match(board, /The latest changes are now running\./);
+  assert.match(board, /No finished tasks in this update\./);
   for (const [state, action, label] of [['available', 'apply', 'Update now'], ['restart-pending', 'restart', 'Restart now']]) {
     Object.assign(self_update, { state, actions: [action], message: label });
     paint();
@@ -860,7 +861,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] } }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
@@ -901,7 +902,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail, deepReviewLabel, mergeReady, needsRow, stageText });
+  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText });
 }
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
@@ -950,6 +951,14 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
   assert.doesNotMatch(html, /Next for you|Stage rail:/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
+
+  const sleeping = { ...owner('sleeping', 40), needs_you: true, snooze: { until: new Date(now + 1000).toISOString() } };
+  const renderWait = (at: number) => boardSections({ needs_you: [sleeping], running: [sleeping] }, deps, at);
+  const [awake, group] = renderWait(now).split('<details class="adv" data-key="snoozed">');
+  assert.doesNotMatch(awake, /Review sleeping/);
+  assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*data-snooze="wake"[\s\S]*Snoozed until/);
+  assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*data-snooze="day"/);
+  assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
 
   const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);
   assert.doesNotMatch(stuck, /class="stage-rail"|class="stage-text"/);

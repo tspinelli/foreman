@@ -3,6 +3,7 @@
 
 import { readTryFields } from "./project-fields.js";
 import { installJump } from "./jump.js";
+import { snoozed } from "./needs-row.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
@@ -1542,7 +1543,7 @@ function updateNav() {
   document.getElementById("mac-status").textContent = boardMac(store.overview);
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
-  const n = store.overview.needs_you.length + (store.overview.waiting?.length || 0);
+  const n = store.overview.needs_you.filter(t => !snoozed(t)).length + (store.overview.waiting?.length || 0);
   patch(nav, `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
     <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`);
@@ -1828,4 +1829,4 @@ async function start() {
 }
 const started = start();
 
-export { started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles, loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll, chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render };
+export { paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles, loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll, chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render };

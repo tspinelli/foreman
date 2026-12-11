@@ -7,6 +7,7 @@ import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { taskTry, baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview, launchCheckView } from './features.ts';
 import { recentStopRecommendation, reopenedRequest } from './rework.ts';
+import { snoozeTask } from './snooze.ts';
 import { reviewView, taskSummary } from './task-summary.ts';
 import { taskActivity, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
@@ -772,8 +773,12 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       return send(res, { task });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/page-check\/verdict$/)) && method === 'POST') return send(res, { task: await savePageCheckVerdict(store, match[1], await body(req)) });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/snooze$/)) && method === 'POST') return send(res, await snoozeTask(store, match[1], await body(req)));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
-      return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
+      return send(res, { task: await store.updateTask(match[1], task => {
+        if (task.snooze && (!task.snooze.until || Date.parse(task.snooze.until) > Date.now())) return task;
+        return task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task;
+      }) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/research-tasks$/)) && method === 'POST') {
       return send(res, await suggestedTasks(store, 'task', match[1], 'research', '', await body(req)));

@@ -196,6 +196,7 @@ export interface Task {
   suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
+  snooze?: { state: State; reason: string; until?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string; circling_warning?: string;
   category?: Category; category_source?: 'plan' | 'owner';
   context_trial?: import('./context-trials.ts').ContextAssignment;

@@ -1027,6 +1027,10 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .board-rows a.board-row .board-activity { color: var(--ink); font-size: var(--fs-2); }
 .board-project { display: block; }
 .rows .needs-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; align-items: center; gap: var(--s3); overflow-wrap: anywhere; }
+.board-update { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); overflow-wrap: anywhere; }
+[data-key="snoozed"] .stage-decision { color: var(--soft); }
+[data-key="snoozed"] .stage-rail [data-state="waiting on you"] { background: var(--sheet); color: var(--soft); border-color: var(--soft); }
+.needs-row [role="alert"]:empty { display: none; }
 .needs-row .meta { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .needs-row .t { text-decoration: underline; }
 .board-failed, .needs-row .board-stuck, .needs-row .board-stuck summary { color: var(--bad-ink); }
@@ -1059,6 +1063,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
 @media (max-width: 48rem) {
   .board-rows .board-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
   .rows .needs-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .needs-row summary, [data-key="snoozed"] > summary, .board-update summary { min-height: 44px; }
   .needs-row button, .needs-row .t { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
