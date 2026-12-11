@@ -310,8 +310,9 @@ test('breadcrumbs and note metadata use plain separators and the three on/off co
 
 test('primary fills come from the card and moving to backlog is excluded from destructive styling', async () => {
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  assert.doesNotMatch(css, /Keep one filled primary|--primary-bg/);
+  assert.doesNotMatch(css, /Keep one filled primary|--primary-(?:bg|border|ink)\b/);
   assert.match(css, /^button\.primary:enabled, \.btn\.board-primary \{ background: var\(--accent\)/m);
+  assert.match(css, /^\.action-area #try-it button\.primary:enabled \{ background: var\(--sheet\); border-color: var\(--button-line\); color: var\(--ink\); \}/m);
   assert.deepEqual(css.match(/\[data-stop\][^,\n]*/g), ['[data-stop]:not([data-to-backlog])']);
 });
 
@@ -380,8 +381,8 @@ test('the task top card places the feature picker beside the other side actions'
   const html = render();
   assert.match(html, /data-check-status="yours">Yours<\/span>\s*<span>Plan<\/span>\s*<span class="hint">waiting 3 days 17 h<\/span>/);
   assert.match(html, /Waiting for your approval/);
-  assert.match(html, /<h2>Your call<\/h2>[\s\S]*?<div class="stage-side">/);
-  assert.match(html, /<div class="stage-side">(?:(?!<\/div>)[\s\S])*Move to backlog[\s\S]*?Add a note[\s\S]*?<summary>Add to a feature<\/summary>/);
+  assert.match(html, /<h2>Plan ready for your approval<\/h2>[\s\S]*?<div class="stage-side">/);
+  assert.match(html, /<div class="action-bar">[\s\S]*?<summary>More<\/summary>[\s\S]*?Move to backlog[\s\S]*?<summary>Add to a feature<\/summary>[\s\S]*?<div class="stage-side">\s*<button[^>]*>Add a note/);
   assert.match(html, /<option value="feature\/offline">Offline reading<\/option>/);
   const moved = render('feature/offline', { id: 'trial-0001', branch: 'feature/offline', name: 'Offline reading', state: 'done' });
   assert.match(moved, /1 h 8 min in total<\/span>\s*<span>Offline reading<\/span>/);
@@ -400,6 +401,67 @@ test('the task top card places the feature picker beside the other side actions'
   for (const title of ['Update search layout; screenshots attached', 'Update unit snapshots'])
     assert.doesNotMatch(render(undefined, undefined, 'decision', undefined, undefined, title), /your step/);
   assert.equal(picturesTask('Refresh the Data Integrity visual-test pictures'), true);
+});
+
+test("the owner's turn shows one action area under the stepper", async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const store = { pending: new Map(), drafts: new Map(), errors: new Map(), answers: new Map() };
+  const actionsHtml = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) +
+    source.slice(source.indexOf('function questionsHtml('), source.indexOf('function agentNote(')) + '; actionsHtml',
+    { store, esc, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
+  const notice = 'Your local Develop has uncommitted changes, so Foreman left it alone. Pull when ready.';
+  const howTo = '<section><h2>How to test it yourself</h2></section>';
+  const empty = () => '';
+  const render = (state: string, extra = {}, tryArea = '', localNotice = notice) => {
+    const data = { task: { id: 'trial-0001', project: 'trial', state, current_stage: 'You',
+      stages: [{ name: 'You', state: 'waiting on you', waiting_ms: 9 * 86400000, label: 'Waiting for you to continue.' }], ...extra },
+      latest_events: [{ type: 'landing-local', text: localNotice }, { type: 'done', text: 'Landed.' }] };
+    return taskTop({ data, project: { local_base: { text: localNotice } } }, {
+      actionsHtml, esc, md: empty, clock: empty, projectName: String, stateWord: String, stateClass: () => 'wait tone-wait',
+      statusSentence: empty, backlogControls: empty, reviewFindings: empty, folderPath: empty, agentNote: empty,
+      taskLinks: empty, taskEditor: empty, featureControls: '', breadcrumb: '', updateHint: '', howTo, tryArea,
+      activeRounds: [], reviewGate: null, latestRetry: null, live: false,
+      categoryControls: '', trialBadge: '', imagePreview, tnum: String,
+    });
+  };
+  const ready = render('ready');
+  assert.equal(ready.match(/class="card stack action-area"/g)?.length, 1);
+  assert.match(ready, /data-stage-rail[\s\S]*?<\/section>\s*<section class="card stack action-area" data-turn>[\s\S]*?Ready for you to check/);
+  assert.match(ready, /class="primary" data-act="accept"[\s\S]*?Request changes[\s\S]*?<summary>More<\/summary>[\s\S]*?data-act="cancel"[\s\S]*?<\/section>\s*<section><h2>How to test it yourself/);
+  assert.match(ready, /<p class="hint">Check the result, then accept it or request changes\.<\/p>\s*<div class="action-bar">[\s\S]*?<\/details>\s*<\/div>[\s\S]*?<div class="stage-side">/);
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /, #nav \.count,[^{]+\{[^}]*background: var\(--wait\)/);
+  assert.match(css, /:is\(\.stage-side, \.action-more\) button\[data-act="cancel"\] \{ color: var\(--bad-ink\); \}/);
+  assert.doesNotMatch(css, /\.action-more button\[data-act\][^{]*\{[^}]*color: var\(--bad-ink\)/);
+  assert.doesNotMatch(ready, /tone-wait|Waiting for your approval/);
+  const stuck = render('stuck', { needs_you_reason: 'Build failed.' });
+  const decision = render('decision', { decision: { choices: [{ label: 'Keep the report', effect: 'Save it.' }] } });
+  const questions = render('questions', { questions: ['Which title?'] });
+  for (const html of [ready, stuck, decision, questions]) {
+    assert.match(html, /<p class="stage-current hint">Waiting on you for 9 days\.<\/p>\s*<div class="card stage-detail" hidden>/);
+  }
+  assert.match(stuck, /Stopped and needs you<\/h2><p>Build failed\.<\/p>[\s\S]*?class="primary" data-act="retry"/);
+  assert.match(decision, /Your decision is needed[\s\S]*?class="primary" data-act="choose-0"/);
+  assert.match(questions, /Questions for you[\s\S]*?<textarea[\s\S]*?Send answers[\s\S]*?<summary>More/);
+  assert.match(render('ready', { feature_work: { action: 'try' } }, '<section id="try-it"></section>'),
+    /action-area" data-turn>[\s\S]*?Try the feature[\s\S]*?<summary>More<\/summary>[\s\S]*?Close feature Try it[\s\S]*?id="try-it"/);
+  assert.match(actionsHtml({ state: 'ready', kind: 'research' }, { stagePart: 'main', areaNotes: [] }), /class="primary" data-act="finish"[^>]*>Close this research/);
+  const done = render('done');
+  assert.match(done, /class="card stack action-area">\s*<h2>Your local branch was not updated<\/h2><p>Your local Develop/);
+  assert.doesNotMatch(done.slice(done.indexOf('class="card stack action-area"')), /action-bar|data-turn/);
+  assert.doesNotMatch(done.slice(done.indexOf('<h2>Latest')), /uncommitted changes/);
+  assert.match(done.slice(done.indexOf('<h2>Latest')), /Landed\./);
+  assert.match(done, /uncommitted changes, so Foreman left it alone\. Pull it in your own folder when you are ready\./);
+  for (const text of [
+    'There is no local Develop branch.',
+    "Your local Develop has commits that aren't on the remote, so Foreman left it alone. Push or reconcile it when ready.",
+    'Your checkout has a merge, rebase or cherry-pick in progress, so Foreman left your local Develop alone. Finish it when ready.',
+    'Your local Develop is checked out in another work folder, so Foreman left it alone. Pull there when ready.',
+  ]) {
+    const html = render('done', {}, '', text);
+    assert.ok(html.includes(esc(text)));
+    assert.doesNotMatch(html, /Pull it in your own folder/);
+  }
 });
 
 test('a refused feature move keeps its destination, offers the exact fix and leaves Accept enabled', async () => {
@@ -653,7 +715,7 @@ test('Project settings give every existing field one home across six sections', 
     const task = await readFile(new URL('page-task.js', ui), 'utf8');
     assert.match(task, /const visibleGates = .*\.filter\(g => g\.key !== "launch" \|\| this\.project\?\.release_launch_check === true\)/);
     assert.match(task, /checks: .*visibleGates\.map\(/);
-    assert.match(task, /if \(flags.size === 1 && !t.gates\?\.some\(g => g.key === "launch"\)\) return;/);
+    assert.match(task, /if \(!localSkip && flags.size === 1 && !t.gates\?\.some\(g => g.key === "launch"\)\) return;/);
     const builds = await readFile(new URL('../src/server/builds.ts', import.meta.url), 'utf8');
     assert.match(builds, /release_launch_check: project.release_launch_check/);
     const openAnchor = page.match(/if \(Object\.hasOwn\(anchors, location\.hash\)\) \{[\s\S]*?\n      \}/)?.[0];
@@ -1594,7 +1656,7 @@ test('research page uses task styling, live history and usage without note metad
   const app = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsHtml = runInNewContext(app.slice(app.indexOf('function actionsFor('), app.indexOf('function tryHtml('))
     + app.slice(app.indexOf('function actionsHtml('), app.indexOf('function agentNote(')) + '\nactionsHtml', {
-    esc, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    esc, mergeReady, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
@@ -1615,7 +1677,7 @@ test('research page uses task styling, live history and usage without note metad
     can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
   });
   paint.call(page);
-  assert.match(elements.task.innerHTML, /<h1[^>]*>Question<\/h1>\s*<div class="task-meta soft">\s*<button[^>]*data-copy-id="r"[^>]*>r<\/button>\s*<span>Research<\/span><span class="state tone-info">Report ready<\/span>\s*<\/div><\/header>\s*<section class="card stack prose"><h2>The short answer<\/h2>/);
+  assert.match(elements.task.innerHTML, /<h1[^>]*>Question<\/h1>\s*<div class="task-meta soft">\s*<button[^>]*data-copy-id="r"[^>]*>r<\/button>\s*<span>Trial<\/span>\s*<span>Research<\/span>\s*<span class="state tone-info">Report ready<\/span>\s*<span[^>]+>0 min in total<\/span>\s*<\/div><\/header>\s*<section class="card stack action-area" data-turn>[\s\S]*?<h2>The short answer<\/h2>/);
   assert.equal((elements.task.innerHTML.match(/>Trial<\/a>/g) || []).length, 1);
   assert.equal((elements.task.innerHTML.match(/>Question</g) || []).length, 1);
   assert.doesNotMatch(elements.task.innerHTML, /task-bar|pchip/);
@@ -1648,11 +1710,14 @@ test('research report renders findings, empty suggestions and older reports', ()
   const render = () => researchPage(page, {
     esc: String, md: String, trail: empty, projectName: () => 'Trial',
     categoryControls: '', trialBadge: '', statusSentence: () => 'Investigating', stateClass: empty, agentNote: empty,
+    live: false, stop: undefined,
     actionsHtml: empty, backlogControls: empty, taskLinks: empty, taskEditor: empty, imagePreview, tnum: String, stateWord: empty,
   });
   let html = render();
   assert.match(html, /The short answer<\/h2>\s*<p class="research-answer">Answer/);
   assert.match(html, /data-task-stage="Research"[\s\S]+data-task-stage="You"[\s\S]+data-task-stage="Done"/);
+  assert.match(html, /Trial<\/span>\s*<span>Research<\/span>[\s\S]*?0 min in total/);
+  assert.match(html, /data-stage-rail[\s\S]*?Research ready for you[\s\S]*?The short answer/);
   assert.match(html, /This report did not record a confidence rating/);
   assert.match(html, /<foreman-suggestions data-key="\/api\/tasks\/r\/suggested-tasks\/research">/);
   assert.doesNotMatch(html, /private metadata|Duplicate URL|Other duplicate/);
@@ -1667,6 +1732,7 @@ test('research report renders findings, empty suggestions and older reports', ()
   page.data.task.state = 'done';
   page.data.task.current_stage = 'Done';
   html = render();
+  assert.doesNotMatch(html, /data-turn/);
   assert.match(html, /High\. The evidence agrees\./);
   assert.match(html, /Compared the code with the sample output/);
   assert.match(html, /href="\/p\/trial\/notes\/research%2Fanswer.md">Read the full report/);
@@ -1738,7 +1804,7 @@ test('making a chat suggestion replaces the button with the linked task and its 
 test('task Overview names the shared file missing in the current run', async () => {
   const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const start = source.indexOf('      const baseHint ='), end = source.indexOf('      const tabBar =', start);
-  const render = runInNewContext('(events, tab = "overview") => {' + source.slice(start, end)
+  const render = runInNewContext('(events, tab = "overview", turn = false) => {' + source.slice(start, end)
     + 'return typeof missingShareHint === "undefined" ? "" : missingShareHint; }', { behind: false, esc: String });
   const missing = { type: 'share', text: "Couldn't find .env in your checkout to share.", t: 'today', data: {} } as TaskEvent;
   const missingLocal = { ...missing, text: "Couldn't find .env.local in your checkout to share." };
@@ -1755,6 +1821,7 @@ test('task Overview names the shared file missing in the current run', async () 
   assert.equal(render(taskActivity([missing, started], false).events), '');
   assert.equal(render(taskActivity([started], false).events), '');
   assert.equal(render(taskActivity([started, missing], false).events, 'changes'), '');
+  assert.match(render(taskActivity([started, missing], false).events, 'changes', true), /missing shared files/);
 });
 
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
@@ -1801,7 +1868,7 @@ test('stuck research shows the reason and recommendation alongside the original 
   };
   let rendered = '';
   const render = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n(function (immediate = false) {\n' + source.slice(start, end) + '\n}})', {
-    t: task, live: null, stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
+    t: task, live: null, howTo: '', stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
     tnum: (id: string) => id + ' ',
     categoryControls: '', trialBadge: '', stateClass: () => 'tone-bad', wireTaskControls() {}, bindStageRail() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial',
@@ -2108,26 +2175,28 @@ test('plan approval shows steps, expected files, testing notes and separate foll
       { name: 'Build', state: 'not started', expected_ms: 2400000 },
     ],
   };
-  const services = { esc: String, md: String, duration: () => '2 min', actions: '', controls: '' };
+  const services = { esc: String, md: String, duration, actions: '', controls: '', more: '' };
   const html = planApproval(task, { author: 'Codex', check: 'The plan check found no remaining issues.' }, services);
   assert.match(html, /Written by Codex\. 2 min of planning\./);
   assert.match(html, /<ol[^>]*><li>Check contrast\.<\/li><li>Update the legend\.<\/li><\/ol>/);
   assert.match(html, /Expected files \(1\)[\s\S]*?ios\/Map\.swift/);
   assert.match(html, /Affects testing<\/span> Try it needs a native rebuild/);
   assert.match(html, /Add range patterns\.[\s\S]*?Create follow-up task/);
-  assert.match(html, /Allow about 40 min/);
+  assert.match(html, /Plan ready for your approval[\s\S]*Approving starts Build, about 40 min\.[\s\S]*How to test it yourself[\s\S]*<h2>The plan/);
+  assert.deepEqual(planApprovalActions(false).map(a => a.label), ['Approve and start', 'Approve, start later', 'Ask for changes', 'Cancel this task']);
 
   const noNotes = planApproval({ ...task, plan: '## Steps\n\n1. Update the legend.\n\n## Testing notes\n\n## Left out\n' }, {}, services);
   assert.match(noNotes, /no special testing requirements/);
   assert.doesNotMatch(noNotes, /Affects testing|Create follow-up task/);
   const oldPlan = planApproval({ plan: 'Update the legend with the existing controls.' }, {}, services);
+  assert.match(oldPlan, /Approving starts the work\./);
   assert.match(oldPlan, /Read the saved plan[\s\S]*?Update the legend with the existing controls/);
 });
 
 test('Ready shows an amber note when device verification is missing', () => {
   const label = 'Not verified on a device or simulator';
   const note = (state: string, result: string) => unverifiedNote({ state, result }, String);
-  assert.match(note('ready', label + '\nUpdated the menu.'), /class="state tone-wait">Not verified on a device or simulator<.*Use Try it/);
+  assert.match(note('ready', label + '\nUpdated the menu.'), /class="state">Not verified on a device or simulator<.*Use Try it/);
   assert.equal(note('running', label), '');
   assert.equal(note('ready', 'Updated the menu.\n' + label), '');
 });
@@ -2139,6 +2208,6 @@ test('Ready shows the simulator screenshot pair or the capture failure reason', 
   assert.match(rendered, /Simulator screens before and after this change.*snapshot-pair.*screen-proof-before\.png.*screen-proof-after\.png.*iPhone Simulator/s);
   assert.doesNotMatch(rendered, /tone-wait/);
   const failed = unverifiedNote({ ...task, screen_proof: { ...proof, reason: 'Update Maestro to 2.12 or later.' } }, String);
-  assert.match(failed, /tone-wait.*Foreman could not take simulator screenshots: Update Maestro to 2\.12 or later\./s);
+  assert.match(failed, /Not verified on a device or simulator.*Foreman could not take simulator screenshots: Update Maestro to 2\.12 or later\./s);
   assert.doesNotMatch(failed, /snapshot-pair/);
 });

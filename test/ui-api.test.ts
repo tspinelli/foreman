@@ -114,6 +114,10 @@ function uiRoutes(file: string, source: string, waiting: string) {
       else if (suffix === '+ button.dataset.cliAction') routes = samples['button.dataset.cliAction'].map(action => path + action);
     } else if (/^(?:id === |project \? )/.test(address)) routes = literals(address).filter(path => path.startsWith('/api'));
     else if (file === 'app.js' && address === 'url') routes = bound('url');
+    else if (file === 'page-task.js' && /^url \+ "(?:\?" \+ flags|\?view=project")$/.test(address)) {
+      const binding = prefix.match(/\bconst url = ("[^"]+") \+ encodeURIComponent\(t\.project\);/);
+      if (binding) routes = [literals(binding[1])[0] + project];
+    }
     else if (file === 'app.js' && address.startsWith('base')) {
       routes = bound('base').flatMap(base => address === 'base + path'
         ? [...source.matchAll(/save\(e\.target, "(\/[^"]+)"/g)].map(match => base + match[1])

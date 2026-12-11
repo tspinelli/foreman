@@ -1,3 +1,4 @@
+import { checkInstructions, ownerTurn, skippedLocalUpdate } from "./action-area.js";
 import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
 import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
@@ -160,12 +161,15 @@ export const task = {
             const flags = new URLSearchParams({ view: "task" });
             if (!t.kind && (["ready", "stuck"].includes(t.state) || t.trying?.running)) flags.set("try", "1");
             if (t.feature_work?.action === "finish" || !t.kind && t.state === "done" && !t.undone && !t.reverts && (!t.build || t.jira_key)) flags.set("release", "1");
-            const key = flags.toString();
+            const url = "/api/projects/" + encodeURIComponent(t.project);
+            const localSkip = t.state === "done" && this.data.latest_events?.some(e => e.type === "landing-local" && !e.text.endsWith(" now includes this."));
+            const key = flags.toString() + (localSkip ? "#local" : "");
             if (taskOnly && this.project && this.projectKey === key) return;
-            if (flags.size === 1 && !t.gates?.some(g => g.key === "launch")) return;
+            if (!localSkip && flags.size === 1 && !t.gates?.some(g => g.key === "launch")) return;
             try {
-              const d = await api(`/api/projects/${encodeURIComponent(t.project)}?${key}`);
-              this.project = { ...d.project, build_speed: d.build_speed, build_times: d.build_times };
+              const [d, notice] = await Promise.all([api(url + "?" + flags), localSkip ? api(url + "?view=project").catch(() => null) : null]);
+              if (this.detailRequest !== request || current !== this) return;
+              this.project = { ...d.project, local_base: notice?.local_base, build_speed: d.build_speed, build_times: d.build_times };
               this.projectKey = key;
               this.nextBuild = d.next_build;
             } catch {}
@@ -300,11 +304,12 @@ export const task = {
         mountConversation();
         if (conversation.open) this.chatView?.repaint();
       };
+      const howTo = t.check_steps?.length ? section("How to test it yourself", null, checkInstructions(t)) : "";
       if (t.kind === "research") {
         const running = !stop && LIVE.has(t.state) && t.stages?.some(stage => stage.name === t.current_stage && stage.state === "in progress");
         patch(root, researchModule.researchPage(this, {
           esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
-          agentNote, actionsHtml: stop ? (task, options) => actionsHtml(task, { ...options, stop }) : actionsHtml,
+          agentNote, actionsHtml, stop, howTo,
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord, activity: live, live: running,
         }) + (running ? consoleDetail : ""), undefined, immediate);
         bindStageRail(root, this);
@@ -332,7 +337,8 @@ export const task = {
       const remarks = this.data.test_review_notes ?? [];
       const featureReview = this.data.feature_review;
       const finishOverview = featureReview && tab === "overview";
-      const actionsBelow = changeActionsBelowDiff(tab, t) && !featureReview;
+      const turn = ownerTurn(t) && !featureReview;
+      const actionsBelow = !turn && changeActionsBelowDiff(tab, t) && !featureReview;
       const finishStop = finishOverview && t.state === "stuck" && !t.merge_review;
       const rows = acceptRows(t, actionsHtml, { finishStop, mayBeFixed: this.buildDetails?.may_be_fixed, move: this.featureMove });
       const finish = finishOverview ? featureFinishHtml(featureReview, {
@@ -340,6 +346,8 @@ export const task = {
         stoppedActions: rows.stopped,
       }) : "";
       const trySection = tryHtml({ ...t, launch_waiting: this.data.launch_waiting, launch_check: this.data.launch_check && t.launch_check }, this.project);
+      const featureTry = t.feature_work?.action === "try" && t.state === "ready";
+      const firstHowTo = turn || skippedLocalUpdate(this);
       const railActions = (task, options) => {
         if (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) return "";
         return rows.rail(task, options);
@@ -356,8 +364,10 @@ export const task = {
       const behind = this.data.base_behind;
       const baseHint = tab === "overview" && behind
         ? `<p class="hint">Checked against ${esc(behind.name)} as of <time datetime="${esc(behind.at)}">${esc(clock(behind.at))}</time>. ${behind.landings} ${behind.landings === 1 ? "landing" : "landings"} since. Foreman checks the merge when you accept.</p>` : "";
-      const shareEvents = tab === "overview" ? events.slice(events.findLastIndex(e => e.type === "run-started") + 1) : [];
-      const missingShares = new Set(shareEvents.flatMap(e => e.type === "share" ? e.text.match(/^Couldn't find (.+) in your checkout to share\.$/s)?.slice(1) ?? [] : []));
+      const shareEvents = tab === "overview" || turn ? events.slice(events.findLastIndex(e => e.type === "run-started") + 1) : [];
+      const missingFile = /^Couldn't find (.+) in your checkout to share\.$/s;
+      const missingShareEvents = shareEvents.filter(e => e.type === "share" && missingFile.test(e.text));
+      const missingShares = new Set(missingShareEvents.map(e => e.text.match(missingFile)[1]));
       const missingShareHint = missingShares.size ? `<p class="hint" role="status">Your checkout is missing shared files (${[...missingShares].map(esc).join(", ")}). Checks may fail until you restore them or remove them from Local files each task needs in Project settings.</p>` : "";
       const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       const mergeActions = (task, options) => actionsHtml(task, { ...options,
@@ -370,8 +380,9 @@ export const task = {
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
         ${taskTop(this, { esc, clock, md, projectName, stateWord, stateClass, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
-          latestRetry, reviewGate, activeRounds, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
-          reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
+          latestRetry, reviewGate, activeRounds, missingShareEvents, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
+          reviewFindings, agentNote, actionsHtml: railActions, howTo: firstHowTo ? howTo : "", tryArea: featureTry ? trySection : "",
+          backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
         ${consoleDetail}
@@ -379,9 +390,9 @@ export const task = {
           <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${launchCheckCard(t, this.data.launch_check, esc, this.project)}
-        ${showingChanges ? "" : finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
+        ${showingChanges || featureTry ? "" : finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
         ${pageCheck(t)}
-        ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
+        ${firstHowTo ? "" : howTo}
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
         ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}
@@ -486,7 +497,7 @@ export const task = {
       diffHost.hidden = !showingChanges;
       const changesActions = document.getElementById("change-actions");
       const controls = showingChanges
-        ? (actionsBelow ? unverifiedNote(t, esc) + rows.changes : "") + trySection
+        ? (actionsBelow ? unverifiedNote(t, esc) + rows.changes : "") + (featureTry ? "" : trySection)
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);

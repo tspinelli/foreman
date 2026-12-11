@@ -1,3 +1,5 @@
+import { actionArea, checkInstructions } from "./action-area.js";
+
 export function planApprovalActions(stale) {
   const change = { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes", quiet: true };
   const cancel = { key: "cancel", action: "cancel", label: "Cancel this task", busy: "Cancelling…", quiet: true };
@@ -7,13 +9,13 @@ export function planApprovalActions(stale) {
     cancel,
   ];
   return [
-    { key: "approve", action: "approve", label: "Approve the plan", busy: "Approving…", primary: true },
-    { key: "approve-later", action: "approve-later", label: "Approve and save to backlog", busy: "Saving…", quiet: true },
-    change, cancel,
+    { key: "approve", action: "approve", label: "Approve and start", busy: "Approving…", primary: true },
+    { key: "approve-later", action: "approve-later", label: "Approve, start later", busy: "Saving…" },
+    { ...change, label: "Ask for changes", quiet: false }, cancel,
   ];
 }
 
-export function planApproval(t, meta, { esc, md, duration, actions, controls }) {
+export function planApproval(t, meta, { esc, md, duration, actions, controls, more }) {
   const items = heading => {
     const content = t.plan?.match(new RegExp("^## " + heading + "[ \\t]*\\r?\\n([\\s\\S]*?)(?=^#{1,2} |(?![\\s\\S]))", "m"))?.[1];
     return [...(content || "").matchAll(/^\s*(?:[-*]|\d+[.)]) +(.+)$/gm)].map(match => match[1].trim());
@@ -23,17 +25,17 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls }) 
   const omitted = items("Left out");
   const files = t.files || [];
   const later = (t.stages || []).filter(stage => stage.name !== "Plan" && stage.state === "not started" && stage.name !== "You");
-  const estimate = later.length && later.every(stage => stage.expected_ms != null)
+  const estimate = later.length > 0 && later.every(stage => stage.expected_ms != null)
     ? later.reduce((sum, stage) => sum + stage.expected_ms, 0) : null;
-  const total = estimate != null
-    ? ` Allow about ${Math.max(1, Math.round(estimate / 60000))} min for Foreman’s work across the remaining stages.`
-    : " Foreman is still gathering timing data for the remaining stages.";
-  const start = t.outcome === "research" ? "Approving queues the research." : ["decision", "staged"].includes(t.outcome)
-    ? "Approving queues the first step, a report for your decision." : "Approving queues the code changes and checks.";
-  const author = meta?.author;
+  const why = estimate != null ? `Approving starts ${later[0].name}, about ${duration(Math.max(60000, estimate))}.` : "Approving starts the work.";
+  const author = meta?.author?.replaceAll(" · ", ", ");
   const planTime = t.stages?.find(stage => stage.name === "Plan")?.working_ms;
   const check = meta?.check || "No plan check result was recorded.";
   return `<div class="plan-approval">
+    ${actionArea({ turn: true, title: "Plan ready for your approval", why, todo: "Review the plan, then approve it or ask for changes.",
+      body: (controls || "") + '<p><a href="#task-request">Read the full request</a></p>', actions, more })}
+    <section class="card stack plan-testing"><h2>How to test it yourself</h2>${checkInstructions(t)}${testing.length ? `<ul>${testing.map(note => `<li><span class="state">Affects testing</span> ${esc(note)}</li>`).join("")}</ul>`
+        : '<p class="hint">The planner listed no special testing requirements.</p>'}</section>
     <section class="card stack">
       <h2>The plan</h2>
       <p class="hint">${author ? `Written by ${esc(author)}` : "Planner not recorded"}. ${planTime ? duration(planTime) + " of planning" : "Planning time unavailable"}.</p>
@@ -43,8 +45,6 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls }) 
       <details class="adv"><summary>Expected files (${files.length})</summary>
         ${files.length ? `<ul class="rows">${files.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul>` : '<p class="empty">The planner listed no files.</p>'}
       </details>
-      <div><h3>Testing notes</h3>${testing.length ? `<ul>${testing.map(note => `<li><span class="state">Affects testing</span> ${esc(note)}</li>`).join("")}</ul>`
-        : '<p class="hint">The planner listed no special testing requirements.</p>'}</div>
       <details class="adv"><summary>Left out on purpose (${omitted.length})</summary>
         ${omitted.length ? `<p class="hint">Save an item as a separate backlog task to work on it later.</p>
         <ul class="rows">${omitted.map((item, index) => `<li><div class="sub stack"><span>${esc(item)}</span>
@@ -52,10 +52,6 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls }) 
           <span role="status"></span></div></li>`).join("")}</ul>`
           : '<p class="empty">The planner listed no work it intentionally left out.</p>'}
       </details>
-    </section>
-    <section class="card stack plan-call"><h2>Your call</h2><p>${start}${total}</p>
-      ${actions}${controls}
-      <section class="stack"><h3>What you asked for</h3><p><a href="#task-request">Read the full request</a></p></section>
     </section>
   </div>`;
 }

@@ -4,6 +4,7 @@
 import { confirmAction } from "./confirm-dialog.js";
 import { readTryFields } from "./project-fields.js";
 import { installJump } from "./jump.js";
+import { mergeReady } from "./stage-rail.js";
 import { snoozed } from "./needs-row.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
@@ -497,7 +498,7 @@ function actionsFor(t) {
   ];
   if (t.kind === "research" && t.state === "ready") return [
     { key: "follow-up", action: "follow-up", label: "Ask a follow-up", busy: "Researching…", note: "What else should it investigate?", send: "Research this" },
-    { key: "finish", action: "finish", label: "Done", busy: "Finishing…", primary: true },
+    { key: "finish", action: "finish", label: "Close this research", busy: "Finishing…", primary: true },
   ];
   if (t.state === "plan-ready") return planApprovalActions(t.plan_stale);
   if (t.feature_work?.action === "try") return t.state === "ready" ? [{ key: "cancel", action: "cancel", label: "Close feature Try it", busy: "Closing…", quiet: true }] : [];
@@ -800,13 +801,14 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, quiet = false, stop, move } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, quiet = false, areaNotes, stop, move } = {}) {
   if (stagePart === "merge" && t.merge_review?.checks?.failed?.length) stop = undefined;
-  const quietPrimary = stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
+  const quietPrimary = !areaNotes && stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
+  const side = a => a.key === "cancel" || a.key === "finish-unlanded" && Boolean(areaNotes);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
     (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
-      ? stagePart === "merge" : stagePart !== "merge" && (!stagePart || (stop ? stagePart === "main" : (a.key === "cancel") === (stagePart === "side")))));
+      ? stagePart === "merge" : stagePart !== "merge" && (!stagePart || (stop && !areaNotes ? stagePart === "main" : side(a) === (stagePart === "side")))));
   if (!list.length) {
     const error = stagePart === "main" && store.errors.get(t.id);
     return error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "";
@@ -825,7 +827,8 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     for (const action of list) action.primary = action === primary;
   }
   const busy = store.pending.get(t.id), recommended = stop && list.find(a => a.key === stop.recommendation?.key);
-  const isPrimary = a => stop ? a === recommended : a.primary;
+  const primary = areaNotes && stagePart === "main" ? recommended || list.find(a => a.primary) || list[0] : null;
+  const isPrimary = a => areaNotes ? stagePart === "main" && a === primary && !mergeReady(t) : stop ? a === recommended : a.primary;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
   const accepts = a => ["accept", "accept-anyway"].includes(a.action);
@@ -835,7 +838,12 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
   const noteId = `accept-move-${esc(t.id)}`;
   const noteAttrs = a => accepts(a) && acceptNote ? ` aria-describedby="${noteId}"` : "";
   const moveHint = a => accepts(a) && acceptNote ? `<span class="hint" id="${noteId}" role="status">${esc(acceptNote)}</span>` : "";
-  let html = stop?.hint?.(recommended, esc) || "";
+  const detail = content => {
+    if (!areaNotes || stagePart !== "main" || !content) return content;
+    areaNotes.push(content);
+    return "";
+  };
+  let html = detail((stagePart !== "side" && stop?.hint?.(recommended, esc)) || "");
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
       ${open.oneLine ? `<input type="text" class="path short-field" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
@@ -843,19 +851,19 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${!stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(busy || open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
+        <button class="${areaNotes || !stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(busy || open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
       `<button class="${isPrimary(a) && !quietAction(a) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
-      moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : "")).join("") +
+      detail(moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""))).join("") +
       (busy && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
-    for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong>: ${esc(a.effect)}</p>`;
-    if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
+    for (const a of list.filter(a => a.effect)) html += detail(`<p class="hint"><strong>${esc(a.label)}</strong>: ${esc(a.effect)}</p>`);
+    if (list[0].hint) html += detail(`<p class="hint">${esc(list[0].hint)}</p>`);
   }
   const err = store.errors.get(t.id);
-  if (err && stagePart !== "side") html += `<p class="inline-error" role="alert">${esc(err)}</p>`;
+  if (err && stagePart !== "side") html += detail(`<p class="inline-error" role="alert">${esc(err)}</p>`);
   return html;
 }
 

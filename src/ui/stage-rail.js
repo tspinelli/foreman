@@ -1,3 +1,4 @@
+import { actionArea, ownerTurn, sizeActionBar, skippedLocalUpdate, turnCopy } from "./action-area.js";
 import { picturesStep, picturesTask, taskStop } from "./page-task-stop.js";
 import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
 import { api } from "./view-helpers.js";
@@ -18,7 +19,7 @@ export function unverifiedNote(t, esc) {
       <p class="hint">Captured on ${esc(proof.device || proof.target)}. Compare the two screens before accepting.</p></section>`;
   }
   const reason = proof?.reason ? `<p class="hint">Foreman could not take simulator screenshots: ${esc(proof.reason)}</p>` : "";
-  return `<span class="state tone-wait">${esc(label)}</span>${reason}<p class="hint">Foreman has no before-and-after proof that this is fixed on a device or simulator. Use Try it and check it yourself before you accept.</p>`;
+  return `<span class="state">${esc(label)}</span>${reason}<p class="hint">Foreman has no before-and-after proof that this is fixed on a device or simulator. Use Try it and check it yourself before you accept.</p>`;
 }
 
 export function stageText(stages) {
@@ -45,6 +46,7 @@ export function duration(ms = 0) {
   return `${days} ${days === 1 ? "day" : "days"}${hours % 24 ? ` ${hours % 24} h` : ""}`;
 }
 const measured = ({ working_ms, waiting_ms }) => `${duration(working_ms)} working, ${duration(waiting_ms)} waiting`;
+const ownerWait = stage => stage.waiting_ms == null ? "Waiting on you." : `Waiting on you for ${duration(stage.waiting_ms)}.`;
 const stageLabel = stage => stage.waiting_reason ? stage.label
   : stage.label.replace(/(^Done, took |, )(\d+) min( left)?$/, (_, prefix, minutes, suffix = "") =>
     prefix + duration(Number(minutes) * 60000) + suffix);
@@ -77,16 +79,18 @@ export function stageStatePill(state) {
     : `<span class="state good">${stageWords.done}</span>`;
 }
 
-function taskHeading(task, breadcrumb, { esc, featureName, projectName, stateWord, stateClass }) {
+export function taskHeading(task, breadcrumb, { esc, featureName, projectName, stateWord, stateClass }, extras = "") {
   const { id, title, lane, stage_time = {} } = task;
+  const tone = stateClass(task);
   const total = (stage_time.working_ms || 0) + (stage_time.waiting_ms || 0);
-  return `<header class="page-head task-heading">${breadcrumb}<h1>${esc(title)}</h1>
+  return `<header class="page-head task-heading">${breadcrumb}<h1${task.kind === "research" && title?.length > 90 ? ' class="long"' : ""}>${esc(title)}</h1>
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(id)}" aria-label="Copy task number ${esc(id)}" aria-live="polite">${esc(id)}</button>
       <span>${esc(projectName(task.project))}</span>
       <span>${task.kind === "research" ? "Research" : lane === "fast" ? "Quick change" : "Full process"}</span>
-      <span class="state ${stateClass(task)}">${esc(stateWord(task))}</span>
+      <span class="state ${ownerTurn(task) && tone.includes("wait") ? "tone-quiet" : tone}">${esc(stateWord(task))}</span>
       <span title="${measured(stage_time)}">${duration(total)} in total</span>
       ${featureName ? `<span>${esc(featureName)}</span>` : ""}
+      ${extras}
       ${task.also_read?.length ? `<span>Can also read: ${esc(task.also_read.map(projectName).join(", "))}</span>` : ""}
     </div></header>`;
 }
@@ -137,6 +141,12 @@ function runningHeader(task, stage, activity, live, controls, esc) {
     <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
 }
 
+export function stopDetails(task, stop, esc) {
+  const full = stop?.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : "";
+  const setup = stop?.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command, then press Run checks again.</p>` : "";
+  return full + setup;
+}
+
 export function stageRail(task, selected, { esc, reason, controls = "", side = "", activity, live, runningActions, stop = task.kind === "research" && taskStop(task, undefined, reason || ""), subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
   const stages = task.stages || [];
   if (!stages.length) return "";
@@ -157,9 +167,12 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
       ${stages.map(stage => {
         const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
         const line = mergeWait(stage) ? mergeReadyHeadline : present(stage) && stop ? `${status}. ${stop.reason}`
-          : labelFor ? labelFor(stage, status) : compact && present(stage) ? "Waiting for your approval"
+          : labelFor ? labelFor(stage, status) : compact && task.state === "plan-ready" && present(stage) ? "Waiting for your approval"
           : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);
-        if (slim && present(stage)) currentLine = line.startsWith(status + ". ") ? line.slice(status.length + 2) : line;
+        if (slim && present(stage)) {
+          currentLine = compact && task.state !== "plan-ready" && stage.state === "waiting on you" ? ownerWait(stage)
+            : line.startsWith(status + ". ") ? line.slice(status.length + 2) : line;
+        }
         return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
           data-stage-state="${failed(stage) ? "failed" : mergeWait(stage) || present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
           aria-controls="${id(stage)}-panel"${present(stage) && stop ? " data-stage-stop" : ""}${present(stage) ? ' aria-current="step"' : ""}
@@ -176,7 +189,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         const selected = stage.name === active;
         const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
           : [stage.holder?.agent, stage.holder?.model].filter(Boolean).join(", ") || "Foreman";
-        const holderLine = slim && stage.state === "waiting on you" ? `Waiting on you for ${duration(stage.waiting_ms)}.`
+        const holderLine = slim && stage.state === "waiting on you" ? ownerWait(stage)
           : `Held by ${holder}. ${stageTime(stage, slim && !stage.working_ms ? duration(stage.waiting_ms) + " waiting" : measured(stage))}`;
         const activeStop = present(stage) && stop;
         const explanation = activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took ");
@@ -194,11 +207,10 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           checks.push({ ...step, name: "Choose what happens next", duration_ms: stage.waiting_ms });
         }
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
-          ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
+          ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
           ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
-          ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
-          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">${esc(holderLine)}</p>` : ""}`}
-          ${activeStop && stop.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command, then press Run checks again.</p>` : ""}
+          ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
+          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
           ${stage === running && !stage.checks?.length ? "" : `<ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
             <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
             <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
@@ -245,11 +257,12 @@ function taskBrief(request, events, id, { esc, clock }) {
 }
 
 export function bindStageRail(root, page, currentStage = page.data.task?.current_stage) {
+  sizeActionBar(root);
   bindPlanApproval(root, page, api);
   root.querySelectorAll("[data-task-stage]").forEach(button => {
     button.onclick = () => {
       const stage = button.dataset.taskStage;
-      page.selectedStage = page.data.task?.state === "plan-ready"
+      page.selectedStage = button.closest("[data-plan-rail]")
         ? page.selectedStage === stage ? null : stage
         : stage === currentStage ? null : stage;
       page.paint();
@@ -284,7 +297,7 @@ export function runningActionRow(t, backlogControls, sideActions, featureControl
 export function taskTop(page, {
   esc, clock, md, breadcrumb, projectName, stateWord, stateClass, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
   updateHint, live, activity = page.data.latest_activity, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
-  taskLinks, taskEditor, imagePreview, tnum, mergeReview = "",
+  taskLinks, taskEditor, imagePreview, tnum, mergeReview = "", howTo = "", tryArea = "", missingShareEvents = [],
 }) {
   const { data, buildDetails, jira, jiraError } = page;
   const { task: t } = data;
@@ -297,23 +310,26 @@ export function taskTop(page, {
   const stageReason = t.state === "stuck" ? ((!reviewingMerge && buildDetails?.may_be_fixed?.reason) || (manualMerge ? statusSentence(t) : t.needs_you_reason) || statusSentence(t)).replace("Review it below, then choose Use this resolution or I'll resolve it myself", "Open Merge review below to choose what happens next")
     : t.state === "decision" ? statusSentence(t) : "";
   const stop = taskStop(t, data.recommendation, reviewingMerge ? mergeReadyHeadline : stageReason);
-  if (stop && t.kind !== "research" && !t.gates?.some(check => check.status === "failed") && picturesTask(t.title + " " + t.request))
-    stop.explanation = picturesStep(data.picture_update) + " Then close this task.";
+  const pictureStop = stop && t.kind !== "research" && !t.gates?.some(check => check.status === "failed") && picturesTask(t.title + " " + t.request);
+  if (pictureStop) stop.explanation = picturesStep(data.picture_update) + " Then close this task.";
   if (reviewingMerge || t.merge_review && data.recommendation?.key === "use-resolution") delete stop.hint;
   if (reviewingMerge) {
     stop.explanation = stageReason;
     stop.recommendation = undefined;
   }
-  const acts = approving ? "" : actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop,
+  const areaNotes = ownerTurn(t) && !data.feature_review ? [] : null;
+  const acts = actionsHtml(t, { areaNotes, mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop,
     label: stop?.setup ? action => action.key === "retry" ? "Run checks again" : action.label : undefined });
+  const sideActions = actionsHtml(t, { areaNotes, stagePart: "side", stop });
+  const turn = Boolean(areaNotes && (approving || acts || sideActions || stop));
   const stageControls = `
       ${t.state === "stuck" && t.worktree && !manualMerge ? folderPath(t.worktree) : ""}
       ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${t.state === "decision" && t.decision?.report ? `<details class="adv"><summary>Read about the decision</summary>${agentNote(t, data.reviews)}</details>` : agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}
-      ${acts && unverifiedNote(t, esc)}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
-  const sideActions = approving ? "" : actionsHtml(t, { stagePart: "side", stop });
-  const stageSide = `${backlogControls(t)}${sideActions}
+      ${acts && unverifiedNote(t, esc)}${turn ? "" : acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
+  const more = turn ? backlogControls(t) + featureControls + sideActions : "";
+  const stageSide = `${turn ? "" : backlogControls(t) + sideActions}
     ${["done", "cancelled"].includes(t.state) ? "" : '<button type="button" class="quiet" data-task-open="conversation">Add a note</button>'}
-    ${featureControls}
+    ${turn ? "" : featureControls}
     ${live ? '<button type="button" class="quiet" data-task-open="console-detail">Watch the agent</button>' : ""}`;
   const details = `<details class="adv card stack" id="task-details"><summary>Details</summary>
       ${t.from_research ? `<p>From research <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(data.research_title || "Research")}</a></p>` : ""}
@@ -327,15 +343,30 @@ export function taskTop(page, {
     ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}
     </details>`;
   const request = `<div class="prose">${md(t.request) || '<p class="empty">No details were given.</p>'}</div>`;
+  const events = data.latest_events || [];
+  const skipped = skippedLocalUpdate(page);
+  const latest = events.filter(event => !(skipped && event.type === "landing-local" && event.text === skipped.text)
+    && !(turn && event.type === "share" && missingShareEvents.some(share => share.text === event.text && share.t === event.t))
+    && !(reviewingMerge && event.type === "operator-repair" && event.data?.action === "may-be-fixed"));
+  const controls = stageControls + (areaNotes?.join("") || "") + `<div class="stage-side">${stageSide}</div>`;
+  const hasTarget = Boolean(page.project?.try?.length);
+  const tryLink = !tryArea ? "" : hasTarget ? '<a class="btn board-primary" href="#try-it">Choose a target</a>'
+    : `<a class="btn board-primary" href="/p/${encodeURIComponent(t.project)}/settings?section=release">Set up a Try it target</a>`;
+  const mergeLink = reviewingMerge ? '<a class="btn board-primary" href="#merge-review">Merge review</a>' : "";
   return `
     ${taskHeading(t, breadcrumb, { esc, featureName: taskFeatureName(data), projectName, stateWord, stateClass })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
     ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
-      controls: approving ? "" : (reviewingMerge ? '<div class="actions"><a class="btn board-primary" href="#merge-review">Merge review</a></div>' : "") + stageControls, side: approving ? "" : stageSide, compact: approving })}
+      controls: turn ? "" : stageControls, side: turn ? "" : stageSide, compact: turn })}
+    ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: acts, more, controls }) : turn ? actionArea({
+      ...turnCopy(t, { stop, reason: stageReason, mergeTitle: reviewingMerge && mergeReadyHeadline, hasTarget, pictureStop }), turn: true,
+      body: tryArea + controls + stopDetails(t, stop, esc),
+      actions: tryLink + mergeLink + acts, more,
+    }) + howTo : skipped ? actionArea({ title: "Your local branch was not updated",
+      why: skipped.text.replace(/ Pull when ready\.$/, " Pull it in your own folder when you are ready.") }) + howTo : ""}
     ${mergeReview}
-    ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: actionsHtml(t), controls: stageControls + `<div class="stage-side">${stageSide}</div>` }) : ""}
     ${taskBrief(approving ? `<details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>` : t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
-      (data.latest_events || []).filter(event => !reviewingMerge || event.type !== "operator-repair" || event.data?.action !== "may-be-fixed"), t.id, { esc, clock })}
+      latest, t.id, { esc, clock })}
     ${details}`;
 }
 
