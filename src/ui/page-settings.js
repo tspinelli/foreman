@@ -67,7 +67,7 @@ const sections = {
 };
 
 const checked = on => on ? "checked" : "";
-const toggle = (id, on) => `<input type="checkbox" id="${id}" aria-describedby="${id}-help" ${checked(on)}>`;
+const toggle = (id, on) => `<input type="checkbox" id="${id}" role="switch" aria-describedby="${id}-help" ${checked(on)}>`;
 const select = (id, options) => `<select id="${id}" aria-describedby="${id}-help">${options}</select>`;
 const remoteInput = (id, mode, value) => `<input id="${id}" aria-describedby="${id}-help" inputmode="${mode}" autocapitalize="none" spellcheck="false" value="${esc(value)}">`;
 const limit = (id, name, help, choices, value) => settingRow(id, name, help,

@@ -56,7 +56,7 @@ function projectPanels(project, branches, path, lfs) {
             Foreman stops a step that changes a file's size or modified time. A task that needs to change them stops and says so. Folders can't contain links or secret files.</p></details></div></div>
         ${setupModule.retentionField(project)}</div></details>
       <details class="adv"><summary><h3>Rules and shared instructions</h3></summary><div class="form">${fields.rules}</div></details>
-      <details class="adv"><summary><h3>Project map</h3></summary><div class="form"><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db-manager"].includes(project.id)) ? "checked" : ""}> Keep a project map</label><p class="hint">Let agents use a guide to the project’s structure after you review it.</p><div id="project-map"></div></div></details></div>`),
+      <details class="adv"><summary><h3>Project map</h3></summary><div class="form"><label><input id="pf-map" role="switch" type="checkbox" ${(project.project_map ?? ["ibird-react", "db-manager"].includes(project.id)) ? "checked" : ""}> Keep a project map</label><p class="hint">Let agents use a guide to the project’s structure after you review it.</p><div id="project-map"></div></div></details></div>`),
   ].join("");
 }
 

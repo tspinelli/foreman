@@ -555,7 +555,7 @@ test('Project settings give every existing field one home across six sections', 
     assert.equal(render.anchors['#release-launch'], 'checks');
     const checks = html.split('id="settings-checks"')[1].split('<section class="stack settings-panel"')[0];
     assert.match(checks, /<details class="adv" id="release-launch"[\s>]/);
-    const checkbox = /<input type="checkbox" id="pf-release-launch-check"[^>]*>/;
+    const checkbox = /<input type="checkbox" id="pf-release-launch-check" role="switch"[^>]*>/;
     assert.match(checks, checkbox);
     assert.doesNotMatch(checks.match(checkbox)![0], /\bchecked\b/);
     const enabled = render.projectPanels({ ...project, release_launch_check: true }, branches, '/tmp/trial');
