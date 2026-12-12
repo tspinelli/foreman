@@ -206,7 +206,7 @@ input[type="checkbox"][role="switch"] {
   &::after { height: 1.5rem; background: var(--line); }
   &::before { z-index: 1; margin-inline: var(--s1); width: 1rem; height: 1rem; background: var(--soft); }
   &:checked::after { background: var(--accent); }
-  &:checked::before { justify-self: end; background: var(--accent-ink); }
+  &:checked::before { translate: 1.25rem 0; background: var(--accent-ink); }
 }
 input:hover, textarea:hover, select:hover, details.multi > summary:hover { border-color: var(--soft); }
 textarea { height: auto; padding-block: 0.6rem; resize: vertical; min-height: 5.5rem; line-height: 1.5; }
@@ -279,7 +279,6 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
   content: ""; display: inline-block; flex: none; width: 0.5em; height: 0.5em; border-radius: var(--r-pill); background: var(--dot);
 }
 .machine-meter-wait > span::before { margin-inline-end: var(--s1); vertical-align: middle; }
-.state.live::before { animation: pulse 1.6s var(--ease-in-out) infinite; }
 .state:is(.good, .tone-good), .stage-check-status[data-check-status="passed"] { --dot: var(--done); }
 .state:is(.live, .tone-info), .stage-check-status[data-check-status="running"] { --dot: var(--running); }
 .state:is(.wait, .tone-wait), #nav .count, .proj strong .count, .card.notice.tone-wait { --dot: var(--wait-line); background: var(--wait); color: var(--wait-ink); border-color: var(--wait-line); }
@@ -291,7 +290,6 @@ button:is([data-act="cancel"], [data-cancel], [data-context-action="cancel-edit"
   [data-trial="stop"], [data-remove-file], .thumb-remove, .danger):enabled { color: var(--bad-ink);
   &:hover { background: var(--bad); border-color: var(--bad-line); }
 }
-@keyframes pulse { 50% { opacity: 0.25; } }
 
 /* Project cards on the board */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--s3); }
@@ -1010,7 +1008,6 @@ html { overflow-anchor: none; }
   .model-cell :is(.hint, select, .setting-feedback) { grid-column: 1 / -1; }
   .model-cell > span { display: block; }
 }
-.setting-feedback .saved { animation: setup-open .6s 2s reverse both; }
 .setting-feedback .saved::before { content: "✓ "; }
 .setting-feedback:has([data-save-status]:empty):has([data-undo-setting][hidden]) { display: none; }
 #machine-reading .rows li { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
@@ -1088,7 +1085,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .stage-rail > span { flex: 1; min-width: 0; height: var(--s3); display: grid; place-items: center; border: 1px solid var(--soft); border-radius: var(--r-sm); font-size: var(--fs-1); line-height: 1; }
 .stage-rail [data-state="done"] { background: var(--done); border-color: var(--done); }
 .stage-rail [data-state="in progress"] { background: var(--running); color: var(--sheet); border-color: transparent; }
-.stage-rail [data-state="in progress"]::after { content: "−"; }
+.stage-rail [data-state="in progress"]::after { content: ""; width: 100%; height: 2px; background: var(--sheet); }
 .stage-rail [data-state="waiting on you"] { background: var(--wait); border-color: var(--wait-line); color: var(--wait-ink); }
 .stage-rail [data-state="waiting on you"]::after { content: "•"; }
 .stage-rail [data-state="skipped"] { border-style: dashed; }
@@ -1211,3 +1208,60 @@ details.setup-step { border-bottom: 1px solid var(--line); border-radius: 0; }
   .setup-step[open] > .prose { animation: setup-open var(--dur-2) var(--ease-out); }
 }
 @keyframes setup-open { from { opacity: 0; transform: translateY(calc(-1 * var(--s1))); } }
+
+.action-area[data-turn].just-turned { outline: 2px solid var(--wait-line); }
+.machine-live { display: inline-block; width: var(--s2); height: var(--s2); border-radius: 50%; background: var(--running); vertical-align: middle; }
+.release-steps li[style] { position: relative; }
+.release-steps li[style]::before { content: ""; position: absolute; inset: -2px auto auto 0; height: 2px; width: var(--fill); background: var(--running); }
+[data-tick] { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes pulse { 50% { opacity: .35; } }
+  @keyframes sweep { from { clip-path: inset(0 70% 0 0); } to { clip-path: inset(0 0 0 70%); } }
+  @keyframes check-tick { from { clip-path: inset(0 100% 0 0); } }
+  @keyframes cue-in { from { opacity: .2; } }
+  @keyframes count-roll { from { opacity: .3; translate: 0 var(--s1); } }
+  @keyframes owner-wash { from { background: var(--wait); } }
+  @keyframes land-fill { from { transform: scaleX(0); } }
+  @keyframes bar-grow { from { scale: var(--from, 1 0); } }
+  @keyframes line-draw { from { stroke-dashoffset: 1; } }
+
+  .machine-live { animation: pulse calc(5 * var(--dur-3)) var(--ease-in-out) infinite; }
+  .stage-button[aria-current=step][data-stage-state=progress]::before,
+  .stage-rail [data-state="in progress"]::after { animation: sweep var(--dur-3) var(--ease-in-out) infinite alternate; }
+  .stage-check-status { transition: color var(--dur-2), background var(--dur-2); }
+  .stage-check-status::before { transition: background var(--dur-2); }
+  .stage-check-status.just-passed::before { line-height: .5; content: "✓" / ""; background: none; color: var(--done); animation: check-tick var(--dur-2) var(--ease-out); }
+  .action-area.just-turned > :not(.action-bar), .saved.just-in, .roll { animation: count-roll var(--dur-3) var(--ease-out); }
+  .just-in, .stage-check-status.just-passed { animation: cue-in var(--dur-2) var(--ease-out); }
+  .needs-row.just-in { animation-name: owner-wash; }
+  .just-landed .stage-button::before { transform-origin: left; animation: land-fill var(--dur-2) var(--ease-out) backwards; animation-delay: calc(var(--step, 0) * var(--dur-1)); }
+  .stage-button:nth-child(2) { --step: 1; }
+  .stage-button:nth-child(3) { --step: 2; }
+  .stage-button:nth-child(4) { --step: 3; }
+  .stage-button:nth-child(5) { --step: 4; }
+
+  .usage-day-bars li > span { transition: height var(--dur-3); }
+  :is(#usage-results .ins-track, .stage-bar) > span, .release-steps li::before { transition: width var(--dur-3); }
+  .machine-grid rect { transition: x var(--dur-3), width var(--dur-3); }
+  .grow { transform-origin: bottom; animation: bar-grow var(--dur-3) var(--ease-out); }
+  .ins-track > .grow { --from: 0 1; transform-origin: left; }
+  path.grow { stroke-dasharray: 1; animation-name: line-draw; }
+  dd[data-counting] { position: relative; }
+  dd[data-counting] > span { opacity: 0; }
+  dd[data-counting]::after { content: attr(data-counting) / ""; position: absolute; inset: 0; }
+  input[role=switch]::before { transition: translate var(--dur-2) var(--ease-out); }
+  details.adv::details-content { opacity: 0; transition: opacity var(--dur-2), content-visibility var(--dur-2) allow-discrete; }
+  details.adv[open]::details-content { opacity: 1; }
+
+  @supports (anchor-scope: --thumb) {
+    :is(.usage-choices, .graph-mode) { position: relative; isolation: isolate; anchor-scope: --thumb; }
+    :is(.usage-choices, .graph-mode) button[aria-pressed=true] { anchor-name: --thumb; background: transparent; border-color: transparent; }
+    :is(.usage-choices, .graph-mode)::after { content: ""; position: absolute; z-index: -1; pointer-events: none; position-anchor: --thumb;
+      top: anchor(top); left: var(--thumb-left, anchor(left)); width: var(--thumb-width, anchor-size(width)); height: anchor-size(height); border: 1px solid var(--accent);
+      box-sizing: border-box; border-radius: var(--r-pill); background: var(--bg); transition: left var(--dur-2), width var(--dur-2); }
+  }
+}
+
+[data-motion-quiet] *, [data-motion-quiet] ::before, [data-motion-quiet] ::after, [data-motion-quiet] details::details-content { transition: none !important; }
+[data-motion-quiet] .machine-live, [data-motion-quiet] .stage-button::before, [data-motion-quiet] .stage-rail span::after { animation: none; }

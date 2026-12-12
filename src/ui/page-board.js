@@ -207,8 +207,10 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
     const ahead = stage?.queue_ahead;
     const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
       : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
+    const elapsed = stage?.state === "in progress" && Number.isFinite(stage.working_ms) && !stage.waiting_reason
+      ? `<span class="hint" data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "";
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
-      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>
+      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
   return `<h1>Board</h1>

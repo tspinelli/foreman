@@ -27,7 +27,7 @@ function sparkline(values) {
     dots.push(`<circle cx="${x}" cy="${y}" r="1"/>`);
   });
   return `<svg width="100%" height="24" viewBox="0 0 100 24" aria-hidden="true" preserveAspectRatio="none" fill="var(--chart-1)">
-    <path d="${path}" fill="none" stroke="var(--chart-1)" vector-effect="non-scaling-stroke"/>${dots.join("")}</svg>`;
+    <path d="${path}" pathLength="1" fill="none" stroke="var(--chart-1)" vector-effect="non-scaling-stroke"/>${dots.join("")}</svg>`;
 }
 
 export function usageFigures(current, days) {
@@ -51,7 +51,7 @@ export function usageFigures(current, days) {
     return `<div class="card"><dt>${label}</dt><dd>${figure(value, kind)}</dd>${split}<p class="hint">${missing ? missing + " " : ""}${delta}.</p>
       ${spark ? `<div role="img" aria-label="${trend}" title="${trend}">${spark}</div>` : ""}</div>`;
   });
-  return `<dl class="totals usage-figures">${metrics.join("")}</dl><div><button class="quiet" popovertarget="usage-definitions">What these mean</button>
+  return `<dl class="totals usage-figures" data-period="${days}">${metrics.join("")}</dl><div><button class="quiet" popovertarget="usage-definitions">What these mean</button>
     <div class="card prose" id="usage-definitions" popover><dl>${tiles.map(([label,,, definition]) => `<dt><strong>${label}</strong></dt><dd>${definition}</dd>`).join("")}</dl>
       <button class="quiet" popovertarget="usage-definitions" popovertargetaction="hide">Close</button></div></div>`;
 }

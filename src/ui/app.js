@@ -3,6 +3,7 @@
 
 import { confirmAction } from "./confirm-dialog.js";
 import { readTryFields } from "./project-fields.js";
+import { installMotion, quiet } from "./motion.js";
 import { installJump } from "./jump.js";
 import { decisionRows } from "./decision-options.js";
 import { mergeReady } from "./stage-rail.js";
@@ -53,6 +54,7 @@ const store = {
 // ---------- small helpers ----------
 const projectName = (id) => store.overview.projects.find((p) => p.id === id)?.name || id;
 
+installMotion({ view, nav });
 installJump({ go, api, esc, projectName });
 
 const hasPlan = t => t.has_plan ?? Boolean(t.plan?.trim());
@@ -355,7 +357,8 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = [], de
       for (const name of new Set([...match.getAttributeNames(), ...child.getAttributeNames()])) {
         if (name === "open" && match.localName === "details") continue;
         if (name === "data-wired" || name === "style" && match.matches("textarea[data-draft], .chat-form textarea")) continue;
-        const value = child.getAttribute(name);
+        let value = child.getAttribute(name);
+        if (name === "class" && match.motionCue) value = [value, match.motionCue].filter(Boolean).join(" ");
         if (match.getAttribute(name) !== value) edits.push(() => value === null ? match.removeAttribute(name) : match.setAttribute(name, value));
       }
       children(match, child);
@@ -1259,7 +1262,7 @@ const views = {
     async refresh() {}, paint() {},
   },
   projectChat: lazyPage(() => import("./page-project-chat.js").then(module => module.projectChat)),
-  machine: lazyPage(() => import("./page-machine.js").then(module => module.machine)),
+  machine: lazyPage(() => import("./page-machine.js").then(module => ({ ...module.machine, patch }))),
   release: lazyPage(() => import("./page-release.js").then(module => module.release)),
   tickets: lazyPage(() => import("./page-tickets.js").then(module => module.tickets)),
 
@@ -1490,6 +1493,7 @@ function openChat(host, options) { const c = chatModule.mountChat(host, { ...opt
 let current = views.home;
 async function render() {
   queued.clear();
+  const painted = quiet();
   pending.clear();
   if (above) above.hidden = true;
   newItems.clear();
@@ -1544,7 +1548,7 @@ async function render() {
   catch (error) {
     if (current === page && !uiStale()) view.innerHTML = `<p class="empty" role="alert">${esc(error.message)} Reload the page to try again.</p>`;
   }
-  finally { loading = false; showStale(); }
+  finally { loading = false; showStale(); void Promise.resolve(overviewRequest).then(painted); }
 }
 function go(url) {
   if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url);

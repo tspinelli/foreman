@@ -145,6 +145,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
     : stage.holder === "you" ? "You" : "Foreman";
   const work = stage.working_ms || 0;
   const elapsed = duration(work), usual = duration(stage.expected_ms);
+  const tick = stage.waiting_reason ? "" : ` data-tick="${esc(work)}" data-tick-of="${esc(stage.expected_ms || 0)}"`;
   const timing = stage.expected_ms > 0
     ? `<span class="stage-bar ins-track" aria-hidden="true"><span style="width:${Math.min(100, work / stage.expected_ms * 100)}%"></span></span>
        ${/^\d+ min$/.test(usual) ? elapsed.replace(/^(\d+) min$/, "$1") : elapsed} of about ${usual}`
@@ -154,7 +155,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
   const watchStyle = /<(?:button|a)\b[^>]* class="(?:primary|btn board-primary)"/.test(controls) ? "quiet" : "primary";
   return `<div class="head-row"><h2>${heading}</h2>${live ? `<button type="button" class="${watchStyle}" data-task-open="console-detail">Watch the agent</button>` : ""}</div>
     <p class="stage-live"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}</span></p>
-    <div class="stage-timing sec-head hint" data-key="stage-timing-${esc(task.id)}">${timing}</div>
+    <div class="stage-timing sec-head hint"${tick} data-key="stage-timing-${esc(task.id)}">${timing}</div>
     <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
 }
 

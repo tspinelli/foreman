@@ -151,7 +151,7 @@ export function renderMachine({ now, reading, running = [],
   const needsLook = alerts.some(a => a.firing || (a.trial && a.trial.endedAt == null && a.trial.days.length >= 3));
   const lastWarning = alerts.reduce((last, a) => Math.max(last, a.lastFiredAt ?? 0), 0);
   const clear = `<details class="adv" id="machine-warnings"><summary>All clear. ${lastWarning ? "Last warning " + ago(lastWarning, now) + "." : "No warnings recorded."}</summary>${warnings}</details>`;
-  return `${card("Now", nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
+  return `${card('Now <span class="machine-live" aria-hidden="true"></span>', nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
     (cores_share_while_active === undefined ? "" : activeCpuControl(cores_share_while_active, reading)) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
     ${card("Running", list(running, job => {
@@ -203,7 +203,7 @@ export const machine = {
         const data = await api("/api/machine/page");
         if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement)) return;
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
-        content.innerHTML = renderMachine(data);
+        this.patch(content, renderMachine(data), undefined, true);
         content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.id || detail.querySelector("summary").textContent); });
         if (feedback.dataset.refreshError) { feedback.textContent = ""; delete feedback.dataset.refreshError; }
       } catch {
