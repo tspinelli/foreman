@@ -47,6 +47,40 @@ export function changeActionsBelowDiff(tab, task) {
   return tab === "changes" && !["stuck", "decision"].includes(task.state);
 }
 
+export function sinceAcceptedCard(task, esc) {
+  if (task.state !== "ready" || !task.since_accepted) return "";
+  const files = task.since_accepted;
+  return `<details class="adv card" id="since-accepted" open><summary>What changed since you accepted</summary>
+    <p class="hint">After merging newer work, Foreman found differences in this task's changes. Review them below, then accept again if they look right or send the task back.</p>
+    ${files.length ? `<div class="stack">${files.map(({ file, notes, added, removed }, i) => `
+      <details class="adv" data-key="${esc(task.reviewed_change?.id)}:${esc(file)}" ${i < 3 ? "open" : ""}>
+        <summary class="prose"><code>${esc(file)}</code></summary>
+        ${(notes ?? []).map(note => `<p class="hint prose">${esc(note)}</p>`).join("")}
+        ${added.length || removed.length ? `<div data-diff-host data-since-diff="${i}"></div>` : ""}
+      </details>`).join("")}</div>` :
+      '<p class="hint">Foreman found a difference it cannot show line by line. Review the whole change below before you accept.</p>'}
+    </details>`;
+}
+
+export function mountSinceAccepted(root, task, mountDiff) {
+  const card = root.querySelector("#since-accepted");
+  if (!card || task.state !== "ready" || !task.since_accepted) return;
+  const openFiles = [];
+  for (const slot of card.querySelectorAll("[data-since-diff]")) {
+    const panel = slot.parentElement;
+    const mount = () => {
+      if (!card.open || !panel.open || slot.hasAttribute("data-mounted")) return;
+      const { file, removed, added } = task.since_accepted[slot.dataset.sinceDiff];
+      slot.setAttribute("data-mounted", "");
+      mountDiff(slot, { name: file, before: removed.join("\n"), after: added.join("\n") });
+    };
+    panel.ontoggle = mount;
+    openFiles.push(mount);
+  }
+  card.ontoggle = () => openFiles.forEach(mount => mount());
+  card.ontoggle();
+}
+
 export function launchWaitingCard(waiting, esc) {
   if (!waiting?.length) return "";
   return `<section class="card stack"><h2>Stories that change app code, not installed yet</h2>

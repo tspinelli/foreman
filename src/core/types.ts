@@ -208,6 +208,10 @@ export interface Task {
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; merged_base?: string; worktree?: string;
+  reviewed_change?: { id: string; head: string };
+  accepted_change?: Task['reviewed_change'];
+  carry_acceptance?: boolean;
+  since_accepted?: { file: string; notes?: string[]; removed: string[]; added: string[] }[];
   feature?: string;
   feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string; commit_message?: string;
     suggested_message?: string; suggestion_tried?: string; checked_at?: string; checks?: { name: string; passed: boolean }[] };

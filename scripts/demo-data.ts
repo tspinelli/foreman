@@ -176,7 +176,13 @@ async function writeDemo(destination: string) {
       const changes = state === 'ready' ? await demoChanges(store.root, task.id) : undefined;
       await store.updateTask(task.id, current => ({ ...current, ...changes,
         ...(state === 'ready' ? { check_steps: ['Open a species page.', 'Read the label for the photo with VoiceOver.'],
-          watch_for: ['Move to the next photo and listen for its label.'] } : {}),
+          watch_for: ['Move to the next photo and listen for its label.'],
+          accepted_change: { id: 'demo-accepted', head: changes!.base },
+          since_accepted: [
+            { file: 'photo-label.js', removed: ['  return photo.bird;'], added: ["  return [photo.bird, photo.angle].filter(Boolean).join(', ');"] },
+            { file: 'photo-label.test.js', notes: ['Renamed from photo-caption.test.js.'], removed: [], added: [] },
+          ],
+        } : {}),
         ...(state === 'plan-ready' ? { files: ['src/maps/RangeLegend.tsx', 'ios/RangeMapRenderer.swift'] } : {}),
         plan: state === 'plan-ready'
           ? '## Steps\n\n1. Check the current range legend in light and dark mode.\n2. Adjust the range outlines and their labels for contrast.\n3. Check the map with both themes on a phone.\n\n## Testing notes\n\n- Try it needs a native rebuild because the map renderer changes. Allow about 12 minutes.\n\n## Left out\n\n- Add a pattern to distinguish overlapping ranges.\n\n## Done when\n\nThe map legend and range boundaries are readable in both themes.'

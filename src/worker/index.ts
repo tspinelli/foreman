@@ -67,7 +67,7 @@ import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-qu
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
 import { checkPages, type WithDemo } from './screenshot.ts';
-import { baseCheckLandingQueue, batchWait, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
+import { baseCheckLandingQueue, batchWait, carry, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
 import { planFindings, object, batchPlan } from '../core/validation.ts';
@@ -1049,7 +1049,7 @@ export class Worker {
     const screen_proof = await runScreenProof(this.store, project, checked, ctx.controller.signal);
     if (screen_proof || checked.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}${unrunNote(task)}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
-    await this.#move(ctx, stop ? 'stuck' : 'ready', stop);
+    await carry(this.#landingHost(), ctx, stop);
   }
   #prepareProposal(ctx: Context, project: Project, task: Task, fetched?: string): Promise<Task> {
     return prepareProposal({ store: this.store, save: this.#save.bind(this) }, ctx, project, task, fetched);

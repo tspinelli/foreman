@@ -7,7 +7,7 @@ import { imagePreview } from "./ui-helpers.js";
 import { pageCheckComparison } from "./page-check-compare.js";
 import { planFindings } from "./page-plan-approval.js";
 import { checkList, taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
-import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
+import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl, mountSinceAccepted, sinceAcceptedCard } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
@@ -397,11 +397,13 @@ export const task = {
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
         ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}
+        ${sinceAcceptedCard(t, esc)}
         ${tabBar}
         ${showingChanges && remarks.length ? `<details class="adv card" id="test-review-remarks" open><summary>What the reviewer said about tests</summary>
           <p class="hint">These notes do not block landing. Read them in case one points to a fault.</p>
           <ul class="rows">${remarks.map(n => `<li><span class="sub">${esc(n.slice("About a test file:".length).trim())}</span></li>`).join("")}</ul></details>` : ""}`, undefined, immediate);
       bindStageRail(root, this);
+      mountSinceAccepted(root, t, mountDiff);
       showUndo(document.getElementById("undo-host"), t);
       if (finishOverview) bindFeatureFinish(root, { project: t.project, review: featureReview, task: t, go, refresh: () => this.refresh() });
       wireTaskControls();

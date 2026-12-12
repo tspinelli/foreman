@@ -22,8 +22,10 @@ import { abortMergeSafely, mergeHead, mergeRetryAdvice, preparedResolution } fro
 import { BudgetStop } from './task-budget.ts';
 import { SecretScanError, scanCommits, secretsFindingText, secretsGate, secretsPassed, secretsSkipped, secretsStopText, withSecretsGate } from './secret-scan.ts';
 import { batchFailureContext, batchWait, clearBatch, markBatch, narrowBatch, type BatchCheck } from './landing-bisect.ts';
+import { keepAcceptance } from './acceptance.ts';
 
 export { batchWait };
+export { carry } from './acceptance.ts';
 
 // Landing several waiting tasks together, moved intact from the Worker class (this. → host.).
 interface LandingHost {
@@ -655,7 +657,8 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           };
           if (!await host.resolveConflict(ctx, project, task, base, files, beforeCommit, { resume: continuing })) return;
           const resolution = !resolvedFiles.length ? 'Foreman regenerated the conflicted lockfiles.' : continuing ? 'Foreman finished the prepared merge.' : 'An agent merged both changes.';
-          const next = feature || !resolvedFiles.length ? 'Checks are running again.' : 'After checks pass, the task returns to Ready for you to review and accept.';
+          const next = feature || !resolvedFiles.length ? 'Checks are running again.'
+            : "After checks pass, Foreman lands it if this task's own change is unchanged, or returns it to Ready for you to review.";
           await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). ${resolution} ${next}`);
         }
         let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
@@ -683,9 +686,11 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         }
         await host.task(ctx);
         if (task.landing?.resolved_files?.length) {
-          await host.save(ctx, current => ({ ...current, base: fetched, merged_base: undefined }));
-          await host.move(ctx, 'ready');
-          return;
+          const kept = await keepAcceptance(host, ctx, fetched);
+          task = await host.save(ctx, current => ({ ...current, base: fetched, merged_base: undefined,
+            ...(kept && current.landing && { landing: { ...current.landing, resolved_files: undefined } }),
+          }));
+          if (!kept) { await host.move(ctx, 'ready'); return; }
         }
         if (finishing) {
           const tree = await run(['rev-parse', 'HEAD^{tree}']);

@@ -5,7 +5,7 @@ import { writeFile, readFile, readdir, rm, chmod, mkdir, mkdtemp } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate } from '../src/core/types.ts';
+import type { Gate, Task } from '../src/core/types.ts';
 import { normaliseReason, stuckReason } from '../src/core/stuck-reasons.ts';
 import { landingNetworkRecovered, networkErrorLine, taskStop, waitingForLandingNetwork } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
@@ -439,6 +439,34 @@ test('scenario: a confirmed landing regression gets one automatic fix and a fail
   assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;\nexport const latest = true;');
 });
 
+test('scenario: an accepted task whose own change is unchanged after a merge keeps its acceptance', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.ok(ready.reviewed_change);
+  await writeFile(join(f.repo, 'newer.txt'), 'Unrelated newer work.\n');
+  f.git('add', 'newer.txt'); f.git('commit', '-qm', 'Newer work'); f.git('push', '-q');
+  // Fail the check and its confirmation on the merged task. The subsequent fix can leave Git unchanged.
+  const first = join(f.root, 'first-failure'), confirmed = join(f.root, 'confirmed-failure');
+  const check = `if grep -q 'answer = 42' answer.js && test -f newer.txt && test ! -f "${confirmed}"; then
+    if test -f "${first}"; then touch "${confirmed}"; else touch "${first}"; fi
+    echo 'FAIL answer.test.js'; exit 1
+  fi`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [check] });
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const done = await f.state('done', 15000);
+  const history = await f.store.readEvents(ready.id);
+  const afterAccept = history.slice(history.findIndex(event => event.data.action === 'accept') + 1);
+  assert.ok(afterAccept.some(event => event.type === 'hiccup-retried' && event.data.hiccup === 'landing-check-fix'));
+  assert.ok(afterAccept.some(event => event.type === 'acceptance-kept' && event.data.carried === true));
+  assert.ok(!afterAccept.some(event => event.data.to === 'ready'));
+  assert.deepEqual(done.accepted_change, ready.reviewed_change);
+  assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;');
+});
+
 test('scenario: a Jest failure after a merge gets a landing fix and names the test if the fix fails', async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git');
@@ -560,9 +588,13 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
     await f.store.transition(f.task.id, 'retry', 'resolve-now');
   }
   if (scenario !== 'sensitive') {
-    const resolved = await f.state('ready');
+    const resolved: Task = await f.state('ready');
     assert.equal(resolved.base, base);
     assert.equal(resolved.needs_you_reason, 'The latest base also changed answer.js, which this task changed too. Both changes were merged and the checks passed. Review the merged file and accept again to land it.');
+    if (scenario === 'resolved') {
+      assert.ok(resolved.reviewed_change && resolved.reviewed_change.id !== ready.reviewed_change?.id);
+      assert.deepEqual(resolved.since_accepted?.map(({ file }) => file), ['answer.js']);
+    }
     assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   }
   await f.state('done');

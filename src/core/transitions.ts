@@ -32,6 +32,9 @@ const eventTypes: Record<Action, string> = {
 };
 export const actions = Object.keys(eventTypes) as Action[];
 export const readyReason = 'Finished. Review the result and accept it or send it back.';
+export const acceptanceKept = "Kept your acceptance: this task's own change is the same as when you accepted it. Only newer work from main moved around it, and the checks passed. Landing without asking again.";
+export const canCarryAcceptance = (task: Task) => !task.kind && !task.feature_work && !task.secrets?.found?.length &&
+  !task.test_weakening?.some(f => f.blocking && !f.waived) && (task.gates ?? []).every(g => ['passed', 'skipped'].includes(g.status));
 const copy: Record<Action, string> = {
   quick: 'Quick change: skipping the separate plan step.',
   'wait-for': 'Waiting for the tasks it depends on to land.',
@@ -101,6 +104,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (state === 'ready' && !task.kind && task.gates?.some(g => !['passed', 'skipped'].includes(g.status) && !(resolvedLanding && g.status === 'overridden'))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
+  const carried = action === 'ready' && task.state === 'checking' && task.carry_acceptance && task.accepted_change && canCarryAcceptance(task);
+  if (carried) state = 'landing';
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith(landingCheckStop) ? task.landing?.failed_check ?? task.worker?.landing_fix : undefined;
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
   const retryTests = ['retry', 'more-budget'].includes(action) && task.needs_you_reason.startsWith(testsBudgetStop);
@@ -156,7 +161,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
         ...(waive.length ? { waived: [...new Set([...(task.review_scope?.[reviewGate]?.waived ?? []), ...waive])] } : {}),
       } },
     } : {}),
-    ...(action === 'choose' && state === 'ready' ? { decision: undefined, screenshots_missing: undefined, unlanded: undefined, stopping: undefined } : {}),
+    ...(action === 'choose' && state === 'ready' ? { decision: undefined, screenshots_missing: undefined, unlanded: undefined, stopping: undefined, reviewed_change: undefined, since_accepted: undefined } : {}),
     ...(choice && state !== 'ready' && !closeReport ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: resumeArbitration && task.worker?.result ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } : undefined, decision: undefined } : {}),
     ...(task.retry_choice && state !== 'stuck' ? { retry_choice: undefined } : {}),
     ...(action === 'stop-here' || closeReport ? { result: report } : {}),
@@ -185,10 +190,18 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
     ...(['retry', 'request-changes', 'cancel'].includes(action) ? { base_check_priority: undefined } : {}),
     ...(state === 'landing' ? { landing_queued_at: now } : {}),
-    ...(['accept', 'accept-anyway'].includes(action) ? { landing: action === 'accept' && task.worker?.landing_fix ? { checks_pending: true, isolate: true } : { checks_pending: false } } : {}),
+    ...(action === 'accept' || carried || action === 'accept-anyway' ? {
+      landing: action !== 'accept-anyway' && task.worker?.landing_fix ? { checks_pending: true, isolate: true } : { checks_pending: false },
+    } : {}),
+    ...(action === 'ready' ? { carry_acceptance: undefined } : {}),
+    ...(action === 'accept' ? { accepted_change: task.reviewed_change, since_accepted: undefined } : {}),
+    ...(closeReport || (secretsStopped && action === 'retry') ||
+      ['request-changes', 'replan', 'plan-wrong', 'accept-anyway', 'stop-here', 'finish-unlanded', 'land'].includes(action) ? {
+      reviewed_change: undefined, accepted_change: undefined, carry_acceptance: undefined, since_accepted: undefined,
+    } : {}),
     ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
-    ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(carried || ['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
     ...(retryTests && task.worker ? { worker: { ...task.worker, epoch: randomUUID() } } : {}),
     ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? retryLandingCheck(landingFix) : {}),
@@ -216,6 +229,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const accepted = action === 'accept-anyway' && !secretsStopped
     ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.`
     : copy['accept-anyway'];
+  if (carried) return { ok: true, task: updated, event: { t: now, type: 'acceptance-kept', text: acceptanceKept, data: { action, from: task.state, to: state, carried: true } } };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? accepted : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.')  : retryTests && action === 'more-budget' ? 'Gave the Tests gate 45 more minutes and queued another try.' : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text: closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith(landingCheckStop) ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };

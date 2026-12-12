@@ -1,0 +1,151 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { atomicWrite, missing, safePath } from '../core/files.ts';
+import { acceptanceKept, canCarryAcceptance } from '../core/transitions.ts';
+import type { ForemanStore, Task } from '../core/index.ts';
+import { git, streamGit } from './git.ts';
+import type { Context } from './index.ts';
+
+type Hunk = { key: string; lines: string[] };
+type FileChange = { file: string; oldPath?: string; status: string; oldMode: string; newMode: string; binary?: string; hunks: Hunk[] };
+type Snapshot = NonNullable<Task['reviewed_change']> & { files: FileChange[] };
+type Host = {
+  store: Pick<ForemanStore, 'taskFile'>;
+  task(ctx: Context): Promise<Task>;
+  save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
+  move(ctx: Context, action: 'stuck' | 'ready', note?: string): Promise<Task>;
+  event(id: string, type: string, text: string): Promise<void>;
+};
+
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function occurrence(source: string[], start: number, old: string[]) {
+  if (!start && !old.length) return { copy: 1 };
+  const matches = (at: number) => old.every((line, index) => source[at + index] === line);
+  if (!old.length || !matches(start - 1)) return { line: start };
+  let copy = 1;
+  for (let at = 0; at < start - 1; at++) if (matches(at)) copy++;
+  return { copy };
+}
+
+export async function ownChange(repo: string, base: string, signal: AbortSignal): Promise<Snapshot> {
+  const head = await git(repo, ['rev-parse', 'HEAD'], signal);
+  let output = '';
+  const result = await streamGit(repo, ['-c', 'diff.suppressBlankEmpty=false', 'diff', '-U3', '--inter-hunk-context=0',
+    '--binary', '-M', '--raw', '-z', '--no-abbrev', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative',
+    '--ignore-submodules=none', '--submodule=short', base, head, '--'], signal, chunk => { output += chunk; });
+  if (result.exit || output.includes('\uFFFD')) throw new Error('Foreman could not read the complete change for acceptance.');
+  const files: FileChange[] = [];
+  if (!output) return { id: hash(files), head, files };
+  // Raw records give exact paths and modes, in the same order as the patch sections.
+  const boundary = output.indexOf('\0\0');
+  if (boundary < 0) throw new Error('Foreman could not read the file changes for acceptance.');
+  const raw = output.slice(0, boundary).split('\0');
+  const patches = output.slice(boundary + 2).split(/^diff --git /m).slice(1);
+  let section = 0;
+  for (let index = 0; index < raw.length;) {
+    const [oldMode, newMode, oldBlob, newBlob, statusCode] = raw[index++].slice(1).split(' ');
+    const status = statusCode[0], oldFile = raw[index++];
+    const file = status === 'R' ? raw[index++] : oldFile;
+    const entry: FileChange = { file, ...(status === 'R' && { oldPath: oldFile }), status, oldMode, newMode, hunks: [] };
+    const count = status === 'T' ? 2 : 1; // Git shows a type change as a delete and an add.
+    const parts = patches.slice(section, section + count);
+    section += count;
+    const hunks = parts.flatMap(patch => patch.split(/(?=^@@ )/m).slice(1));
+    if (parts.some(patch => /^(GIT binary patch|Binary files )/m.test(patch))) entry.binary = oldBlob + '..' + newBlob;
+    const source = hunks.length && oldMode !== '000000'
+      ? await git(repo, ['show', '-z', base + ':' + oldFile], signal).catch(() => '') : '';
+    signal.throwIfAborted();
+    const sourceLines = source ? source.replace(/\n$/, '').split('\n') : [];
+    for (const hunk of hunks) {
+      const [header, ...body] = hunk.replace(/\n$/, '').split('\n');
+      const start = Number(/^@@ -(\d+)/.exec(header)?.[1]);
+      const lines = body.filter(line => /^[ +\\-]/.test(line));
+      const old = lines.filter(line => /^[ -]/.test(line)).map(line => line.slice(1));
+      entry.hunks.push({ key: hash([lines, occurrence(sourceLines, start, old)]), lines: lines.filter(line => !line.startsWith(' ')) });
+    }
+    files.push(entry);
+  }
+  if (section !== patches.length) throw new Error('Foreman could not match the patches to their files for acceptance.');
+  files.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+  return { id: hash(files), head, files };
+}
+
+function fileNotes(before: FileChange | undefined, after: FileChange | undefined) {
+  if (!after) return ['This task no longer changes this file.'];
+  const notes: string[] = [];
+  if (!before) notes.push('This file is newly changed by this task.');
+  if (before?.oldPath !== after.oldPath) notes.push(after.oldPath ? 'Renamed from ' + after.oldPath + '.' : 'No longer renamed.');
+  if (before?.status !== after.status && after.status === 'A') notes.push('Now added as a new file.');
+  if (before?.status !== after.status && after.status === 'D') notes.push('Now deleted.');
+  if ((before?.status === 'A' || before?.status === 'D') && after.status !== 'A' && after.status !== 'D') notes.push('This task now edits an existing file.');
+  const previousMode = before?.newMode ?? after.oldMode;
+  if ((previousMode !== after.newMode || before && before.oldMode !== after.oldMode) && after.status !== 'A' && after.status !== 'D') {
+    notes.push(after.status === 'T' || before?.status === 'T' ? 'File type changed.'
+      : after.newMode === '100755' ? 'File permissions changed (now executable).'
+        : after.newMode === '100644' && previousMode === '100755' ? 'File permissions changed (no longer executable).' : 'File permissions changed.');
+  }
+  if (before?.binary !== after.binary) notes.push('Binary file contents changed. Review the full change below.');
+  return notes;
+}
+
+function differingHunks(before: Hunk[], after: Hunk[]) {
+  const keys = new Set(after.map(hunk => hunk.key));
+  return before.filter(hunk => !keys.has(hunk.key)).flatMap(hunk => hunk.lines);
+}
+
+export function sinceAccepted(before: Snapshot, after: Snapshot): NonNullable<Task['since_accepted']> {
+  const previous = new Map(before.files.map(file => [file.file, file]));
+  const latest = new Map(after.files.map(file => [file.file, file]));
+  return [...new Set([...previous.keys(), ...latest.keys()])].flatMap(file => {
+    const old = previous.get(file), next = latest.get(file);
+    const notes = fileNotes(old, next);
+    const removed = differingHunks(old?.hunks ?? [], next?.hunks ?? []);
+    const added = differingHunks(next?.hunks ?? [], old?.hunks ?? []);
+    const changes = removed.length !== added.length || removed.some((line, index) => line !== added[index]);
+    if (!changes && old && next && (old.hunks.length !== next.hunks.length || old.hunks.some((hunk, index) => hunk.key !== next.hunks[index].key))) {
+      notes.push("The task's edited lines are the same. Their surrounding lines or location changed.");
+    }
+    return changes || notes.length ? [{ file, ...(notes.length && { notes }), removed: changes ? removed : [], added: changes ? added : [] }] : [];
+  });
+}
+
+async function saveSnapshot(host: Host, ctx: Context, task: Task, snapshot?: Snapshot) {
+  const path = await safePath(dirname(await host.store.taskFile(ctx.id)), 'reviewed-change.json');
+  const accepted = task.accepted_change?.id;
+  let previous: Snapshot | undefined;
+  if (accepted) try {
+    previous = JSON.parse(await readFile(path, 'utf8'))?.[accepted];
+  } catch (error) {
+    if (!missing(error) && !(error instanceof SyntaxError)) throw error;
+  }
+  const reviewed_change = snapshot && { id: snapshot.id, head: snapshot.head };
+  const since_accepted = accepted && accepted !== snapshot?.id ? previous && snapshot ? sinceAccepted(previous, snapshot) : [] : undefined;
+  if (snapshot) await atomicWrite(path, JSON.stringify({ ...(previous && { [previous.id]: previous }), [snapshot.id]: snapshot }));
+  await host.save(ctx, current => ({ ...current, reviewed_change, since_accepted, carry_acceptance: undefined }));
+}
+
+async function reviewChange(host: Host, ctx: Context, base?: string) {
+  const task = await host.task(ctx);
+  if (task.kind || task.feature_work) return false;
+  base ??= task.merged_base ?? task.base;
+  const signal = ctx.controller.signal;
+  const snapshot = task.worktree && base ? await ownChange(task.worktree, base, signal).catch(() => undefined) : undefined;
+  signal.throwIfAborted();
+  if (snapshot && task.accepted_change?.id === snapshot.id && canCarryAcceptance(task)) return true;
+  await saveSnapshot(host, ctx, task, snapshot);
+  return false;
+}
+
+export async function carry(host: Host, ctx: Context, stop?: string) {
+  if (stop) { await host.move(ctx, 'stuck', stop); return; }
+  if (await reviewChange(host, ctx)) await host.save(ctx, task => ({ ...task, carry_acceptance: true }));
+  await host.move(ctx, 'ready');
+}
+
+export async function keepAcceptance(host: Host, ctx: Context, base: string) {
+  if (!await reviewChange(host, ctx, base)) return false;
+  await host.event(ctx.id, 'acceptance-kept', acceptanceKept);
+  return true;
+}
