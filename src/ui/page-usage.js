@@ -142,20 +142,23 @@ export const usage = {
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">See how many new tokens Foreman used and where tasks spent their time.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
-        <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
-        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
+        <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-results" class="stack"><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
+        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div></div>`;
       document.title = "Usage — Foreman";
-      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); this.refresh(); });
+      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); usage.refresh.call(this, true); });
       view.querySelectorAll("[data-usage-period]").forEach(button => bind(button, "click", () => {
         const days = Number(button.dataset.usagePeriod);
         if (days === this.days) return;
         this.days = days;
         view.querySelectorAll("[data-usage-period]").forEach(option => option.setAttribute("aria-pressed", String(option === button)));
-        this.tuningStates.clear(); this.appliedSuggestions.clear(); this.refresh();
+        this.tuningStates.clear(); this.appliedSuggestions.clear(); usage.refresh.call(this, true);
       }));
       await this.refresh();
     },
-    async refresh() {
+    async refresh(filtersChanged = false) {
+      const results = document.getElementById("usage-results");
+      if (!results) return;
+      if (filtersChanged) results.hidden = true;
       const version = this.version = (this.version || 0) + 1;
       const progress = document.getElementById("usage-progress");
       if (progress) { progress.textContent = "Updating usage…"; progress.hidden = false; }
@@ -168,10 +171,16 @@ export const usage = {
         q.set("previousFrom", start.toISOString());
       }
       try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ ...Object.fromEntries(q), dashboard: "1", days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
+      if (!results.isConnected) return;
+      if (results.hidden) {
+        usage.paint.call(this, "hidden");
+        results.hidden = false;
+      } else {
+        this.paint();
+      }
       if (progress) progress.hidden = true;
-      this.paint();
     },
-    paintBreakdown() {
+    paintBreakdown(immediate = false) {
       const host = document.getElementById("usage-breakdown");
       const sorted = [...this.insights[`by_${this.breakdown}`]].sort((a, b) => b.new_tokens - a.new_tokens);
       const rows = sorted.slice(0, 5), rest = sorted.slice(5);
@@ -182,24 +191,26 @@ export const usage = {
           const label = row.other ? "Other" : this.breakdown === "step" ? stepName(row.label) : this.breakdown === "model" ? modelName(row.label) : row.label;
           return `<li><div><span>${row.project ? pdot(row.project) : ""}${esc(label)}</span><span class="hint">${figure(row.new_tokens)} tokens (${figure(row.share, "percent")})</span></div>
             <div class="ins-track" aria-hidden="true"><span style="width:${row.share * 100}%"></span></div></li>`;
-        }).join("")}</ul>` : '<p class="empty">No tokens recorded. Choose a longer period to see earlier work.</p>'}</div></section>`);
+        }).join("")}</ul>` : '<p class="empty">No tokens recorded. Choose a longer period to see earlier work.</p>'}</div></section>`, undefined, immediate);
       host.querySelectorAll("[data-usage-breakdown]").forEach(button => bind(button, "click", () => {
         this.breakdown = button.dataset.usageBreakdown;
         usage.paintBreakdown.call(this);
         host.querySelector(`[data-usage-breakdown="${this.breakdown}"]`).focus();
       }));
     },
-    paint() {
-      const body = document.getElementById("usage-body"); if (!body) return;
+    paint(immediate = false) {
+      const body = document.getElementById("usage-body");
+      if (!body || (!immediate && document.getElementById("usage-results").hidden)) return;
+      const update = (el, html) => patch(el, html, undefined, immediate);
       if (this.error) {
-        for (const id of ["usage-headlines", "usage-breakdown", "usage-time", "insights-body"]) patch(document.getElementById(id), "");
-        return patch(body, `<p class="inline-error" role="alert">${esc(this.error)} Choose another filter or reload Usage to try again.</p>`);
+        for (const id of ["usage-headlines", "usage-breakdown", "usage-time", "insights-body"]) update(document.getElementById(id), "");
+        return update(body, `<p class="inline-error" role="alert">${esc(this.error)} Choose another filter or reload Usage to try again.</p>`);
       }
       const { headlines } = this.insights;
       const cache = cacheUsage(this.data.cache ?? []);
-      patch(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
-      usage.paintBreakdown.call(this);
-      patch(document.getElementById("usage-time"), timeChart(headlines.stages) + savedCard(this.data, cache));
+      update(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
+      usage.paintBreakdown.call(this, immediate);
+      update(document.getElementById("usage-time"), timeChart(headlines.stages) + savedCard(this.data, cache));
       const suggestions = [...this.insights.suggestions];
       for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
         const index = suggestions.findIndex((item) => suggestionKey(item) === key);
@@ -207,7 +218,7 @@ export const usage = {
       }
       const host = document.getElementById("insights-body");
       const options = { project: this.project, states: this.tuningStates, allowDismiss: true, quietApply: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" };
-      patch(host, section("Suggestions", null, suggestionsHtml(suggestions, options)) + insightsHtml(this.insights, options));
+      update(host, section("Suggestions", null, suggestionsHtml(suggestions, options)) + insightsHtml(this.insights, options));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { days, models, biggest, totals, builds } = this.data;
       const testCell = (stats) => stats ? `${stats.running == null ? "—" : figure(stats.running) + " min"} running<br>${stats.waiting == null ? "—" : figure(stats.waiting) + " min"} waiting<br>${figure(stats.runs)} runs` : "—";
@@ -222,7 +233,7 @@ export const usage = {
       const stepModels = this.insights.by_step_model || [];
       const estimatedCost = (n) => n == null ? "—" : `≈ ${figure(n, "money")}`;
       const table = (head, rows, label) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${figure(g.runs)}</td><td class="num">${figure(g.i)}</td><td class="num">${figure(g.c)}</td><td class="num">${figure(g.o)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No runs recorded. Choose a longer period to see earlier work.</p>';
-      patch(body, `
+      update(body, `
         ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
         ${disclosure("Token and cache totals", `<dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${figure(totals.runs)}</dd></div><div class="tone-info"><dt>Uncached input</dt><dd>${figure(cache.input)}</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${figure(totals.output)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${figure(cache.write)}</dd></div></dl>`)}
         ${disclosure("Allowance", allowanceSection(this.data, figure))}

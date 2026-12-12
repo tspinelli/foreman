@@ -436,10 +436,12 @@ function patch(el, html, repaint, immediate = false) {
   if (!el) return;
   const template = document.createElement("template");
   template.innerHTML = html;
-  const selection = window.getSelection();
-  const protectedNodes = [...el.querySelectorAll("#task-edit[open], #c-after[open], [role=menu]:hover")];
+  // A hidden set of results is being updated for a new filter. Old selections must not defer it.
+  const hidden = immediate === "hidden";
+  const selection = hidden ? null : window.getSelection();
+  const protectedNodes = hidden ? [] : [...el.querySelectorAll("#task-edit[open], #c-after[open], [role=menu]:hover")];
   if (el.closest("#c-after[open]")) protectedNodes.push(el);
-  if (el.contains(document.activeElement) && document.activeElement.matches("input:not([data-try-device]), select, textarea, [contenteditable]")) protectedNodes.push(document.activeElement);
+  if (!hidden && el.contains(document.activeElement) && document.activeElement.matches("input:not([data-try-device]), select, textarea, [contenteditable]")) protectedNodes.push(document.activeElement);
   if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(el)) {
     const common = selection.getRangeAt(0).commonAncestorContainer;
     const selected = common.parentElement?.closest("pre[data-log]") || (common.nodeType === 1 ? common : common.parentElement);

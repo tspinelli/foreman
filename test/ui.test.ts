@@ -178,8 +178,8 @@ test('Usage loads demo totals through the router and switches the token breakdow
   };
   let focused = false;
   const model = { dataset: { usageBreakdown: 'model' }, click: () => {}, focus() { focused = true; } };
-  const nodes = new Map(['u-p', 'usage-progress', 'usage-body', 'usage-headlines', 'usage-breakdown', 'usage-time', 'insights-body', 'usage-by-step'].map(id => [id, {
-    innerHTML: '', addEventListener() {},
+  const nodes = new Map(['u-p', 'usage-progress', 'usage-results', 'usage-body', 'usage-headlines', 'usage-breakdown', 'usage-time', 'insights-body', 'usage-by-step'].map(id => [id, {
+    innerHTML: '', hidden: false, isConnected: true, addEventListener() {},
     querySelectorAll: () => id === 'usage-breakdown' ? [model] : [],
     querySelector: (selector: string) => selector === '[data-usage-breakdown="model"]' ? model : null,
   }]));

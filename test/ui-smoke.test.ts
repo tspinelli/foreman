@@ -533,6 +533,46 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.match(view.textContent, /Needs you.*In motion.*Cut build 240.*Try the feature.*New feature.*Open Backlog and Jira/s);
   });
 
+  await t.test('Usage replaces protected results together after a filter change', async subtest => {
+    const fetchPage = globalThis.fetch;
+    subtest.mock.method(globalThis, 'fetch', (path: string, options?: RequestInit) => {
+      const url = new URL(path, origin);
+      if (url.pathname !== '/api/insights') return fetchPage(path, options);
+      return fetchPage(path, options).then(async response => {
+        const data = await response.json() as { headlines: { previous: { rework_share: number }; rework_share: number } };
+        const share = url.searchParams.has('project') ? 0.3 : url.searchParams.get('days') === '7' ? 0.2 : 0.1;
+        Object.assign(data.headlines, { rework_share: share, previous: { ...data.headlines.previous, rework_share: 0.1 } });
+        return Response.json(data);
+      });
+    });
+    await open('/usage');
+    const cards = () => view.querySelector('#usage-headlines dl')!.children;
+    const rework = cards()[2];
+    assert.match(rework.textContent, /10%.*previous 14 days/s);
+    subtest.mock.method(globals.window, 'getSelection', () => ({
+      rangeCount: 1, isCollapsed: false,
+      getRangeAt: () => ({ commonAncestorContainer: rework, intersectsNode: (node: Element) => node.contains(rework) }),
+    }));
+    // The card can remain selected in the browser while a filter is changed.
+    async function change(control: Element, event: string, value: string) {
+      control.dispatchEvent(new Event(event));
+      assert.equal(view.querySelector('#usage-results')?.hidden, true, 'old results are hidden during the request');
+      do {
+        await Promise.all(pending);
+        await setImmediate();
+      } while (pending.size);
+      assert.equal(view.querySelector('#usage-results')?.hidden, false);
+      assert.equal(cards()[2], rework, 'update the existing card in place');
+      assert.equal(rework.querySelector('dd')?.textContent, value);
+      assert.match(rework.textContent, /previous 7 days/);
+      for (const card of cards()) assert.doesNotMatch(card.textContent, /previous 14 days/);
+    }
+    await change(view.querySelector('[data-usage-period="7"]')!, 'click', '20%');
+    const projectFilter = view.querySelector('#u-p')!;
+    projectFilter.value = 'field-guide';
+    await change(projectFilter, 'change', '30%');
+  });
+
   await t.test('a broken Usage paint fails the page-open check', async subtest => {
     const { usage } = await import('../src/ui/page-usage.js');
     subtest.mock.method(usage, 'paint', function (this: { paintBreakdown: () => void }) { this.paintBreakdown(); });
