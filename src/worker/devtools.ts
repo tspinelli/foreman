@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SPEED_SCRIPT, type Timing } from './page-speed.ts';
 import type { PageProblem } from './page-problems.ts';
+import { LAYOUT_SCRIPT, MASK_SCRIPT, UNMASK_SCRIPT, pageStartup, type LayoutIssue } from './page-layout.ts';
 import { runProcess } from './runner.ts';
 
 type RunOptions = Parameters<typeof runProcess>[2];
@@ -53,12 +54,13 @@ function allowedRequest(url: string, origin: string) {
   return parsed?.protocol === 'http:' && parsed.origin === origin;
 }
 
-export async function openBrowser(browser: string, origin: string, profile: string, options: RunOptions, deps = realDeps) {
+export async function openBrowser(browser: string, origin: string, profile: string, options: RunOptions, deps = realDeps, fixedNow = Math.floor(Date.now() / 60_000) * 60_000) {
   const chrome = await deps.launch(browser, origin, profile, options);
   const controller = new AbortController();
   const pending = new Map<number, { resolve(result: any): void; reject(error: Error): void }>();
   const inFlight = new Map<string, string>();
   const problems: PageProblem[] = [];
+  let layout: LayoutIssue[] | undefined;
   function requestProblem(url: string | undefined, reason: string) {
     const parsed = url && URL.parse(url);
     if (parsed && parsed.origin === origin) problems.push({ kind: 'request', text: reason + ' ' + parsed.pathname });
@@ -146,6 +148,9 @@ export async function openBrowser(browser: string, origin: string, profile: stri
     await page('Runtime.enable');
     await page('Log.enable');
     await page('Page.enable');
+    await page('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
+    await page('Emulation.setLocaleOverride', { locale: 'en_US' });
+    await page('Page.addScriptToEvaluateOnNewDocument', { source: pageStartup(fixedNow) });
     await page('Page.setLifecycleEventsEnabled', { enabled: true });
     await page('Network.enable');
     await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
@@ -164,8 +169,10 @@ export async function openBrowser(browser: string, origin: string, profile: stri
     async capture(path: string, width: number, theme: 'light' | 'dark') {
       const url = new URL(path, origin).href;
       if (!allowedRequest(url, origin)) throw new Error('Choose a page on the local demo site.');
-      await page('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 900, mobile: width === 390, deviceScaleFactor: 1 });
-      await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+      layout = undefined;
+      const height = ({ 390: 844, 768: 1024, 1920: 1080 } as Record<number, number>)[width] ?? 900;
+      await page('Emulation.setDeviceMetricsOverride', { width, height, screenWidth: width, screenHeight: height, mobile: width === 390, deviceScaleFactor: 1 });
+      await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
       const navigating = path !== currentPath;
       if (navigating) {
         loaded.clear();
@@ -185,9 +192,21 @@ export async function openBrowser(browser: string, origin: string, profile: stri
         const heading = await page('Runtime.evaluate', { expression: "!!document.querySelector('h1')?.textContent.trim()" });
         if (heading.result.value === false) problems.push({ kind: 'heading', text: 'No page heading (h1) after loading' });
       }
-      const { data } = await page('Page.captureScreenshot', { format: 'png' });
-      return Buffer.from(data, 'base64');
+      const measured = await page('Runtime.evaluate', { expression: LAYOUT_SCRIPT, returnByValue: true, silent: true });
+      if (!measured.exceptionDetails && Array.isArray(measured.result?.value)) layout = measured.result.value;
+      try {
+        const masked = await page('Runtime.evaluate', { expression: MASK_SCRIPT });
+        if (masked.exceptionDetails) throw new Error('Chrome could not mask changing times.');
+        const { data } = await page('Page.captureScreenshot', { format: 'png' });
+        return Buffer.from(data, 'base64');
+      } finally {
+        if (!controller.signal.aborted) {
+          const unmasked = await page('Runtime.evaluate', { expression: UNMASK_SCRIPT });
+          if (unmasked.exceptionDetails) throw new Error('Chrome could not remove the time masks.');
+        }
+      }
     },
+    layout: () => layout,
     async press(expression: string): Promise<'pressed' | 'too-few' | 'no-button' | undefined> {
       const reply = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       idleSince = performance.now();

@@ -13,7 +13,7 @@ export const defaults = {
     'check-setup': 'circling', 'withheld-tracked': 'circling', 'withheld-history': 'circling',
     restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'base-self': 'circling', 'push-moved': 'circling', network: 'circling',
     'agent-capacity': 'circling', 'agent-network': 'circling',
-    snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', 'too-large': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
+    layout: 'circling', snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', 'too-large': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },
 } as const;
 export const featureReviewDefault = 'Wait for Accept on the checked feature diff.';

@@ -220,7 +220,7 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
 .files { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s3); font-size: var(--fs-2); }
 .files .chip { min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: var(--s1) var(--s2); }
 .files .thumb { position: relative; display: inline-block; line-height: 0; }
-.files .thumb img { display: block; height: auto; width: auto; max-height: 4.5rem; max-width: 9rem; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.files .thumb img { height: auto; width: auto; max-height: 4.5rem; max-width: 9rem; }
 .files .thumb-remove { min-height: var(--control-h-sm); position: absolute; top: calc(-1 * var(--s2)); right: calc(-1 * var(--s2)); width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; border-radius: var(--r-pill); display: grid; place-items: center; background: var(--sheet); color: var(--ink); cursor: pointer; }
 .composer-foot { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; justify-content: space-between; }
 .composer-foot .actions { margin-inline-start: auto; justify-content: flex-end; }
@@ -374,7 +374,8 @@ button.quiet.context-delete { color: var(--bad-ink); }
 #context-body .context-edit { min-height: 22rem; max-height: 60vh; }
 .prose pre code { background: none; border: 0; padding: 0; white-space: pre; font-weight: 400; font-size: var(--fs-2); line-height: 1.55; }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s3); }
-.attachments img { width: 9rem; height: 9rem; object-fit: contain; max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); display: block; }
+.files .thumb img, .attachments img, .snapshot-pair img { display: block; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.attachments img { width: 9rem; height: 9rem; max-width: 100%; object-fit: contain; }
 .image-preview { cursor: zoom-in; display: block; max-width: 100%; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; }
 .image-viewer { max-width: calc(100% - var(--s4)); max-height: calc(100% - var(--s4)); padding: var(--s3); background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-sm); }
 .image-viewer[open] { display: flex; flex-direction: column; gap: var(--s3); }
@@ -572,7 +573,8 @@ details.more[open] { padding: 0; display: block; }
 #task-rest:empty { display: none; }
 .snapshot-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--s3); }
 .snapshot-pair figure { min-width: 0; margin: 0; }
-.snapshot-pair img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.snapshot-pair img { max-width: 100%; }
+.change-mark { position: absolute; box-shadow: inset 0 0 0 2px var(--accent); pointer-events: none; }
 #snapshot-updates li, #test-updates li { overflow-wrap: anywhere; }
 
 /* Advanced fold in settings forms */

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { demoNetworkFlags, openBrowser } from '../src/worker/devtools.ts';
+import { LAYOUT_SCRIPT, MASK_SCRIPT, UNMASK_SCRIPT } from '../src/worker/page-layout.ts';
 
 const origin = 'http://127.0.0.1:4399';
 const png = Buffer.from('screenshot');
@@ -46,7 +47,7 @@ function fakeBrowser(ignore?: string) {
     callMs: ignore ? 50 : undefined,
   };
   return {
-    socket, replies, count: () => ({ launches, stops }), calls: (method: string) => calls.filter(call => call.method === method),
+    socket, replies, count: () => ({ launches, stops }), calls: (method?: string) => calls.filter(call => !method || call.method === method),
     open: () => openBrowser('fake-chrome', origin, 'unused-profile', { cwd: '.', signal: new AbortController().signal }, deps),
   };
 }
@@ -54,7 +55,8 @@ function fakeBrowser(ignore?: string) {
 test('one DevTools session captures four variants and navigates once per page', async () => {
   const fake = fakeBrowser();
   const session = await fake.open();
-  const variants = [[1280, 'light'], [1280, 'dark'], [390, 'light'], [390, 'dark']] as const;
+  const variants = [[1280, 'light'], [1280, 'dark'], [390, 'light'], [390, 'dark'],
+    [768, 'light'], [768, 'dark'], [1920, 'light'], [1920, 'dark']] as const;
   try {
     for (const [width, theme] of variants) assert.deepEqual(await session.capture('/a', width, theme), png);
     await session.capture('/b', 1280, 'light');
@@ -62,10 +64,17 @@ test('one DevTools session captures four variants and navigates once per page', 
   assert.equal(fake.calls('Target.createTarget').length, 1);
   assert.deepEqual(fake.calls('Page.navigate').map(call => call.params.url), [origin + '/a', origin + '/b']);
   const expected = [...variants, variants[0]];
+  const heights = { 390: 844, 768: 1024, 1280: 900, 1920: 1080 };
   assert.deepEqual(fake.calls('Emulation.setDeviceMetricsOverride').map(call => call.params), expected.map(([width]) =>
-    ({ width, height: width === 390 ? 844 : 900, mobile: width === 390, deviceScaleFactor: 1 })));
+    ({ width, height: heights[width], screenWidth: width, screenHeight: heights[width], mobile: width === 390, deviceScaleFactor: 1 })));
   assert.deepEqual(fake.calls('Emulation.setEmulatedMedia').map(call => call.params.features), expected.map(([, theme]) =>
-    [{ name: 'prefers-color-scheme', value: theme }]));
+    [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }]));
+  assert.deepEqual(fake.calls('Emulation.setTimezoneOverride').map(call => call.params), [{ timezoneId: 'UTC' }]);
+  assert.deepEqual(fake.calls('Emulation.setLocaleOverride').map(call => call.params), [{ locale: 'en_US' }]);
+  assert.equal(fake.calls('Page.addScriptToEvaluateOnNewDocument').length, 1);
+  const captureOrder = [LAYOUT_SCRIPT, MASK_SCRIPT, 'Page.captureScreenshot', UNMASK_SCRIPT];
+  assert.deepEqual(fake.calls().map(call => call.params?.expression ?? call.method).filter(step => captureOrder.includes(step)),
+    expected.flatMap(() => captureOrder));
   assert.equal(fake.calls('Browser.close').length, 1);
   assert.deepEqual(fake.count(), { launches: 1, stops: 1 });
 });

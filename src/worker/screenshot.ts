@@ -1,4 +1,5 @@
 import { ownerCheckSteps } from '../core/owner-checks.ts';
+import { pageLayoutStop } from '../core/stuck-reasons.ts';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import { guardReferences } from './references.ts';
 import { missing, safePath } from '../core/files.ts';
 import { tryPort } from '../core/repositories.ts';
 import type { ForemanStore } from '../core/store.ts';
-import type { Project, Task } from '../core/types.ts';
+import type { Gate, Project, Task } from '../core/types.ts';
 import { fileList } from '../core/validation.ts';
 import { trackJob } from './job-needs.ts';
 import { heldCommand, stopCommand } from './command.ts';
@@ -20,13 +21,16 @@ import { compareSpeed, dataPrint, type Baseline } from './page-speed.ts';
 import { compareProblems } from './page-problems.ts';
 import { pressActions, validActions, type PageActions } from './page-actions.ts';
 import { openBrowser } from './devtools.ts';
+import { comparePng, compareViews } from './page-diff.ts';
+import { compareLayout, layoutDetail, type LayoutView } from './page-layout.ts';
 
 export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false }, speed: { trial_since: '2026-11-28', blocks: false },
   actions: { trial_since: '2026-11-28', blocks: false } };
 
 type PageCheck = NonNullable<Task['page_check']>;
 type Side = 'before' | 'after';
-const variants = [1280, 390].flatMap(width => (['light', 'dark'] as const).map(theme => ({ width, theme })));
+type Captures = { screenshots: PageCheck['screenshots']; layout: Record<Side, LayoutView[]>; notes: string[] };
+const variants = [1280, 390, 768, 1920].flatMap(width => (['light', 'dark'] as const).map(theme => ({ width, theme })));
 type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean>; pageActions: PageActions };
 const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {}, pageActions: {} };
 const ownScreen = 'On your screen: On a test copy (Try it), inspect the changed page and confirm the drawing, animation or layout looks right on your display.';
@@ -72,7 +76,7 @@ async function needsOwnScreen(task: Task, files: string[], table: RouteTable | u
     await touches(files.filter(uiFile), '<canvas|<svg|getContext[[:space:]]*[(]|requestAnimationFrame|ResizeObserver');
 }
 
-async function startServer(store: ForemanStore, project: Project, tree: string, command: string, temp: string, signal: AbortSignal) {
+async function startServer(store: ForemanStore, project: Project, tree: string, command: string, temp: string, signal: AbortSignal, fixedNow: number) {
   const port = await tryPort();
   if (port === 4317) throw new Error('The demo needs a spare port.');
   const origin = 'http://127.0.0.1:' + port;
@@ -82,7 +86,9 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: temp, FOREMAN_PORT: String(port),
     FOREMAN_WORKER: 'off', FOREMAN_DATA: data, FOREMAN_CACHE: join(data, 'cache'), FOREMAN_DEMO_SIZE: 'large' };
   signal.throwIfAborted();
-  const child = heldCommand(command.replaceAll('{port}', String(port)), cwd, env, true);
+  const child = heldCommand(command.replaceAll('{port}', String(port)), cwd, {
+    ...env, FOREMAN_FIXED_NOW: String(fixedNow), TZ: 'UTC', NODE_OPTIONS: '--import=' + new URL('./page-clock.ts', import.meta.url).href,
+  }, true);
   trackJob(child, { store, project: project.id, kind: 'background' });
   let exited = false;
   child.once('error', () => { exited = true; });
@@ -104,11 +110,11 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
 }
 
 type Browser = Awaited<ReturnType<typeof openBrowser>>;
-type Demo = { tree: string; tasks(): Promise<Parameters<typeof dataPrint>[0]>; press?: Browser['press'] } & Pick<Browser, 'capture' | 'problems' | 'speed'>;
+type Demo = { tree: string; tasks(): Promise<Parameters<typeof dataPrint>[0]>; press?: Browser['press']; layout?: Browser['layout'] } & Pick<Browser, 'capture' | 'problems' | 'speed'>;
 export type WithDemo = (store: ForemanStore, project: Project, task: Task, command: string, side: Side, temp: string,
-  signal: AbortSignal, visit: (demo: Demo) => Promise<void>) => Promise<void>;
+  signal: AbortSignal, visit: (demo: Demo) => Promise<void>, fixedNow: number) => Promise<void>;
 
-const withDemo: WithDemo = async (store, project, task, command, side, temp, signal, visit) => {
+const withDemo: WithDemo = async (store, project, task, command, side, temp, signal, visit, fixedNow) => {
   const tree = join(temp, side);
   const ref = side === 'before' ? task.base! : await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
   let registered = false;
@@ -120,13 +126,13 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
     const browser = (await Promise.all(browsers.map(async path => await access(path, constants.X_OK).then(() => path, () => undefined)))).find(Boolean);
     if (!browser) throw new Error('Google Chrome or Chromium is needed to take screenshots.');
     await guardReferences(project, async () => {
-      const server = await startServer(store, project, tree, command, temp, signal);
+      const server = await startServer(store, project, tree, command, temp, signal, fixedNow);
       try {
         const profile = await mkdtemp(join(temp, 'browser-'));
         const session = await openBrowser(browser, server.origin, profile,
-          { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
+          { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal }, undefined, fixedNow);
         try {
-          await visit({ tree, capture: session.capture, speed: session.speed, problems: session.problems, press: session.press,
+          await visit({ tree, capture: session.capture, layout: session.layout, speed: session.speed, problems: session.problems, press: session.press,
             async tasks() {
               const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
               if (!response.ok) throw new Error('The demo could not list its open tasks.');
@@ -144,11 +150,11 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
   }
 };
 
-async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, signal: AbortSignal, newPages?: Set<string>) {
+async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, captures: Captures, signal: AbortSignal, newPages: Set<string>) {
   const pattern = (page: string) => table && Object.hasOwn(table.pagePaths, page) ? table.pagePaths[page] : page;
   const idle = await demo.speed();
   const tasks = await demo.tasks().catch(() => undefined);
-  const baseline = { newPages: new Set(newPages), idle_frames: idle?.frames, data: Array.isArray(tasks) ? dataPrint(tasks) : undefined };
+  const baseline = { newPages, idle_frames: idle?.frames, data: Array.isArray(tasks) ? dataPrint(tasks) : undefined };
   let ids: { project: string; id: string } | undefined;
   if (check.pages.some(page => /\{(project|task)\}/.test(pattern(page)))) {
     ids = tasks?.find(t => t.project === 'atlas') ?? tasks?.[0];
@@ -157,6 +163,16 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
   const prior = side === 'before' && table ? await readRouteTable(demo.tree).catch(() => undefined) : undefined;
   for (const [index, page] of check.pages.entries()) {
     const path = pattern(page).replaceAll('{project}', encodeURIComponent(ids?.project ?? '')).replaceAll('{task}', encodeURIComponent(ids?.id ?? ''));
+    if (side === 'before' && table && !localPath(page)) {
+      const modules = Object.keys(table.pageFiles).filter(file => table.pageFiles[file] === page);
+      const newPage = prior ? !Object.hasOwn(prior.pagePaths, page) : modules.length && !(await Promise.all(
+        modules.map(async file => access(await safePath(demo.tree, file)).then(() => true, () => false)))).some(Boolean);
+      if (newPage) {
+        newPages.add(page);
+        const note = 'New page: no before for ' + path + '. The base image shows its missing-page view.';
+        if (!check.notes.includes(note)) check.notes.push(note);
+      }
+    }
     for (const { width, theme } of variants) {
       signal.throwIfAborted();
       const stem = 'page-' + (localPath(page) ? 'path.' + index : page) + '-' + width + '-' + theme + '-' + side;
@@ -167,35 +183,51 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
       if (!image.length) throw new Error('The browser returned an empty screenshot.');
       signal.throwIfAborted();
       await store.writeAttachment(task.id, { name, base64: image.toString('base64') });
-      // A retry can fail earlier than the first attempt. Keep any images it did not replace.
+      const failures = demo.layout?.();
+      if (failures) captures.layout[side].push({ page, path, width, theme, failures });
+      else if (demo.layout && side === 'after') captures.notes.push(`Layout could not be checked for ${path} at ${width} wide, ${theme}.`);
+      // Keep evidence from earlier attempts visible, but compare only this attempt's images.
       const previous = check.screenshots.findIndex(s => s.page === page && s.side === side && s.width === width && s.theme === theme);
       const screenshot = { page, path, side, name, width, theme };
+      captures.screenshots.push(screenshot);
       if (previous < 0) check.screenshots.push(screenshot);
       else check.screenshots[previous] = screenshot;
-      if (width === 1280 && theme === 'light' && idle) {
+      if (width === 1280 && theme === 'light' && idle && !(side === 'before' && baseline.newPages.has(page))) {
         const timing = await demo.speed();
         if (timing) check.speed!.push({ page, side, ...timing, idle_frames: idle.frames, data: baseline.data });
       }
-    }
-    for (const problem of demo.problems()) check.problems!.push({ ...problem, side, page });
-    if (side === 'before' && table && !localPath(page)) {
-      const modules = Object.keys(table.pageFiles).filter(file => table.pageFiles[file] === page);
-      const newPage = prior ? !Object.hasOwn(prior.pagePaths, page) : modules.length && !(await Promise.all(
-        modules.map(async file => access(await safePath(demo.tree, file)).then(() => true, () => false)))).some(Boolean);
-      const note = 'New page: no before for ' + path + '. The base image shows its missing-page view.';
-      if (newPage) {
-        baseline.newPages.add(page);
-        check.speed = check.speed!.filter(s => s.page !== page || s.side !== side);
-        if (!check.notes.includes(note)) check.notes.push(note);
+      if (side === 'before' && index === 0 && width === 1280 && theme === 'light') {
+        const repeated = await demo.capture(path, width, theme);
+        try {
+          const { changed, regions } = comparePng(image, repeated);
+          if (changed) captures.notes.push(`Captures were not stable for ${path} at 1280 wide, light. Changed regions: ` + regions.map(r =>
+            `from ${r.x.toFixed(1)}% left and ${r.y.toFixed(1)}% top, ${r.width.toFixed(1)}% wide by ${r.height.toFixed(1)}% high`).join('; ') + '.');
+        } catch { captures.notes.push(`Could not compare the two base captures for ${path} at 1280 wide, light.`); }
       }
     }
+    for (const problem of demo.problems()) check.problems!.push({ ...problem, side, page });
+  }
+  if (side === 'before' && newPages.size && demo.layout) {
+    // A missing route may render without the site's header. Sample the base home page for shared layout.
+    const path = prior?.pagePaths.home ?? '/';
+    for (const { width, theme } of variants) {
+      signal.throwIfAborted();
+      if (captures.layout.before.some(view => view.path === path && view.width === width && view.theme === theme)) continue;
+      try {
+        await demo.capture(path, width, theme);
+        const failures = demo.layout();
+        if (failures) captures.layout.before.push({ page: 'home', path, width, theme, failures });
+      } catch { signal.throwIfAborted(); }
+    }
+    demo.problems();
   }
   if (table) await pressActions(check, side, demo, table.pageActions, baseline);
   return baseline;
 }
 
 export async function runPageCheck(store: ForemanStore, project: Project, task: Task, taskSignal: AbortSignal, open: WithDemo = withDemo) {
-  const start = Date.now(), baseMs = 90_000, perPagePerCopyMs = 25_000, capMs = 360_000;
+  const start = Date.now(), baseMs = 90_000, perPagePerCopyMs = 40_000, capMs = 480_000;
+  const fixedNow = Math.floor(start / 60_000) * 60_000;
   const deadline = new AbortController();
   const signal = AbortSignal.any([taskSignal, deadline.signal]);
   const expire = () => deadline.abort(new Error('the deadline expired.'));
@@ -203,6 +235,18 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
   let timer = setTimeout(expire, baseMs).unref();
   const check: PageCheck = { at: new Date().toISOString(), pages: [], screenshots: [], notes: [], incomplete: false,
     unchecked: [], problems: [], speed: [], own_screen: false, would_block: [], verdicts: {} };
+  const baselines: Record<Side, Baseline> = { before: {}, after: {} };
+  const emptyCaptures = (): Captures => ({ screenshots: [], layout: { before: [], after: [] }, notes: [] });
+  let captures = emptyCaptures();
+  const saveLayout = () => {
+    if (captures.layout.after.length) check.layout = compareLayout(captures.layout.before, captures.layout.after, baselines.before.newPages ?? new Set());
+  };
+  async function saveViews() {
+    const { views, unreadable } = await compareViews(captures.screenshots, name => store.readAttachment(task.id, name), signal);
+    signal.throwIfAborted();
+    check.views = views;
+    if (unreadable) check.notes.push(`Could not compare ${unreadable} screenshot ${unreadable === 1 ? 'pair' : 'pairs'} pixel by pixel.`);
+  }
   async function inspect() {
     signal.throwIfAborted();
     const files = await changedFilesFrom(task, task.base!, '', signal);
@@ -221,18 +265,29 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     if (!command) throw new Error('This project needs a Try it command that serves pages on {port}.');
     const root = await store.path('cache', 'page-check', task.id);
     await mkdir(root, { recursive: true });
-    const baselines: Record<Side, Baseline> = { before: {}, after: {} };
     const attempt = async () => {
       signal.throwIfAborted();
+      captures = emptyCaptures();
+      const newPages = new Set<string>();
+      baselines.before = { newPages };
+      baselines.after = {};
       const temp = await mkdtemp(join(root, 'run-'));
       try {
+        let failed = false, firstError: unknown;
         for (const side of ['before', 'after'] as const) {
+          signal.throwIfAborted();
           check.problems = check.problems!.filter(p => p.side !== side);
           check.speed = check.speed!.filter(s => s.side !== side);
-          await open(store, project, task, command, side, temp, signal, async demo => {
-            baselines[side] = await capturePages(store, task, side, demo, table, check, signal, side === 'after' ? baselines.before.newPages : undefined);
-          });
+          try {
+            await open(store, project, task, command, side, temp, signal, async demo => {
+              baselines[side] = await capturePages(store, task, side, demo, table, check, captures, signal, newPages);
+            }, fixedNow);
+          } catch (error) {
+            if (!failed) firstError = error;
+            failed = true;
+          }
         }
+        if (failed) throw firstError;
       } finally { await rm(temp, { recursive: true, force: true }); }
     };
     try {
@@ -244,6 +299,12 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     } finally { await rmdir(root).catch(error => { if (!missing(error) && error.code !== 'ENOTEMPTY') throw error; }); }
     compareProblems(check);
     compareSpeed(check, baselines.before, baselines.after);
+    if (baselines.before.data && baselines.after.data && baselines.before.data !== baselines.after.data &&
+        !check.notes.includes('Speed not compared: the two copies hold different data.'))
+      check.notes.push('The two demo copies hold different task data, which can change the screenshots.');
+    await saveViews();
+    saveLayout();
+    check.notes.push(...captures.notes);
     return check;
   }
   try {
@@ -253,8 +314,11 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
   } catch (error) {
     taskSignal.throwIfAborted();
     check.incomplete = true;
+    delete check.views;
+    saveLayout();
+    check.notes.push(...captures.notes);
     const complete = (page: string, side: Side) => variants.every(({ width, theme }) =>
-      check.screenshots.some(s => s.page === page && s.side === side && s.width === width && s.theme === theme));
+      captures.screenshots.some(s => s.page === page && s.side === side && s.width === width && s.theme === theme));
     check.unchecked = check.pages.filter(page => !complete(page, 'before') || !complete(page, 'after'));
     const reason = deadline.signal.aborted ? 'The deadline expired.' : error instanceof Error ? error.message.split('\n')[0].slice(0, 400) : 'Capture failed.';
     const unfinished = check.unchecked.length ? 'these pages were not checked: ' + check.unchecked.join(', ') + '. ' : '';
@@ -269,7 +333,34 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
   return structuredClone(check);
 }
 
-export function savePageCheck(task: Task, check?: PageCheck) {
+function savePageCheck(task: Task, check?: PageCheck) {
   const steps = (task.check_steps ?? []).filter(step => step !== ownScreen);
   return { ...task, page_check: check, check_steps: check?.own_screen && !steps.some(step => step.startsWith('On your screen:')) ? ownerCheckSteps([...steps.slice(0, 2), ownScreen]) : steps };
+}
+
+export async function checkPages(store: ForemanStore, project: Project, task: Task, signal: AbortSignal,
+  save: (update: (task: Task) => Task) => Promise<Task>, event: (note: string) => Promise<unknown>, open?: WithDemo) {
+  const check = await runPageCheck(store, project, task, signal, open);
+  const existing = check?.layout?.existing ?? [];
+  const added = check?.layout?.added ?? [];
+  if (check && existing.length) {
+    check.notes.push(...existing.slice(0, 20).map(f => 'Already there before this change: ' + layoutDetail(f)));
+    if (existing.length > 20) check.notes.push(`and ${existing.length - 20} more, all listed under Already there before this change on the Page check.`);
+  }
+  const count = `${added.length} new layout problem${added.length === 1 ? '' : 's'}`;
+  let gate: Gate | undefined, stop: string | undefined;
+  if (check?.layout && !check.incomplete) {
+    gate = { key: 'layout', name: 'Page layout', why: 'Checks the changed pages against the base copy.', rounds: 0,
+      status: added.length ? 'failed' : 'passed', detail: added.length
+        ? `${added.length} new problems: ${added.slice(0, 20).map(layoutDetail).join('\n')}`
+        : `No new problems (${existing.length} were already there before this change).` };
+    if (added.length) stop = `${pageLayoutStop} ${count}. First: ${layoutDetail(added[0])}`;
+  }
+  if (check || task.page_check || task.gates?.some(g => g.key === 'layout')) task = await save(current => {
+    const gates = current.gates?.filter(g => g.key !== 'layout') ?? [];
+    return { ...savePageCheck(current, check), gates: gate ? [...gates, gate] : gates };
+  });
+  if (check) await event(stop ?? check.notes.findLast(note => /^(?:Page check could not run|Page check did not finish)/.test(note)) ??
+    check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
+  return { task, stop };
 }

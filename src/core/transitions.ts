@@ -1,6 +1,6 @@
 import { hiccup, landingCheckStop, retryLandingCheck } from './task-stop.ts';
 import { featureReviewDefault } from './owner-asks.ts';
-import { checkSetupStop, secretsStop, stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
+import { checkSetupStop, pageLayoutStop, secretsStop, stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
 import { isCodeTask } from './decision.ts';
@@ -84,6 +84,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
         !(task.lane === 'full' && task.lane_source === 'owner') && !task.jira_key && !task.from_research && !task.suggested_from)) state = 'queued';
   if (action === 'accept-anyway' && !secretsStopped &&
     !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key :
+      g.key === 'layout' && task.needs_you_reason.startsWith(pageLayoutStop) ||
       (g.key === 'launch' ? g.rounds >= 1 && task.needs_you_reason.startsWith(`${g.name} still fails after one fix attempt:`) : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`)) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || (task.landing || task.worker?.landing_fix?.gate === g.key) && task.needs_you_reason.startsWith(landingCheckStop)))) state = undefined;
   if (task.feature_work) {
     const allowed = task.feature_work.action === 'try' ? ['cancel'] :
@@ -191,7 +192,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(retryTests && task.worker ? { worker: { ...task.worker, epoch: randomUUID() } } : {}),
     ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? retryLandingCheck(landingFix) : {}),
-    // A broken project command needs setup and checks again, not another no-op coding run.
+    // These stops need another check run on the existing work.
     ...(action === 'retry' && (task.needs_you_reason.startsWith(checkSetupStop) || task.needs_you_reason.startsWith("The check itself couldn't run:")
       || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange
       || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result

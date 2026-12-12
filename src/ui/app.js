@@ -511,8 +511,9 @@ function actionsFor(t) {
   if (t.state === "stuck") {
     const special = (t.proposal_id || t.secrets?.found) && stopActions(t, buildBox);
     if (special) return special;
-    const push = t.landing && t.needs_you_reason?.startsWith("The push was rejected:");
-    const testsBudget = t.needs_you_reason?.startsWith("The Tests gate ran out of its time budget.");
+    const reason = t.needs_you_reason || "";
+    const push = t.landing && reason.startsWith("The push was rejected:");
+    const testsBudget = reason.startsWith("The Tests gate ran out of its time budget.");
     const list = [
       { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, effect: retryNote(t), hint: push && "Pushes the accepted work again. Nothing is coded again." },
       { key: "retry-note", action: "retry", label: "Try again with a note", busy: "Starting again…", note: "What should it know this time?", send: "Try again with this note" },
@@ -524,9 +525,13 @@ function actionsFor(t) {
       list.unshift({ key: "use-resolution", action: "use-resolution", label: failed ? "Approve anyway (fails its checks)" : "Approve this result and land", busy: "Applying…", primary: !failed },
         { key: "resolve-myself", action: "resolve-myself", label: "I'll resolve it myself", busy: "Saving…" });
     }
-    if (!push && /budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: testsBudget ? "Give tests 45 more minutes" : "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
-    if ((t.gates || []).some((g) => g.status === "failed" && ((g.key === "launch" ? g.rounds >= 1 && t.needs_you_reason?.startsWith(`${g.name} still fails after one fix attempt:`) : g.rounds === 2 && t.needs_you_reason?.startsWith(`${g.name} still fails after two fix attempts:`)) || (t.needs_you_reason || "").startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || (g.detail || "").startsWith("The check itself couldn't run:") && t.needs_you_reason === g.detail || (t.landing || t.worker?.landing_fix?.gate === g.key) && (t.needs_you_reason || "").startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
-    if (!t.kind && t.needs_you_reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
+    if (!push && /budget|time|token/i.test(reason)) list.unshift({ key: "more-budget", action: "more-budget", label: testsBudget ? "Give tests 45 more minutes" : "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
+    if (t.gates?.some(g => g.status === "failed" && (
+      g.key === "layout" && reason.startsWith("Page layout fails:") ||
+      (g.key === "launch" ? g.rounds >= 1 && reason.startsWith(`${g.name} still fails after one fix attempt:`) : g.rounds === 2 && reason.startsWith(`${g.name} still fails after two fix attempts:`)) ||
+      reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || (g.detail || "").startsWith("The check itself couldn't run:") && reason === g.detail ||
+      (t.landing || t.worker?.landing_fix?.gate === g.key) && reason.startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
+    if (!t.kind && reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
     if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return testsBudget ? list.filter(action => action.action !== "retry") : list;

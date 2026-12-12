@@ -210,7 +210,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           task = await host.gateSave(ctx, passed.key, { status: 'pending' });
         }
       }
-      let pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
+      let pending = task.gates!.filter(g => g.key !== 'layout' && !['passed', 'skipped'].includes(g.status));
       if (!pending.length) {
         if (!measured) await recordChangeSize(host, ctx, project, task);
         await recordLaunchCheck(host, ctx, project, task, files, cwd);

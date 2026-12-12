@@ -73,6 +73,54 @@ exit 1
   assert.ok(accepted.ok && accepted.task.state === 'landing');
 });
 
+test('scenario: Page layout stops only on new problems, retries, and allows Accept anyway', async t => {
+  const request = 'Quick fixture full';
+  const f = await fixture(t, request, true);
+  await writeFile(join(f.repo, 'page.css'), 'main { display: grid; }\n');
+  f.git('add', 'page.css');
+  f.git('commit', '-qm', 'Add demo page');
+  await f.store.saveProject({ checks: ['true'], try: [{ name: 'Demo', full: 'demo {port}' }] }, 'trial');
+  const existing = { rule: 'touch-target', selector: 'button#start', label: 'Start', element: 'button#start "Start"', message: 'Touch target smaller than 44px' };
+  const added = { ...existing, selector: 'button#save', label: 'Save', element: 'button#save "Save"' };
+  await f.start(false, { capturePage: async (_store, _project, task, _command, side, _temp, _signal, visit) => {
+    const missingFix = side === 'after' && !(await readFile(join(task.worktree!, 'page.css'), 'utf8')).includes('/* Revised */');
+    let width = 0, theme = '';
+    await visit({ tree: f.repo, speed: async () => undefined, problems: () => [], tasks: async () => [],
+      capture: async (_path, w, color) => { width = w; theme = color; return Buffer.from('screenshot'); },
+      layout: () => width === 390 && theme === 'dark' ? missingFix ? [existing, added] : [existing] : [],
+    });
+  } });
+  const stopped = await f.state('stuck');
+  assert.match(stopped.needs_you_reason, /^Page layout fails: 1 new layout problem\. First: \/example at 390 wide, dark:.*Save/);
+  assert.equal(stuckReason(stopped.needs_you_reason).key, 'layout');
+  const failed = stopped.gates.find((gate: Gate) => gate.key === 'layout');
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.detail, /^1 new problems:.*Save/);
+  assert.doesNotMatch(failed.detail, /Start/);
+  assert.ok(stopped.worker?.result);
+  const plainRetry = transition(stopped, 'retry');
+  assert.ok(plainRetry.ok && plainRetry.task.state === 'queued' && plainRetry.task.worker === undefined);
+  const note = 'Keep the update and add a comment.';
+  assert.ok((await f.store.transition(f.task.id, 'retry', note)).ok);
+  const ready = await f.state('ready');
+  const codingRuns = (await f.store.readRuns(f.task.id)).filter(run => run.step === 'code');
+  assert.equal(codingRuns.length, 2);
+  const { prompt } = await f.store.readRunFiles(f.task.id, codingRuns[1].run);
+  assert.ok(prompt.includes(stopped.needs_you_reason) && prompt.includes(note));
+  const passed = ready.gates.find((gate: Gate) => gate.key === 'layout');
+  assert.equal(passed.status, 'passed');
+  assert.equal(passed.detail, 'No new problems (1 were already there before this change).');
+  assert.deepEqual(ready.page_check.layout.existing, [{ ...existing, page: '/example', width: 390, theme: 'dark' }]);
+  assert.ok(ready.page_check.notes.includes('Already there before this change: /example at 390 wide, dark: Touch target smaller than 44px: button#start "Start"'));
+
+  const second = await f.store.createTask('trial', { title: 'Check layout override', request });
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: stopped.plan }));
+  await until(async () => (await f.store.getTask(second.id)).state === 'stuck');
+  const accepted = await f.store.transition(second.id, 'accept-anyway');
+  assert.ok(accepted.ok && accepted.task.state === 'landing');
+  assert.equal(accepted.task.gates?.find(gate => gate.key === 'layout')?.status, 'overridden');
+});
+
 test('research saves its confidence, method and files alongside its sources', async t => {
   const f = await fixture(t);
   await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], request: 'How does answer.js work?' }));

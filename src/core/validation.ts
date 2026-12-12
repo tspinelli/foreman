@@ -247,6 +247,13 @@ export function taskFile(value: any): asserts value is Task {
       ['before', 'after'].includes(p.side) && PROBLEM_KINDS.includes(p.kind) && typeof p.page === 'string' && typeof p.text === 'string')) &&
     Array.isArray(check.screenshots) && check.screenshots.every((s: any) => object(s) && check.pages.includes(s.page) && typeof s.path === 'string' && ['before', 'after'].includes(s.side) && typeof s.name === 'string' &&
       (s.width === undefined || Number.isSafeInteger(s.width) && s.width > 0) && (s.theme === undefined || ['light', 'dark'].includes(s.theme))), 'page check');
+  const view = (v: any) => object(v) && typeof v.page === 'string' && Number.isSafeInteger(v.width) && v.width > 0 && ['light', 'dark'].includes(v.theme);
+  const percent = (n: unknown) => typeof n === 'number' && n >= 0 && n <= 100;
+  validFile(check?.views === undefined || Array.isArray(check.views) && check.views.every((v: any) => view(v) && check.pages.includes(v.page) &&
+    typeof v.changed === 'boolean' && Array.isArray(v.regions) && v.regions.length <= 8 &&
+    v.regions.every((r: any) => object(r) && [r.x, r.y, r.width, r.height].every(percent))), 'page check screenshot comparisons');
+  validFile(check?.layout === undefined || object(check.layout) && [check.layout.added, check.layout.existing, check.layout.uncompared].every(items =>
+    Array.isArray(items) && items.every(f => view(f) && [f.rule, f.selector, f.label, f.element, f.message].every(s => typeof s === 'string'))), 'page check layout findings');
   validFile(value.base_check_priority === undefined || date(value.base_check_priority), 'base check priority');
   validFile(value.started_at === undefined || date(value.started_at), 'task start time');
   validFile(value.from_branch === undefined || safeBranch(value.from_branch), 'source branch');

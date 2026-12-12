@@ -1,6 +1,7 @@
 import { hiccups, stopHiccup } from './task-stop.ts';
 import type { TaskEvent } from './types.ts';
 
+export const pageLayoutStop = 'Page layout fails:';
 export const testsBudgetStop = 'The Tests gate ran out of its time budget.';
 export const testsBudgetMinutes = 45;
 export const secretsStop = 'Secrets found before landing:';
@@ -12,6 +13,7 @@ const reasons: [RegExp, string, string][] = [
   [/The local base branch .* now points at this task's own work/, 'base-self', "Base branch was moved onto the task's own work"],
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
   [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],
+  [/^Page layout fails:/, 'layout', 'New page layout problems'],
   [/^Screenshot update stopped/i, 'snapshots', 'Screenshot update could not finish'],
   [/^Fix again plan has no root cause/i, 'root-cause', 'Fix again plan missing root cause'],
   [/^The agent finished without changing anything/i, 'no-change', 'Agent changed nothing'],

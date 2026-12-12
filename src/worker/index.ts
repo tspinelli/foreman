@@ -66,7 +66,7 @@ import { pairedResearch, pairedResearchChoice, saveReport, storeResearchReport, 
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
-import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
+import { checkPages, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, batchWait, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
@@ -1043,16 +1043,13 @@ export class Worker {
     }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
-    const outcomes = gateOutcomes(task);
     const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-    task = await this.#task(ctx);
-    const check = await runPageCheck(this.store, project, task, ctx.controller.signal, this.#capturePage);
-    if (check || task.page_check) await this.#save(ctx, t => savePageCheck(t, check));
-    const screen_proof = await runScreenProof(this.store, project, task, ctx.controller.signal);
-    if (screen_proof || task.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
+    const { task: checked, stop } = await checkPages(this.store, project, await this.#task(ctx), ctx.controller.signal, update => this.#save(ctx, update), note => this.#event(ctx.id, 'page-check', note), this.#capturePage);
+    const outcomes = gateOutcomes(checked);
+    const screen_proof = await runScreenProof(this.store, project, checked, ctx.controller.signal);
+    if (screen_proof || checked.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}${unrunNote(task)}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
-    if (check) await this.#event(ctx.id, 'page-check', check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
-    await this.#move(ctx, 'ready');
+    await this.#move(ctx, stop ? 'stuck' : 'ready', stop);
   }
   #prepareProposal(ctx: Context, project: Project, task: Task, fetched?: string): Promise<Task> {
     return prepareProposal({ store: this.store, save: this.#save.bind(this) }, ctx, project, task, fetched);

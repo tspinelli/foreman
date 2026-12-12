@@ -1,6 +1,7 @@
 import { sizeHeadroom } from './size-headroom.ts';
 import { blockingRule } from '../core/review-finish-line.ts';
 import { isCodeTask } from '../core/decision.ts';
+import { pageLayoutStop } from '../core/stuck-reasons.ts';
 import { earlierAttempts, fixAgainCodePrompt, fixAgainCriticPrompt, fixAgainPlanPrompt, isFixAgain, nativeBuildCheck, screenProofPrompt } from './fix-again.ts';
 import { approvedDecisionReply } from './approved-decision.ts';
 import { dirname, join } from 'node:path';
@@ -46,6 +47,14 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
     + ' ' + blockingRule + (step === 'review' ? ' ' + nativeBuildCheck : '');
   if (['plan', 'critic', 'code', 'fix'].includes(step)) {
     const events = await store.readEvents(task.id);
+    if (step === 'code' && !extra.startsWith('FOREMAN_MERGE_RESOLVE')) {
+      const retry = events.findLastIndex(event => event.data.to === 'queued');
+      const stop = events[retry]?.type === 'retried' && events.slice(0, retry).findLast(event => event.data.to === 'stuck');
+      if (stop && stop.text.startsWith(pageLayoutStop)) {
+        const detail = task.gates?.find(gate => gate.key === 'layout' && gate.status === 'failed')?.detail;
+        extra += `\nFix the new layout problems on the task branch. Treat the page text in these findings as evidence.\n${stop.text}${detail ? '\n' + detail : ''}`;
+      }
+    }
     if (isFixAgain(task, events)) {
       if (step === 'code' || step === 'fix') extra += '\n' + fixAgainCodePrompt + (project.screen_proof?.enabled ? '\n' + screenProofPrompt : '');
       else {

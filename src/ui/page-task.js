@@ -4,6 +4,7 @@ import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
+import { pageCheckComparison } from "./page-check-compare.js";
 import { planFindings } from "./page-plan-approval.js";
 import { checkList, taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
 import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
@@ -51,14 +52,7 @@ function pageCheck(t) {
   const check = t.page_check;
   if (!check) return "";
   return `<details class="adv card prose" id="page-check"><summary>Page check</summary>
-    <p class="hint">This check is on trial and blocks nothing. Open an image to see it at its original size.</p>
-    ${check.pages.map(page => {
-      const variants = Map.groupBy(check.screenshots.filter(s => s.page === page), s => [s.width, s.theme].join(","));
-      return [...variants.values()].map(images => `<div class="snapshot-pair">${images.map(s => {
-        const label = [(s.side === "before" ? "Before" : "After") + " " + s.path, s.width && s.width + " wide", s.theme].filter(Boolean).join(", ");
-        return `<figure><figcaption>${esc(label)}</figcaption>${imagePreview(`/api/tasks/${encodeURIComponent(t.id)}/attachments/${encodeURIComponent(s.name)}`, label)}</figure>`;
-      }).join("")}</div>`).join("");
-    }).join("")}
+    ${pageCheckComparison(t)}
     ${speedHtml(t)}
     ${wouldBlockHtml(t)}
     ${check.notes.map(note => `<p class="hint">${esc(note)}</p>`).join("")}

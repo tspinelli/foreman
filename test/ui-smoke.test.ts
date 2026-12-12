@@ -306,7 +306,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       }
       if (name === 'task') {
         const card = view.querySelector('#page-check')!;
-        assert.match(card.textContent, /on trial and blocks nothing/);
+        assert.match(card.textContent, /Speed, error and action findings are on trial\. They do not stop the task\./);
         assert.match(card.textContent, /Page check could not run.*Pages still to check in Try it: graph/s);
         assert.equal(card.querySelector('img')!.getAttribute('src'), `/api/tasks/${task.id}/attachments/page-graph-1280-before.png`);
       }

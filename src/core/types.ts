@@ -171,6 +171,8 @@ export interface Task {
   screen_proof?: { at: string; device?: string; target?: string; before?: string; after?: string; reason?: string };
   screenshots_missing?: string; // Legacy decision created before page checks.
   page_check?: { at: string; duration_ms?: number; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string; width?: number; theme?: 'light' | 'dark' }[];
+    views?: import('../worker/page-diff.ts').ComparedView[];
+    layout?: import('../worker/page-layout.ts').LayoutComparison;
     speed?: (import('../worker/page-speed.ts').Timing & { side: 'before' | 'after'; page: string; idle_frames: number; data?: string })[];
     problems?: (import('../worker/page-problems.ts').PageProblem & { side: 'before' | 'after'; page: string })[];
     notes: string[]; incomplete: boolean; unchecked: string[]; own_screen: boolean; would_block: string[]; verdicts: Record<string, 'real' | 'false'> };

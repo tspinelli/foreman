@@ -37,7 +37,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
       opened.push(side);
       await visit({ speed: async () => undefined, tree: repo, problems: () => [], tasks: async () => [], capture: async (path, width, theme) => {
         assert.equal(path, scenario === 'ui' ? '/' : '/example');
-        if (scenario === 'missing screenshots' && side === 'after' && width === 390 && theme === 'dark') throw new Error('The browser stopped.');
+        if (scenario === 'missing screenshots' && side === 'after' && width === 1920 && theme === 'dark') throw new Error('The browser stopped.');
         return Buffer.from(side + path);
       } });
     } });
@@ -68,7 +68,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
         assert.deepEqual(task.gates?.map(g => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed']]);
         assert.deepEqual(opened, scenario === 'ui' ? ['before', 'after'] : ['before', 'after', 'before', 'after']);
         if (scenario === 'ui') {
-          const names = [1280, 390].flatMap(width => ['light', 'dark'].flatMap(theme =>
+          const names = [1280, 390, 768, 1920].flatMap(width => ['light', 'dark'].flatMap(theme =>
             ['before', 'after'].map(side => `page-path.0-${width}-${theme}-${side}.png`)));
           assert.deepEqual(task.attachments.map(a => a.name).sort(), names.sort());
           const ready = events.find(e => e.data.to === 'ready')!;
@@ -76,7 +76,8 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
         } else {
           assert.match(events.find(e => e.type === 'page-check')!.text, /Page check did not finish: these pages were not checked: \/example\. The browser stopped/);
           assert.deepEqual(task.page_check?.unchecked, ['/example']);
-          assert.equal(task.page_check?.screenshots.length, 7);
+          assert.equal(task.page_check?.screenshots.length, 15);
+          assert.equal(task.page_check?.views, undefined);
           assert.ok(task.page_check?.own_screen && task.check_steps?.some(step => step.includes('your display')));
         }
       } else {
@@ -151,16 +152,25 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   git('add', '.'); git('commit', '-qm', 'Add a new route');
   const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
   const input = { ...await store.getTask(task.id), base, worktree: repo };
+  const link = { selector: '#nav>a', label: 'Board', element: 'a "Board"', message: 'Touch target smaller than 44px', rule: 'touch-target', shared: true };
   const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
     const tasks = [{ project: 'guide', id: 'guide-1' }];
     if (side === 'after') tasks.push({ project: 'atlas', id: 'atlas-1' });
-    await visit({ speed: async () => undefined, tree: side === 'before' ? root : repo, problems: () => [], tasks: async () => tasks, capture: async path => Buffer.from(path) });
+    let showLayout = false;
+    await visit({ speed: async () => undefined, tree: side === 'before' ? root : repo, problems: () => [], tasks: async () => tasks,
+      capture: async (path, width, theme) => {
+        showLayout = width === 390 && theme === 'dark' && (side === 'after' || path === '/');
+        return Buffer.from(path);
+      }, layout: () => showLayout ? [link] : [] });
   });
   assert.deepEqual(check?.screenshots.map(s => [s.path, s.width, s.theme]), ['/p/guide/birds?task=guide-1', '/p/atlas/birds?task=atlas-1']
-    .flatMap(path => [1280, 390].flatMap(width => ['light', 'dark'].map(theme => [path, width, theme]))));
+    .flatMap(path => [1280, 390, 768, 1920].flatMap(width => ['light', 'dark'].map(theme => [path, width, theme]))));
   assert.equal(check?.screenshots[0].name, 'page-birds-1280-light-before-2.png');
   assert.equal((await store.readAttachment(task.id, 'page-birds-1280-light-before.png')).toString(), 'owner image');
   assert.ok(check?.own_screen && !check.incomplete && check.notes.some(note => note.startsWith('New page: no before')));
+  assert.deepEqual(check?.layout?.existing.map(finding => [finding.page, finding.width, finding.theme, finding.element]),
+    [['/p/atlas/birds?task=atlas-1', 390, 'dark', link.element]]);
+  assert.deepEqual(check?.layout?.added, []);
   assert.deepEqual(await readdir(await store.path('cache', 'page-check')), []);
 
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
@@ -171,15 +181,16 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
         tasks: async () => [{ project: 'guide', id: 'guide-1' }], capture: async path => Buffer.from(path) });
       return;
     }
-    t.mock.timers.tick(79_999);
+    t.mock.timers.tick(109_999);
     assert.equal(signal.aborted, false);
     t.mock.timers.tick(1);
     signal.throwIfAborted();
   });
   assert.ok(failed?.incomplete);
   assert.deepEqual(failed.unchecked, ['birds']);
-  assert.equal(failed.screenshots.length, 4);
-  assert.equal(failed.duration_ms, 140_000);
+  assert.equal(failed.screenshots.length, 8);
+  assert.equal(failed.views, undefined);
+  assert.equal(failed.duration_ms, 170_000);
   assert.ok(failed.notes.includes('Page check did not finish: these pages were not checked: birds. The deadline expired.'));
 });
 
@@ -239,7 +250,7 @@ test('page check presses mapped actions after capture and compares their problem
     await visit({ tree: side === 'before' ? root : repo, tasks: async () => [{ project: 'atlas', id: 'atlas-1' }], speed: async () => undefined,
       capture: async () => { captures++; return Buffer.from('image'); }, problems: () => problems.splice(0),
       press: async expression => {
-        assert.equal(captures, 5);
+        assert.equal(captures, side === 'before' ? 10 : 9);
         assert.ok(expression.includes('"#queue-start button"'));
         pressed.push(side);
         if (side === 'before') return 'too-few';
@@ -284,7 +295,10 @@ test('page speed compares only matching data on idle copies and never blocks', a
   assert.equal(PAGE_CHECK_RULES.speed.blocks, false);
   assert.deepEqual(await measure(49), [['/: Speed at rest fell from 100 to 49 frames in 3 seconds'], []]);
   assert.deepEqual(await measure(50), [[], []]);
-  assert.deepEqual(await measure(10, 44, 'different'), [[], ['Speed not measured: the Mac was too busy to time pages fairly (the blank page drew 44 frames in 3 seconds, fewer than 45).']]);
+  assert.deepEqual(await measure(10, 44, 'different'), [[], [
+    'Speed not measured: the Mac was too busy to time pages fairly (the blank page drew 44 frames in 3 seconds, fewer than 45).',
+    'The two demo copies hold different task data, which can change the screenshots.',
+  ]]);
   assert.deepEqual(await measure(10, 45, 'different'), [[], ['Speed not compared: the two copies hold different data.']]);
   assert.deepEqual(await measure(10, 45, 'unavailable'), [[], ['Speed not compared: could not confirm the two copies hold the same data.']]);
 });
