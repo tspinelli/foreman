@@ -193,7 +193,17 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   const waitingIds = new Set(waiting.map(t => t.id));
   const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
   const awake = waiting.filter(t => !snoozed(t, now)), sleeping = waiting.filter(t => snoozed(t, now));
-  const rows = items => `<ul class="rows">${items.map(t => needsRow(t, { now, snooze: true, showProject: true, pdot, projectName })).join("")}</ul>`;
+  const rows = (items, showProject = true) => `<ul class="rows">${items.map(t => needsRow(t, { now, snooze: true, showProject, pdot, projectName })).join("")}</ul>`;
+  // First appearance in the sorted list gives each project its oldest awake wait.
+  const groups = new Map();
+  for (const item of awake) {
+    if (!groups.has(item.project)) groups.set(item.project, []);
+    groups.get(item.project).push(item);
+  }
+  const grouped = groups.size > 1 ? `<div class="stack">${[...groups].map(([id, items]) => `
+    <div data-key="needs-project-${esc(id)}"><h3 class="needs-project">
+      <a href="/p/${encodeURIComponent(id)}">${project(id)}</a> <span class="hint">${items.length}</span>
+    </h3>${rows(items, false)}</div>`).join("")}</div>` : rows(awake);
   const stuck = awake.filter(t => t.state === "stuck" && !mergeReady(t)).length;
   const active = t => t?.stages?.find(stage => stage.current);
   const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
@@ -215,7 +225,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   }).join("");
   return `<h1>Board</h1>
     <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
-      ${awake.length ? rows(awake)
+      ${awake.length ? grouped
         : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</section>
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>

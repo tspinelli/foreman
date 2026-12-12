@@ -1180,9 +1180,10 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   const owner = (id: string, minutes: number, project = 'Demo') => ({
     ...task, id, project, state: 'ready', title: 'Review ' + id, stage_since: new Date(now - minutes * 60000).toISOString(),
   });
-  const deps = { esc: String, pdot: () => '', projectName: String, activity: () => '' };
+  const deps = { esc: String, pdot: () => '<span class="pdot"></span>', projectName: String, activity: () => '' };
   const overview = {
     needs_you: [owner('later', 5), owner('first', 30), owner('other', 10, 'Other project')],
+    waiting: [{ ...owner('skill', 2, 'Other project'), href: '/context', title: 'Review a skill', blocked: 'Skill ready for review' }],
     running: [{ ...owner('first', 30), needs_you: true }, { ...owner('flagged', 3), needs_you: true },
       { ...owner('stage-wait', 1), stages: [{ name: 'You', current: true, state: 'waiting on you' }] },
       { ...task, deep_review: { agent: 'claude', model: 'fable' }, budget: { minutes: 240, tokens: 10_000_000 } },
@@ -1193,15 +1194,16 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   const html = boardSections(overview, deps, now);
   const [needed, moving] = ['needs-you', 'now'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
   assert.ok(html.indexOf(needed) < html.indexOf(moving));
-  assert.match(needed, /Review first[\s\S]*Waiting 30 min[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*Review later[\s\S]*Review flagged[\s\S]*Review stage-wait/);
+  assert.match(needed, /href="\/p\/Demo"><span class="pdot"><\/span>Demo<\/a> <span class="hint">4<\/span>[\s\S]*Review first[\s\S]*Waiting 30 min[\s\S]*Review later[\s\S]*Review flagged[\s\S]*Review stage-wait[\s\S]*href="\/p\/Other%20project"><span class="pdot"><\/span>Other project<\/a> <span class="hint">2<\/span>[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*Review a skill/);
   const rows = needed.match(/<li .*?<\/li>/gs) || [];
-  assert.equal(rows.length, 5);
-  assert.match(rows[1], /<a class="t" href="\/t\/other">Review other<\/a>[\s\S]*<span>Other project<\/span>[\s\S]*<span>other<\/span><span>Waiting 10 min<\/span>[\s\S]*<a class="btn" href="\/t\/other" aria-label="Review result for Review other">Review result<\/a>/);
-  assert.match(rows[2], /<a class="t" href="\/t\/later">Review later<\/a>[\s\S]*<span>Demo<\/span>[\s\S]*<span>Waiting 5 min<\/span>/);
+  assert.equal(rows.length, 6);
+  assert.match(rows[4], /<a class="t" href="\/t\/other">Review other<\/a>[\s\S]*<span>other<\/span><span>Waiting 10 min<\/span>[\s\S]*<a class="btn" href="\/t\/other" aria-label="Review result for Review other">Review result<\/a>/);
+  assert.match(rows[1], /<a class="t" href="\/t\/later">Review later<\/a>[\s\S]*<span>Waiting 5 min<\/span>/);
+  assert.match(rows[5], /<a class="btn" href="\/context" aria-label="Open for review for Review a skill">Open for review<\/a>/);
   for (const row of rows) {
-    assert.match(row, /Result ready: check it, then accept or ask for changes/);
+    assert.doesNotMatch(row, /class="pdot"/);
     assert.equal(row.match(/<a class="btn" /g)?.length, 1);
-    assert.match(row, />Review result<\/a>/);
+    if (row !== rows[5]) assert.match(row, /Result ready: check it, then accept or ask for changes/);
   }
   assert.doesNotMatch(moving, /Review first|Review flagged|Review stage-wait/);
   assert.match(moving, /Verify, 3 of 5/);
@@ -1225,6 +1227,7 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*class="snooze-meta"><span>Waiting [^<]+<\/span><details class="adv snooze-control"><summary>Snooze<\/summary>[\s\S]*data-snooze="day"/);
   assert.match(renderWait(now + 1000), /0 in motion, 1 stuck/);
   assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
+  assert.doesNotMatch(renderWait(now + 1000), /class="needs-project"/);
 
   const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);
   assert.doesNotMatch(stuck, /class="stage-rail"|class="stage-text"/);

@@ -1039,6 +1039,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
 #home { overflow-wrap: anywhere; }
 #home .sec-head { flex-wrap: wrap; }
 #home .sec-head .hint { margin: 0; }
+.needs-project a { color: var(--accent); display: inline-block; min-height: var(--control-h); align-content: center; }
 .board-rows { padding: 0; border: 0; }
 .board-rows > li { display: block; padding: 0; }
 .board-rows .board-row { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 2fr) minmax(0, 0.85fr) minmax(0, 2fr); gap: var(--s3); align-items: center; padding: var(--s3); }
