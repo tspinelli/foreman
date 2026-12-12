@@ -1,5 +1,9 @@
 import type { ForemanStore } from '../core/store.ts';
-import { ForemanError } from '../core/types.ts';
+import { ForemanError, type Task } from '../core/types.ts';
+
+export function isSnoozed(task: Task, now = Date.now()) {
+  return Boolean(task.snooze && (!task.snooze.until || Date.parse(task.snooze.until) > now));
+}
 
 export async function snoozeTask(store: ForemanStore, id: string, input: Record<string, unknown>) {
   const duration = input.for;

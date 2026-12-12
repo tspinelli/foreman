@@ -78,6 +78,9 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
   await store.updateTask(report.id, task => ({ ...task, state: 'done' }));
   const active = await store.createTask('ibird-react', { title: 'Building a fix', request: '' });
   await store.updateTask(active.id, task => ({ ...task, state: 'running' }));
+  const sleeping = await store.createTask('ibird-react', { title: 'Snoozed plan', request: '' });
+  await store.updateTask(sleeping.id, task => ({ ...task, state: 'plan-ready', needs_you: true, needs_you_reason: 'Review the plan.',
+    snooze: { state: 'plan-ready', reason: 'Review the plan.' } }));
   for (let i = 0; i < 40; i++) {
     const pending = await store.createTask('ibird-react', { title: `Approve plan ${i} ` + 'birds '.repeat(20), request: '' });
     await store.updateTask(pending.id, task => ({ ...task, state: 'plan-ready', needs_you: true }));
@@ -94,6 +97,7 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
   const text = messages[0].text;
   assert.ok(text.startsWith(`iBird React\n41 things need you\n\nNeeds you\n${stuck.id} Broken &lt;build&gt; &amp; co\nStuck in Verify, waiting ${(+now - Date.parse(at(10))) / 60000} min`));
   assert.match(text, /And \d+ more\. Open Foreman to see them/);
+  assert.doesNotMatch(text, /Snoozed plan/);
   assert.match(text, /Landed since yesterday \(1\)\nBuild 239 is out\nBuild 240 is out/);
   assert.doesNotMatch(text, /Build 238/);
   assert.ok(text.includes(`In motion\n${active.id} Building a fix\nBuild, No time estimate yet`));

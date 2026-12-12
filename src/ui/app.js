@@ -717,13 +717,13 @@ const selfUpdateCard = (u) => {
   const tasks = u.tasks || [];
   if (u.state === "applied") {
     if (u.dismissed) return "";
-    const time = new Date(u.since || u.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    return `<section class="card update-strip" aria-label="Updates"><h2>Updates</h2>
-      <h3>${u.updates > 1 ? `${u.updates} updates since ${esc(time)}, ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}` : `Foreman updated at ${esc(time)}`}</h3>
-      <p>${esc(updateSentence(tasks))}</p>${updateList(tasks, "update-more")}
-      <p class="hint">Version ${esc(u.current.slice(0, 7))}, previous ${esc(u.previous.slice(0, 7))}</p>
-      <div class="actions">${u.actions?.includes("go-back") ? '<button class="quiet" data-self-update="go-back">Go back to the previous version</button>' : ""}
-      <button class="quiet" data-self-update="dismiss">Dismiss</button></div></section>`;
+    const time = new Date(u.updates > 1 ? u.since || u.at : u.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const stamp = u.updates > 1 ? `${u.updates} updates since ${time}` : `Foreman updated at ${time}`;
+    return `<section class="card board-update" aria-label="Updates"><span>${esc(stamp)}${tasks.length ? `, ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}` : ""}.</span>
+      <details class="adv" data-key="update-changes"><summary>What changed</summary>${tasks.length ? updateList(tasks, "update-more") : '<p class="hint">No finished tasks in this update.</p>'}
+        <p class="hint">Version ${esc(u.current.slice(0, 7))}, previous ${esc(u.previous.slice(0, 7))}</p></details>
+      ${u.actions?.includes("go-back") ? '<button data-self-update="go-back">Go back to the previous version</button>' : ""}
+      <button class="quiet" data-self-update="dismiss">Dismiss</button></section>`;
   }
   if (!u.message) return "";
   return `<section class="card" role="status"><h3>${esc(u.message)}</h3>${updateList(tasks, "update-more")}

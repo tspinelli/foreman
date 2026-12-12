@@ -17,6 +17,7 @@ import type { Secrets, TelegramBot, TelegramConnection } from '../core/settings.
 import type { Jira } from './jira.ts';
 import type { Transport } from './http.ts';
 import { recentStopRecommendation } from '../server/rework.ts';
+import { isSnoozed } from '../server/snooze.ts';
 import { suggestedTasks } from '../server/suggested-tasks.ts';
 import { stageHistory, taskStages } from '../server/task-stages.ts';
 import type { ReleaseState } from '../worker/release.ts';
@@ -394,6 +395,7 @@ export class Telegram {
     const version = transitionStamp(events);
     if (expectedVersion && version !== expectedVersion) return;
     task = current;
+    if (isSnoozed(task)) return;
     if ((await this.#routing()).notified[task.id] === version) return;
     const project = await this.store.getProject(task.project), thread = await this.#topic(connection, project.id);
     const id = randomBytes(5).toString('hex');

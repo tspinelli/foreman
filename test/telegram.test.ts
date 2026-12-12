@@ -338,6 +338,22 @@ test('Telegram leaves merge resolution approval to the portal', async t => {
   await assertOpenLink(f, ref.message, actions[0], '/t/' + task.id);
 });
 
+test('a snoozed task is not sent again when Telegram restarts', async t => {
+  const f = await telegramFixture(t);
+  await f.telegram.stop();
+  for (const title of ['Awake plan', 'Snoozed plan']) {
+    const task = await f.store.createTask('ibird-react', { title, request: '' });
+    await f.store.updateTask(task.id, task => ({ ...task, state: 'plan-ready', needs_you: true, needs_you_reason: 'Review the plan.',
+      snooze: title === 'Snoozed plan' ? { state: 'plan-ready', reason: 'Review the plan.' } : undefined }));
+  }
+  const from = f.calls.length;
+  const restarted = new Telegram(f.store, f.jira, { fetch: f.transport });
+  restarted.start(); f.beforeClose(() => restarted.stop()); await restarted.idle();
+  const messages = f.calls.slice(from).filter(call => call.method === 'sendMessage').map(call => call.body.text);
+  assert.ok(messages.some(text => text.includes('Awake plan')));
+  assert.ok(!messages.some(text => text.includes('Snoozed plan')));
+});
+
 test('Telegram persisted routes survive restart and ticket imports use Jira core tasks', async t => {
   const f = await telegramFixture(t, true);
   await f.jira.connect('ibird-react', { site: 'https://jira.example', email: 'test@example.com', token: 'jira-fixture' });

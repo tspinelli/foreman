@@ -14,6 +14,7 @@ import type { ForemanStore, Task } from '../core/index.ts';
 import { telegramBuild, telegramLine, telegramMinutes, telegramState, type Telegram } from '../integrations/telegram.ts';
 import type { ReleaseState } from '../worker/release.ts';
 import { TaskStages } from './task-stages.ts';
+import { isSnoozed } from './snooze.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
@@ -132,7 +133,7 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
     if (task.needs_you || task.state === 'stuck') {
       const entered = events.findLast(event => (event.data.to ?? event.type) === task.state && event.data.from !== task.state);
       const age = +now - (entered ? Date.parse(entered.t) : Date.parse(task.updated));
-      needs.push({ age, text: `${task.id} ${title}\n${telegramState(task, current)}, waiting ${telegramMinutes(age)}` });
+      if (!isSnoozed(task, +now)) needs.push({ age, text: `${task.id} ${title}\n${telegramState(task, current)}, waiting ${telegramMinutes(age)}` });
     } else if (!task.backlog && (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state)
       || task.state === 'inbox' && task.after?.length
       || task.state === 'done' && releases.some(({ state }) => state?.running && state.tasks?.includes(task.id)))) {

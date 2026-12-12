@@ -1,5 +1,5 @@
-import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow } from "./app.js";
-import { needsRow } from "./needs-row.js";
+import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, paintNav } from "./app.js";
+import { needsRow, snoozed } from "./needs-row.js";
 import { compactStageRail } from "./stage-rail.js";
 import { picturesStep, picturesTask } from "./page-task-stop.js";
 import { imagePreview } from "./ui-helpers.js";
@@ -71,8 +71,8 @@ function featureProgress(stories) {
   return `${compactStageRail(stages, esc)}<p>${stories.length} ${stories.length === 1 ? "story" : "stories"}${groups.size ? ": " + [...groups].map(([label, count]) => `${count} ${count === 1 && label === "plans waiting on you" ? "plan waiting on you" : label}`).join(", ") : ""}</p>`;
 }
 
-function projectNeedsRow(t) {
-  return t.stale ? waitingRow(t, true) : needsRow(t, { showProject: false });
+function projectNeedsRow(t, now) {
+  return t.stale ? waitingRow(t, true) : needsRow(t, { now, showProject: false, snooze: true });
 }
 
 export const project = {
@@ -327,6 +327,12 @@ export const project = {
         afterList.dispatchEvent(new Event("change"));
       }
       const needs = by((t) => t.needs_you), working = by((t) => !t.backlog && !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
+      const now = Date.now(), awake = needs.filter(t => !snoozed(t, now)), sleeping = needs.filter(t => snoozed(t, now));
+      const needsRows = items => `<ul class="rows project-needs">${items.map(t => projectNeedsRow(t, now)).join("")}</ul>`;
+      const repaintSnooze = () => { this.snoozeChanged = true; this.paint(); paintNav(); };
+      clearTimeout(this.snoozeTimer);
+      const ends = sleeping.filter(t => t.snooze.until).map(t => Date.parse(t.snooze.until));
+      if (ends.length) this.snoozeTimer = setTimeout(repaintSnooze, Math.max(0, Math.min(...ends) - Date.now()));
       const priority = (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.created.localeCompare(b.created);
       const waiting = by((t) => t.state === "inbox" && !t.backlog).sort(priority);
       const finished = by((t) => ["done", "cancelled"].includes(t.state));
@@ -342,8 +348,22 @@ export const project = {
       const queueLine = t => t.stages?.find(stage => stage.waiting_reason?.startsWith("Waiting: "))?.waiting_reason;
       const finishedRows = (items) => `<ul class="rows">${items.map(t => finishedRow(t, { where: false })).join("")}</ul>`;
       patch(body, `
-        ${needs.length || ownerItems.length ? section("Needs you", needs.length + ownerItems.length, `<ul class="rows project-needs">${[...needs, ...ownerItems].map(projectNeedsRow).join("")}</ul>`, "section-group") : ""}
-        ${section("In motion", working.length || null, landingHint + (working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true, sub: queueLine(t) })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`))}`);
+        ${awake.length || ownerItems.length ? section("Needs you", awake.length + ownerItems.length, needsRows([...awake, ...ownerItems]), "section-group") : ""}
+        ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${needsRows(sleeping)}</details>` : ""}
+        ${section("In motion", working.length || null, landingHint + (working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true, sub: queueLine(t) })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`))}`, undefined, this.snoozeChanged);
+      this.snoozeChanged = false;
+      body.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
+        const row = button.closest("li"), id = row.dataset.key;
+        button.disabled = true;
+        try {
+          const result = await api(`/api/tasks/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze } });
+          for (const task of [...this.data.tasks, ...store.overview.needs_you, ...store.overview.running]) {
+            if (task.id === id) task.snooze = result.snooze;
+          }
+          repaintSnooze();
+        } catch (error) { row.querySelector('[role="alert"]').textContent = error.message; }
+        finally { button.disabled = false; }
+      }));
       patch(more, `
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true, sub: queueLine(t) }), "rows", "waiting-more")) : ""}
         <p id="project-backlog" data-key="Backlog"><a href="${base}/tickets">Open Backlog and Jira</a></p>

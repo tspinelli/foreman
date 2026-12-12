@@ -1016,6 +1016,9 @@ test('board and project render statuses, actions and backlog from task summaries
     request: 'Full request', plan: 'Full plan', result: 'Full result', owner_notes: 'Full notes',
   } as Task;
   const needs = taskSummary(task);
+  const snooze = { state: task.state, reason: task.needs_you_reason };
+  const sleeping = taskSummary({ ...task, id: 'demo-0006', title: 'Snoozed plan', snooze });
+  const expired = taskSummary({ ...task, id: 'demo-0007', title: 'Expired snooze', snooze: { ...snooze, until: new Date(0).toISOString() } });
   const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
   const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
@@ -1045,10 +1048,10 @@ test('board and project render statuses, actions and backlog from task summaries
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
     'featuresModule = { showFeatures() {} };',
-    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] } }).paint();',
+    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired] } }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
@@ -1068,6 +1071,10 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
+  const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
+  assert.match(awakeRows, /<h2>Needs you<\/h2><span class="n">3<\/span>[\s\S]*Expired snooze[\s\S]*data-snooze="day"/);
+  assert.doesNotMatch(awakeRows, /Snoozed plan/);
+  assert.match(snoozedGroup, /^<summary>Snoozed: 1<\/summary>[\s\S]*Snoozed plan[\s\S]*data-snooze="wake"/);
   assert.match(nodes.get('p-more')!.innerHTML, /href="\/p\/demo\/tickets">Open Backlog and Jira/);
 });
 
@@ -1376,7 +1383,7 @@ test('opened research reports remain reachable on the project page until finishe
       return { id, querySelector: () => ({}), querySelectorAll: () => [] };
     }, title: '' },
     Event, location: { hash: '' }, featureProgress() {}, pdot: () => '',
-    projectNeedsRow: (t: { id: string }) => t.id,
+    snoozed, clearTimeout, projectNeedsRow: (t: { id: string }) => t.id,
     api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
