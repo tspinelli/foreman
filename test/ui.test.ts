@@ -16,6 +16,7 @@ import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { projectTabs } from '../src/ui/project-tabs.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions, planFindings } from '../src/ui/page-plan-approval.js';
+import { decisionRows } from '../src/ui/decision-options.js';
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
@@ -430,7 +431,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
   const store = { pending: new Map(), drafts: new Map(), errors: new Map(), answers: new Map() };
   const actionsHtml = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) +
     source.slice(source.indexOf('function questionsHtml('), source.indexOf('function agentNote(')) + '; actionsHtml',
-    { store, esc, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
+    { store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
   const notice = 'Your local Develop has uncommitted changes, so Foreman left it alone. Pull when ready.';
   const howTo = '<section><h2>How to test it yourself</h2></section>';
   const empty = () => '';
@@ -440,7 +441,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
       latest_events: [{ type: 'landing-local', text: localNotice }, { type: 'done', text: 'Landed.' }] };
     return taskTop({ data, project: { local_base: { text: localNotice } } }, {
       actionsHtml, esc, md: empty, clock: empty, projectName: String, stateWord: String, stateClass: () => 'wait tone-wait',
-      statusSentence: empty, backlogControls: empty, reviewFindings: empty, folderPath: empty, agentNote: empty,
+      statusSentence: (t: any) => t.decision?.headline || '', backlogControls: empty, reviewFindings: empty, folderPath: empty, agentNote: empty,
       taskLinks: empty, taskEditor: empty, featureControls: '', breadcrumb: '', updateHint: '', howTo, tryArea,
       activeRounds: [], reviewGate: null, latestRetry: null, live: false,
       categoryControls: '', trialBadge: '', imagePreview, tnum: String,
@@ -453,17 +454,23 @@ test("the owner's turn shows one action area under the stepper", async () => {
   assert.match(ready, /<p class="hint">Check the result, then accept it or request changes\.<\/p>\s*<div class="action-bar">[\s\S]*?<\/details>\s*<\/div>[\s\S]*?<div class="stage-side">/);
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
   assert.match(css, /, #nav \.count,[^{]+\{[^}]*background: var\(--wait\)/);
+  assert.match(css, /\.action-area\[data-turn\]:not\(:has\([^)]*\.decision-options\)\) \.action-bar \{\s*position: fixed/);
+  assert.match(css, /:is\(\.action-bar, \.decision-options\) button\.quiet:not\(:disabled\) \{ border-color: var\(--button-line\); \}/);
   assert.match(css, /:is\(\.stage-side, \.action-more\) button\[data-act="cancel"\] \{ color: var\(--bad-ink\); \}/);
   assert.doesNotMatch(css, /\.action-more button\[data-act\][^{]*\{[^}]*color: var\(--bad-ink\)/);
   assert.doesNotMatch(ready, /tone-wait|Waiting for your approval/);
   const stuck = render('stuck', { needs_you_reason: 'Build failed.' });
-  const decision = render('decision', { decision: { choices: [{ label: 'Keep the report', effect: 'Save it.' }] } });
+  const decision = render('decision', { decision: { headline: 'Keep this report?', choices: [{ label: 'Keep the report', effect: 'Save it.' }] },
+    stages: [{ name: 'Verify', state: 'done', label: 'Checks complete', checks: [{ key: 'reports', name: 'Report check', status: 'passed' }] },
+      { name: 'You', state: 'waiting on you', waiting_ms: 9 * 86400000 }] });
   const questions = render('questions', { questions: ['Which title?'] });
   for (const html of [ready, stuck, decision, questions]) {
     assert.match(html, /<p class="stage-current hint">Waiting on you for 9 days\.<\/p>\s*<div class="card stage-detail" hidden>/);
   }
   assert.match(stuck, /Stopped and needs you<\/h2><p>Build failed\.<\/p>[\s\S]*?class="primary" data-act="retry"/);
-  assert.match(decision, /Your decision is needed[\s\S]*?class="primary" data-act="choose-0"/);
+  assert.match(decision, /Your decision is needed[\s\S]*?class="rows decision-options"[\s\S]*?data-act="choose-0"[\s\S]*?<details class="adv" id="decision-checks"><summary>Checks so far<\/summary>[\s\S]*?Report check/);
+  assert.equal(decision.split('Keep this report?').length - 1, 1);
+  assert.doesNotMatch(decision, /class="primary" data-act=/);
   assert.match(questions, /Questions for you[\s\S]*?<textarea[\s\S]*?Send answers[\s\S]*?<summary>More/);
   assert.match(render('ready', { feature_work: { action: 'try' } }, '<section id="try-it"></section>'),
     /action-area" data-turn>[\s\S]*?Try the feature[\s\S]*?<summary>More<\/summary>[\s\S]*?Close feature Try it[\s\S]*?id="try-it"/);
@@ -615,7 +622,7 @@ test('task stops explain the failure or question and fill only a recommendation 
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    esc: String, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    esc: String, decisionRows, mergeReady, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const render = (task: any, reason: string, recommendation: object | null) => {
     const stop = taskStop(task, recommendation, reason);
@@ -641,10 +648,19 @@ test('task stops explain the failure or question and fill only a recommendation 
   const decision = render(question, 'What should readers see during a download?', { key: 'choose-0', recovered: 3, total: 3 });
   assert.match(decision, /data-stage-state="wait"[\s\S]*?What should readers see/);
   assert.match(decision, /class="primary" data-act="choose-0"[^>]*>Keep the old guide/);
-  for (const html of [render(failure, 'The download check stopped.', null), render(question, 'What should readers see?', null)]) {
-    assert.match(html, /No recommendation yet/);
-    assert.doesNotMatch(html, /class="primary"/);
-  }
+  const noHistory = render(question, 'What should readers see?', null);
+  assert.doesNotMatch(noHistory, /No recommendation yet|class="primary"/);
+  const stuckWithoutHistory = render(failure, 'The download check stopped.', null);
+  assert.match(stuckWithoutHistory, /No recommendation yet/);
+  assert.doesNotMatch(stuckWithoutHistory, /class="primary"/);
+
+  question.decision.choices.push({ label: 'Show progress', effect: 'Wait for the download' });
+  const optionRows: string[] = [], areaNotes: string[] = [];
+  const stop = taskStop(question, { key: 'choose-1', recovered: 2, total: 3 }, 'What should readers see?');
+  const bar = actions(question, { areaNotes, optionRows, stop, stagePart: 'main' });
+  assert.match(optionRows[0], /<li><div><strong>Show progress<\/strong>[^<]*<span class="hint">Recommended[\s\S]*?Wait for the download[\s\S]*?2 of the last 3 similar stops[\s\S]*?class="primary" data-act="choose-1"[\s\S]*?>Choose this<\/button><\/li><li><div><strong>Keep the old guide/);
+  assert.doesNotMatch(bar, /data-act="choose-\d+"|class="primary"/);
+  assert.doesNotMatch(areaNotes.join(''), /<strong>Show progress<\/strong>:|Keep the old guide/);
 });
 
 test('image previews retain the original source and are labeled buttons', () => {

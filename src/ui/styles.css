@@ -111,7 +111,7 @@ p { margin: 0; }
   #status-chip .short { display: inline; }
 }
 @media (max-width: 40rem) {
-  .action-area[data-turn]:not(:has(.note-box, textarea, details[open] input.path)) .action-bar {
+  .action-area[data-turn]:not(:has(.note-box, textarea, details[open] input.path, .decision-options)) .action-bar {
     position: fixed; inset: auto 0 0; z-index: 6; background: var(--sheet); border-top: 1px solid var(--line);
     padding: var(--s3) var(--s4); max-height: 45vh; overflow-y: auto;
   }
@@ -954,13 +954,19 @@ html { overflow-anchor: none; }
   [data-task-history] { display: inline-block; }
 }
 
+.decision-options li { grid-template-columns: minmax(0, 16rem) minmax(0, 1fr) auto; align-items: center; overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  .decision-options li { grid-template-columns: minmax(0, 1fr); }
+  .decision-options button { min-height: 44px; }
+}
+
 .action-bar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: start; }
 .action-bar > .actions { display: contents; }
 .action-area #try-it button.primary:enabled { background: var(--sheet); border-color: var(--button-line); color: var(--ink); }
 .action-area #try-it button.primary:enabled:hover { border-color: var(--soft); }
 .action-more[open] { flex-basis: 100%; }
 .action-more .actions { margin: 0; }
-.action-bar button.quiet:not(:disabled) { border-color: var(--button-line); }
+:is(.action-bar, .decision-options) button.quiet:not(:disabled) { border-color: var(--button-line); }
 .action-bar > .hint, .action-bar > .note-box { flex-basis: 100%; }
 .action-more > summary { min-height: var(--control-h); align-content: center; }
 .plan-approval > .card { min-width: 0; }

@@ -4,6 +4,7 @@
 import { confirmAction } from "./confirm-dialog.js";
 import { readTryFields } from "./project-fields.js";
 import { installJump } from "./jump.js";
+import { decisionRows } from "./decision-options.js";
 import { mergeReady } from "./stage-rail.js";
 import { snoozed } from "./needs-row.js";
 import { routes } from "./routes.js";
@@ -808,7 +809,7 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, quiet = false, areaNotes, stop, move } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, quiet = false, areaNotes, optionRows, stop, move } = {}) {
   if (stagePart === "merge" && t.merge_review?.checks?.failed?.length) stop = undefined;
   const quietPrimary = !areaNotes && stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
@@ -835,9 +836,10 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
   }
   const busy = store.pending.get(t.id), recommended = stop && list.find(a => a.key === stop.recommendation?.key);
   const primary = areaNotes && stagePart === "main" ? recommended || list.find(a => a.primary) || list[0] : null;
-  const isPrimary = a => areaNotes ? stagePart === "main" && a === primary && !mergeReady(t) : stop ? a === recommended : a.primary;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
+  const rows = optionRows && stagePart === "main" && t.state === "decision" && !open;
+  const isPrimary = a => rows ? false : areaNotes ? stagePart === "main" && a === primary && !mergeReady(t) : stop ? a === recommended : a.primary;
   const accepts = a => ["accept", "accept-anyway"].includes(a.action);
   const acceptNote = move && featuresModule.acceptMoveNote(t, move);
   const disabled = a => busy || accepts(a) && move?.state === "pending";
@@ -862,11 +864,14 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
-    html += `<div class="actions">` + list.map((a) =>
+    const choices = rows ? list.filter(a => /^choose-\d+$/.test(a.key)) : [];
+    if (choices.length) optionRows.push(decisionRows(choices, { taskId: t.id, recommendation: stop?.recommendation, busy, esc }));
+    const buttons = rows ? list.filter(a => !choices.includes(a)) : list;
+    html += `<div class="actions">` + buttons.map((a) =>
       `<button class="${isPrimary(a) && !quietAction(a) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
       detail(moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""))).join("") +
-      (busy && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
-    for (const a of list.filter(a => a.effect)) html += detail(`<p class="hint"><strong>${esc(a.label)}</strong>: ${esc(a.effect)}</p>`);
+      (busy && !choices.length && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
+    for (const a of buttons.filter(a => a.effect)) html += detail(`<p class="hint"><strong>${esc(a.label)}</strong>: ${esc(a.effect)}</p>`);
     if (list[0].hint) html += detail(`<p class="hint">${esc(list[0].hint)}</p>`);
   }
   const err = store.errors.get(t.id);

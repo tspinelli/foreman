@@ -120,6 +120,14 @@ export function checkList(checks, row, classes = "rows", taskChecks = true) {
     ? `<details class="adv"><summary>All ${checks.length} ${checks.length === 1 ? "check" : "checks"} passed</summary>${list}</details>` : list;
 }
 
+function checkRow(check, esc) {
+  return `<li data-key="${esc(check.key)}">
+    <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
+    <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
+    <span class="hint">${esc(checkTime(check))}</span>
+  </li>`;
+}
+
 function checkTime(check) {
   const elapsed = check.duration_ms == null ? "" : duration(check.duration_ms);
   const estimate = check.remaining_ms != null ? `about ${duration(check.remaining_ms)} left`
@@ -169,13 +177,15 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   const id = stage => subject.toLowerCase() + "-stage-" + stage.name.toLowerCase().replaceAll(" ", "-");
   const running = live && stages.find(stage => subject === "Task" && present(stage) && stage.state === "in progress" && !failed(stage) && !stop);
   const showActions = live && running?.name === active && runningActions;
+  const decisionTurn = compact && task.state === "decision";
   const slim = subject === "Task" && task.kind !== "batch";
   let currentLine = "";
   return `<section class="task-stages stack" aria-label="${esc(subject)} progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
     <div class="stage-track${slim ? " stage-steps" : ""}" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
         const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
-        const line = mergeWait(stage) ? mergeReadyHeadline : present(stage) && stop ? `${status}. ${stop.reason}`
+        const line = mergeWait(stage) ? mergeReadyHeadline : decisionTurn && present(stage) ? ownerWait(stage)
+          : present(stage) && stop ? `${status}. ${stop.reason}`
           : labelFor ? labelFor(stage, status) : compact && task.state === "plan-ready" && present(stage) ? "Waiting for your approval"
           : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);
         if (slim && present(stage)) {
@@ -218,13 +228,9 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
           ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
           ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
-          ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
-          ${activeStop ? `<p>${esc(stop.explanation)}</p>${stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
-          ${stage === running && !stage.checks?.length ? "" : checkList(checks, check => `<li data-key="${esc(check.key)}">
-            <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
-            <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
-            <span class="hint">${esc(checkTime(check))}</span>
-          </li>`, "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
+          ${!(decisionTurn && activeStop) && (showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
+          ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
+          ${stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
           ${stage === running ? (showActions ? runningActions() : "") + "</div>" : ""}
         </section>`;
@@ -334,8 +340,12 @@ export function taskTop(page, {
     stop.recommendation = undefined;
   }
   const areaNotes = ownerTurn(t) && !data.feature_review ? [] : null;
-  const acts = actionsHtml(t, { areaNotes, mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop,
+  const optionRows = areaNotes && t.state === "decision" ? [] : null;
+  const acts = actionsHtml(t, { areaNotes, optionRows, mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop,
     label: stop?.setup ? action => action.key === "retry" ? "Run checks again" : action.label : undefined });
+  const checks = optionRows && t.stages?.find(stage => stage.name === "Verify")?.checks;
+  const decisionChecks = checks?.length ? `<details class="adv" id="decision-checks"><summary>Checks so far</summary>
+    ${checkList(checks, check => checkRow(check, esc), "rows stage-checks", false)}</details>` : "";
   const sideActions = actionsHtml(t, { areaNotes, stagePart: "side", stop });
   const turn = Boolean(areaNotes && (approving || acts || sideActions || stop));
   const stageControls = `
@@ -376,6 +386,7 @@ export function taskTop(page, {
       controls: turn ? "" : stageControls, side: turn ? "" : stageSide, compact: turn })}
     ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: acts, more, controls }) : turn ? actionArea({
       ...turnCopy(t, { stop, reason: stageReason, mergeTitle: reviewingMerge && mergeReadyHeadline, hasTarget, pictureStop }), turn: true,
+      lead: (optionRows?.join("") || "") + decisionChecks,
       body: tryArea + controls + stopDetails(t, stop, esc),
       actions: tryLink + mergeLink + acts, more,
     }) + howTo : skipped ? actionArea({ title: "Your local branch was not updated",

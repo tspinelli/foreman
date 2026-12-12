@@ -22,7 +22,7 @@ export function taskStop(task, recommendation, status) {
     : failed ? `${failed.name} did not pass${failed.rounds ? ` after ${failed.rounds} fix ${failed.rounds === 1 ? "attempt" : "attempts"}` : ""}. ${detail && !summary.includes(detail) && detail.length <= 160 ? detail : "See the check statuses below."}`
       : "Foreman stopped here and needs you to choose what happens next.";
   return { reason, explanation, recommendation, setup, fullReason: reason !== status ? status : "",
-    hint: (action, esc) => stopActionHint(action, recommendation, esc) };
+    hint: (action, esc) => task.state === "decision" ? "" : stopActionHint(action, recommendation, esc) };
 }
 
 function stopActionHint(action, recommendation, esc) {

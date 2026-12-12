@@ -42,10 +42,10 @@ export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureSto
   };
 }
 
-export function actionArea({ title, why, todo, body = "", actions = "", more = "", turn = false }) {
+export function actionArea({ title, why, todo, lead = "", body = "", actions = "", more = "", turn = false }) {
   return `<section class="card stack action-area"${turn ? " data-turn" : ""}>
     <h2>${esc(title)}</h2>${why ? `<p>${esc(why)}</p>` : ""}${todo ? `<p class="hint">${esc(todo)}</p>` : ""}
-    ${actions || more ? `<div class="action-bar">${actions}${more ? `<details class="adv action-more"><summary>More</summary>${more}</details>` : ""}</div>` : ""}
+    ${lead}${actions || more ? `<div class="action-bar">${actions}${more ? `<details class="adv action-more"><summary>More</summary>${more}</details>` : ""}</div>` : ""}
     ${body}
   </section>`;
 }

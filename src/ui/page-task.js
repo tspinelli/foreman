@@ -450,7 +450,7 @@ export const task = {
       const pages = {
         overview: () => `${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${reviewNotes(this.data.review_notes)}
-          ${!t.result?.trim() && !t.owner_notes?.trim() && !Object.values(this.data.review_notes || {}).some(notes => notes.length) ? '<p class="empty">The result appears here when the work is done.</p>' : ""}
+          ${t.state !== "decision" && !t.result?.trim() && !t.owner_notes?.trim() && !Object.values(this.data.review_notes || {}).some(notes => notes.length) ? '<p class="empty">The result appears here when the work is done.</p>' : ""}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: () => `${section("Checks", null, visibleGates.length ? checkList(visibleGates, g => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
