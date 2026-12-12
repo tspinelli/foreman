@@ -117,13 +117,32 @@ async function writeDemo(destination: string) {
       text: 'The pages in Saved work offline after their download finishes.', reply_to: 'demo-earlier' });
     await store.archiveChat('project', 'field-guide');
     const now = new Date().toISOString();
+    const reviewed = now.slice(0, 10);
+    const sonnet = { agent: 'claude' as const, model: 'sonnet' }, opus = { agent: 'claude' as const, model: 'opus' };
+    const change = { scope: 'all', step: 'plan', before: 'inherited', was: opus, after: sonnet };
+    const reason = 'Choose this setting because more tasks were accepted without changes.';
+    const entry = { id: 'demo-planning', key: 'demo-planning', when: now, title: 'Task-kind model settings', by: 'you', source: 'rules' };
+    const guidance = { reviewed, checked: now, proposals: [] };
+    await store.writeTuningSettings({ model_rules_by_category: { ui: { plan: sonnet }, tests: { plan: sonnet } } });
+    await atomicWrite(await store.path('tuning.json'), JSON.stringify({
+      remembered: [], guidance: { ...guidance, notes: `The review used the vendor model guides on ${reviewed}. Their examples cover planning and coding. Plan mode stopped writing a plan file and none was needed for this read-only research. Models missing from the catalog were left out. Benchmark tasks differ from your projects.` },
+      history: [{ ...entry, why: reason + ' ' + reason, changes: ['ui', 'tests'].map(category => ({ ...change, category })) }],
+    }));
+    const projectReason = 'The model handled multi-step logic plans well in this project.';
+    await atomicWrite(await store.path('projects', 'ibird-react', 'tuning.json'), JSON.stringify({
+      remembered: [], guidance: { ...guidance, summary: 'Keep the current planning model for app logic.', notes: {
+        sources: [`Vendor model guides, read ${reviewed}.`], inference: ['The planning examples resemble this project’s logic tasks.'],
+        left_out: ['Preview models are unavailable in the project catalog.'], vendor_changes: ['No relevant changes in the release notes reviewed.'],
+        caveats: ['Published benchmarks cover different tasks from this project.'],
+      } }, history: [{ ...entry, why: projectReason, changes: [{ ...change, category: 'logic', why: projectReason }] }],
+    }));
     await store.saveChat('project', 'field-guide', { id: 'demo-chat', t: now, role: 'you', state: 'answered',
       text: 'How could we make downloads easier to find?' });
     await store.saveChat('project', 'field-guide', { id: 'demo-chat-reply', t: now, role: 'agent', state: 'answered',
       reply_to: 'demo-chat', text: 'The Saved screen is a good place to show which guides are ready to read offline.',
       suggestions: [{ type: 'task', title: 'Show download status on saved guides', request: 'Show a short download status on each saved guide. Check that it remains visible offline.' }] });
     const bird = await store.getProject('ibird-react');
-    await store.writeProject({ ...bird, repo: '/private/tmp/foreman-demo-ibird-react', release_launch_check: true, try: [
+    await store.writeProject({ ...bird, model_rules_by_category: { logic: { plan: sonnet } }, repo: '/private/tmp/foreman-demo-ibird-react', release_launch_check: true, try: [
       { name: 'iPhone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' },
       { name: 'iPad', full: 'just sim-ipad', fast: 'npx expo start --dev-client' },
       { name: 'iPhone Duo', full: 'just sim-duo', fast: 'npx expo start --dev-client' },

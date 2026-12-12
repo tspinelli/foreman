@@ -30,7 +30,7 @@ export function clearedRule(global, own, row, column, kind) {
   return { rule: projectLarge || general, label: projectLarge ? "Same as this project's medium or large" : "Same as global" };
 }
 
-function describe(rule) {
+export function describe(rule) {
   return `${agents[rule.agent]} ${rule.model || "default"}, ${efforts[rule.effort || ""].toLowerCase()}`;
 }
 

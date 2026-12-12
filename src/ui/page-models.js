@@ -3,6 +3,7 @@ import { patch } from "./app.js";
 import { api, esc } from "./view-helpers.js";
 import { changeSentence, ruleText } from "./insights.js";
 import { proposalsHtml } from "./model-proposals.js";
+import { describe } from "./model-table.js";
 
 const steps = { plan: "Planning", execute: "Coding", review: "Review" };
 
@@ -27,6 +28,43 @@ function sourceLink(s) {
 
 function guidanceFor(row, data) {
   return data.guidance?.proposals.find(p => p.category === row.category && p.step === row.step && (p.key || ruleText(p.to) === ruleText(row.current)));
+}
+
+function sentences(text) {
+  return text.trim().split(/(?<=[.!?])\s+|[\r\n]+/).filter(Boolean);
+}
+
+function reviewDetails(guidance) {
+  const count = guidance.proposals.filter(p => p.key).length;
+  const summary = guidance.summary || (count
+    ? `The review suggests ${count} ${count === 1 ? "change" : "changes"}. Each one is listed under its kind of task.`
+    : "The review suggests no changes to your current settings.");
+  const groups = { sources: "Sources read", inference: "What is inference", left_out: "Left out and why", vendor_changes: "Recent vendor changes", caveats: "Caveats" };
+  let notes = "";
+  if (typeof guidance.notes === "string") {
+    const lines = sentences(guidance.notes);
+    for (let i = 0; i < lines.length; i += 2) notes += `<p>${esc(lines.slice(i, i + 2).join(" "))}</p>`;
+  } else {
+    for (const [key, label] of Object.entries(groups)) {
+      const items = guidance.notes?.[key];
+      if (items?.length) notes += `<h4>${label}</h4><ul>${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>`;
+    }
+  }
+  return `<div class="prose"><p>${esc(summary)}</p></div>
+    ${notes ? `<details class="adv" id="kind-review-notes"><summary>Review notes</summary><div class="prose">${notes}</div></details>` : ""}`;
+}
+
+function historyDetails(entry, rows) {
+  const firstReason = entry.changes[0]?.why;
+  const sharedReason = firstReason && entry.changes.every(c => c.why === firstReason) ? firstReason : "";
+  const changes = entry.changes.map(c => {
+    const label = rows.find(r => r.category === c.category)?.label || c.category;
+    const before = c.was ?? c.before;
+    const change = c.category ? `${label} ${steps[c.step].toLowerCase()}: ${before === "inherited" ? "Inherited setting" : describe(before)} changed to ${describe(c.after)}` : changeSentence(c);
+    return `<p>${esc(change)}</p>${c.why && !sharedReason ? `<p class="hint">${esc(c.why)}</p>` : ""}`;
+  }).join("");
+  const reason = entry.trial ? entry.why : sharedReason || (entry.changes.some(c => c.why) ? "" : [...new Set(sentences(entry.why))].join(" "));
+  return `<div class="prose">${changes}${reason ? `<p class="hint">${esc(reason)}</p>` : ""}</div>`;
 }
 
 function availableKeys(data) {
@@ -85,13 +123,13 @@ export async function mountKindModels(host, project, initial, changed) {
         const rows = data.rows.filter(r => r.category === category);
         return `<details class="adv" id="kind-${esc(category)}"><summary>${esc(rows[0].label)}</summary><ul class="rows">${rows.map(r => rowHtml(r, data, project, models.length && !data.trial)).join("")}</ul></details>`;
       }).join("")}</div>
-      <h3>Agent guidance</h3><button type="button" data-action="review">Ask an agent to review these settings</button>
-      ${data.guidance ? `<p class="hint">Reviewed ${esc(data.guidance.reviewed)}</p><p>${esc(data.guidance.notes)}</p>` : ""}
+      <h3>Agent guidance</h3><div class="actions compact"><button type="button" data-action="review">Ask an agent to review these settings</button>
+      ${data.guidance ? `<span class="hint">Last reviewed ${esc(new Date(data.guidance.reviewed).toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" }))}</span>` : ""}</div>
+      ${data.guidance ? reviewDetails(data.guidance) : ""}
       ${project ? `<details class="adv" id="kind-comparison"><summary>Compare models on new tasks</summary><div class="form">${comparison(data, models)}</div></details>` : ""}
       <details class="adv" id="kind-history"><summary>Changes made (${data.history.length})</summary>
       ${data.history.length ? `<ul class="rows">${[...data.history].reverse().map(h => `<li><div><strong>${esc(h.title)}</strong><p class="hint">${esc(new Date(h.when).toLocaleString())}, ${h.by === "auto" ? "Foreman" : "You"}</p>
-        <p>${esc(h.why)}</p>
-        ${h.changes.map(c => `<p>${c.category ? esc(data.rows.find(r => r.category === c.category)?.label || c.category) + ", " : ""}${esc(c.category ? steps[c.step] + ", " + ruleText(c.was || c.before) + " changed to " + ruleText(c.after) : changeSentence(c))}</p>`).join("")}
+        ${historyDetails(h, data.rows)}
         ${h.undone ? '<span class="soft">Undone</span>' : h.trial ? "" : `<button type="button" class="quiet" data-action="undo" data-id="${esc(h.id)}">Undo</button>`}</div></li>`).join("")}</ul>` : '<p class="empty">No changes recorded.</p>'}</details><p class="hint" role="status" data-kind-status></p>`, undefined, immediate);
     for (const i of [0, 1]) {
       const picker = host.querySelector(`[name="model-${i}"]`);

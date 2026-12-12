@@ -179,6 +179,35 @@ test('agent settings review accepts JSON wrapped in prose and a code fence', asy
   assert.equal(result.notes, 'ok');
 });
 
+test('structured guidance keeps owner notes and records a shared Apply all reason once', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  await reported(store);
+  const reviewed = '2025-01-01', why = 'Suitable for short planning tasks.';
+  const proposals = ['ui', 'logic'].map(category => ({ category, step: 'plan', ...claude('sonnet'), effort: 'low', why,
+    sources: [{ url: 'https://example.com/models', title: 'Model guide', date: reviewed }] }));
+  const summary = 'Use Sonnet for interface and logic plans.';
+  const notes = {
+    sources: ['Read the model guide.', 'Anthropic tool use guide, read for this review.'],
+    vendor_changes: ['Codex sandbox modes changed on 2026-11-02.', 'The Codex sandbox now blocks network I/O (2026-11-02).',
+      'Claude Code plan mode stopped writing a plan file on 2026-11-02.'],
+    caveats: ['Benchmarks cover different tasks.'],
+  };
+  const reply = { reviewed, summary, proposals, notes: { ...notes, sources: [...notes.sources, 'I could not use the web tool during this review.'],
+    caveats: ['Plan mode stopped writing a plan file.', 'Plan mode was active, so nothing was edited.',
+      'The sandbox refused network access.', ...notes.caveats] } };
+  await reviewTuning(store, 'ibird-react', async () => ({
+    exit: 0, parser: { final: JSON.stringify(reply), tokens: { input: 10, output: 2, cached: 1 }, sessionId: 'test' },
+  } as any));
+  const guidance = (await tuningJournal(store, 'ibird-react')).guidance!;
+  assert.equal(guidance.summary, summary);
+  assert.deepEqual(guidance.notes, notes);
+  const applied = await json('/api/projects/ibird-react/tuning/apply', 'POST', { keys: guidance.proposals.map(p => p.key) });
+  assert.equal(applied.status, 200);
+  const [entry] = (await tuningJournal(store, 'ibird-react')).history;
+  assert.deepEqual(entry.changes.map(c => c.why), [why, why]);
+  assert.equal(entry.why, why);
+});
+
 test('worker prompts keep rules before task text', async t => {
   const { store } = await fixture(t);
   const task = await evidence(store), p = await store.getProject('ibird-react');
