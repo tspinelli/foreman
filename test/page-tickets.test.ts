@@ -34,7 +34,7 @@ test('the work tabs and shared selection bar show counts, modes and destinations
   assert.match(bar, /Project base \(main\)/);
   assert.match(bar, /value="feature\/search">Search/);
   assert.match(bar, /New feature name/);
-  assert.match(bar, /class="primary"[^>]*>Start these/);
+  assert.match(bar, /class="primary"[^>]*>Start 3 selected/);
 
   const saved = { backlog: true, state: 'inbox', created: '2026-11-27' };
   const large = { ...saved, id: 'large', title: 'Large', size: 'large', rank: 1 };
@@ -45,6 +45,7 @@ test('the work tabs and shared selection bar show counts, modes and destinations
   const reordered = orderedBacklog([{ ...large, rank: 0, backlog_ordered: true }, waiting, small]);
   assert.deepEqual(reordered.map(task => task.id), ['large', 'waiting', 'small']);
   const rows = backlogHtml(backlog, { batchPicks: new Set(['large']), busy: false }, new Set(), { esc: String, visible: [large] });
+  assert.match(rows, /<button type="button" data-backlog-start="large"[^>]*>Start<\/button>/);
   assert.match(rows, /draggable="true"/);
   assert.match(rows, /data-batch-pick="large"[^>]*checked/);
   assert.match(rows, /data-backlog-move="1"/, 'filtered rows retain their full backlog positions');

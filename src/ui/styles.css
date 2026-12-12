@@ -87,6 +87,7 @@ p { margin: 0; }
 #jump-list [aria-selected="true"] { color: var(--rail-ink); background: var(--rail-current); }
 #jump-list [role="option"]:hover { text-decoration: underline; }
 .knowledge-results { overflow-wrap: anywhere; }
+.knowledge-results li > details { grid-column: 1 / -1; }
 .knowledge-results p { max-width: var(--prose); }
 .search-match { color: var(--ink); text-decoration: underline; }
 .wordmark { font: 600 var(--fs-4)/1 var(--font-ui); color: var(--rail-ink); display: inline-flex; align-items: center; gap: 0.5rem; letter-spacing: -0.02em; flex: none; }
@@ -240,7 +241,7 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
 .rows .t { font-weight: 600; color: var(--ink); }
 .update-list li { display: block; padding-block: var(--s2); }
 .update-list li + li { border: 0; }
-.update-list a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.knowledge-results .result-title, .update-list a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .backlog-rows > li {
   grid-template-columns: var(--s4) var(--s5) auto minmax(0, 1fr) auto;
   gap: 0 var(--s2);
@@ -248,7 +249,7 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
   align-items: center;
 }
 .backlog-handle { grid-column: 1; color: var(--soft); cursor: grab; }
-.backlog-pick { grid-column: 2; }
+.backlog-rows .queue-pick { grid-column: 2; }
 .backlog-rows .tnum { grid-column: 3; }
 .backlog-rows .backlog-title {
   grid-column: 4; color: var(--ink); overflow-wrap: anywhere;
@@ -554,6 +555,7 @@ details.more[open] { padding: 0; display: block; }
 .rows .tk-view { margin-top: var(--s4); padding: var(--s5); background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sm); color: var(--ink); font-size: var(--fs-3); }
 
 /* Project settings share one submit, connections save within their own cards. */
+.project-form .field-row:has(#pf-path) { max-width: var(--prose); }
 .project-form, #pf-rest, details.adv > .form { gap: var(--s6); }
 .workflow { border-top: 1px solid var(--line); padding-top: var(--s5); }
 #pf-jira-opts { display: grid; gap: var(--s4); }
@@ -614,7 +616,8 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .tool strong { flex-wrap: wrap; gap: var(--s1); }
 .tnum { font: var(--fs-1)/1.4 var(--font-mono); color: var(--soft); white-space: nowrap; font-weight: 400; }
 .jira-key { font: 600 var(--fs-2)/1.5 var(--font-mono); color: var(--ink); }
-.queue-tools { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--s4); }
+.queue-tools { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s4); }
+.queue-find { width: min(100%, 18rem); }
 .queue-tools > div { min-width: 0; }
 .queue-tools input, .queue-fields select { display: block; width: 100%; min-width: 0; }
 .grid.queue-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
@@ -641,15 +644,18 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
   .rows { padding-inline: var(--s4); }
   .rows li { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
   .backlog-rows > li {
-    grid-template-columns: var(--s4) var(--s5) minmax(0, 1fr) auto;
+    grid-template-columns: repeat(2, var(--control-h)) minmax(0, 1fr);
     gap: 0 var(--s1);
     padding-bottom: var(--s2);
   }
+  .queue-find { width: 100%; }
+  .knowledge-results :is(.result-title, summary), .backlog-rows :is(.backlog-title, .backlog-handle) { min-height: var(--control-h); align-content: center; }
+  #queue-rows .queue-pick { display: grid; place-items: center; margin: 0; min-width: var(--control-h); }
   .backlog-rows .queue-meta { grid-column: 1 / -1; }
-  .backlog-rows .tnum { overflow: hidden; text-overflow: ellipsis; }
-  .backlog-rows .actions { grid-column: 4; grid-row: 1; }
+  .result-title span { display: block; }
+  .backlog-rows .actions { grid-column: 1 / -1; grid-row: 3; }
   .backlog-rows .backlog-title {
-    grid-column: 1 / -1; grid-row: 2; white-space: normal; overflow-wrap: anywhere;
+    grid-column: 1 / -1; grid-row: 2;
   }
   .rows li > .state, .rows li > .meta { justify-self: start; white-space: normal; }
   .rows .sub { margin: 0; }

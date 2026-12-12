@@ -1,3 +1,4 @@
+import { projectTabs } from "./project-tabs.js";
 import { backlogHtml, bindBacklog } from "./backlog-rows.js";
 import { compactStageRail } from "./stage-rail.js";
 import { imagePreview } from "./ui-helpers.js";
@@ -51,7 +52,7 @@ export function selectionBar({ count, mode, feature, features, name, autoPlan, j
     </div>
     ${feature === "new" ? `<div><label for="queue-name">New feature name</label><input id="queue-name" type="text" maxlength="100" required value="${esc(name)}"></div>` : ""}
     ${jiraCount && mode !== "batch" ? `<details class="adv"><summary>Jira plan approval</summary><label class="pick"><input id="queue-auto" type="checkbox" role="switch" ${autoPlan ? "checked" : ""}> Don't stop for me to approve each Jira plan</label></details>` : ""}
-    <div><button type="submit" class="primary" ${busy || mode === "batch" && (count < 2 || count > 10) ? "disabled" : ""}>${busy ? "Starting…" : "Start these"}</button></div>
+    <div><button type="submit" class="primary" ${busy || mode === "batch" && (count < 2 || count > 10) ? "disabled" : ""}>${busy ? "Starting…" : `Start ${count} selected`}</button></div>
   </form>`;
 }
 
@@ -62,8 +63,8 @@ function backlogMeta(task, tasks, before) {
     : task.feature_work ? "Feature work" : "Ready";
   const source = task.jira_key ? task.jira_key : task.from_research ? "From research" : task.follow_up ? "Follow-up" : `Saved ${when(task.created)}`;
   return `<div class="queue-meta hint"><span>${esc(source)}</span><span>${esc(status)}</span>
-    ${task.size ? `<span>${esc(task.size[0].toUpperCase() + task.size.slice(1))}</span>` : ""}
-    ${task.feature ? `<span>${esc(task.feature.replace(/^feature\//, ""))}</span>` : ""}${compactStageRail(task.stages, esc)}</div>`;
+    ${task.size ? `<span>Size: ${esc(task.size)}</span>` : ""}
+    ${task.feature ? `<span>${esc(task.feature.replace(/^feature\//, ""))}</span>` : ""}${task.started_at ? compactStageRail(task.stages, esc) : ""}</div>`;
 }
 
 function jiraAge(ticket) {
@@ -131,7 +132,7 @@ export const tickets = {
           });
           return `<li data-key="${esc(k.key)}">
         <div class="queue-item">
-          ${pick ? `<input type="checkbox" data-pick="${esc(pick)}" ${backlogItem ? "data-backlog-jira" : ""} aria-label="Pick ${esc(k.key + " " + k.title)}" ${picks.has(pick) ? "checked" : ""} ${this.busy ? "disabled" : ""}>` : ""}
+          ${pick ? `<label class="pick queue-pick"><input type="checkbox" data-pick="${esc(pick)}" ${backlogItem ? "data-backlog-jira" : ""} aria-label="Pick ${esc(k.key + " " + k.title)}" ${picks.has(pick) ? "checked" : ""} ${this.busy ? "disabled" : ""}></label>` : ""}
           <details class="adv queue-ticket" data-ticket="${esc(k.key)}" ${this.openTicket === k.key ? "open" : ""} ${this.openTicket === k.key && this.ticketData[k.key] ? "" : "data-loading"}>
             <summary>${esc(k.title)}</summary>
             ${this.openTicket === k.key ? `<div class="tk-view">${ticketView(this.p, this.ticketData[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}
@@ -232,8 +233,9 @@ export const tickets = {
       this.destination = "base";
       this.backlogLimit = 20;
       const { view, pdot } = this.ui;
-      view.innerHTML = `<header class="page-head"><p><a href="${this.base}">${pdot(p)}<span id="queue-project">${esc(this.ui.projectName(p))}</span></a></p><h1>Backlog and Jira</h1></header>
-        <div class="queue-tools"><div id="queue-tabs"></div><div><label for="queue-find">Find</label><input type="search" id="queue-find" aria-describedby="queue-find-hint"><p id="queue-find-hint" class="hint">Filter items in this tab.</p></div></div>
+      view.innerHTML = `<header class="page-head"><p><a href="${this.base}">${pdot(p)}<span id="queue-project">${esc(this.ui.projectName(p))}</span></a></p><h1>Backlog and Jira</h1>
+          <nav id="queue-project-tabs" class="project-tabs" aria-label="Project pages"></nav></header>
+        <div class="queue-tools"><div id="queue-tabs"></div><div class="queue-find"><label for="queue-find">Find</label><input type="search" id="queue-find" aria-describedby="queue-find-hint"><p id="queue-find-hint" class="hint">Filter items in this tab.</p></div></div>
         <p class="hint" id="queue-intro"></p><div id="queue-bar"></div><div id="queue-message" aria-live="polite"></div>
         <div id="queue-rows" class="stack"><p class="hint" role="status">Loading work…</p></div>`;
       view.querySelector("#queue-find").oninput = event => {
@@ -256,6 +258,8 @@ export const tickets = {
           if (!this.taskLookup.has(id) && this.ui.knownTasks.has(id)) this.taskLookup.set(id, this.ui.knownTasks.get(id));
         }
         this.data = data;
+        const { view, patch, store, unreadFor } = this.ui;
+        patch(view.querySelector("#queue-project-tabs"), projectTabs({ base: this.base, p: this.p, current: "tickets", tasks: data.tasks, esc, store, unreadFor }));
         this.error = null;
         if (data.project.release && !this.nextBuildRequest) {
           this.nextBuildRequest = api(`${this.apiPath}/release`);

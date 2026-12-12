@@ -8,8 +8,8 @@ export const projectNew = {
       view.innerHTML = `<div class="page-head">${trail()}<h1>Add a project</h1>
         <p class="lede">Point Foreman at a folder on this Mac that is a git repository. It works in its own copies and never touches your checkout.</p></div>
         <form class="form project-form" id="pf" autocomplete="off">
-          <div class="card form"><h2>Project folder</h2><div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" id="pf-check">Check folder</button></div>
-            <p class="hint" id="pf-check-msg">Drop a folder here, choose one, or make a new one with the chooser's New Folder button. Foreman reads it to suggest the settings below.</p><div id="pf-init"></div></div></div>
+          <div class="card form"><h2>Project folder</h2><div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" class="primary" id="pf-check">Check folder</button></div>
+            <p class="hint" id="pf-check-msg">Drop a folder here, choose one, or make a new one with the chooser's New Folder button. Then press Check folder.</p><div id="pf-init"></div></div></div>
           <div id="pf-rest"></div>
         </form>`;
       const run = async () => {
@@ -31,6 +31,7 @@ export const projectNew = {
           }
           else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
         } catch (e) { msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
+        btn.classList.toggle("primary", !this.check);
         btn.disabled = false; btn.textContent = "Check folder";
         document.getElementById("pf-rest").innerHTML = this.check ? `<section class="card form" id="pf-found"></section>` + projectFields(setupModule.setupProject(this.check), this.check.branches) + `<div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div>` : "";
         if (this.check) setupModule.mountSetup(document.getElementById("pf-found"), { api, mountDiff, folder: () => this.check.repo + (this.check.subdir ? "/" + this.check.subdir : ""), initial: this.check.suggestion, adding: true });

@@ -13,6 +13,7 @@ import { acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, tas
 import { retryNote } from '../src/ui/stop-actions.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
+import { projectTabs } from '../src/ui/project-tabs.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions, planFindings } from '../src/ui/page-plan-approval.js';
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
@@ -593,16 +594,20 @@ test('knowledge results group tasks first, render safe matches and disclose over
     href: '/p/trial/notes/reading.md', snippet: '<bird> guide', matches: [[1, 5]] };
   const task = { ...note, kind: 'task', title: 'Repair the guide', doc: 'task:trial-0001',
     href: '/t/trial-0001', state: 'stuck' };
-  const html = searchResults([note, task, ...Array(5).fill(note)], {
+  const reportTask = { ...task, doc: 'task:trial-0002', group: note.doc, title: 'Research question', state: 'done' };
+  const { html, count } = searchResults([reportTask, note, task, ...Array(4).fill(note)], {
     esc: (value: string) => value.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
     projectName: () => 'Trial',
     pdot: () => '<span class="pdot" aria-hidden="true"></span>',
   });
 
-  assert.match(html, /<h2>Tasks<\/h2>[\s\S]*trial-0001 Repair the guide[\s\S]*class="state bad">Stuck[\s\S]*<h2>Notes and research<\/h2>/);
+  assert.match(html, /<h2>Tasks<\/h2>[\s\S]*<span>trial-0001<\/span> Repair the guide<\/a>[\s\S]*class="state bad">Stuck[\s\S]*<h2>Notes and research<\/h2>/);
   assert.match(html, /&lt;<strong class="search-match">bird<\/strong>&gt; guide/);
   assert.match(html, /class="pdot" aria-hidden="true"><\/span> Trial/);
-  assert.match(html, /<details class="adv"><summary>Show 1 more<\/summary>[\s\S]*Reading notes/);
+  assert.equal(count, 2);
+  assert.equal(html.match(/href="\/p\/trial\/notes\/reading.md"/g)?.length, 1);
+  assert.doesNotMatch(html, /Research question/);
+  assert.match(html, /<details class="adv"><summary>Show 4 more passages<\/summary><p class="sub">/);
 });
 
 test('task stops explain the failure or question and fill only a recommendation backed by history', async () => {
@@ -1051,7 +1056,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired] } }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    projectTabs, clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
@@ -1383,7 +1388,7 @@ test('opened research reports remain reachable on the project page until finishe
       return { id, querySelector: () => ({}), querySelectorAll: () => [] };
     }, title: '' },
     Event, location: { hash: '' }, featureProgress() {}, pdot: () => '',
-    snoozed, clearTimeout, projectNeedsRow: (t: { id: string }) => t.id,
+    projectTabs, snoozed, clearTimeout, projectNeedsRow: (t: { id: string }) => t.id,
     api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,

@@ -29,3 +29,14 @@ test('knowledge search can include stuck tasks with titles, states and matching 
   assert.equal(match.state, 'stuck');
   assert.deepEqual(match.matches.map(([start, end]) => match.snippet.slice(start, end)), ['eclipses']);
 });
+
+test('finished research keeps task and report passages in the saved note group', async t => {
+  const { store } = await fixture(t);
+  const note = 'research/calendar.md';
+  await store.writeNote('trial', note, '# Calendar\n\nThe solstice is in December.');
+  const task = await store.createTask('trial', { kind: 'research', title: 'Check the date', request: '' });
+  await store.updateTask(task.id, current => ({ ...current, state: 'done', result: 'Confirmed the winter solstice.', research: { note } }));
+  const matches = await searchKnowledge(store, { project: 'trial', q: 'solstice' });
+  assert.deepEqual(new Set(matches.map(item => item.doc)), new Set([note, 'task:' + task.id]));
+  assert.ok(matches.every(item => item.group === note));
+});

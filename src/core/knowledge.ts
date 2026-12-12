@@ -6,8 +6,8 @@ import type { ForemanStore } from './store.ts';
 
 type Kind = 'note' | 'research' | 'map' | 'task';
 type SearchState = Extract<Task['state'], 'done' | 'stuck'>;
-type Doc = { state?: SearchState; doc: string; kind: Kind; title: string; content: string; updated: string };
-type Passage = { title: string; state?: SearchState; doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
+type Doc = { state?: SearchState; group?: string; doc: string; kind: Kind; title: string; content: string; updated: string };
+type Passage = { title: string; state?: SearchState; group?: string; doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
 type Index = { fingerprint: string; passages: Passage[]; frequencies: Record<string, number>; length: number };
 
 async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]> {
@@ -16,10 +16,13 @@ async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]>
     doc: n.file, kind: n.file.startsWith('map/') ? 'map' : n.file.startsWith('research/') ? 'research' : 'note',
     title: /^#\s+(.+)$/m.exec(n.content)?.[1] || n.file.replace(/\.md$/, ''), content: n.content, updated: n.updated,
   }));
+  const noteFiles = new Set(notes.map(n => n.file));
   for (const task of tasks) {
     if (task.state !== 'stuck' && (task.state !== 'done' || !task.result.trim())) continue;
     const content = task.state === 'stuck' ? [task.needs_you_reason, task.request, task.result].filter(Boolean).join('\n\n') : task.result;
-    docs.push({ doc: 'task:' + task.id, kind: 'task', title: task.title, content, updated: task.updated, state: task.state });
+    const note = task.research?.note;
+    const group = task.state === 'done' && note && noteFiles.has(note) ? note : undefined;
+    docs.push({ group, doc: 'task:' + task.id, kind: 'task', title: task.title, content, updated: task.updated, state: task.state });
   }
   return docs;
 }
@@ -46,7 +49,7 @@ function passages(doc: Doc): Passage[] {
       const terms: Record<string, number> = Object.create(null);
       const termsList = tokens([doc.doc, doc.title === heading ? '' : doc.title, heading, text].join(' '));
       for (const term of termsList) terms[term] = (terms[term] || 0) + 1;
-      result.push({ doc: doc.doc, kind: doc.kind, title: doc.title, state: doc.state, heading, text, terms, length: termsList.length });
+      result.push({ group: doc.group, doc: doc.doc, kind: doc.kind, title: doc.title, state: doc.state, heading, text, terms, length: termsList.length });
       rest = rest.slice(end).trimStart();
     }
     paragraph = '';
@@ -123,7 +126,7 @@ export async function searchKnowledge(store: ForemanStore, { q, project, limit =
     const matches = Array.from(snippet.matchAll(/[\p{L}\p{N}]+/gu))
       .filter(match => terms.includes(stem(match[0].toLowerCase())) || queryWords.has(match[0].toLowerCase()))
       .map(match => [match.index, match.index + match[0].length]);
-    results.push({ project, kind: p.kind, doc: p.doc, title: p.title, state: p.state, heading: p.heading, snippet, matches, href, score });
+    results.push({ project, group: p.group || p.doc, kind: p.kind, doc: p.doc, title: p.title, state: p.state, heading: p.heading, snippet, matches, href, score });
   }
   results.sort((a, b) => b.score - a.score);
   if (!documents) return results.slice(0, limit);

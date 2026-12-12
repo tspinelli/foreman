@@ -1,3 +1,4 @@
+import { projectTabs } from "./project-tabs.js";
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, paintNav } from "./app.js";
 import { needsRow, snoozed } from "./needs-row.js";
 import { compactStageRail } from "./stage-rail.js";
@@ -305,14 +306,8 @@ export const project = {
       patch(document.getElementById("p-name"), esc(project.name)); document.title = project.name + " — Foreman";
       patch(document.getElementById("p-dot"), pdot(this.p));
       const base = `/p/${encodeURIComponent(this.p)}`;
-      const tab = (href, name, count) => `<a href="${esc(href)}">${name}${count ? ` (${count})` : ""}</a>`;
       const ownerItems = (store.overview.waiting || []).filter(item => item.project === this.p);
-      patch(document.getElementById("p-tools"), `<a href="${base}" aria-current="page">Tasks</a>
-        ${tab(base + "/tickets", "Backlog and Jira", tasks.filter(t => t.backlog).length)}
-        ${tab(base + "/chat", "Chat", unreadFor("project", this.p))}
-        ${tab(base + "/notes", "Notes")}
-        ${tab(base + "/context", "Context", (store.overview.proposals || []).filter(p => p.project === this.p).length)}
-        ${tab(base + "/graph", "Graph")}${tab("/usage?project=" + encodeURIComponent(this.p), "Usage")}${tab(base + "/settings", "Settings")}`);
+      patch(document.getElementById("p-tools"), projectTabs({ base, p: this.p, current: "tasks", tasks, esc, store, unreadFor }));
       const releaseHost = document.getElementById("p-release");
       releaseHost.hidden = !project.release;
       if (project.release) patch(releaseHost, projectRelease(base + "/release", this.releaseData, this.data.release_count ?? 0, this.releaseError));

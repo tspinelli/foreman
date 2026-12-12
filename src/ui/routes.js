@@ -71,7 +71,7 @@ export const pagePaths = {
 
 // List only actions that change the demo's own data.
 export const pageActions = {
-  "tickets": { "label": "Start these", "pick": "[data-batch-pick]", "count": 2, "press": "#queue-start button[type=\"submit\"]" }
+  "tickets": { "label": "Start 2 selected", "pick": "[data-batch-pick]", "count": 2, "press": "#queue-start button[type=\"submit\"]" }
 };
 
 export const ownScreenFiles = {

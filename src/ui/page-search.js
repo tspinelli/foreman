@@ -30,21 +30,35 @@ function matchedSnippet({ snippet, matches }, esc) {
 }
 
 export function searchResults(items, { esc, projectName, pdot }) {
+  const byDocument = new Map();
+  for (const item of items) {
+    const group = item.group || item.doc;
+    const key = JSON.stringify([item.project, group]);
+    if (!byDocument.has(key)) byDocument.set(key, { heading: item, passages: [] });
+    const result = byDocument.get(key);
+    if (item.doc === group && result.heading.doc !== group) result.heading = item;
+    result.passages.push(item);
+  }
+  const results = [...byDocument.values()];
   const groups = [
-    ["Tasks", items.filter(item => item.kind === "task")],
-    ["Notes and research", items.filter(item => item.kind !== "task")],
+    ["Tasks", results.filter(result => result.heading.kind === "task")],
+    ["Notes and research", results.filter(result => result.heading.kind !== "task")],
   ];
-  const rows = results => `<ul class="rows">${results.map(item => {
+  const snippets = passages => passages.map(p => `<p class="sub">${matchedSnippet(p, esc)}</p>`).join("");
+  const rows = results => `<ul class="rows">${results.map(({ heading: item, passages }) => {
     const title = item.kind === "task" ? item.doc.slice(5) + " " + item.title : item.title;
+    const number = item.kind === "task" ? `<span>${esc(item.doc.slice(5))}</span> ` : "";
     const pill = item.kind === "task" ? stageStatePill(item.state)
       : `<span class="state">${{ note: "Note", map: "Project map", research: "Research" }[item.kind]}</span>`;
-    return `<li><div><a href="${esc(item.href)}">${esc(title)}</a>
+    return `<li><div><a class="result-title" href="${esc(item.href)}" title="${esc(title)}">${number}${esc(item.title)}</a>
       <div class="meta">${pdot(item.project)} ${esc(projectName(item.project))}</div></div>
-      ${pill}<p class="sub">${matchedSnippet(item, esc)}</p></li>`;
+      ${pill}${snippets(passages.slice(0, 2))}
+      ${passages.length > 2 ? `<details class="adv"><summary>Show ${passages.length - 2} more passage${passages.length === 3 ? "" : "s"}</summary>${snippets(passages.slice(2))}</details>` : ""}</li>`;
   }).join("")}</ul>`;
-  return groups.filter(([, results]) => results.length).map(([heading, results]) =>
+  const html = groups.filter(([, results]) => results.length).map(([heading, results]) =>
     `<section class="card stack"><h2>${heading}</h2>${rows(results.slice(0, 5))}
       ${results.length > 5 ? `<details class="adv"><summary>Show ${results.length - 5} more</summary>${rows(results.slice(5))}</details>` : ""}</section>`).join("");
+  return { html, count: results.length };
 }
 
 async function loadSearch(view, params, helpers) {
@@ -85,8 +99,9 @@ async function loadSearch(view, params, helpers) {
   try {
     const { groups } = await api("/api/knowledge?" + request);
     const items = Object.values(groups).flat().sort((a, b) => b.score - a.score);
-    status.textContent = items.length + (items.length === 1 ? " matching passage" : " matching passages") + " shown";
-    results.innerHTML = items.length ? searchResults(items, helpers) : '<p class="empty">Nothing matched. Try different words or choose All projects.</p>';
+    const { html, count } = searchResults(items, helpers);
+    status.textContent = count + (count === 1 ? " result, " : " results, ") + items.length + (items.length === 1 ? " matching passage" : " matching passages") + " shown";
+    results.innerHTML = html || '<p class="empty">Nothing matched. Try different words or choose All projects.</p>';
   } catch (error) {
     status.textContent = "";
     results.innerHTML = `<p class="empty" role="alert">${esc(error.message)} Check the project filter and try the search again.</p>`;
