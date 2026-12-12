@@ -189,9 +189,14 @@ const launch = (cmd: Command) => {
   return spawn(cmd[0], cmd.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd: homedir(), env });
 };
 const brewNode = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/(node(?:@\d+)?)\/(\d+)[^/]*\/bin\/node$/;
-function brewNodeLinks(path: string) {
+function brewNodeLinks(path: string, mac: Machine) {
   const cellar = path.match(brewNode);
-  return cellar ? [`${cellar[1]}/bin/node`, `${cellar[1]}/opt/${cellar[2]}/bin/node`] : [];
+  if (!cellar) return [];
+  return [`${cellar[1]}/bin/node`, `${cellar[1]}/opt/${cellar[2]}/bin/node`].filter(link => {
+    if (!mac.exists(link)) return false;
+    const current = mac.resolve(link).match(brewNode);
+    return current && current[1] === cellar[1] && current[2] === cellar[2] && Number(current[3]) >= 26;
+  });
 }
 
 export class SetupFix {
@@ -203,7 +208,7 @@ export class SetupFix {
     if (Number.parseInt(mac.node) >= 26) {
       const verified = mac.resolve(mac.executable);
       if (!mac.exists(verified)) return;
-      const brew = brewNodeLinks(verified).find(path => mac.exists(path) && mac.resolve(path) === verified);
+      const [brew] = brewNodeLinks(verified, mac);
       const shim = join(mac.home, '.volta/bin/node');
       const image = join(mac.home, '.volta/tools/image/node', mac.node, 'bin/node');
       if (!brew && mac.exists(shim) && mac.resolve(image) === verified) {
@@ -223,10 +228,7 @@ export class SetupFix {
   loginTarget() { return this.#node()?.stable ?? ''; }
   loginCurrent(node: string) {
     const mac = this.#mac, running = mac.resolve(mac.executable);
-    if (Number.parseInt(mac.node) >= 26 && brewNodeLinks(running).includes(node) && mac.exists(node)) {
-      const current = mac.resolve(node).match(brewNode), original = running.match(brewNode)!;
-      if (current && current[1] === original[1] && current[2] === original[2] && Number(current[3]) >= 26) return true;
-    }
+    if (Number.parseInt(mac.node) >= 26 && brewNodeLinks(running, mac).includes(node)) return true;
     return loginUses(node, this.restartTarget(), this.loginTarget() || undefined, mac);
   }
   async request(req: IncomingMessage) {

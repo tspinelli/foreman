@@ -35,6 +35,12 @@ test('supported Node preserves live Homebrew links through upgrades and ignores 
     paths.set(link, upgraded);
     assert.equal(setup.loginCurrent(link), true);
   }
+  assert.equal(setup.loginTarget(), bin);
+  paths.set(bin, upgraded.replace('/node/', '/node@26/'));
+  assert.equal(setup.loginTarget(), opt);
+  paths.set(opt, upgraded.replace('26.2.0', '25.0.0'));
+  assert.equal(setup.loginTarget(), running);
+  paths.set(bin, upgraded);
   paths.delete(running);
   assert.equal(setup.loginCurrent(bin), true);
   assert.equal(setup.restartTarget(), '');
