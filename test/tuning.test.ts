@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, mkdir, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Project, Settings } from '../src/core/types.ts';
 import { modelRule, reviewRule } from '../src/worker/config.ts';
@@ -168,6 +168,64 @@ test('evidence recommendations wait for scoped Apply and support Undo and Dismis
   await new AutoTuning(store).tick(new Date(Date.now() + 3600001));
   assert.equal((await tuningJournal(store, id)).history.length, 1);
   assert.equal((await tuningJournal(store)).history.length, 1);
+});
+
+test('Research Coding Apply changes routing in both scopes and never records repeats', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const id = 'ibird-react';
+  const from = { ...codex('gpt-6.1-sol'), effort: 'auto' as const };
+  const to = { ...codex('gpt-6.2-sol'), effort: 'auto' as const };
+  await writeFile(await store.path('models.json'), JSON.stringify({ agents: { codex: [from, to].map(({ model }) => ({ id: model, name: model, about: '' })) } }));
+  await store.writeTuningSettings({ model_rules_by_category: { research: { execute: from } } });
+  for (let i = 0; i < 10; i++) {
+    const task = await store.createTask(id, { title: 'Compare report formats', request: 'Compare export formats.' },
+      task => ({ ...task, category: 'research', category_source: 'owner', state: i < 5 ? 'cancelled' : 'done' }));
+    const started = new Date().toISOString();
+    for (const [run, step] of [[1, 'plan'], [2, 'code']] as const) {
+      await store.recordRun(task.id, { run, ...(i < 5 ? from : to), step, started, ended: started, exit: 0,
+        effort_source: 'auto', effort_requested: 'medium', tokens: { input: 1, output: 1, cached: 0 }, commits: [], session_id: '' });
+    }
+  }
+  const researchCode = (data: Awaited<ReturnType<typeof tuningState>>) => data.rows.find(row => row.category === 'research' && row.step === 'execute')!;
+  for (const scope of [id, undefined]) {
+    const url = scope ? `/api/projects/${scope}/tuning` : '/api/tuning';
+    const row = researchCode((await json(url)).data);
+    assert.deepEqual(row.current, from);
+    assert.ok(row.key);
+    const result = await json(url + '/apply', 'POST', { key: row.key });
+    assert.equal(result.status, 200);
+    const applied = researchCode(result.data);
+    assert.deepEqual(applied.current, to);
+    assert.equal(applied.source, `${scope ? 'Project' : 'Global'} rule for this kind`);
+    assert.equal(applied.key, null);
+    const settings = await store.readSettings(), project = scope ? await store.getProject(scope) : {} as Project;
+    for (const size of ['small', 'medium', 'large'] as const) for (const step of ['code', 'check'] as const) {
+      assert.deepEqual(modelRule(settings, project, step, size, 'research'), to);
+    }
+    const planKey = result.data.rows.find((r: typeof row) => r.category === 'research' && r.step === 'plan')?.key;
+    assert.ok(planKey);
+    const keys = [row.key, planKey];
+    const mixed = await json(url + '/apply', 'POST', { keys });
+    assert.equal(mixed.status, 200);
+    assert.equal(mixed.data.applied.key, planKey);
+    assert.deepEqual(mixed.data.applied.changes.map((c: {step: string}) => c.step), ['plan']);
+    const repeat = await json(url + '/apply', 'POST', { keys });
+    assert.equal(repeat.status, 200);
+    assert.equal(repeat.data.message, 'That setting is already in place.');
+    assert.equal((await tuningJournal(store, scope)).history.length, 2);
+  }
+  const journal = await tuningJournal(store), [first, second] = journal.history;
+  const noOp = { ...first.changes[0], before: to };
+  second.changes.unshift(noOp);
+  for (let i = 0; i < 3; i++) journal.history.push({ ...first, id: `repeat-${i}`, changes: [noOp] });
+  const history = await store.path('tuning.json'), saved = JSON.stringify(journal);
+  await writeFile(history, saved);
+  const displayed = (await tuningState(store)).history;
+  assert.equal(displayed.length, 3);
+  assert.deepEqual(displayed[1].changes, second.changes.slice(1));
+  assert.equal(displayed[2].repeatCount, 3);
+  assert.equal((await json('/api/tuning/undo', 'POST', { id: displayed[2].id })).status, 409);
+  assert.equal(await readFile(history, 'utf8'), saved);
 });
 
 test('agent settings review accepts JSON wrapped in prose and a code fence', async t => {

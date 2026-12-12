@@ -67,6 +67,32 @@ export async function tuningJournal(store: ForemanStore, id?: string): Promise<J
 }
 const saveJournal = async (store: ForemanStore, id: string | undefined, journal: Journal) => atomicWrite(await pathFor(store, id), JSON.stringify(journal, null, 2) + '\n');
 
+const isUnchanged = (change: Entry['changes'][number]) => change.before !== 'inherited' && equal(change.before, change.after);
+
+function displayHistory(history: Entry[]) {
+  const repeats = new Map<string, Entry & { repeatCount: number }>();
+  const visible: (Entry & { repeatCount?: number })[] = [];
+  for (const entry of [...history].reverse()) {
+    const changes = entry.changes.filter(change => !isUnchanged(change));
+    if (changes.length || !entry.changes.length) {
+      visible.push({ ...entry, changes });
+      continue;
+    }
+    const signature = JSON.stringify([entry.by, entry.source, entry.undone, entry.changes.map(c => [
+      c.scope, c.category, c.step, c.after.agent, c.after.model, c.after.effort,
+      c.was?.agent, c.was?.model, c.was?.effort,
+    ])]);
+    const duplicate = repeats.get(signature);
+    if (duplicate) duplicate.repeatCount++;
+    else {
+      const item = { ...entry, repeatCount: 1 };
+      repeats.set(signature, item);
+      visible.push(item);
+    }
+  }
+  return visible.reverse();
+}
+
 /** Both files are atomic individually. Restore settings if history cannot be saved. */
 async function saveChange(store: ForemanStore, before: Project, after: Project, journal: Journal) {
   await store.writeProject(after);
@@ -98,7 +124,7 @@ export async function tuningState(store: ForemanStore, id?: string) {
     auto: (id ? project : settings).auto_tune === true, current: { general: currentFor(project, 'all'), small: currentFor(project, 'small') },
     overrides: { general: project.model_rules ?? {}, small: project.model_rules_small ?? {} },
     global: { general: currentFor({} as Project, 'all'), small: currentFor({} as Project, 'small') },
-    suggestions: [], history: journal.history };
+    suggestions: [], history: displayHistory(journal.history) };
 }
 
 function checkedChanges(input: unknown, catalog: ModelCatalog): TuningChange[] {
@@ -122,6 +148,19 @@ function reviewerChangesValid(settings: Settings, before: Project, after: Projec
 const lockScope = (store: ForemanStore, id: string | undefined) => id ? store.root + '/project-input' : store.root + '/public-settings';
 const journalLock = (store: ForemanStore, id: string | undefined) => id ? store.root + '/tuning-' + id : store.root + '/global-tuning';
 const readScope = (store: ForemanStore, id: string | undefined) => id ? store.getProject(id) : store.readSettings();
+const alreadyInPlace = 'That setting is already in place.';
+
+function appliedProposal(history: Entry[], key: string) {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i];
+    if (entry.undone) continue;
+    const keys = entry.key.split(',');
+    if (keys.length !== entry.changes.length) continue;
+    const match = entry.changes[keys.indexOf(key)];
+    if (match?.category) return match;
+  }
+}
+
 async function saveScope(store: ForemanStore, id: string | undefined, before: Project | Settings, after: Project | Settings, journal: Journal) {
   const write = (value: Project | Settings) => id ? store.writeProject(value as Project) : store.writeTuningSettings({ model_rules_by_category: value.model_rules_by_category });
   await write(after);
@@ -135,29 +174,40 @@ async function applyCategory(store: ForemanStore, id: string | undefined, input:
     const keys = input?.keys ?? [input?.key];
     if (!Array.isArray(keys) || !keys.length || keys.length > rows.length || new Set(keys).size !== keys.length) throw new ForemanError('Choose distinct recommendations.');
     if (by === 'auto' && (!scope.auto_tune || keys.some(key => !key || journal.remembered.includes(key)))) return null;
-    const entry: Entry = { id: randomUUID(), key: keys.join(','), when: new Date().toISOString(), title: 'Task-kind model settings', why: '', by, source: 'rules', changes: [] };
+    const entry: Entry = { id: randomUUID(), key: '', when: new Date().toISOString(), title: 'Task-kind model settings', why: '', by, source: 'rules', changes: [] };
+    // Keep each saved proposal key in the same position as its change so stale batches can be matched.
+    const appliedKeys: string[] = [];
     const seen = new Set<string>();
     for (const key of keys) {
       const proposal = by === 'you' && key ? journal.guidance?.proposals.find(p => p.key === key) : undefined;
       if (proposal && (!validDate(journal.guidance?.reviewed) || !proposal.sources.length || !proposal.sources.every(checkedSource))) throw new ForemanError('Refresh the research guidance.', 409);
       const outcome = key ? rows.find(row => row.key === key) : undefined;
-      const row = outcome ?? rows.find(row => row.category === (proposal ?? input)?.category && row.step === (proposal ?? input)?.step);
-      if (!row || key && !proposal && !outcome || key && journal.dismissed?.includes(key)) throw new ForemanError('This recommendation changed. Refresh the page.', 409);
-      const to = outcome?.recommended ?? (proposal ?? input)?.to, from = outcome?.current ?? (proposal ?? input)?.from;
-      if (!validRule(from) || !equal(row.current, from) || to && equal(row.current, to) && (!row.smallCurrent || equal(row.smallCurrent, to))) throw new ForemanError('These settings changed. Refresh the page.', 409);
-      if (!supportedRule(to, catalog)) throw new ForemanError('Choose a supported model and effort.');
-      if (by === 'auto' && journal.remembered.includes(kindTarget(row.category, row.step, to))) return null;
+      const prior = by === 'you' && key && !proposal && !outcome ? appliedProposal(journal.history, key) : undefined;
+      const choice = proposal ?? prior ?? input;
+      const row = outcome ?? rows.find(row => row.category === choice?.category && row.step === choice?.step);
+      if (!row || key && (!proposal && !outcome && !prior || journal.dismissed?.includes(key))) throw new ForemanError('This recommendation changed. Refresh the page.', 409);
+      const to = outcome?.recommended ?? prior?.after ?? choice?.to, from = outcome?.current ?? choice?.from;
       const target = row.category + ':' + row.step;
       if (seen.has(target)) throw new ForemanError('Choose one recommendation per task kind and step.');
       seen.add(target);
+      const stored = before.model_rules_by_category?.[row.category]?.[row.step];
+      if (stored && validRule(to) && equal(stored, to)) continue;
+      if (!supportedRule(to, catalog)) throw new ForemanError('Choose a supported model and effort.');
+      if (by === 'auto' && journal.remembered.includes(kindTarget(row.category, row.step, to))) return null;
+      if (prior || !validRule(from) || !equal(row.current, from) || equal(row.current, to) && equal(row.smallCurrent, to)) {
+        throw new ForemanError('These settings changed. Refresh the page.', 409);
+      }
       const rules = ((scope.model_rules_by_category ??= {})[row.category] ??= {});
       const why = outcome?.reason ?? proposal?.why ?? 'Owner selection.';
-      entry.changes.push({ why, scope: 'all', category: row.category, step: row.step, before: rules[row.step] ?? 'inherited', after: to, was: row.current });
+      entry.changes.push({ why, scope: 'all', category: row.category, step: row.step, before: stored ?? 'inherited', after: to, was: row.current });
+      appliedKeys.push(key ?? '');
       rules[row.step] = to;
       const remembered = kindTarget(row.category, row.step, to);
       if (!journal.remembered.includes(remembered)) journal.remembered.push(remembered);
       if (proposal) entry.source = 'agent';
     }
+    if (!entry.changes.length) return by === 'auto' ? null : { ...await tuningState(store, id), message: alreadyInPlace };
+    entry.key = appliedKeys.join(',');
     entry.why = [...new Set(entry.changes.map(change => change.why))].join(' ');
     const settings = id ? await store.readSettings() : scope as Settings;
     const project = id ? scope as Project : {} as Project;
@@ -167,9 +217,10 @@ async function applyCategory(store: ForemanStore, id: string | undefined, input:
       }
     }
     journal.history.push(entry);
-    for (const key of keys) if (key && !journal.remembered.includes(key)) journal.remembered.push(key);
+    for (const key of appliedKeys) if (key && !journal.remembered.includes(key)) journal.remembered.push(key);
     await saveScope(store, id, before, scope, journal);
-    return { ...await tuningState(store, id), applied: entry };
+    return { ...await tuningState(store, id), applied: entry,
+      ...(entry.changes.length < keys.length && { message: 'Saved the changes. Settings already in place were skipped.' }) };
   }));
 }
 
@@ -222,8 +273,9 @@ export async function undoTuning(store: ForemanStore, id: string | undefined, in
     const project = await readScope(store, id), journal = await tuningJournal(store, id);
     const before = structuredClone(project);
     const entry = journal.history.find(h => h.id === input?.id);
-    if (!entry || entry.trial || entry.undone) throw new ForemanError('That change is missing or has already been undone.', 409);
-    for (const c of entry.changes) {
+    const changes = entry?.changes.filter(change => !isUnchanged(change));
+    if (!entry || entry.trial || entry.undone || !changes?.length) throw new ForemanError('There is no change to undo for this entry.', 409);
+    for (const c of changes) {
       const rules = c.category ? project.model_rules_by_category?.[c.category] : (project as Project)[field(c.scope)];
       if (!rules || !rules[c.step] || !equal(rules[c.step]!, c.after)) throw new ForemanError('This model was changed again. Choose its setting directly instead.', 409);
       if (c.before === 'inherited') delete rules[c.step]; else rules[c.step] = c.before;

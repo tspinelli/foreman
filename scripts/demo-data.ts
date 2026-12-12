@@ -12,6 +12,7 @@ import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
 import { scanFinding } from '../src/worker/test-weakening.ts';
 import { unrunAdvice, unrunKind, unrunNote } from '../src/worker/unrun-tests.ts';
 import { readyReason } from '../src/core/transitions.ts';
+import { seedTuning } from './demo-tuning.ts';
 
 // Give the ready demo task a local diff without consulting any real project checkout.
 async function demoChanges(root: string, taskId: string) {
@@ -430,6 +431,7 @@ async function writeDemo(destination: string) {
       await atomicWrite(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'field-guide', at: new Date().toISOString(),
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
+    await seedTuning(store, now);
     if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
     else console.log(`Created demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }

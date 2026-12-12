@@ -69,6 +69,7 @@ const globalTable: ModelTable = {
   kinds: {
     deps: { plan: both(claude('sonnet')), code: both(codex('gpt-6-astra')), review: both(claude('sonnet')) },
     logic: { code: both(codex('gpt-6.2-sol', 'auto')) },
+    research: { code: both(codex('gpt-6.2-sol')) },
   },
 };
 const projectRows: ModelTable = {
@@ -154,17 +155,12 @@ function beforeFallbackRule(settings: Settings, project: Project, step: Step, si
   return reviewRule(from, from.agent);
 }
 
-const allowedDifferences = [
-  ['shared', ['gpt-6.1-sol', 'gpt-6.1-sol', 'gpt-6.1-sol'], sharedRetries.ordinary],
-  ['foreman', ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-astra'], projectRetries.ordinary],
-  ['ibird-react', ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-astra'], projectRetries.ordinary],
-] as const;
-
 test('model table matches current routing except Research-kind Code and Check', () => {
   assert.deepEqual(storedTable(settings), globalTable);
   const legacyCode = { ...codex('gpt-6.1-sol', 'auto'), step: 'code' } as const;
   assert.equal(storedTable({ model_rules: [legacyCode, { ...codex('gpt-6.2-astra'), step: 'code' }] }).code?.large,
     legacyCode, 'legacy list keeps the first Code rule');
+  const withoutResearchCode = { ...settings, model_rules_by_category: { ...settings.model_rules_by_category, research: {} } };
   const differences: string[] = [];
   const compare = (label: string, before: string, after: string) => {
     if (before !== after) differences.push(`${label}: ${before} -> ${after}`);
@@ -202,25 +198,17 @@ test('model table matches current routing except Research-kind Code and Check', 
         const after = escalationLadder(settings, project, size, catalog, task);
         const text = ladderText(after);
         const group = kind === 'deps' || kind === 'research' || kind === 'logic' ? kind : 'ordinary';
-        assert.equal(text, retrySnapshot[group === 'research' ? 'ordinary' : group][index], `${label} recorded retry list`);
-        if (kind === 'research') assert.deepEqual(after, escalationLadder(settings, project, size, catalog, { ...task, category: 'ui' }), `${label} ordinary retry list`);
-        compare(`${label} retries`, retrySnapshot[group][index], text);
+        assert.equal(text, retrySnapshot[group][index], `${label} recorded retry list`);
+        if (kind === 'research') {
+          const inherited = escalationLadder(withoutResearchCode, project, size, catalog, task);
+          assert.equal(ladderText(inherited), retrySnapshot.ordinary[index], `${label} recorded retry list without a Research Coding rule`);
+          assert.deepEqual(inherited, escalationLadder(settings, project, size, catalog, { ...task, category: 'ui' }), `${label} ordinary retry list`);
+        }
       }
     }
   }
 
-  assert.deepEqual(differences, allowedDifferences.flatMap(([scope, model, retries]) => sizes.flatMap((size, index) => {
-    const label = `${scope} research ${size}`;
-    const effort = ['low', 'medium', 'high'][index];
-    const checkEffort = ['medium', 'medium', 'high'][index];
-    const before = 'codex/gpt-6.2-sol default (default)';
-    const beforeRetries = scope === 'shared' || size !== 'small' ? researchRetries : smallProjectResearchRetries;
-    return [
-      `${label} code: ${before} -> codex/${model[index]} auto (${effort})`,
-      `${label} check: ${before} -> codex/${model[index]} auto (${checkEffort})`,
-      `${label} retries: ${beforeRetries} -> ${retries[index]}`,
-    ];
-  })));
+  assert.deepEqual(differences, []);
   const foreman = projectFixtures.foreman as Project;
   assert.equal(modelRule(settings, foreman, 'plan', 'small', 'deps').model, 'opus', 'project Deps beats global Deps');
   assert.equal(modelRule(settings, foreman, 'code', 'medium', 'logic').model, 'gpt-6.2-sol', 'global Logic beats project Code');
@@ -262,7 +250,6 @@ test('stored Research model still routes the research step', () => {
     model_rules_small: { research: claude('haiku') },
   } as Project;
   for (const scope of [project, {} as Project]) for (const size of sizes) for (const kind of kinds) for (const step of steps) {
-    if (kind === 'research' && (step === 'code' || step === 'check')) continue;
     const label = `${scope === project ? 'project' : 'global'} ${size} ${kind ?? 'no kind'} ${step}`;
     assert.deepEqual(modelRule(configured, scope, step, size, kind), beforeModelRule(configured, scope, step, size, kind), label);
     for (const from of [claude('opus'), codex('gpt-6.2-sol')]) {

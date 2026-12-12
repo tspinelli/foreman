@@ -16,7 +16,7 @@ export function storedTable(source: StoredRules): ModelTable {
   for (const [kind, storedKind] of Object.entries(source.model_rules_by_category ?? {})) {
     if (!isCategory(kind)) continue;
     for (const [row, key] of rows) {
-      if (row === 'research' || (kind === 'research' && row === 'code')) continue;
+      if (row === 'research') continue;
       const rule = storedKind?.[key];
       if (rule) ((table.kinds ??= {})[kind] ??= {})[row] = { small: rule, large: rule };
     }

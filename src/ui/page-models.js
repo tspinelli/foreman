@@ -7,12 +7,6 @@ import { describe } from "./model-table.js";
 
 const steps = { plan: "Planning", execute: "Coding", review: "Review" };
 
-function actions(key) {
-  if (!key) return "";
-  return `<div class="actions"><button type="button" data-action="apply" data-key="${esc(key)}">Apply</button>
-    <button type="button" class="quiet" data-action="dismiss" data-key="${esc(key)}">Dismiss</button></div>`;
-}
-
 function evidence(row) {
   const percent = value => value == null ? "unavailable" : Math.round(value * 100) + "%";
   if (!row.groups.length) return '<p class="empty">No finished tasks recorded for this step.</p>';
@@ -60,7 +54,8 @@ function historyDetails(entry, rows) {
   const changes = entry.changes.map(c => {
     const label = rows.find(r => r.category === c.category)?.label || c.category;
     const before = c.was ?? c.before;
-    const change = c.category ? `${label} ${steps[c.step].toLowerCase()}: ${before === "inherited" ? "Inherited setting" : describe(before)} changed to ${describe(c.after)}` : changeSentence(c);
+    const proposed = `${before === "inherited" ? "Inherited setting" : describe(before)}${entry.repeatCount ? " would change to " : " changed to "}${describe(c.after)}`;
+    const change = c.category ? `${label} ${steps[c.step].toLowerCase()}: ${proposed}` : changeSentence(c);
     return `<p>${esc(change)}</p>${c.why && !sharedReason ? `<p class="hint">${esc(c.why)}</p>` : ""}`;
   }).join("");
   const reason = entry.trial ? entry.why : sharedReason || (entry.changes.some(c => c.why) ? "" : [...new Set(sentences(entry.why))].join(" "));
@@ -71,8 +66,9 @@ function availableKeys(data) {
   return data.rows.map(r => r.key || (!r.recommended && guidanceFor(r, data)?.key)).filter(Boolean);
 }
 
-function rowHtml(r, data, project, canCompare) {
+function rowHtml(r, data, project, canCompare, actions) {
   const guidance = guidanceFor(r, data);
+  const id = `${r.category}:${r.step}`;
   const recommendation = r.recommended || guidance?.to;
   const small = r.smallCurrent;
   const smallHint = small && ruleText(small) !== ruleText(r.current)
@@ -80,9 +76,9 @@ function rowHtml(r, data, project, canCompare) {
   return `<li><div><h3>${esc(steps[r.step])}</h3>
     <p>Current: ${esc(ruleText(r.current))} (${esc(r.source)})</p>${smallHint}
     <p>Recommended: ${recommendation ? esc(ruleText(recommendation)) : "No recommendation yet"}</p>
-    <p class="hint">${esc(r.reason)}</p>${actions(r.key)}
+    <p class="hint">${esc(r.reason)}</p>${actions(r.key, "outcome:" + id)}
     <details class="adv" id="evidence-${esc(r.category)}-${esc(r.step)}"><summary>Local evidence</summary>${evidence(r)}</details>
-    ${guidance ? `<p><strong>From published guidance, not from your tasks</strong></p>${r.recommended ? `<p>${esc(ruleText(guidance.to))}</p>` : ""}<p>${esc(guidance.why)}</p><ul>${guidance.sources.map(s => `<li>${sourceLink(s)}</li>`).join("")}</ul>${actions(guidance.key)}` : ""}
+    ${guidance ? `<p><strong>From published guidance, not from your tasks</strong></p>${r.recommended ? `<p>${esc(ruleText(guidance.to))}</p>` : ""}<p>${esc(guidance.why)}</p><ul>${guidance.sources.map(s => `<li>${sourceLink(s)}</li>`).join("")}</ul>` : ""}${actions(guidance?.key, "guidance:" + id)}
     ${project && canCompare && !r.recommended ? `<button type="button" class="quiet" data-action="compare" data-category="${esc(r.category)}" data-step="${esc(r.step)}">Start a comparison</button>` : ""}
     </div></li>`;
 }
@@ -109,19 +105,26 @@ function comparison(data, models) {
 export async function mountKindModels(host, project, initial, changed) {
   if (!host) return;
   const base = project ? `/api/projects/${encodeURIComponent(project)}/tuning` : "/api/tuning";
-  let data, busy = false, models = [];
+  let data, busy = false, models = [], feedback;
   const read = name => host.querySelector(`[name="${name}"]`).value;
   const status = msg => { host.querySelector("[data-kind-status]").textContent = msg; };
+  const feedbackHtml = id => `<span class="hint" role="status" data-proposal-status="${esc(id)}" tabindex="-1">${feedback?.id === id ? esc(feedback.message) : ""}</span>`;
+  const actions = (key, id) => key || feedback?.id === id ? `<div class="actions">
+    ${key ? `<button type="button" data-action="apply" data-key="${esc(key)}">Apply</button>
+    <button type="button" class="quiet" data-action="dismiss" data-key="${esc(key)}">Dismiss</button>` : ""}
+    ${feedbackHtml(id)}</div>` : "";
   function paint(immediate = false) {
     models = Object.entries(data.catalog).flatMap(([agent, list]) => list.filter(m => m.id).map(m => ({ ...m, agent })));
     const categories = [...new Set(data.rows.map(r => r.category))];
     patch(host, `<h2>Models by kind of task</h2>
       <p class="hint">${project ? "These rules apply to this project." : "These rules apply across projects unless a project has its own rule."}</p>
-      ${proposalsHtml(data.rows, { project, steps, ruleText, evidence, actions })}
-      ${availableKeys(data).length ? '<div class="actions"><button type="button" data-action="all">Apply all</button><p class="hint">Apply one recommendation per step, giving local evidence priority.</p></div>' : ""}
+      ${proposalsHtml(data.rows, { project, steps, ruleText, evidence, actions, feedback: feedback?.id })}
+      ${availableKeys(data).length || feedback?.id === "all" ? `<div class="actions">
+        ${availableKeys(data).length ? '<button type="button" data-action="all">Apply all</button><p class="hint">Apply one recommendation per step, giving local evidence priority.</p>' : ""}
+        ${feedbackHtml("all")}</div>` : ""}
       <div class="ins-suggestions">${categories.map(category => {
         const rows = data.rows.filter(r => r.category === category);
-        return `<details class="adv" id="kind-${esc(category)}"><summary>${esc(rows[0].label)}</summary><ul class="rows">${rows.map(r => rowHtml(r, data, project, models.length && !data.trial)).join("")}</ul></details>`;
+        return `<details class="adv" id="kind-${esc(category)}"><summary>${esc(rows[0].label)}</summary><ul class="rows">${rows.map(r => rowHtml(r, data, project, models.length && !data.trial, actions)).join("")}</ul></details>`;
       }).join("")}</div>
       <h3>Agent guidance</h3><div class="actions compact"><button type="button" data-action="review">Ask an agent to review these settings</button>
       ${data.guidance ? `<span class="hint">Last reviewed ${esc(new Date(data.guidance.reviewed).toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" }))}</span>` : ""}</div>
@@ -130,7 +133,8 @@ export async function mountKindModels(host, project, initial, changed) {
       <details class="adv" id="kind-history"><summary>Changes made (${data.history.length})</summary>
       ${data.history.length ? `<ul class="rows">${[...data.history].reverse().map(h => `<li><div><strong>${esc(h.title)}</strong><p class="hint">${esc(new Date(h.when).toLocaleString())}, ${h.by === "auto" ? "Foreman" : "You"}</p>
         ${historyDetails(h, data.rows)}
-        ${h.undone ? '<span class="soft">Undone</span>' : h.trial ? "" : `<button type="button" class="quiet" data-action="undo" data-id="${esc(h.id)}">Undo</button>`}</div></li>`).join("")}</ul>` : '<p class="empty">No changes recorded.</p>'}</details><p class="hint" role="status" data-kind-status></p>`, undefined, immediate);
+        ${h.repeatCount ? `<p class="hint">Setting already in place. Recorded ${esc(h.repeatCount)} ${h.repeatCount === 1 ? "time" : "times"}.</p>` : ""}
+        ${h.undone ? '<span class="soft">Undone</span>' : h.trial || h.repeatCount ? "" : `<button type="button" class="quiet" data-action="undo" data-id="${esc(h.id)}">Undo</button>`}</div></li>`).join("")}</ul>` : '<p class="empty">No changes recorded.</p>'}</details><p class="hint" role="status" data-kind-status></p>`, undefined, immediate);
     for (const i of [0, 1]) {
       const picker = host.querySelector(`[name="model-${i}"]`);
       if (!picker) continue;
@@ -169,8 +173,19 @@ export async function mountKindModels(host, project, initial, changed) {
       return;
     }
     busy = true;
+    const hadFocus = document.activeElement === button;
     button.disabled = true;
     const action = button.dataset.action;
+    const local = button.closest(".actions")?.querySelector("[data-proposal-status]");
+    const report = message => {
+      if (!local) { status(message); return; }
+      if (feedback) {
+        const previous = host.querySelector(`[data-proposal-status="${CSS.escape(feedback.id)}"]`);
+        if (previous && previous !== local) previous.textContent = "";
+      }
+      feedback = { id: local.dataset.proposalStatus, message };
+      local.textContent = message;
+    };
     try {
       let endpoint = action, body = {};
       if (action === "apply" || action === "dismiss") body.key = button.dataset.key;
@@ -187,19 +202,29 @@ export async function mountKindModels(host, project, initial, changed) {
           Object.assign(body, { category: read("category"), step: read("step"), control: rule(0), candidate: rule(1) });
         }
       }
-      status(action === "review" ? "Reviewing guidance and sources…" : "Saving…");
+      report(action === "review" ? "Reviewing guidance and sources…" : "Saving…");
       const result = await api(base + "/" + endpoint, { method: "POST", body });
       data = result.rows ? result : await api(base);
       changed?.(data);
-      paint(endpoint === "apply" || endpoint === "dismiss");
-      status(action === "review" ? "Review complete." : "Saved.");
-    } catch (error) { status(error.message); }
-    finally { busy = false; button.disabled = false; }
+      if (local) report(result.message || (action === "dismiss" ? "Proposal dismissed." : action === "all" ? "Recommendations applied." : "Recommendation applied."));
+      paint(Boolean(local));
+      if (!local) status(action === "review" ? "Review complete." : "Saved.");
+    } catch (error) { report(error.message); }
+    finally {
+      busy = false;
+      button.disabled = false;
+      if (local && hadFocus && document.activeElement === document.body) {
+        const target = button.isConnected ? button : host.querySelector(`[data-proposal-status="${CSS.escape(local.dataset.proposalStatus)}"]`);
+        target?.focus({ preventScroll: true });
+      }
+    }
   };
   return async state => {
     if (busy || !host.isConnected) return;
+    const previous = data;
     try {
       const next = state || await api(base);
+      if (busy || data !== previous || !host.isConnected) return;
       if (JSON.stringify(next) !== JSON.stringify(data)) {
         data = next;
         paint();
