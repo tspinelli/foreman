@@ -28,6 +28,7 @@ import { contextNotes } from '../src/ui/context-notes.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc, md, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
+import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
 
 test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
   const ui = new URL('../src/ui/', import.meta.url);
@@ -151,6 +152,7 @@ test('Usage formats counts, money and elapsed time with an exact hover value', (
 
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {
   const source = await readFile(new URL('../src/ui/page-usage.js', import.meta.url), 'utf8');
+  const lowRisk = await readFile(new URL('../src/ui/low-risk.js', import.meta.url), 'utf8');
   const date = '2026-11-25';
   const data = {
     days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, input: 70e6, output: 700000 },
@@ -180,16 +182,21 @@ test('Usage loads demo totals through the router and switches the token breakdow
   };
   let focused = false;
   const model = { dataset: { usageBreakdown: 'model' }, click: () => {}, focus() { focused = true; } };
+  const lowRiskCard = { innerHTML: '', isConnected: true };
   const nodes = new Map(['u-p', 'usage-progress', 'usage-results', 'usage-body', 'usage-headlines', 'usage-breakdown', 'usage-time', 'insights-body', 'usage-by-step'].map(id => [id, {
     innerHTML: '', hidden: false, isConnected: true, addEventListener() {},
     querySelectorAll: () => id === 'usage-breakdown' ? [model] : [],
-    querySelector: (selector: string) => selector === '[data-usage-breakdown="model"]' ? model : null,
+    querySelector: (selector: string) => id === 'usage-results' && selector === '#usage-low-risk' ? lowRiskCard
+      : selector === '[data-usage-breakdown="model"]' ? model : null,
   }]));
-  const page = runInNewContext(source.replace(/^import .*;\n/gm, '').replace('export const usage', 'const usage') + '\nusage', {
+  const page = runInNewContext([lowRisk, source, 'usage'].join('\n').replace(/^import .*;\n/gm, '').replace(/^export /gm, ''), {
     URLSearchParams, location: { search: '' }, view: { querySelectorAll: () => [] },
     document: { getElementById: (id: string) => nodes.get(id) },
     store: { overview: { projects: [] } },
-    api: async (path: string) => path.startsWith('/api/usage?') ? data : insights,
+    api: async (path: string) => {
+      if (path.startsWith('/api/low-risk?')) return { projects: [{ name: 'Field Guide', landings: 1, undone: 0, fixed_again: 0, unknown: 0 }] };
+      return path.startsWith('/api/usage?') ? data : insights;
+    },
     patch: (node: { innerHTML: string }, html: string) => { node.innerHTML = html; },
     bind: (button: typeof model, event: 'click', handler: () => void) => { button[event] = handler; },
     stageTimeBar, insightsHtml, stepName, suggestionsHtml, figure, short, usageFigures, savings,
@@ -202,6 +209,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
   await page.load.call(route);
 
   const html = (id: string) => nodes.get(id)!.innerHTML.replace(/<span title="[^"]*">([^<]*)<\/span>/g, '$1');
+  assert.match(lowRiskCard.innerHTML, /Field Guide<\/strong>\s*<span>1 landed, 0 undone, 0 fixed again within 14 days, 0 unknown/);
   const headlines = html('usage-headlines'), time = html('usage-time');
   assert.match(headlines, /New tokens<\/dt><dd>68\.7M/);
   assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
@@ -751,7 +759,7 @@ test('Project settings give every existing field one home across six sections', 
     'const setupModule = { retentionField }; ({ projectPanels, projectFields, sections, anchors })',
   ].join('\n'), {
     store: { overview: {} }, pcOf: () => 'blue', PROJECT_COLORS: ['blue'], testFileLimits: [1, 2],
-    jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String,
+    jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String, lowRiskSettingsHost,
   });
   const project = { id: 'trial', name: 'Trial', base: 'main' };
   const branches = ['main', 'next'];
@@ -762,7 +770,7 @@ test('Project settings give every existing field one home across six sections', 
     checks: ['pf-g-types', 'pf-g-tests', 'pf-build-enabled', 'pf-g-sens'],
     release: ['pf-try', 'pf-release', 'pf-release-checks', 'pf-release-style', 'pf-exports'],
     connections: ['pf-jira-connection', 'pf-jira', 'pf-tg-connection'],
-    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'project-model-table', 'project-tuning', 'kind-models'],
+    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'low-risk-settings', 'project-model-table', 'project-tuning', 'kind-models'],
     preparation: ['pf-setup-review', 'pf-packages', 'pf-share', 'pf-rules', 'pf-map'],
   };
   const nav = settingsNav(render.sections, 'Project settings sections');
@@ -1024,6 +1032,7 @@ test('a saved update has its own board strip and adds nothing to either decision
     clearTimeout, snoozed, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}, { snooze: {} }], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : { querySelectorAll: () => [] }, querySelectorAll: () => [] }, location: { pathname: '/' },
     landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
+    lowRiskBoard, bindLowRiskUndo, go() {},
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
     paintMachineMeter() {},
   });
@@ -1080,6 +1089,7 @@ test('board and project render statuses, actions and backlog from task summaries
   const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
   const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
+  const low_risk = { today: [{ id: 'demo-0008', title: 'Trim journal read', change: 'Reads fewer fields.', why: 'All checks passed.' }] };
   const update = taskSummary({ ...task, id: 'demo-0005', title: 'Update Species navigation', state: 'stuck', updated: '2026-11-22',
     needs_you_reason: 'Update checks failed.', feature_work: { action: 'sync', branch: 'species-navigation' } });
   const map = { id: 'map:demo', project: 'demo', title: 'Review the map', href: '/p/demo/settings#project-map',
@@ -1108,9 +1118,10 @@ test('board and project render statuses, actions and backlog from task summaries
     'featuresModule = { showFeatures() {} };',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired] } }).paint();',
   ].join('\n'), {
-    store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     projectTabs, clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    lowRiskBoard, bindLowRiskUndo, go() {},
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event, location: { hash: '' },
@@ -1123,6 +1134,7 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
   assert.match(nodes.get('home')!.innerHTML, /Update checks failed/);
+  assert.match(nodes.get('home')!.innerHTML, /Landed without waiting for you[\s\S]*Today[\s\S]*data-low-risk-undo="demo-0008"[\s\S]*Reads fewer fields\. All checks passed\./);
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Stuck: read why, then try again or change the plan/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);

@@ -211,6 +211,7 @@ export interface Task {
   reviewed_change?: { id: string; head: string };
   accepted_change?: Task['reviewed_change'];
   carry_acceptance?: boolean;
+  low_risk?: { at: string; files: number; lines: number; fixed: boolean; why: string };
   since_accepted?: { file: string; notes?: string[]; removed: string[]; added: string[] }[];
   feature?: string;
   feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string; commit_message?: string;

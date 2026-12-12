@@ -4,6 +4,7 @@ import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum
 import { esc, api, cacheUsage, section, dayLabel } from "./view-helpers.js";
 import { outcomeText, insightsHtml, stepName, suggestionsHtml, suggestionKey } from "./insights.js";
 import { stageTimeBar } from "./stage-rail.js";
+import { loadLowRiskUsage } from "./low-risk.js";
 
 const periods = [[7, "7 days"], [14, "14 days"], [30, "30 days"], [0, "All time"]];
 const breakdowns = [["step", "By step"], ["model", "By model"], ["project", "By project"]];
@@ -143,6 +144,7 @@ export const usage = {
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
         <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-results" class="stack"><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
+        <section id="usage-low-risk" class="card stack"></section>
         <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div></div>`;
       document.title = "Usage — Foreman";
       document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); usage.refresh.call(this, true); });
@@ -170,6 +172,7 @@ export const usage = {
         start.setDate(start.getDate() - this.days);
         q.set("previousFrom", start.toISOString());
       }
+      void loadLowRiskUsage(results.querySelector("#usage-low-risk"), q);
       try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ ...Object.fromEntries(q), dashboard: "1", days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
       if (!results.isConnected) return;
       if (results.hidden) {

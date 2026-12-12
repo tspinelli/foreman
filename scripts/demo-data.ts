@@ -397,6 +397,7 @@ async function writeDemo(destination: string) {
           devices: [{ id: device.toLowerCase().replace(' ', '-'), name: device, status: 'installed' }] },
       }));
     }
+    await seedLowRisk(store, fieldGuide);
     if (large) await seedAtlas(store);
     if (updateCount) {
       const tasks = [];
@@ -414,6 +415,28 @@ async function writeDemo(destination: string) {
     else console.log(`Created demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
+}
+
+async function seedLowRisk(store: ForemanStore, repo: string) {
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Foreman Demo',
+    '-c', 'user.email=demo@example.invalid', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  const file = 'server/observations.js';
+  await mkdir(join(repo, 'server'));
+  await writeFile(join(repo, file), 'export const pageSize = 20;\n');
+  git('add', '.');
+  const base = git('commit-tree', git('write-tree'), '-m', 'Set the observation batch size');
+  await writeFile(join(repo, file), 'export const pageSize = 30;\n');
+  git('add', file);
+  const landed_commit = git('commit-tree', git('write-tree'), '-p', base, '-m', 'Group more observations in each import batch');
+  git('update-ref', 'refs/heads/main', landed_commit);
+  const title = 'Group more observations in each import batch';
+  await store.createTask('field-guide', { title, request: 'Import 30 observations at a time.' }, task => ({
+    ...task, state: 'done', outcome: 'code', base, landed_commit, files: [file],
+    low_risk: { at: task.created, files: 1, lines: 2, fixed: false, why: 'All checks passed. Only two lines in the selected server folder changed.' },
+    change_report: { plain_words: 'The importer now processes 30 observations at a time. It used to process 20.',
+      file_reasons: [{ file, reason: 'Increase the import batch size.' }], tests_added: 0, outside_request: '' },
+  }));
 }
 
 function demoOptions(args: string[]) {

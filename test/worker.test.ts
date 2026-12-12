@@ -1452,6 +1452,37 @@ test('scenario: a base that moves during checks is not re-checked before accept;
   assert.ok(!events.some(event => event.type === 'check-merge' || event.data.hiccup === 'base-moved'));
 });
 
+test('scenario: a low-risk task lands without stopping at Ready when the project switch is on', async t => {
+  const f = await fixture(t, 'Fix the calculation', true);
+  await mkdir(join(f.repo, 'server'));
+  f.git('mv', 'answer.js', 'answer.test.js', 'server');
+  f.git('commit', '-qm', 'Put the calculation in the server folder');
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-qu', 'origin', 'main');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), fast_lane: { off: false }, subdir: 'server', checks: [], gates: { tests: `${process.execPath} --test` } });
+  liveScheduler(f.store, idleSchedulerReading);
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.low_risk, undefined);
+  assert.ok((await f.store.transition(ready.id, 'cancel')).ok);
+
+  await writeFile(await f.store.path('projects', 'trial', 'low-risk.json'), JSON.stringify({ on: true, folders: ['server'] }));
+  const next = await f.store.createTask('trial', { title: ready.title, request: ready.request });
+  assert.equal(next.lane, 'fast');
+  assert.equal(next.outcome, undefined);
+  const done = await until(async () => {
+    const task = await f.store.getTask(next.id);
+    assert.ok(!['ready', 'stuck', 'decision'].includes(task.state), task.needs_you_reason);
+    return task.state === 'done' && task;
+  });
+  assert.equal(done.low_risk?.lines, 2);
+  const event = (await f.store.readEvents(next.id)).find(event => event.type === 'low-risk-landing');
+  assert.equal(event?.data.from, 'checking');
+  assert.equal(event?.data.to, 'landing');
+  assert.equal(f.git('show', done.landed_commit + ':server/answer.js'), 'export const answer = 42;');
+});
+
 test('scenario: project chat reports the test queue while a read-only question skips preparation', async t => {
   const f = await fixture(t, 'unused', false, 'touch .fake-prepared');
   await f.store.transition(f.task.id, 'cancel');

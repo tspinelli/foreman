@@ -6,6 +6,7 @@ import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
 import { pageCheckComparison } from "./page-check-compare.js";
 import { planFindings } from "./page-plan-approval.js";
+import { lowRiskTask } from "./low-risk.js";
 import { checkList, taskTop, stageRail, bindStageRail, unverifiedNote } from "./stage-rail.js";
 import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl, mountSinceAccepted, sinceAcceptedCard } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
@@ -384,6 +385,7 @@ export const task = {
           reviewFindings, agentNote, actionsHtml: railActions, howTo: firstHowTo ? howTo : "", tryArea: featureTry ? trySection : "",
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
+        ${lowRiskTask(t)}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
         ${consoleDetail}
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}

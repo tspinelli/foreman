@@ -15,6 +15,8 @@ import { telegramBuild, telegramLine, telegramMinutes, telegramState, type Teleg
 import type { ReleaseState } from '../worker/release.ts';
 import { TaskStages } from './task-stages.ts';
 import { isSnoozed } from './snooze.ts';
+import { lowRiskDigest } from './low-risk.ts';
+import { httpsOrigin } from '../core/validation.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
@@ -124,8 +126,16 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
     if (at >= +yesterday && at < +today) tokens.set(run.task, (tokens.get(run.task) ?? 0) + run.tokens.input - run.tokens.cached + run.tokens.output);
   }
   const needs: { age: number; text: string }[] = [], motion: string[] = [], usage: string[] = [];
+  const tasks = (await store.listTasks(project.id)).sort((a, b) => a.id.localeCompare(b.id));
+  const recentLowRisk = lowRiskDigest(tasks, now).yesterday;
+  const origin = recentLowRisk.length ? httpsOrigin((await store.readSettings()).board_address) : '';
+  const lowRisk = recentLowRisk.map(item => {
+    const undo = origin ? `Undo: ${origin}/t/${encodeURIComponent(item.id)}` : 'Undo it on its task page in Foreman';
+    const change = telegramLine(item.change, 100);
+    return `${item.id} ${change}${/[.!?…]$/.test(change) ? '' : '.'} ${item.why} ${item.undone ? 'Undone by ' + item.undone + '.' : undo}`;
+  });
   let landed = 0;
-  for (const task of (await store.listTasks(project.id)).sort((a, b) => a.id.localeCompare(b.id))) {
+  for (const task of tasks) {
     const { history, events } = await stages.history(task);
     const completion = events.findLast(event => event.data.to === 'done' || event.type === 'done');
     if (task.state === 'done' && (completion?.data.action === 'landed' || task.landed_commit) && recent(completion?.t ?? task.updated)) landed++;
@@ -149,7 +159,7 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
     const working = await stages.workingTime(task, +yesterday, +today);
     if (tokens.has(task.id) || working) usage.push(`${task.id}, ${(tokens.get(task.id) ?? 0).toLocaleString('en-US')} new tokens, ${telegramMinutes(working)} working`);
   }
-  if (!needs.length && !landed && !builds.length && !motion.length && !usage.length) return '';
+  if (!needs.length && !landed && !builds.length && !lowRisk.length && !motion.length && !usage.length) return '';
   const heading = `${telegramLine(project.name, 80)}\n${needs.length === 1 ? '1 thing needs you' : `${needs.length} things need you`}`;
   const groups: [string, string[]][] = [
     ['Needs you', needs.sort((a, b) => b.age - a.age).map(item => item.text)],
@@ -157,13 +167,14 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
     ['In motion', motion],
     ["Yesterday's tokens and working time", usage],
   ];
+  if (lowRisk.length) groups.splice(2, 0, [`Landed without waiting for you (${lowRisk.length})`, lowRisk]);
   const text = [heading, ...groups.map(([label, lines]) => [label, ...lines].join('\n'))].join('\n\n');
   if (text.length <= 4000) return text;
   // Give each section room when a busy project exceeds Telegram's single-message limit.
   return [heading, ...groups.map(([label, lines]) => {
     let section = label, count = 0;
     for (const line of lines) {
-      if (section.length + line.length > 920) break;
+      if (section.length + line.length > Math.min(920, Math.floor((3800 - heading.length) / groups.length))) break;
       section += '\n' + line;
       count++;
     }

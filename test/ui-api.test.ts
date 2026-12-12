@@ -164,7 +164,7 @@ function uiRoutes(file: string, source: string, waiting: string) {
 
 // Read the actual dispatch predicates so this test can check mutating routes
 // without starting builds, opening folders, or making external requests.
-function serverRoutes(source: string, decisions: string) {
+function serverRoutes(source: string, handlers: Record<string, string>) {
   const routes: ((path: string, method: string) => boolean)[] = [];
   const add = (outer: string, inner = 'true') => {
     const predicate = new Function('path', 'method', `
@@ -176,11 +176,15 @@ function serverRoutes(source: string, decisions: string) {
     `) as (path: string, method: string) => boolean;
     routes.push(predicate);
   };
-  const decisionDispatch = source.match(/^    if \((path\.endsWith\('\/decisions'\)) && await decisionRoutes\(store, req, res, path, url\.searchParams\)\) return;/m)?.[1];
-  const decisionPath = decisions.match(/const match = (\/[^\n]+\/)\.exec\(path\);/)?.[1];
-  if (decisionDispatch && decisionPath) {
-    for (const [, guard] of decisions.matchAll(/\bif \(req\.(method === '[A-Z]+')\)/g))
-      add(`${decisionDispatch} && ${decisionPath}.test(path)`, guard);
+  for (const [, dispatch, name] of source.matchAll(/^    if \((path\.endsWith\('[^']+'\)) && await (\w+Routes)\(store, req, res, path, url\.searchParams\)\) return;/gm)) {
+    const handler = handlers[name];
+    if (!handler) continue;
+    for (const [, path, denied] of handler.matchAll(/if \((path === '[^']+')\) \{\s*if \(req\.(method !== '[A-Z]+')\) throw /g))
+      add(`${dispatch} && ${path}`, `!(${denied})`);
+    const projectRoute = /const match = (\/[^\n]+\/)\.exec\(path\);/.exec(handler);
+    if (!projectRoute) continue;
+    for (const [, guard] of handler.slice(projectRoute.index).matchAll(/\bif \(req\.(method === '[A-Z]+')\)/g))
+      add(`${dispatch} && ${projectRoute[1]}.test(path)`, guard);
   }
   const sourceRoute = source.match(/^    const sourceRoute = (path\.match\([^\n]+\));/m)?.[1];
   for (const block of source.split(/(?=^    if \()/m)) {
@@ -201,9 +205,9 @@ function serverRoutes(source: string, decisions: string) {
 }
 
 test('every UI api call matches a server route and HTTP method', async () => {
-  const [app, waiting, decisions] = await Promise.all(['app.ts', 'waiting.ts', 'decisions.ts'].map(file =>
+  const [app, waiting, decisions, lowRisk] = await Promise.all(['app.ts', 'waiting.ts', 'decisions.ts', 'low-risk.ts'].map(file =>
     readFile(new URL('../src/server/' + file, import.meta.url), 'utf8')));
-  const matches = serverRoutes(app, decisions);
+  const matches = serverRoutes(app, { decisionRoutes: decisions, lowRiskRoutes: lowRisk });
   const missing = new Set<string>();
   for (const file of (await readdir(ui)).filter(file => file.endsWith('.js'))) {
     for (const { method, path } of uiRoutes(file, await readFile(new URL(file, ui), 'utf8'), waiting)) {

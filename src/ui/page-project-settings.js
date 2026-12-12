@@ -3,6 +3,7 @@ import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
+import { lowRiskSettingsHost, mountLowRiskSettings } from "./low-risk.js";
 
 const sections = {
   basics: "Basics",
@@ -49,6 +50,7 @@ function projectPanels(project, branches, path, lfs) {
     panel("connections", fields.connections),
     panel("agents", card(`${fields.coder}
       <details class="adv"><summary>Advanced</summary><div class="form">${fields.quick}${fields.critic}<h3>Research</h3>${fields.research}</div></details>`)
+      + lowRiskSettingsHost
       + '<section class="card form" id="project-model-table"><p class="empty">Loading model overrides…</p></section><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>'),
     panel("preparation", `<div class="card"><details class="adv" id="pf-setup-review"><summary>Check this project’s setup</summary><div class="form" id="project-setup"></div></details></div>
       <div class="card form"><details class="adv" id="pf-adv"><summary><h3>Prepare a task copy</h3></summary><div class="form">${fields.preparation}
@@ -81,6 +83,7 @@ export const projectSettings = {
       root.innerHTML = `${settingsNav(sections, "Project settings sections")}
         <form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path, lfs)}</form>`;
       mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
+      void mountLowRiskSettings(root.querySelector("#low-risk-settings"), p);
       const form = root.querySelector("#pf");
       layoutSettingRows(form);
       mountTestIsolation(form.querySelector("#learned-isolation"), url + "/test-isolation");
