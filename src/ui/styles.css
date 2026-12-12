@@ -994,19 +994,19 @@ html { overflow-anchor: none; }
 #pf-name, #pf-task-prefix { max-width: min(100%, 14rem); }
 .setting-control .state { margin-inline-end: var(--s2); }
 #global-model-table, #project-model-table { container-type: inline-size; gap: var(--s2); }
-.model-grid { display: grid; grid-template-columns: 10rem repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s3); align-items: center; }
-.model-kinds { grid-template-columns: 10rem repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); padding-top: var(--s3); }
+.model-grid { display: grid; grid-template-columns: 8rem repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s3); align-items: baseline; }
+.model-kinds { border-top: 1px solid var(--line); padding-top: var(--s3); }
 .model-grid .hint { margin: 0; line-height: 1.35; }
-.model-cell { display: grid; min-width: 0; overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); gap: var(--s1); align-items: center; }
-.model-cell button { justify-self: start; }
+.model-cell { display: grid; min-width: 0; overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s1); align-items: baseline; }
+.model-cell button { justify-self: end; }
+.model-cell > [data-change-cell] { padding-inline: var(--s1); }
 .model-cell select { min-height: var(--control-h); font-size: var(--fs-2); padding-inline: var(--s2) var(--s5); background-position: right var(--s2) center; }
-.model-cell > span { display: none; }
-@container (max-width: 49rem) {
+.model-note, .model-cell :is(.model-heading-mobile, select, .setting-feedback) { grid-column: 1 / -1; }
+.model-heading-mobile { display: none; }
+@container (max-width: 43rem) {
   .model-grid { grid-template-columns: minmax(0, 1fr); }
   .model-grid .model-heading { display: none; }
-  .model-cell { grid-template-columns: minmax(0, 1fr) auto; }
-  .model-cell :is(.hint, select, .setting-feedback) { grid-column: 1 / -1; }
-  .model-cell > span { display: block; }
+  .model-heading-mobile { display: block; }
 }
 .setting-feedback .saved::before { content: "✓ "; }
 .setting-feedback:has([data-save-status]:empty):has([data-undo-setting][hidden]) { display: none; }

@@ -49,6 +49,11 @@ test('model settings show twelve summaries and edit one cell at a time', () => {
   const summary = modelTableHtml(options);
   assert.doesNotMatch(summary, /<select/);
   assert.equal(summary.match(/data-change-cell=/g)?.length, 12);
+  assert.match(summary, /Claude opus, auto<\/div>\s*<div class="hint">Same as medium or large<\/div><\/div>\s*<button[^>]+data-change-cell="model-small-plan"/);
+  assert.match(summary, /Claude opus, auto<\/div>\s*<\/div>\s*<button[^>]+data-change-cell="model-large-plan"/);
+  const project = modelTableHtml({ ...options, own: projectModels });
+  assert.match(project, /Claude sonnet, auto <span class="hint">\(small\)<\/span><\/div>\s*<div>Claude opus, auto <span class="hint">\(medium or large\)<\/span>/);
+  assert.match(project, /Deps tasks<\/strong>\s*<strong class="model-heading">Logic tasks<\/strong>\s*<strong>Plan<\/strong>/);
   const open = modelTableHtml({ ...options, open: 'model-large-code' });
   assert.equal(open.match(/<select/g)?.length, 2);
   assert.equal(open.match(/data-change-cell=/g)?.length, 11);

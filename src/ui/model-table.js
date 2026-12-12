@@ -49,8 +49,11 @@ function cell({ catalog, global, own, open }, row, column, kind) {
   const heading = kind ? rows[row] : sizes[column];
   const context = kind ? `${kinds[kind]}, ${heading}, all sizes` : `${rows[row]}, ${heading}`;
   const start = `<div class="model-cell" id="${id}-cell" data-row="${row}" data-column="${column}" data-kind="${kind || ""}">
-    <span class="hint">${heading}</span>`;
-  if (open !== id) return `${start}<p>${esc(selected ? describe(selected) : inherit)}</p>
+    <span class="model-heading-mobile hint">${kind ? kinds[kind] : heading}</span>`;
+  if (open !== id) return `${start}<div>
+    ${!selected && varies ? `<div>${esc(describe(small))} <span class="hint">(small)</span></div>` : ""}
+    <div>${esc(describe(selected || inherited.rule))}${!selected && varies ? ' <span class="hint">(medium or large)</span>' : ""}</div>
+    ${selected ? "" : `<div class="hint">${esc(label)}</div>`}</div>
     <button type="button" class="quiet" id="${id}-change" data-change-cell="${id}" aria-label="Change ${context}">Change</button></div>`;
   const option = (value, label, selected, disabled = false) =>
     `<option value="${esc(value)}"${selected ? " selected" : ""}${disabled ? " disabled" : ""}>${esc(label)}</option>`;
@@ -78,13 +81,14 @@ export function modelTableHtml(options) {
     Choose “Same as” to inherit both model and effort. Agent default lets the agent choose effort. Auto lets Foreman choose for the task.</p>
     <div class="model-grid"><strong class="model-heading">Step</strong>
       ${Object.values(sizes).map(name => `<strong class="model-heading">${name}</strong>`).join("")}
-      ${Object.entries(rows).map(([row, name]) => `<div><strong>${name}</strong><p class="hint">${notes[row]}</p></div>
-        ${Object.keys(sizes).map(column => cell(options, row, column)).join("")}`).join("")}</div>
+      ${Object.entries(rows).map(([row, name]) => `<strong>${name}</strong>
+        ${Object.keys(sizes).map(column => cell(options, row, column)).join("")}
+        <p class="model-note hint">${notes[row]}</p>`).join("")}</div>
     ${Object.keys(agents).some(agent => options.catalog[agent]?.some(model => model.id)) ? "" : '<p class="empty">No models have been reported for task kinds. Open Settings and choose Check for new models.</p>'}
     <div class="model-grid model-kinds"><strong>All sizes</strong>
-      ${Object.values(rows).map(name => `<strong class="model-heading">${name}</strong>`).join("")}
-      ${Object.entries(kinds).map(([kind, name]) => `<strong>${name}</strong>
-        ${Object.keys(rows).map(row => cell(options, row, "large", kind)).join("")}`).join("")}</div>`;
+      ${Object.values(kinds).map(name => `<strong class="model-heading">${name}</strong>`).join("")}
+      ${Object.entries(rows).map(([row, name]) => `<strong>${name}</strong>
+        ${Object.keys(kinds).map(kind => cell(options, row, "large", kind)).join("")}`).join("")}</div>`;
 }
 
 export function mountModelTable(host, options) {
