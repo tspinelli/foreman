@@ -1,6 +1,7 @@
 import { confirmAction } from "./confirm-dialog.js";
 import { view, patch, tnum, projectName, trail, current, mountDiff, pollWhenVisible } from "./app.js";
-import { api, esc, tokens } from "./view-helpers.js";
+import { ago } from "./number-format.js";
+import { api, esc, tokens, when } from "./view-helpers.js";
 import { contextNotes } from "./context-notes.js";
 
 const tabs = [
@@ -225,7 +226,7 @@ export const context = {
         ${shared_rules ? `<p>Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval saves this file in place. If it is in a Git repository, Foreman makes a local commit.</p>` : `<p class="empty">No shared rules are loaded. Choose a file in <a href="/p/${esc(this.p)}/settings?section=preparation">Preparation and shared files in Project settings</a>.</p>`}
         <h3>Rules across projects</h3><p class="hint">Use one read-only agent run to suggest clearer shared and project rules. Each change waits for approval.</p>
         <button data-context-action="rules-review" ${this.busy || !shared_rules ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules…" : "Ask an agent to tidy rules across projects"}</button>
-        ${rules_review ? `<p>Last rules review ${esc(new Date(rules_review.date).toLocaleString())}. ${esc(rules_review.proposed)} proposed, ${esc(rules_review.dropped)} invalid.</p><p>${esc(rules_review.notes)}</p>` : ""}
+        ${rules_review ? `<p>Last rules review ${esc(ago(rules_review.date))}. ${esc(rules_review.proposed)} proposed, ${esc(rules_review.dropped)} invalid.</p><p>${esc(rules_review.notes)}</p>` : ""}
       </details>`;
       const names = skills.filter(skill => skill.enabled).map(skill => esc(skill.name));
       const enabledSkills = names.length ? `<span class="sub">Enabled skills: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}.</span>${names.length > 3 ? `<details class="adv context-row-detail" id="context-prompt-skills"><summary>See all enabled skills</summary><p>${names.join(", ")}</p></details>` : ""}` : '<span class="sub">No skills are enabled. Turn one on in Skills to include it.</span>';
@@ -249,14 +250,14 @@ export const context = {
     },
     skillsPanel() {
       const { skills, other_skills = [], other_runs = 0 } = this.data;
-      const other = other_skills.length ? `<details class="adv" id="context-other-skills"><summary>Other skills agents opened</summary><p class="hint">Foreman records use of skills installed elsewhere on this Mac. Counts cover the last ${esc(other_runs)} task runs.</p><ul class="rows flat">${other_skills.map(o => `<li><strong>${esc(o.name)}</strong><span class="sub">Opened in ${esc(o.used)} ${o.used === 1 ? "run" : "runs"}, last on ${esc(new Date(o.last_used).toLocaleString())}</span></li>`).join("")}</ul></details>` : "";
+      const other = other_skills.length ? `<details class="adv" id="context-other-skills"><summary>Other skills agents opened</summary><p class="hint">Foreman records use of skills installed elsewhere on this Mac. Counts cover the last ${esc(other_runs)} task runs.</p><ul class="rows flat">${other_skills.map(o => `<li><strong>${esc(o.name)}</strong><span class="sub">Opened in ${esc(o.used)} ${o.used === 1 ? "run" : "runs"}, last opened ${esc(ago(o.last_used))}</span></li>`).join("")}</ul></details>` : "";
       return `${skills.length ? `<ul class="rows flat context-rows">${skills.map(skill => {
         const result = this.skillTexts.get(skill.name);
         return `<li data-key="skill-${esc(skill.name)}">
           <div><strong>${esc(skill.name)}</strong><p>${esc(skill.description || "No description yet.")}</p><p class="hint">${skill.scope === "shared" ? "Shared skill" : "Project skill"}, opened in ${esc(skill.used)} of the last ${esc(skill.recent_runs)} runs</p></div>
           <button type="button" class="context-switch context-row-action" role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" aria-disabled="${Boolean(this.busy)}">${skill.enabled ? "On" : "Off"}</button>
           <details class="adv context-row-detail" id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}" ${result?.content == null && !result?.error ? "data-loading" : ""}><summary>Read this skill</summary>
-            ${skill.last_used ? `<p class="hint">Last opened ${esc(new Date(skill.last_used).toLocaleString())}.</p>` : ""}
+            ${skill.last_used ? `<p class="hint">Last opened ${esc(ago(skill.last_used))}.</p>` : ""}
             ${skill.history_pending ? '<p class="hint">Foreman is reading older run history. Counts may increase shortly.</p>' : !skill.last_used && skill.runs_since_added >= 10 ? '<p class="hint">Agents have not opened this skill. Check whether its description matches the work.</p>' : ""}
             ${skill.problems.length ? `<p>To make this skill easier for agents to use:</p><ul>${skill.problems.map(problem => `<li>${esc(problem)}</li>`).join("")}</ul>` : '<p class="hint">No quality problems found.</p>'}
             ${result?.error ? `<p class="inline-error" role="alert">${esc(result.error)} Refresh Context and open this skill again.</p>` : result?.content != null ? this.fileViewer("skill:" + skill.name, result.content, skill.name) : '<p class="hint" role="status">Loading skill…</p>'}
@@ -266,10 +267,10 @@ export const context = {
         ${other}<details class="adv" id="context-add-from-link" ${this.linkBusy ? "data-loading" : ""}><summary>Find skills or agents from a link</summary>${this.linkBox()}</details>`;
     },
     reviewCard() {
-      const s = this.status, next = s.next_automatic, date = iso => new Date(iso).toLocaleString();
+      const s = this.status, next = s.next_automatic;
       const active = s.running ? (s.last_started && (!s.last_finished || s.last_started > s.last_finished) ? "Reviewing this project's notes, rules, agents and skills now." : "Review requested. It will start as soon as a worker is free.") : "";
-      const last = s.last_finished ? `Last review finished ${date(s.last_finished)}. ${s.last_result || "No result was recorded."}` : s.last_result || "This project has not had a review yet.";
-      const due = next.due ? "The next automatic review is due now." : `The next automatic review is due ${date(next.at)} or after ${next.tasks_remaining} more finished ${next.tasks_remaining === 1 ? "task" : "tasks"}, whichever comes first.`;
+      const last = s.last_finished ? `Last review finished ${ago(s.last_finished)}. ${s.last_result || "No result was recorded."}` : s.last_result || "This project has not had a review yet.";
+      const due = next.due ? "The next automatic review is due now." : `The next automatic review is due ${when(next.at)} or after ${next.tasks_remaining} more finished ${next.tasks_remaining === 1 ? "task" : "tasks"}, whichever comes first.`;
       return `<section class="card stack" aria-labelledby="context-review-title"><h2 id="context-review-title">Review this project</h2>
         ${active ? `<p role="status">${esc(active)}</p>` : ""}<p>${esc(last)}</p><p class="soft">${esc(due)}</p>
         <p class="hint">Review notes, rules, agents and skills. Suggested rule and skill changes appear under Waiting for you.</p>
@@ -280,7 +281,7 @@ export const context = {
     },
     mapDetails() {
       const { mapIndex, map_refreshes = [], map_stale = [] } = this.data;
-      const saved = map_refreshes.map(note => `<li class="source-text">${esc(note.title)} refreshed ${esc(new Date(note.refreshed).toLocaleString())}. ${esc(note.reason ? note.reason + "." : "Reason unavailable.")}${note.description_stale ? " Description may be old." : ""}</li>`).join("");
+      const saved = map_refreshes.map(note => `<li class="source-text">${esc(note.title)} refreshed ${esc(ago(note.refreshed))}. ${esc(note.reason ? note.reason + "." : "Reason unavailable.")}${note.description_stale ? " Description may be old." : ""}</li>`).join("");
       const stale = map_stale.map(note => `<li><strong>${esc(note.file)}</strong><span class="sub source-text">${esc(note.reason)}</span></li>`).join("");
       return `<details class="adv context-row-detail" id="context-map-preview"><summary>Project map and refresh dates</summary>
         ${mapIndex ? `<div class="source-text">${esc(mapIndex)}</div>` : '<p class="empty">No map preview. To make the first map, open Project settings and expand Project map.</p>'}
@@ -318,7 +319,7 @@ export const context = {
     evaluationBox() {
       const evaluation = this.evaluation; if (!evaluation) return "";
       const list = (label, items) => items?.length ? `<p><strong>${esc(label)}</strong></p><ul>${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : "";
-      return `<div class="stack"><h3>Saved evaluation</h3><p>${esc(evaluation.url)}</p><p class="soft">${esc(new Date(evaluation.date).toLocaleString())}</p>${evaluation.notes ? `<p>${esc(evaluation.notes)}</p>` : ""}<p class="hint">Showing the saved result uses no agent run. Read each item's cautions before proposing it.</p>${list("Skipped while reading the link", evaluation.skipped)}</div>
+      return `<div class="stack"><h3>Saved evaluation</h3><p>${esc(evaluation.url)}</p><p class="soft">${esc(ago(evaluation.date))}</p>${evaluation.notes ? `<p>${esc(evaluation.notes)}</p>` : ""}<p class="hint">Showing the saved result uses no agent run. Read each item's cautions before proposing it.</p>${list("Skipped while reading the link", evaluation.skipped)}</div>
         ${[["useful", "Useful"], ["maybe", "Maybe"], ["skip", "Not needed"]].map(([verdict, label]) => {
           const items = evaluation.verdicts.filter(v => v.verdict === verdict);
           return items.length ? `<div><h3>${label}</h3><ul class="rows flat context-rows">${items.map(item => `<li><label class="dv-check"><input type="checkbox" data-candidate="${esc(item.id)}" ${item.installable === false ? "disabled" : ""} ${this.selected.has(item.id) ? "checked" : ""}> <strong>${esc(item.name)}</strong></label><span class="meta">${item.kind === "skill" ? "Skill" : "Agent"}</span><p class="sub">${esc(item.why)}</p>${item.installable === false ? `<p class="sub inline-error">Too large to install here.</p>` : ""}<details class="adv context-row-detail" id="candidate-${esc(item.id)}"><summary>Read instructions and cautions</summary><p class="soft">${esc(item.path)}</p>${item.needs_clone ? `<p class="hint">This saved result keeps a preview. Load text previews to read the pinned files. If the repository has moved, evaluate the link again.</p>` : ""}${this.fileViewer("candidate:" + item.id, this.filePreviews?.["candidate:" + item.id]?.find(f => f.path === "SKILL.md")?.text ?? item.content, item.name)}${this.companionFiles(item.files, "candidate:" + item.id, `/api/projects/${encodeURIComponent(this.p)}/context/evaluation-files?id=${encodeURIComponent(item.id)}`)}${list("Recent work it could help", item.evidence)}${list("Overlaps with", item.overlaps)}${list("Cautions", item.cautions)}</details></li>`).join("")}</ul></div>` : "";

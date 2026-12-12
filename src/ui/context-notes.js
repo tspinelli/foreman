@@ -1,3 +1,5 @@
+import { ago } from "./number-format.js";
+
 export function contextNotes(data, busy, esc) {
   const notes = data.note_activity || [];
   const active = notes.filter(note => !note.retired);
@@ -6,7 +8,7 @@ export function contextNotes(data, busy, esc) {
   const rows = (items) => items.map(note => `<li data-key="${esc(note.file)}"><strong>${esc(note.file)}</strong>
     ${note.retiring_soon ? `<button class="context-row-action" data-context-action="keep-note" data-id="${esc(note.file)}" aria-label="Keep ${esc(note.file)}" ${disabled}>Keep</button>` : ""}
     ${note.retired ? `<div class="actions context-row-action"><button class="quiet" data-context-action="restore-note" data-id="${esc(note.file)}" ${disabled}>Bring back</button><button class="quiet context-delete" data-context-action="delete-note" data-id="${esc(note.file)}" ${disabled}>Delete note</button></div>` : ""}
-    <span class="sub">Opened in ${note.count} ${note.count === 1 ? "run" : "runs"}.${note.last ? ` Last opened ${esc(new Date(note.last).toLocaleString())}.` : ""}${note.retiring_soon ? " Retires within a week. Keep gives it another 30 days." : ""}</span></li>`).join("");
+    <span class="sub">Opened in ${note.count} ${note.count === 1 ? "run" : "runs"}.${note.last ? ` Last opened ${esc(ago(note.last))}.` : ""}${note.retiring_soon ? " Retires within a week. Keep gives it another 30 days." : ""}</span></li>`).join("");
   const line = (metric) => metric?.runs
     ? `The notes list averaged ${metric.chars_per_prompt.toLocaleString()} characters per prompt and about ${metric.tokens_per_day.toLocaleString()} tokens per day. Agents opened a note in ${Math.round(100 * metric.opened_runs / metric.runs)}% of runs (${metric.opened_runs} of ${metric.runs}).`
     : "Waiting for measured runs.";

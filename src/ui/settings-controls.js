@@ -54,19 +54,31 @@ export function layoutSettingRows(host) {
   }
 }
 
+export function confirmRegenerate(exists, ask) {
+  return !exists || ask();
+}
+
+export async function confirmLoginOff(enabled, ask, write) {
+  if (!enabled && !await ask()) throw new Error("Start at login is still on.");
+  return write(enabled);
+}
+
 // Serialize writes from this page and offer Undo for the most recent successful edit in a panel.
 export function settingSaves(status, undo) {
   let queue = Promise.resolve(), pending = 0, revert;
   const save = (write, restore) => {
     pending++;
     undo.disabled = true;
+    status.className = "hint";
     status.textContent = "Saving…";
     queue = queue.then(async () => {
       try {
         revert = await write() || revert;
+        status.className = revert ? "hint saved" : "hint";
         status.textContent = revert ? "Saved" : "Restored";
       } catch (error) {
         restore?.();
+        status.className = "hint";
         status.textContent = error.message + " Change the setting again to retry.";
       } finally {
         pending--;

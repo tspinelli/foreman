@@ -85,7 +85,7 @@ export function projectFieldGroups(pr, branches) {
     connections: `${pr.id ? '<section class="card form"><h2>Jira connection</h2><div id="pf-jira-connection"></div></section>' : ''}
     ${pr.id ? "" : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
     <section class="card form" id="pf-jira-tickets" hidden><h2>Jira tickets</h2><p class="hint">Link this project to Jira and choose what Foreman changes on a ticket.</p>
-    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; After adding a key, choose when to update its tickets.</p><div id="pf-jira-pick"></div></div>
+    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below. After adding a key, choose when to update its tickets.</p><div id="pf-jira-pick"></div></div>
     <div id="pf-jira-opts"></div>
     </section>${pr.id ? '<section class="card form"><h2>Telegram</h2><p class="hint">Choose a bot and pair this project with a chat.</p><div id="pf-tg-connection"></div></section>' : ''}`,
   };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearedRule } from '../src/ui/model-table.js';
+import { clearedRule, modelTableHtml } from '../src/ui/model-table.js';
 import { storedTable } from '../src/core/model-table-load.ts';
 import type { ModelTable } from '../src/core/model-table.ts';
 import type { ModelCatalog } from '../src/core/models.ts';
@@ -43,6 +43,17 @@ const catalog: ModelCatalog = {
   codex: models(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra',
     'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']),
 };
+
+test('model settings show twelve summaries and edit one cell at a time', () => {
+  const options = { catalog, global: settings };
+  const summary = modelTableHtml(options);
+  assert.doesNotMatch(summary, /<select/);
+  assert.equal(summary.match(/data-change-cell=/g)?.length, 12);
+  const open = modelTableHtml({ ...options, open: 'model-large-code' });
+  assert.equal(open.match(/<select/g)?.length, 2);
+  assert.equal(open.match(/data-change-cell=/g)?.length, 11);
+  assert.match(open, /data-done-cell="model-large-code"[^>]*>Done</);
+});
 
 // Copy the cells independently from the legacy fixtures so each side can catch a wrong mapping.
 const both = (rule: ModelRule) => ({ small: rule, large: rule });

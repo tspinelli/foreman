@@ -34,7 +34,7 @@ function describe(rule) {
   return `${agents[rule.agent]} ${rule.model || "default"}, ${efforts[rule.effort || ""].toLowerCase()}`;
 }
 
-function cell({ catalog, global, own }, row, column, kind) {
+function cell({ catalog, global, own, open }, row, column, kind) {
   const inherited = clearedRule(global, own, row, column, kind);
   const smallCell = kind && clearedRule(global, own, row, "small", kind);
   const small = smallCell?.rule;
@@ -48,6 +48,10 @@ function cell({ catalog, global, own }, row, column, kind) {
   const id = `model-${kind || column}-${row}`;
   const heading = kind ? rows[row] : sizes[column];
   const context = kind ? `${kinds[kind]}, ${heading}, all sizes` : `${rows[row]}, ${heading}`;
+  const start = `<div class="model-cell" id="${id}-cell" data-row="${row}" data-column="${column}" data-kind="${kind || ""}">
+    <span class="hint">${heading}</span>`;
+  if (open !== id) return `${start}<p>${esc(selected ? describe(selected) : inherit)}</p>
+    <button type="button" class="quiet" id="${id}-change" data-change-cell="${id}" aria-label="Change ${context}">Change</button></div>`;
   const option = (value, label, selected, disabled = false) =>
     `<option value="${esc(value)}"${selected ? " selected" : ""}${disabled ? " disabled" : ""}>${esc(label)}</option>`;
   const models = Object.entries(agents).map(([agent, name]) => {
@@ -59,13 +63,13 @@ function cell({ catalog, global, own }, row, column, kind) {
   const rule = selected || inherited.rule;
   const model = catalog[rule.agent]?.find(m => m.id === rule.model);
   const mixedEffort = !selected && varies && small.effort !== rule.effort;
-  return `<div class="model-cell" data-row="${row}" data-column="${column}" data-kind="${kind || ""}">
-    <span class="hint" aria-hidden="true">${heading}</span>
+  return `${start}
     <select id="${id}" aria-label="${context}, model" data-model${selected ? "" : ` title="${esc(inherit)}"`}>
       ${canClear ? option("", inherit, !selected) : ""}${models}</select>
     <select id="${id}-effort" aria-label="${context}, effort"${selected ? "" : " disabled"}>
       ${mixedEffort ? option("", "Varies by size", true) : ""}${Object.entries(efforts).map(([value, name]) =>
-        option(value, name, !mixedEffort && value === (rule.effort || ""), kind && value && value !== "auto" && !model?.efforts?.includes(value))).join("")}</select></div>`;
+        option(value, name, !mixedEffort && value === (rule.effort || ""), kind && value && value !== "auto" && !model?.efforts?.includes(value))).join("")}</select>
+    <button type="button" data-done-cell="${id}" aria-label="Done editing ${context}">Done</button></div>`;
 }
 
 export function modelTableHtml(options) {
@@ -91,9 +95,17 @@ export function mountModelTable(host, options) {
     const html = modelTableHtml(options);
     if (html !== lastHtml || focus) {
       const id = focus || (host.contains(document.activeElement) && document.activeElement.id);
+      const feedbackCell = host.contains(options.feedback) && options.feedback.parentElement.id;
       host.innerHTML = lastHtml = html;
+      if (feedbackCell) host.querySelector("#" + feedbackCell).append(options.feedback);
       if (id) host.querySelector("#" + id)?.focus();
     }
+  };
+  host.onclick = event => {
+    if (busy) return;
+    const { changeCell, doneCell } = event.target.dataset;
+    if (changeCell) render({ open: changeCell }, changeCell);
+    if (doneCell) render({ open: null }, doneCell + "-change");
   };
   host.onchange = event => {
     const input = event.target, group = input.closest("[data-row]");
@@ -111,7 +123,7 @@ export function mountModelTable(host, options) {
     const lock = () => {
       busy = true;
       revision++;
-      for (const select of host.querySelectorAll("select")) select.disabled = true;
+      for (const control of host.querySelectorAll("select, [data-change-cell], [data-done-cell]")) control.disabled = true;
     };
     const apply = async rule => {
       try {
@@ -123,9 +135,11 @@ export function mountModelTable(host, options) {
         busy = false;
         const focus = document.activeElement === document.body || host.contains(document.activeElement) || document.activeElement?.matches("[data-undo-setting]");
         lastHtml = undefined;
-        render({}, focus ? input.id : undefined);
+        const modelId = group.querySelector("[data-model]").id;
+        render({}, focus ? (options.open === modelId ? input.id : modelId + "-change") : undefined);
       }
     };
+    if (options.feedback) group.append(options.feedback);
     lock();
     return options.save(async () => {
       await apply(next);

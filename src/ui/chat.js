@@ -173,7 +173,10 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
           ${state.earlier ? archivedSuggestions(m) : `
           ${(m.suggestions || []).map((s, i) => createsTask(s) ? "" : suggestionCard(s, m, i)).join('')}
           ${m.suggestions?.some(createsTask) ? suggestionList(scope === "task" ? "tasks" : "projects", id, "chat", m.id) : ""}
-          <div class="actions compact"><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>
+          ${m.role !== "you" ? `<div class="actions compact msg-acts">
+            <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button>
+            <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>
+            ${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}`}
           ${m.role === "you" && m.state === "failed" ? `<p class="inline-error">Foreman could not answer this message. Try sending it again.</p>` : ""}</li>`).join("")}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         ${jump ? `<button type="button" class="chat-jump">New reply</button>` : ""}

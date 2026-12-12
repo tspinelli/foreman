@@ -41,14 +41,14 @@ function projectPanels(project, branches, path, lfs) {
         <strong class="t">${esc(entry.test)}</strong>
         <span>Passed alone ${entry.count} ${entry.count === 1 ? "time" : "times"}</span>
         <span>Last seen on ${esc(new Date(entry.last).toLocaleDateString())} in <a href="/t/${encodeURIComponent(entry.task)}">${esc(entry.task)}</a>.</span>
-      </li>`).join("")}</ul>` : '<p class="empty">No landing tests have failed and then passed alone yet.</p>'}</details>${fields.extraChecks}${fields.build}
-      ${fields.security}`)),
+      </li>`).join("")}</ul>` : '<p class="empty">No landing tests have failed and then passed alone yet.</p>'}</details>${fields.build}
+      <details class="adv"><summary>Advanced</summary><div class="form">${fields.extraChecks}${fields.security}</div></details>`)),
     panel("release", card(`${fields.targets}${fields.releaseCommand}
       <div class="setting-row"><div><strong>Build number source</strong></div><div class="setting-control">Xcode project version, then the BUILD file<p class="hint">Foreman reads the number from the project’s base branch.</p></div></div>
       <details class="adv"><summary>Release checks, notes and exports</summary><div class="form">${fields.releaseOptions}</div></details>`)),
     panel("connections", fields.connections),
-    panel("agents", card(`${fields.coder}${fields.quick}${fields.critic}
-      <details class="adv"><summary>Research</summary><div class="form">${fields.research}</div></details>`)
+    panel("agents", card(`${fields.coder}
+      <details class="adv"><summary>Advanced</summary><div class="form">${fields.quick}${fields.critic}<h3>Research</h3>${fields.research}</div></details>`)
       + '<section class="card form" id="project-model-table"><p class="empty">Loading model overrides…</p></section><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>'),
     panel("preparation", `<div class="card"><details class="adv" id="pf-setup-review"><summary>Check this project’s setup</summary><div class="form" id="project-setup"></div></details></div>
       <div class="card form"><details class="adv" id="pf-adv"><summary><h3>Prepare a task copy</h3></summary><div class="form">${fields.preparation}
@@ -206,7 +206,7 @@ async function mountProjectTuning(project) {
   const { mountKindModels } = await import("./page-models.js");
   if (!host.isConnected) return;
   const table = mountModelTable(tableHost, {
-    catalog: catalog?.agents || data.catalog, global, own: project, save,
+    catalog: catalog?.agents || data.catalog, global, own: project, save, feedback: host.previousElementSibling,
     write: async body => (await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body })).project,
     changed: () => {
       void api(routingUrl).then(info => {

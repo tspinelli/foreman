@@ -1,6 +1,7 @@
+import { confirmAction } from "./confirm-dialog.js";
 import { view, current, projectName, setupModule, loadOverview, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, routingRows } from "./app.js";
 import { api, esc, folderPath, when, numberOptions, testFileLimits, timeOptions } from "./view-helpers.js";
-import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, mountSettingsSections, settingsNav } from "./settings-controls.js";
+import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 
 function healthCard(health, openGroup) {
@@ -12,11 +13,11 @@ function healthCard(health, openGroup) {
   const timings = items.filter(i => i.group === "performance");
   const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + ", " : ""}${esc(i.title)}, <span class="state ${{ info: "info", pass: "good", warn: "", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
     <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
-    ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
+    ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
     ${i.storage ? setupModule.buildStorageHtml(i.project, i.storage, folderPath) : ""}
     ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
-  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
+  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh them all.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
     <details class="adv" id="health-waiting"><summary>Waiting on you (${waiting.length})</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
     <details class="adv" id="health-performance"><summary>Server performance${timings.some(i => i.status === "warn") ? " (Warning)" : ""}</summary>${timings.length ? `<ul class="rows">${timings.map(row).join("")}</ul>` : '<p class="empty">Open the board to record its response time. CPU results appear after Foreman has been idle for a minute.</p>'}</details>
@@ -24,7 +25,7 @@ function healthCard(health, openGroup) {
       const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
       const checked = health?.checked?.[key] ?? health?.checked_at;
       return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name}, ${labels[worst] || "No results"}${checked ? ", " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
-        <button type="button" class="quiet" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
+        <button type="button" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
     }).join("")}<button type="button" data-health-check="">Check everything</button><p class="hint" role="status"></p></section>`;
 }
 document.addEventListener("click", async e => {
@@ -63,7 +64,7 @@ const sections = {
   agents: "Agents and models",
   remote: "Remote access",
   updates: "Updates",
-  data: "Data and clean-up",
+  data: "Health and map drafts",
 };
 
 const checked = on => on ? "checked" : "";
@@ -104,7 +105,11 @@ function machineReading(report) {
   if (!r) return '<p class="empty">Mac readings are unavailable. Refresh the readings to try again.</p>';
   const gib = n => (n / 1024 ** 3).toFixed(1) + " GB";
   const list = (items, state) => items.length ? `<ul class="rows">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : `<p class="hint">No jobs ${state}.</p>`;
-  return `<p>${r.cores} cores, ${gib(r.memory)} memory, load ${r.load.map(n => n.toFixed(1)).join(", ")} over 1, 5 and 15 minutes, ${report.heavy.running.length + report.light.running.length} running and ${report.heavy.waiting.length + report.light.waiting.length} waiting.</p>
+  const [one, five, fifteen] = r.load.map(n => n.toFixed(1));
+  return `<dl class="totals"><div><dt>Cores</dt><dd>${r.cores}</dd></div><div><dt>Memory</dt><dd>${gib(r.memory)}</dd></div>
+    <div><dt>Load (1 min)</dt><dd>${one}</dd><dd>5 min: ${five}, 15 min: ${fifteen}</dd></div>
+    <div><dt>Running</dt><dd>${report.heavy.running.length + report.light.running.length}</dd></div>
+    <div><dt>Waiting</dt><dd>${report.heavy.waiting.length + report.light.waiting.length}</dd></div></dl>
     <details class="adv"><summary>Memory and work details</summary>
       <p>Swap ${r.swapUsed != null && r.swapTotal != null ? gib(r.swapUsed) + " of " + gib(r.swapTotal) + " used" : "unavailable"}. Memory pressure ${esc(r.pressure ?? "unavailable")}.</p>
       ${["heavy", "light"].map(key => `<h3>${key === "heavy" ? "Heavy" : "Light"} work</h3><p>Running</p>${list(report[key].running, "running")}<p>Waiting</p>${list(report[key].waiting, "waiting")}`).join("")}
@@ -123,7 +128,7 @@ function providerRows(info, ceilings) {
       ${settingRow(ceiling, name + " allowance limit (%)", "At this limit, new steps for this provider wait until its allowance resets. Leave blank to turn the limit off.",
         `<input id="${ceiling}" type="number" min="1" max="100" step="1" value="${esc(ceilings?.[agent] ?? "")}" aria-describedby="${ceiling}-help">`)}
       <details class="adv"><summary>${name} provider status</summary><p>${esc(row.why)} ${esc(details.join(", "))}</p>
-      <button type="button" class="quiet" data-provider-test="${agent}">Test ${name} now</button>
+      <button type="button" data-provider-test="${agent}">Test ${name} now</button>
       <p class="hint" role="status" data-provider-status="${agent}">${row.last_test ? esc(when(row.last_test.at) + ", " + row.last_test.message) : "No test yet."}</p></details>`;
   }).join("");
 }
@@ -163,29 +168,29 @@ export const settings = {
   async mount() {
     const d = this.data, notification = notificationStatus();
     view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
-      <p><a href="/setup">Set up Foreman</a> <span class="hint">See what is ready and what is left.</span></p><div class="settings-layout" id="settings-layout">
+      <div class="settings-layout" id="settings-layout">
       ${settingsNav(sections, "Settings sections")}
       <div class="stack">
         ${panel("appearance", `<div class="card form">
           ${settingRow("settings-theme", "Theme", "System follows your Mac’s appearance.", select("settings-theme", ["System", "Light", "Dark"].map(label => `<option value="${label.toLowerCase()}" ${theme() === label.toLowerCase() ? "selected" : ""}>${label}</option>`).join("")))}
           ${settingRow("settings-replies", "Reply alerts", "Show reply pop-ups and any system notifications you have allowed.", toggle("settings-replies", alertsOn()))}
           <div class="setting-row"><div><strong>System notifications</strong></div>
-            <div class="setting-control"><span class="state${notification.tone}" id="chat-notification-status" role="status">${notification.label}</span><button type="button" class="quiet" id="chat-notifications" ${notification.canRequest ? "" : "hidden"}>Turn on notifications</button>
+            <div class="setting-control"><span class="state${notification.tone}" id="chat-notification-status" role="status">${notification.label}</span><button type="button" id="chat-notifications" ${notification.canRequest ? "" : "hidden"}>Turn on notifications</button>
               <p class="hint" id="chat-notification-hint" ${notification.hint ? "" : "hidden"}>${notification.hint}</p></div></div>
           <div><div class="setting-row"><div><label for="morning-time">Morning summary</label></div><div class="setting-control">
-            <div class="actions flush">${select("morning-time", timeOptions(d.morning_summary ?? "08:00"))}<button type="button" class="quiet" id="morning-send">Send summary now</button><span role="status" class="hint" id="morning-status"></span></div>
+            <div class="actions flush">${select("morning-time", timeOptions(d.morning_summary ?? "08:00"))}<button type="button" id="morning-send">Send summary now</button><span role="status" class="hint" id="morning-status"></span></div>
             <p class="hint" id="morning-time-help">Send finished work and decisions to paired Telegram chats at this Mac’s local time.</p></div></div>
           <details class="adv"><summary>About the morning summary</summary><p class="hint">The summary includes finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used. Set up Telegram in each project’s settings.</p></details></div>
         </div>`)}
         ${panel("mac", `<div class="card form"><div id="machine-reading">${machineReading(this.machine)}</div>
-          <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
+          <div class="actions"><button type="button" id="machine-refresh">Refresh readings</button></div>
           ${limit("landing-batch-size", "Tasks per landing batch", "Waiting tasks from one project are tested together once and land with one restart. Four keeps finding a broken task to at most two extra test runs. Choose 1 to land each task on its own.", Array.from({ length: 10 }, (_, i) => i + 1), d.landing_batch_size ?? 4)}
           ${limit("test-files-at-once", "Test files at once", "Limit parallel test files in supported runners. Projects can override it.", testFileLimits, d.test_files_at_once ?? 4)}
           ${settingRow("terminal-app", "Terminal app", "Open in Terminal uses this app in the task’s folder.", select("terminal-app", (d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")))}
           <div id="settings-login"></div>
         </div>`)}
         ${panel("agents", `<section class="card form" id="providers"><h3>AI providers</h3><div id="provider-rows" class="form">${providerRows(this.providers, d.ceilings)}</div>
-          <div class="actions"><button type="button" class="quiet" id="models-refresh">Check for new models</button><span class="hint" id="model-list-status" role="status"></span></div></section>
+          <div class="actions"><button type="button" id="models-refresh">Check for new models</button><span class="hint" id="model-list-status" role="status"></span></div></section>
           <section class="card form" id="global-model-table"></section>
           <section class="card form"><h3>Deep review limits</h3>
             <p class="hint">These limits apply to research tasks started with Deep review in every project.</p>
@@ -202,7 +207,7 @@ export const settings = {
             </div></details><div id="model-warnings"></div>
           </section><section id="kind-models" class="card form"></section>`)}
         ${panel("remote", `<div class="card form">
-          <p class="hint">Anyone who can open the board at these addresses can start agents and land code.</p>
+          <p><strong>Anyone who can open the board at these addresses can start agents and land code.</strong></p>
           ${settingRow("board-address", "Board address for links", "Telegram links use this address. Enter an HTTPS address with just a host and optional port, or leave it blank.", remoteInput("board-address", "url", d.board_address))}
           ${settingRow("other-address", "Other address the board is also reached at", "Enter a second HTTPS address with just a host and optional port, or leave it blank.", remoteInput("other-address", "url", d.other_address))}
           <h3>Tailscale</h3>
@@ -215,7 +220,7 @@ export const settings = {
           <h3>Traefik</h3>
           ${settingRow("proxy-address", "Proxy address", "Enter the NAS’s LAN IPv4 address. Clear it to turn off this route. This route is reachable from the internet behind your Google sign-in.", remoteInput("proxy-address", "decimal", d.proxy_address))}
           ${settingRow("allowed-sign-in", "Allowed sign-in", "Enter the Google email address allowed to open the board through Traefik. Leave it blank to refuse all Traefik sign-ins.", remoteInput("allowed-sign-in", "email", d.allowed_sign_in))}
-          ${settingRow("proxy-secret", "Proxy secret", "Traefik sends this secret to Foreman. Regenerating it requires updating Traefik with the new value.", `<button class="quiet" type="button" id="proxy-secret" aria-labelledby="proxy-secret-label" aria-describedby="proxy-secret-help"><span id="proxy-secret-label">${proxySecretLabel(d)}</span></button>`)}
+          ${settingRow("proxy-secret", "Proxy secret", "Traefik sends this secret to Foreman. Regenerating it requires updating Traefik with the new value.", `<button type="button" id="proxy-secret" aria-labelledby="proxy-secret-label" aria-describedby="proxy-secret-help"><span id="proxy-secret-label">${proxySecretLabel(d)}</span></button>`)}
           <p class="hint" id="proxy-secret-error" role="status"></p>
           <div id="proxy-secret-once" hidden></div>
           <p class="hint" id="proxy-status" role="status">${esc(proxyStatus(d.proxy_status))}</p>
@@ -224,12 +229,12 @@ export const settings = {
             <p class="hint">Paste this block into Traefik’s file provider. Replace the Google sign-in middleware placeholder with your existing middleware, including its provider suffix if needed. Under its <code>forwardAuth</code>, list <code>X-Forwarded-User</code> in <code>authResponseHeaders</code> so Traefik replaces the header clients send with the signed-in email.</p>
             <p class="hint">Replace any address, port or secret placeholders before using the block. If macOS asks once to accept incoming connections for Node, only you can answer.</p>
             <pre class="setup-value" id="traefik-block">${esc(traefikBlock(d))}</pre>
-            <button class="quiet" type="button" id="traefik-copy" data-copy="${esc(traefikBlock(d))}">Copy Traefik block</button>
+            <button type="button" id="traefik-copy" data-copy="${esc(traefikBlock(d))}">Copy Traefik block</button>
           </details>
         </div>`)}
         ${panel("updates", `<div class="card form"><h3>Foreman updates</h3>
           ${settingRow("self-update-auto", "Update Foreman automatically", "Update after this project’s tasks land.", toggle("self-update-auto", d.self_update_auto !== false))}
-          ${settingRow("check-update", "Check now", "Check whether a newer version of Foreman is available.", '<button type="button" class="quiet" id="check-update" aria-describedby="check-update-help" data-self-update="check">Check for Foreman updates now</button>')}
+          ${settingRow("check-update", "Foreman version", "See whether a newer Foreman is available.", '<button type="button" id="check-update" aria-describedby="check-update-help" data-self-update="check">Check now</button>')}
           <div id="settings-cli">${cliUpdatesCard(d.cli_updates)}</div></div><div id="settings-update-state">${selfUpdateCard(d.self_update)}</div>`)}
         ${panel("data", `${healthCard(d.health)}
           <section class="card form"><h3>Project map drafts</h3>
@@ -240,6 +245,9 @@ export const settings = {
     this.root = view.querySelector("#settings-layout");
     const root = this.root;
     mountSettingsSections(root, location, history, sections, "/settings", { "#health": "data", "#providers": "agents" });
+    void api("/api/setup").then(setup => {
+      if (setup.ready === false && root.isConnected) root.querySelector(".settings-nav").insertAdjacentHTML("beforeend", '<a href="/setup">Set up Foreman</a>');
+    }).catch(() => {});
     layoutSettingRows(root.querySelector("#work"));
     const refreshModelInfo = settings.bindInputs.call(this);
     const { mountKindModels } = await import("./page-models.js");
@@ -259,10 +267,14 @@ export const settings = {
     const action = (id, run, status = saveStatus(id)) => {
       const button = el(id);
       button.onclick = async () => {
+        const hadFocus = document.activeElement === button;
         button.disabled = true;
         try { await run(); }
-        catch (error) { status.textContent = error.message + " Try again."; }
-        finally { button.disabled = false; }
+        catch (error) { status.classList.remove("saved"); status.textContent = error.message + " Try again."; }
+        finally {
+          button.disabled = false;
+          if (hadFocus && document.activeElement === document.body && button.isConnected) button.focus();
+        }
       };
     };
     function saveStatus(id) { return el(id).closest(".settings-panel").querySelector("[data-save-status]"); }
@@ -303,12 +315,15 @@ export const settings = {
     }
     action("proxy-secret", () => updateRemote(async () => {
       el("proxy-secret-error").textContent = "";
+      if (!await confirmRegenerate(this.data.proxy_secret_set, () => confirmAction({
+        action: "Regenerate secret", message: "Traefik will be refused until you paste the new secret into its settings.",
+      }, el("proxy-secret")))) return;
       const { proxy_secret, ...saved } = await api("/api/settings/proxy-secret", { method: "POST" });
       Object.assign(this.data, saved);
       newProxySecret = proxy_secret;
       el("proxy-secret-once").innerHTML = `<div class="form"><p class="hint">Copy it now. Foreman will not show it again.</p>
         <pre class="setup-value">${esc(proxy_secret)}</pre>
-        <button class="quiet" type="button" data-copy="${esc(proxy_secret)}">Copy secret</button></div>`;
+        <button type="button" data-copy="${esc(proxy_secret)}">Copy secret</button></div>`;
       el("proxy-secret-once").hidden = false;
       refreshProxy();
     }), el("proxy-secret-error"));
@@ -348,7 +363,9 @@ export const settings = {
       el("settings-login").innerHTML = settingRow("login-toggle", "Start Foreman when you log in",
         "Turning it on restarts Foreman. Turning it off stops Foreman. Start it again from Terminal with npm start.", toggle("login-toggle", login.active));
       if (login.installed && !login.active) el("settings-login").insertAdjacentHTML("beforeend", '<p class="hint">The login item is installed. Turn this on to restart Foreman under it.</p>');
-      field("login-toggle", "mac", enabled => api("/api/settings/login-item", { method: "POST", body: { enabled } }));
+      field("login-toggle", "mac", enabled => confirmLoginOff(enabled, () => confirmAction({
+        action: "Turn off", message: "Foreman will not start when you log in. If it is running under the login item now, it stops. Start it again from Terminal with npm start.",
+      }), next => api("/api/settings/login-item", { method: "POST", body: { enabled: next } })));
     } else el("settings-login").innerHTML = '<p class="hint">Starting Foreman at login is unavailable in this copy.</p>';
 
     const providerState = Object.fromEntries(Object.entries(this.providers.providers).map(([agent, row]) => [agent, row.on]));
@@ -407,10 +424,7 @@ export const settings = {
     const host = el("global-model-table");
     const table = mountModelTable(host, {
       catalog: this.models?.agents || {}, global: this.data, write: put,
-      save: (...args) => {
-        host.after(el("settings-agents").querySelector(".setting-feedback"));
-        return save.agents(...args);
-      },
+      save: save.agents, feedback: el("settings-agents").querySelector(".setting-feedback"),
       changed: () => {
         void api("/api/models/seen", { method: "POST" }).catch(() => {});
         void updateRoutes();

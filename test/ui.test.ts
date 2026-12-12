@@ -19,13 +19,13 @@ import { planApproval, planApprovalActions, planFindings } from '../src/ui/page-
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
-import { figure, short } from '../src/ui/number-format.js';
+import { ago, figure, short } from '../src/ui/number-format.js';
 import { usageFigures, savings } from '../src/ui/usage-tiles.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
-import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
+import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
-import { cacheUsage, deepReviewLabel, esc, md } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel, esc, md, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 
 test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
@@ -687,6 +687,43 @@ test('Settings opens the section in the address and writes the section when sele
   assert.equal(root.querySelector('#settings-agents').hidden, false);
 });
 
+test('Settings asks before replacing a secret or turning off start at login', async () => {
+  let answer = false, asked = 0;
+  const ask = async () => { asked++; return answer; };
+  assert.equal(await confirmRegenerate(false, ask), true);
+  assert.equal(asked, 0);
+  assert.equal(await confirmRegenerate(true, ask), false);
+  answer = true;
+  assert.equal(await confirmRegenerate(true, ask), true);
+  assert.equal(asked, 2);
+
+  const input = { type: 'checkbox', checked: true, reportValidity: () => true, onchange: async () => {} };
+  const status = { textContent: '', className: 'hint' };
+  const writes: boolean[] = [];
+  bindSetting(input, settingSaves(status, {}), (enabled: boolean) =>
+    confirmLoginOff(enabled, ask, (next: boolean) => writes.push(next)));
+  answer = false;
+  input.checked = false;
+  await input.onchange();
+  assert.deepEqual(writes, []);
+  assert.equal(input.checked, true);
+  assert.match(status.textContent, /Start at login is still on/);
+  assert.equal(status.className, 'hint');
+  answer = true;
+  input.checked = false;
+  await input.onchange();
+  assert.deepEqual(writes, [false]);
+  assert.equal(status.className, 'hint saved');
+  input.checked = true;
+  await input.onchange();
+  assert.deepEqual(writes, [false, true]);
+  assert.equal(asked, 4);
+
+  const page = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
+  assert.match(page, /if \(!await confirmRegenerate\(this\.data\.proxy_secret_set, \(\) => confirmAction\([\s\S]*?return;\s*const .*? = await api\("\/api\/settings\/proxy-secret"/);
+  assert.match(page, /field\("login-toggle", "mac", enabled => confirmLoginOff\(enabled, \(\) => confirmAction\(/);
+});
+
 test('Project settings give every existing field one home across six sections', async t => {
   const ui = new URL('../src/ui/', import.meta.url);
   const [page, fields, setup] = await Promise.all(['page-project-settings.js', 'project-fields.js', 'setup.js'].map(file => readFile(new URL(file, ui), 'utf8')));
@@ -826,7 +863,7 @@ test('Context switches between four flat lists and updates the waiting count and
   };
   const details = { open: true, dataset: { proposalChange: proposal.id }, querySelector: () => ({ hasChildNodes: () => false }) };
   const context = runInNewContext(source.slice(source.indexOf('const tabs')).replace('export const context', 'const context') + '\ncurrent = context; context;', {
-    contextNotes, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
+    contextNotes, ago, when, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
     document: { getElementById: (id: string) => id === 'context-body' ? body : id === 'proposal-diff-a1' ? details : id.startsWith('context-tab-') ? { focus: () => { focused = id; } } : null },
     patch: (_: unknown, markup: string) => { html = markup; },
     mountDiff: (_: unknown, options: { after: string }) => { renderedDiff.options = options; },
@@ -2188,13 +2225,15 @@ test('reports render aligned tables and nested lists with escaped text', async (
 
 test('Notes counts matching kinds, selects a row, and removes a kept note from Retiring soon', async () => {
   const source = await readFile(new URL('../src/ui/page-notes.js', import.meta.url), 'utf8');
-  const { noteSelection, setNoteRetirement } = runInNewContext(
+  const { noteSelection, setNoteRetirement, withoutTitle } = runInNewContext(
     source.slice(source.indexOf('const filters'), source.indexOf('export const notes'))
-      .replaceAll('export ', '') + '\n({ noteSelection, setNoteRetirement })',
+      .replaceAll('export ', '') + '\n({ noteSelection, setNoteRetirement, withoutTitle })',
   );
   const topic = { file: 'topic-offline.md', kind: 'Topic', content: '# Offline reading', retiring_on: '2026-11-28', retired: false };
   const facts = { file: 'guide-0001-facts.md', kind: 'Task facts', content: '# Download retry\nUsed for offline reading' };
   const research = { file: 'research/layout.md', kind: 'Research', content: '# Layout' };
+  assert.equal(withoutTitle(facts.content, 'Download retry'), 'Used for offline reading');
+  assert.equal(withoutTitle(facts.content, 'Downloads'), facts.content);
   const notes = [topic, facts, research];
 
   const match = noteSelection(notes, 'offline', 'all', '', facts.file);

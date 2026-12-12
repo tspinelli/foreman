@@ -8,6 +8,11 @@ const filters = [["All", "all"], ["Topics", "Topic"], ["Task facts", "Task facts
 const title = note => note.source?.title || note.content.match(/^# ([^\r\n]+)/m)?.[1].trim() || note.file.replace(/^(research|map)\//, "").replace(/\.md$/, "");
 const date = iso => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
+export function withoutTitle(content, heading) {
+  const first = /^# ([^\r\n]+)(?:\r?\n|$)/.exec(content);
+  return first?.[1].trim() === heading ? content.slice(first[0].length) : content;
+}
+
 export function noteSelection(list, query, filter, tag, file) {
   const q = query.trim().toLowerCase();
   const matches = list.filter(n => (!tag || n.source?.tags.includes(tag)) &&
@@ -160,23 +165,26 @@ export const notes = {
       <div class="actions"><button class="primary" id="note-save">Save note</button><button class="quiet" id="note-cancel">Discard changes</button></div><p class="inline-error" id="note-err" role="alert" hidden></p></div>`;
     else if (cur.source) {
       const h = cur.source, endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
+      const extracted = /\.md$/i.test(h.original) ? `<div class="prose">${md(withoutTitle(cur.content, title(cur)))}</div>` : `<div class="source-text">${esc(cur.content)}</div>`;
       main = `<div class="card editor"><h2 id="note-heading" tabindex="-1">${esc(h.title)}</h2>${metadata}
         <p>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noreferrer">Open web page</a> <span class="soft">(fetched ${esc(when(h.fetched))})</span>` : `Added ${esc(when(h.added))}`}<br><a href="${endpoint}/original" download>Download ${esc(h.original)}</a></p>
         <p role="status">${h.summary === "done" ? esc(h.description) : h.summary === "pending" ? "Writing summary and tags…" : esc(h.error)}</p>
         ${h.tags.length ? `<p>Tags: ${esc(h.tags.join(", "))}</p>` : ""}
-        <details class="adv" id="source-text"><summary>Read extracted text</summary><div class="source-text">${esc(cur.content)}</div></details>
+        <details class="adv" id="source-text"><summary>Read extracted text</summary>${extracted}</details>
         <label><input id="source-agents" type="checkbox" role="switch" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Allow this reference to appear in the notes list when it matches a task.</p>
         <details class="adv" id="source-rename"><summary>Rename</summary><form class="form"><label>Source title <input required maxlength="200" value="${esc(h.title)}"></label><button>Save title</button></form></details>
         <div class="actions"><button id="note-edit">Edit note</button>${h.url ? '<button data-source="refresh">Refresh page</button>' : ""}${h.summary === "error" ? '<button data-source="summarise">Summarise again</button>' : ""}<button class="quiet note-delete" data-source="delete">Delete source</button></div>
         ${usage}${retirement}<p class="inline-error" role="alert" id="source-error"></p></div>`;
     }
     else main = `<div class="card editor"><h2 id="note-heading" tabindex="-1">${esc(title(cur))}</h2>${metadata}
-      <div class="prose">${md(cur.content) || '<p class="hint">Edit this note to add what the project should remember.</p>'}</div>
+      <div class="prose">${md(withoutTitle(cur.content, title(cur))) || '<p class="hint">Edit this note to add what the project should remember.</p>'}</div>
       <div class="actions flush"><button id="note-edit" class="quiet">Edit note</button>${this.saved ? '<span class="saved" role="status">Saved</span>' : ""}</div>
       ${usage}${retirement}</div>`;
     const focused = body.contains(document.activeElement) ? document.activeElement : null;
     const open = new Set([...body.querySelectorAll("details[open][id]")].map(d => d.id));
+    const listScroll = body.querySelector(".note-nav nav")?.scrollTop;
     body.innerHTML = `<div class="notes">${side}<div>${main}</div></div>`;
+    if (listScroll) body.querySelector(".note-nav nav").scrollTop = listScroll;
     for (const d of body.querySelectorAll("details[id]")) if (open.has(d.id)) d.open = true;
     if (focused?.id) document.getElementById(focused.id)?.focus({ preventScroll: true });
     else if (focused?.matches("[data-note-link]")) {
