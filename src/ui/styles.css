@@ -980,7 +980,8 @@ html { overflow-anchor: none; }
 .settings-panel[hidden] { display: none; }
 .settings-panel > h2 { margin: 0; }
 .setting-row { display: grid; grid-template-columns: min(32%, 15rem) minmax(0, 42rem); gap: var(--s3) var(--s5);
-  align-items: start; border-top: 1px solid var(--line); padding-block: var(--s3); min-width: 0; overflow-wrap: anywhere; }
+  align-items: start; padding-block: var(--s3); min-width: 0; overflow-wrap: anywhere; }
+.setting-row + .setting-row { border-top: 1px solid var(--line); }
 .setting-row label { margin: 0; }
 .setting-control { min-width: 0; }
 #settings-preparation summary > h3 { display: inline; }
