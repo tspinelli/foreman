@@ -39,7 +39,7 @@
 - In the UI, use the system font stacks in `src/ui/styles.css` (`--font-ui`, `--font-mono`). Do not bundle, download or reference web fonts, even when a mock-up names them.
 - In UI text, do not chain items with middle dots (`·`). Use separate quiet items or a short sentence.
 - Keep UI rows compact at desktop width. Keep each value on one line where it fits, and let a long value (a path or command) span the row's free columns instead of wrapping in a narrow one. Join related details into one muted line. Render a control, disclosure or empty value only when it has something to show.
-- When planning work that has several pieces, plan only the first piece that can land and be tested on its own. List later pieces under Left out, not as committed work.
+- Plan the whole request in one task. For large requests, order the work into pieces within that task that can each land and be checked on their own. The owner approves once and accepts once. Put a requested item under Left out only if it is genuinely unsafe or impossible to do now, and give the exact reason in one line.
 - In every plan, state the lines the change removes next to the lines it adds, with rough counts per file.
 - When the owner corrects a plan, change only what the correction lists and add no scope.
 - Before handing off, check the diff and remove edits outside the approved task scope.
