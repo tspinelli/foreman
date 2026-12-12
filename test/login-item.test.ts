@@ -4,12 +4,13 @@ import type { spawn } from 'node:child_process';
 import { LoginItem, reloadCommand } from '../src/server/login-item.ts';
 import { SetupFix } from '../src/server/setup-fix.ts';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { ForemanStore } from '../src/core/index.ts';
 import { installLoginItem, uninstallLoginItem } from '../scripts/install-login-item.ts';
 import { fixture } from './server-fixture.ts';
+import { setupHtml } from '../src/ui/page-setup.js';
 
 test('login item uses this checkout, explicit Node, logs and a temporary home only', async t => {
   const home = await mkdtemp(join(tmpdir(), 'foreman-login-'));
@@ -29,7 +30,7 @@ test('login item uses this checkout, explicit Node, logs and a temporary home on
   await assert.rejects(readFile(path), { code: 'ENOENT' });
 });
 
-async function loginFixture(t: test.TestContext, existingRoot?: string) {
+async function loginFixture(t: test.TestContext, existingRoot?: string, inMemory = false) {
   const root = existingRoot ?? await mkdtemp(join(tmpdir(), 'foreman-launchctl-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const executable = join(root, 'launchctl'), state = join(root, 'state'), calls = join(root, 'calls');
@@ -50,7 +51,7 @@ if (args[0] === 'print') {
 } else process.exit(2);
 `, { mode: 0o755 });
   let exits = 0;
-  const f = await fixture(t, () => ({ loginItem: { home: root, checkout: root, launchctl: executable, uid: 501, loginPath: '/owner/node/bin:/usr/bin', exit: () => { exits++; } } }));
+  const f = await fixture(t, () => ({ loginItem: { home: root, checkout: root, launchctl: executable, uid: 501, loginPath: '/owner/node/bin:/usr/bin', exit: () => { exits++; } } }), { inMemory });
   return { ...f, root, state, calls, exits: () => exits, plist: join(root, 'Library/LaunchAgents/dev.foreman.plist') };
 }
 
@@ -156,4 +157,35 @@ test('a verified Node rewrites the login item and reloads it; other paths are re
   child.emit('close', 1);
   assert.equal(failed.mock.callCount(), 1);
   assert.ok(item.needsReload);
+});
+
+test('setup repairs a stale login item after a manual restart on supported Node', async t => {
+  const f = await loginFixture(t, undefined, true);
+  const target = await realpath(process.execPath), shellBin = join(f.root, 'fnm_multishells');
+  const link = join(shellBin, 'node');
+  await mkdir(shellBin);
+  await symlink(target, link);
+  const path = process.env.PATH;
+  process.env.PATH = [shellBin, path].filter(Boolean).join(':');
+  t.after(() => { if (path === undefined) delete process.env.PATH; else process.env.PATH = path; });
+  f.server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
+  await installLoginItem({ home: f.root, checkout: f.root, node: '/old/node', loginPath: '/usr/bin' });
+
+  const status = (await f.json('/api/setup')).data;
+  assert.equal(status.mac.nodeReady, true);
+  assert.equal(status.restart.target, target);
+  assert.equal(status.restart.login, 'old');
+  assert.notEqual(status.restart.node, link);
+  if (status.restart.node !== join(homedir(), '.volta/bin/node')) assert.equal(await realpath(status.restart.node), target);
+  const html = setupHtml(status);
+  assert.match(html, /data-setup-action="repair">Start at login with the new Node/);
+  assert.doesNotMatch(html, /data-setup-action="restart"/);
+
+  const response = await f.fetch(f.base + '/api/settings/login-item', {
+    method: 'POST', headers: { Origin: f.base }, body: JSON.stringify({ setup: true, enabled: true, node: status.restart.target }),
+  });
+  assert.equal(response.status, 200);
+  const repaired = (await f.json('/api/setup')).data;
+  assert.deepEqual(repaired.login, { installed: true, active: true, node: status.restart.node });
+  assert.equal(repaired.restart, undefined);
 });

@@ -188,18 +188,47 @@ const launch = (cmd: Command) => {
   if (cmd[0] === join(dirname(process.execPath), 'npm')) env.PATH = dirname(process.execPath) + delimiter + (env.PATH ?? '');
   return spawn(cmd[0], cmd.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd: homedir(), env });
 };
+const brewNode = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/(node(?:@\d+)?)\/(\d+)[^/]*\/bin\/node$/;
+function brewNodeLinks(path: string) {
+  const cellar = path.match(brewNode);
+  return cellar ? [`${cellar[1]}/bin/node`, `${cellar[1]}/opt/${cellar[2]}/bin/node`] : [];
+}
+
 export class SetupFix {
   job: Job | null = null;
+  #mac: Machine;
+  constructor(mac = machine) { this.#mac = mac; }
   #node() {
-    if (this.job?.verified) return { verified: this.job.verified, stable: this.job.stable ?? this.job.verified };
-    const existing = Number.parseInt(machine.node) < 26 ? setupPlan('node') : undefined;
-    return existing?.binary ? { verified: existing.binary, stable: existing.stable ?? existing.binary } : undefined;
+    const mac = this.#mac;
+    if (Number.parseInt(mac.node) >= 26) {
+      const verified = mac.resolve(mac.executable);
+      if (!mac.exists(verified)) return;
+      const brew = brewNodeLinks(verified).find(path => mac.exists(path) && mac.resolve(path) === verified);
+      const shim = join(mac.home, '.volta/bin/node');
+      const image = join(mac.home, '.volta/tools/image/node', mac.node, 'bin/node');
+      if (!brew && mac.exists(shim) && mac.resolve(image) === verified) {
+        try {
+          if (mac.readCommand([shim, '--version']) === 'v' + mac.node) return { verified, stable: shim };
+        } catch { /* The shim could not report its version. */ }
+      }
+      return { verified, stable: brew ?? verified };
+    }
+    const existing = this.job?.verified ? { binary: this.job.verified, stable: this.job.stable } : setupPlan('node', mac);
+    const { binary, stable = binary } = existing;
+    if (binary && stable && mac.exists(binary) && mac.exists(stable)) return { verified: binary, stable };
   }
   /** The resolved Node that Foreman reports as its path after restarting. */
   restartTarget() { return this.#node()?.verified ?? ''; }
   /** The unresolved path to write into the login item, so a Homebrew upgrade does not remove it. */
   loginTarget() { return this.#node()?.stable ?? ''; }
-  loginCurrent(node: string) { return loginUses(node, this.restartTarget(), this.loginTarget() || undefined); }
+  loginCurrent(node: string) {
+    const mac = this.#mac, running = mac.resolve(mac.executable);
+    if (Number.parseInt(mac.node) >= 26 && brewNodeLinks(running).includes(node) && mac.exists(node)) {
+      const current = mac.resolve(node).match(brewNode), original = running.match(brewNode)!;
+      if (current && current[1] === original[1] && current[2] === original[2] && Number(current[3]) >= 26) return true;
+    }
+    return loginUses(node, this.restartTarget(), this.loginTarget() || undefined, mac);
+  }
   async request(req: IncomingMessage) {
     if (!fromThisMac(req)) throw new ForemanError('Open setup on this Mac to run that command.', 403);
     const { step } = await body(req);
@@ -262,7 +291,7 @@ export class SetupFix {
         const version = await execute([binary, '--version']);
         if (step === 'node') {
           if (!(Number(version.match(/^v(\d+)\./)?.[1]) >= 26)) throw new Error(`Expected Node 26 or newer at ${binary}, but found ${version || 'no version'}.`);
-          job.verified = installedNode(binary, version);
+          job.verified = installedNode(binary, version, this.#mac);
           job.stable = binary;
           job.message = restart(job.verified, undefined, binary);
         }

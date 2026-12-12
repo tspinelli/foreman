@@ -23,6 +23,35 @@ function machine(path: string, files: string[] = [], version = 'v0.16.1') {
   };
 }
 
+test('supported Node preserves live Homebrew links through upgrades and ignores a removed executable', () => {
+  const running = '/opt/homebrew/Cellar/node/26.1.0/bin/node';
+  const upgraded = '/opt/homebrew/Cellar/node/26.2.0/bin/node';
+  const bin = '/opt/homebrew/bin/node', opt = '/opt/homebrew/opt/node/bin/node';
+  const paths = new Map([[running, running], [bin, running], [opt, running]]);
+  const setup = new SetupFix({ ...machine(running), node: '26.1.0',
+    exists: path => typeof path === 'string' && paths.has(path), resolve: path => paths.get(path) ?? path });
+  assert.equal(setup.loginTarget(), bin);
+  for (const link of [bin, opt]) {
+    paths.set(link, upgraded);
+    assert.equal(setup.loginCurrent(link), true);
+  }
+  paths.delete(running);
+  assert.equal(setup.loginCurrent(bin), true);
+  assert.equal(setup.restartTarget(), '');
+  assert.equal(setup.loginTarget(), '');
+});
+
+test('supported Node preserves a matching Volta shim and falls back when its version changes', () => {
+  const shim = home + '/.volta/bin/node', image = home + '/.volta/tools/image/node/26.1.0/bin/node';
+  let version = 'v26.1.0';
+  const setup = new SetupFix({ ...machine(image, [image, shim]), node: '26.1.0', readCommand: () => version });
+  assert.equal(setup.loginTarget(), shim);
+  assert.equal(setup.loginCurrent(shim), true);
+  version = 'v26.2.0';
+  assert.equal(setup.loginTarget(), image);
+  assert.equal(setup.loginCurrent(shim), false);
+});
+
 test('each Node manager activates and verifies the expected executable', () => {
   const nvm = home + '/.nvm/versions/node', fnm = home + '/Library/Application Support/fnm/node-versions', asdf = home + '/.asdf/installs/nodejs';
   const cases = [
@@ -242,7 +271,8 @@ test('the runner refuses sudo and stops even on a split password prompt', async 
 });
 
 test('the runner streams bounded output, checks the installed version and reports failed verification', async () => {
-  const runner = new SetupFix(), fix = setupPlan('node', machine('/old/node', [brew]));
+  const mac = machine('/old/node', [brew, '/opt/homebrew/bin/node']);
+  const runner = new SetupFix(mac), fix = setupPlan('node', mac);
   for (const version of ['v22.22.0', 'v26.1.0']) {
     const calls: string[][] = [];
     const job = runner.start('node', fix, cmd => {

@@ -23,7 +23,8 @@ export function setupRoutes(store: ForemanStore, loginItem: LoginItem, host: Hos
       const target = setupFix.restartTarget(), node = loginNode(loginItem.home);
       const hasLogin = status.login?.installed || status.login?.active;
       const login = !hasLogin ? 'none' : setupFix.loginCurrent(node) && !loginItem.needsReload ? 'current' : 'old';
-      const restart = target && (target !== process.execPath || !status.mac.nodeReady) ? { target, node: setupFix.loginTarget(), login } : undefined;
+      const loginTarget = target && (!status.mac.nodeReady || login === 'old') ? setupFix.loginTarget() : '';
+      const restart = loginTarget ? { target, node: loginTarget, login } : undefined;
       return send(res, { ...status, local, mac: { ...status.mac, path: process.execPath },
         login: status.login && { ...status.login, node }, restart });
     },
@@ -41,6 +42,7 @@ export function setupRoutes(store: ForemanStore, loginItem: LoginItem, host: Hos
       requireMac(req);
       const target = setupFix.restartTarget();
       if (!target) throw new ForemanError('Update Node first.', 409);
+      if (target === process.execPath) throw new ForemanError('Foreman is already using this Node.', 409);
       host.reserve();
       let paused = false;
       try {
@@ -67,7 +69,9 @@ export function setupRoutes(store: ForemanStore, loginItem: LoginItem, host: Hos
           paused = await host.idle(fromSetup);
           if (!paused || fromSetup && setupFix.job?.state === 'running') throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
         }
-        const { stop, reload, ...result } = await loginItem.change(enabled, node === undefined ? undefined : setupFix.loginTarget());
+        const loginTarget = node === undefined ? undefined : setupFix.loginTarget();
+        if (loginTarget === '') throw new ForemanError('Update Node first.');
+        const { stop, reload, ...result } = await loginItem.change(enabled, loginTarget);
         if (stop) res.once('finish', () => loginItem.afterResponse(enabled, reload, () => host.release(paused)));
         else host.release(paused);
         send(res, result);

@@ -75,7 +75,9 @@ function macBody(mac, local, job, error, restart, login) {
   let change = "";
   if (restart) {
     const repair = restart.login === "old";
-    change = `<p class="hint">${repair ? "Your login item uses the old Node. Update it and restart Foreman in one step." : "The new Node is installed. Restart Foreman to use it."}</p>` +
+    const hint = mac.nodeReady ? "Update your login item to use the same Node as Foreman."
+      : repair ? "Your login item uses the old Node. Update it and restart Foreman in one step." : "The new Node is installed. Restart Foreman to use it.";
+    change = `<p class="hint">${hint}</p>` +
       actionButton(repair ? "repair" : "restart", repair ? "Start at login with the new Node" : "Restart Foreman", step ? "quiet" : "primary");
   }
   return status + order + action + change + paths + (error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "");
@@ -88,7 +90,7 @@ export function setupHtml(status, result, job, error) {
   const projectUrl = id => id ? "/p/" + encodeURIComponent(id) + "/settings?section=connections" : "/projects/new";
   const extraLink = (name, project) => `<a href="${projectUrl(project || firstProject)}">${firstProject ? name + " settings" : "Add a project for " + name}</a>`;
   const defaultsReady = !recommended.fields.some(row => row.state === "missing");
-  const macState = !mac.git ? "Git is missing" : status.local && status.restart ? "Restart Foreman to use the new Node"
+  const macState = !mac.git ? "Git is missing" : status.local && status.restart ? (mac.nodeReady ? "Update start at login" : "Restart Foreman to use the new Node")
     : !mac.nodeReady ? "Node needs an update" : `Node ${esc(mac.node.split(".")[0])} and Git are ready`;
   const claudeLine = providerLine("Claude", providers.claude, status.local, job, "primary");
   const codexLine = providerLine("Codex", providers.codex, status.local, job, claudeLine.includes('class="primary"') ? "quiet" : "primary");
