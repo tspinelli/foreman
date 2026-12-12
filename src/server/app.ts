@@ -1,5 +1,6 @@
 import { hotFiles } from '../core/hot-files.ts';
 import { setupRoutes } from './setup-routes.ts';
+import { decisionRoutes } from './decisions.ts';
 import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
@@ -271,6 +272,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       });
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
+    if (path.endsWith('/decisions') && await decisionRoutes(store, req, res, path, url.searchParams)) return;
     if (method === 'GET' && path === '/api/providers') {
       await models.get();
       return send(res, await providerView(store, url.searchParams.get('project')));

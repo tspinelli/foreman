@@ -2,6 +2,7 @@ import { confirmAction } from "./confirm-dialog.js";
 import { view, patch, projectName, trail, current, pollWhenVisible, go } from "./app.js";
 import { api, esc, when, md } from "./view-helpers.js";
 import { showKnowledge } from "./page-search.js";
+import { bindDecisions, decisionsSection } from "./decisions.js";
 
 const filters = [["All", "all"], ["Topics", "Topic"], ["Task facts", "Task facts"], ["Research", "Research"], ["Retiring soon", "soon"]];
 const title = note => note.source?.title || note.content.match(/^# ([^\r\n]+)/m)?.[1].trim() || note.file.replace(/^(research|map)\//, "").replace(/\.md$/, "");
@@ -33,6 +34,7 @@ export const notes = {
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Notes</h1>
       <p class="lede">Saved project notes and reference material.</p></div>
       <div class="stack">
+      ${decisionsSection}
       <div class="filters"><div><label for="note-find">Find</label><input type="search" id="note-find" aria-describedby="note-find-hint"></div>
       <div class="actions flush" role="group" aria-label="Filter notes">${filters.map(([label, key]) =>
         `<button class="quiet" data-note-filter="${key}" aria-pressed="${key === "all"}">${label} <span class="soft">0</span></button>`).join("")}</div></div>
@@ -49,6 +51,7 @@ export const notes = {
       <label>Web addresses, one per line <textarea id="source-urls" rows="3"></textarea></label>
       <p class="hint">Add up to 20 Markdown, text, email or HTML files (.md, .txt, .eml, .html, .htm) and web addresses. Each file can be up to 10 MB and each web page up to 5 MB. Originals stay on this Mac. One subscription agent run receives extracted text to write a summary and tags.</p>
       <button>Add</button><p role="status" id="source-message"></p></form></details></div>`;
+    bindDecisions(view.querySelector("#project-decisions"), p);
     const changeFilter = () => {
       this.file = null;
       history.replaceState(null, "", `/p/${encodeURIComponent(p)}/notes`);

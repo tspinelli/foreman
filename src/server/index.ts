@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { ForemanStore } from '../core/index.ts';
+import { captureDecisions } from '../core/decision-log.ts';
 import { createServer as netServer } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +37,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     const data = resolve(process.env.FOREMAN_DATA || './data');
     const primary = port === 4317 && data === fileURLToPath(new URL('../../data', import.meta.url));
     store = await ForemanStore.open(data, { cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
+    captureDecisions(store);
     jira = new Jira(store);
     telegram = new Telegram(store, jira, { live: () => worker?.live() });
     trying = new TryManager(store);

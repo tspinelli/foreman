@@ -5,6 +5,7 @@ import { ForemanError, mapOn } from './types.ts';
 import type { Project, Task, TaskEvent } from './types.ts';
 import type { ForemanStore } from './store.ts';
 import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, withLock, missing } from './files.ts';
+import { decisionLogNote } from './decision-log.ts';
 import { git } from './repositories.ts';
 import { listProposals } from './proposals.ts';
 import { baseFile, baseFiles } from './context-files.ts';
@@ -191,6 +192,8 @@ export async function prepareTaskContext(store: ForemanStore, project: Project, 
     await writeFile(await safePath(dir, 'attachments', attachment.name), await store.readAttachment(task.id, attachment.name));
   }
   const notes = (namedNotes ?? await store.listNotes(project.id)).filter(note => enabledNote(project, note));
+  const decisions = await decisionLogNote(store, project.id, namedNotes);
+  if (decisions) notes.push(decisions);
   for (const note of (await lintMap(project, notes, tree, task.base)).notes) {
     const path = await safePath(dir, 'notes', note.file);
     await mkdir(dirname(path), { recursive: true });

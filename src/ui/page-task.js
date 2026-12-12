@@ -11,6 +11,7 @@ import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
+import { readTaskDecisions, taskDecisions } from "./decisions.js";
 
 function reviewNotes(groups = {}) {
   const rows = notes => `<ul class="rows">${notes.map(note => `<li><span>${esc(note.text.replace(/\bW-[0-9a-f]{6}\b\s*/gi, ""))}</span>
@@ -181,6 +182,9 @@ export const task = {
             catch { return null; }
           })).then(children => { this.children = children.filter(Boolean); }),
           rememberDependencies([t], []),
+          readTaskDecisions(t).then(({ entries }) => {
+            if (this.detailRequest === request && current === this) this.decisions = { task: t.id, entries };
+          }).catch(() => {}),
         ]);
       }
       if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
@@ -394,6 +398,7 @@ export const task = {
         ${launchCheckCard(t, this.data.launch_check, esc, this.project)}
         ${showingChanges || featureTry ? "" : finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
         ${pageCheck(t)}
+        ${taskDecisions(this.decisions?.task === t.id ? this.decisions.entries : [])}
         ${firstHowTo ? "" : howTo}
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
