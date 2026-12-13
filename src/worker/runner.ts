@@ -40,7 +40,7 @@ const oneLine = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slic
 
 /** Keep subscription login discovery, but remove alternate billing and provider credentials. */
 export function subscriptionEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...(source.LANG || source.LC_ALL ? {} : { LANG: 'en_US.UTF-8' }), ...Object.fromEntries(Object.entries(source).filter(([key]) => !/API_?KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|SECRET|PASSWORD|CREDENTIAL|^AWS_|^AZURE_|^GOOGLE_|^CLOUD_ML_|^VERTEX_|^ANTHROPIC_|^OPENAI_|^CODEX_API_|^CLAUDE_CODE_USE_|^CLAUDECODE$|^CLAUDE_CODE_OAUTH_TOKEN$|^NODE_TEST_|^NODE_OPTIONS$|^NODE_ENV$|^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/i.test(key))) };
+  return { ...(source.LANG || source.LC_ALL ? {} : { LANG: 'en_US.UTF-8' }), ...Object.fromEntries(Object.entries(source).filter(([key]) => !/API_?KEY|AUTH_TOKEN|ACCESS_TOKEN|^GITHUB_TOKEN$|BEARER|SECRET|PASSWORD|CREDENTIAL|^AWS_|^AZURE_|^GOOGLE_|^CLOUD_ML_|^VERTEX_|^ANTHROPIC_|^OPENAI_|^CODEX_API_|^CLAUDE_CODE_USE_|^CLAUDECODE$|^CLAUDE_CODE_OAUTH_TOKEN$|^NODE_TEST_|^NODE_OPTIONS$|^NODE_ENV$|^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/i.test(key))) };
 }
 function resetClock(text: string): number {
   const match = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([^)]+)\))?/i);
@@ -410,11 +410,11 @@ async function executeAgent(options: {
     ...alsoRead.flatMap(entry => entry.withheld.map(path => join(entry.folder, path))),
   ] : [];
   const scopedPatterns = scopedWithheld.flatMap(path => [path, path + '/**']);
-  const patterns = [...privatePaths];
+  const patterns = [...privatePaths, '.npmrc', '.git-credentials', '.aws', '.aws/**', '.ssh', '.ssh/**'];
+  if (options.readonly) patterns.push('*credentials*');
   if (probes) {
-    patterns.push('.npmrc', '.pypirc', '*credentials*', '.git-credentials', 'docs/agent-handoff.md',
-      'auth.json', 'hosts.yml', 'token.json', 'tokens.json');
-    for (const dir of ['.aws', '.ssh', '.config/gh', '.docker']) patterns.push(dir, dir + '/**');
+    patterns.push('.pypirc', 'docs/agent-handoff.md', 'auth.json', 'hosts.yml', 'token.json', 'tokens.json');
+    for (const dir of ['.config/gh', '.docker']) patterns.push(dir, dir + '/**');
   }
   const restrictHistory = shell && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
