@@ -417,7 +417,7 @@ test('scenario: a confirmed landing regression gets one automatic fix and a fail
   assert.deepEqual(repairs.map(run => run.fix_gate), ['check-0']);
   const prompt = (await f.store.readRunFiles(f.task.id, repairs[0].run)).prompt;
   assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*src\/ui\/app\.js has 1930 lines[\s\S]*\(c\) Unrelated/);
-  assert.match(prompt, /src\/ui\/app\.js is 4 lines over its ceiling.*Move code into a smaller module\. Never raise the ceiling\.[\s\S]*\(c\) Unrelated/);
+  assert.match(prompt, /src\/ui\/app\.js is 4 lines over its ceiling.*Raise the ceiling in test\/file-size\.test\.ts to fit if needed, and say by how much in the result\.[\s\S]*\(c\) Unrelated/);
   assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
   await writeFile(allow, '');
   const hook = join(remote, 'hooks', 'pre-receive');
@@ -527,7 +527,7 @@ test('src/worker/index.ts stays within its line ceiling', () => assert.fail('src
   assert.equal(stuck.worker?.landing_fix?.failure, 'FAIL src/ui/app.js stays within its byte ceiling');
   const [repair] = (await f.store.readRuns(f.task.id)).filter(run => run.fix_gate === 'check-0');
   const { prompt } = await f.store.readRunFiles(f.task.id, repair.run);
-  assert.match(prompt, /src\/ui\/app\.js is 120 bytes over its ceiling \(60120 bytes, limit 60000\)\. Move code into a smaller module\. Never raise the ceiling\./);
+  assert.match(prompt, /src\/ui\/app\.js is 120 bytes over its ceiling \(60120 bytes, limit 60000\)\. Raise the ceiling in test\/file-size\.test\.ts to fit if needed, and say by how much in the result\./);
   assert.match(prompt, /\(c\) Unrelated[^\n]*\nFAIL src\/worker\/index\.ts stays within its line ceiling/);
   assert.doesNotMatch(prompt, /src\/worker\/index\.ts is \d+ lines over/);
 });

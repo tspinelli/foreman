@@ -140,7 +140,7 @@ function warningsPanel(alerts, now) {
 
 export function renderMachine({ now, reading, running = [],
   waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0,
-  cores_share_while_active }) {
+  cores_share_while_active, file_sizes = /** @type {Awaited<ReturnType<typeof import("../worker/size-tidy.ts").sizeReport>>} */ ([]) }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -179,6 +179,13 @@ export function renderMachine({ now, reading, running = [],
       `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
       "Agent levels will appear when the scheduler loads them.", "cols"))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
+    <section class="card"><div class="sec-head"><h2>File size limits</h2></div>
+      <p class="hint">Tasks may raise these limits when they need room. Foreman adds a tidy task to the backlog when a file grows 5% from its recorded starting size.</p>
+      ${list(file_sizes, ({ file, size, ceiling, last_tidied, bytes_removed, tidy_task }) =>
+        `<code>${esc(file)}</code><span class="hint">${number(size)} of ${number(ceiling)} bytes.
+          ${last_tidied ? `Last tidied ${esc(new Date(last_tidied).toLocaleDateString())}, removed ${number(bytes_removed)} bytes.` : "Not tidied yet."}</span>
+          ${tidy_task ? `<a href="/t/${encodeURIComponent(tidy_task)}" aria-label="Open tidy task for ${esc(file)}">Open tidy task</a>` : ""}`,
+      "Foreman could not read file size limits from its code folder. Check that test/file-size.test.ts is available.")}</section>
     ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,

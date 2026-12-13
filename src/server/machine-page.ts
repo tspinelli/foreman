@@ -6,6 +6,7 @@ import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerLevels } from '../worker/provider-levels.ts';
 import { sleptToday } from '../worker/power-watch.ts';
+import { sizeReport } from '../worker/size-tidy.ts';
 
 function currentJobs(store: ForemanStore) {
   const jobs = machineJobs(store);
@@ -86,14 +87,14 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
 
 export async function machinePage(store: ForemanStore) {
   const now = Date.now();
-  const [costs, projects, levels, settings] = await Promise.all([
+  const [costs, projects, levels, settings, file_sizes] = await Promise.all([
     machineCosts(store), store.listProjects(),
-    providerLevels(store), store.readSettings(),
+    providerLevels(store), store.readSettings(), sizeReport(store),
   ]);
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
   return { now, cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
     reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
-    projects: projects.map(({ id, name }) => ({ id, name })) };
+    file_sizes, projects: projects.map(({ id, name }) => ({ id, name })) };
 }

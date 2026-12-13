@@ -90,7 +90,7 @@ export function sortedFix(output: string, failure: string, known: string[], land
     for (const [, file, actual, unit, limit] of clean.matchAll(/([\w./-]+) has (\d+) (lines|bytes) \(limit (\d+)\)/g)) {
       const namesFile = (line: string) => line.split(/[^\w./-]+/).includes(file);
       if (remaining.some(namesFile) && !known.some(namesFile)) {
-        ceilingFailures.add(`${file} is ${Number(actual) - Number(limit)} ${unit} over its ceiling (${actual} ${unit}, limit ${limit}). Move code into a smaller module. Never raise the ceiling.`);
+        ceilingFailures.add(`${file} is ${Number(actual) - Number(limit)} ${unit} over its ceiling (${actual} ${unit}, limit ${limit}). Raise the ceiling in test/file-size.test.ts to fit if needed, and say by how much in the result.`);
       }
     }
   }

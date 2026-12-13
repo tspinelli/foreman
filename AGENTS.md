@@ -23,7 +23,9 @@
 - Preserve keyboard and screen-reader access: use real buttons and links, `aria-expanded` on toggles, and visible focus.
 <!-- foreman:start -->
 - Put source code in the matching src/<area>/ folder (core, integrations, server, ui, worker), and put standalone TypeScript utilities directly in scripts/. Do not add new top-level source folders unless the task calls for it.
-- Keep every file under `src/` and `scripts/` within its ceiling in `test/file-size.test.ts`. `src/ui/app.js`, `src/worker/index.ts`, `src/server/app.ts` and `src/core/store.ts` are close to theirs. Put new UI code in `src/ui/page-<name>.js`, new worker code in a module behind the Worker class, and new server code in a smaller module next to `src/server/app.ts`. Run that test for any change that grows a source file.
+- Reuse existing rules and patterns first. Put new UI code in `src/ui/page-<name>.js`, new worker code in a module behind the Worker class, and new server code in a smaller module next to `src/server/app.ts`.
+- When a task needs more room in a capped file, raise its ceiling in `test/file-size.test.ts` by the bytes needed in the same change. Name the file and increase in the plan or result. Never stop, retry or ask the owner over a ceiling.
+- Reviewers must not block on a ceiling raise the task names.
 - Put tests directly in test/ and name them <topic>.test.ts. Do not add subdirectories for tests.
 - Name shared test helpers test/<kind>-fixture.ts, and reuse an existing fixture (context, http, integration, process, server) before adding a new one.
 - Put non-TypeScript test assets in test/fixtures/.
