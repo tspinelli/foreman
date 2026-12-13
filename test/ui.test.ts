@@ -334,10 +334,20 @@ test('breadcrumbs and note metadata use plain separators and the three on/off co
   }
 });
 
+function sharedPrimaryRule(css: string) {
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g);
+  return [...rules].find(([, selectorList]) => {
+    const selectors = selectorList.split(',').map(selector => selector.trim());
+    return selectors.includes('button.primary:enabled') && selectors.includes('.btn.board-primary');
+  });
+}
+
 test('primary fills come from the card and moving to backlog is excluded from destructive styling', async () => {
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
   assert.doesNotMatch(css, /Keep one filled primary|--primary-(?:bg|border|ink)\b/);
-  assert.match(css, /^button\.primary:enabled, \.btn\.board-primary \{ background: var\(--accent\)/m);
+  const shared = sharedPrimaryRule(css);
+  assert.ok(shared, 'expected enabled primary buttons and board primary links to share a rule');
+  assert.match(shared[2], /(?:^|;)\s*background\s*:\s*var\(\s*--accent\s*\)\s*(?:;|$)/);
   assert.match(css, /^\.action-area #try-it button\.primary:enabled \{ background: var\(--sheet\); border-color: var\(--button-line\); color: var\(--ink\); \}/m);
   assert.deepEqual(css.match(/\[data-stop\][^,\n]*/g), ['[data-stop]:not([data-to-backlog])']);
 });
@@ -378,8 +388,8 @@ test('one button set: quiet reads as a button and board primary shares the prima
   const quietHover = css.match(/:where\(button, \.btn\)\.quiet:not\(:disabled\):hover \{([^}]*)\}/)?.[1] ?? '';
   assert.match(quietHover, /background: var\(--accent-soft\)/);
   assert.doesNotMatch(quietHover, /text-decoration:\s*underline/);
-  assert.match(css, /^button\.primary:enabled, \.btn\.board-primary \{/m);
-  assert.doesNotMatch(css, /^\.btn\.board-primary(?::hover)? \{/m);
+  assert.ok(sharedPrimaryRule(css), 'expected enabled primary buttons and board primary links to share a rule');
+  assert.doesNotMatch(css, /(?:^|[{}])\s*\.btn\.board-primary(?::hover)?\s*\{/);
   assert.match(css, /\.danger\):enabled \{[^}]*&:hover \{ background: var\(--bad\)/);
 });
 
