@@ -624,10 +624,8 @@ for (const review of [false, true]) test(review
     `SPEC CHECKSUMS:\n  B: hash${b}\n${c ? '  BackgroundTask: hash-bg\n  C: hash-c\n' : ''}COCOAPODS: 1.16.2\n`;
   const lock = 'ios/Podfile.lock';
   const writeVersions = async (dir: string, b: string, c = false, pod = b) => {
-    if (!review) {
-      await writeFile(join(dir, 'package.json'), manifest(b, c));
-      await writeFile(join(dir, 'package-lock.json'), npm(b, c));
-    }
+    await writeFile(join(dir, 'package.json'), manifest(b, c));
+    await writeFile(join(dir, 'package-lock.json'), npm(b, c));
     await writeFile(join(dir, lock), pods(pod, c));
   };
   await mkdir(join(f.repo, 'ios'));
@@ -642,6 +640,7 @@ for (const review of [false, true]) test(review
   f.git('worktree', 'add', '-qb', branch, worktree, base);
   await writeVersions(worktree, '2');
   f.git('-C', worktree, 'commit', '-qam', 'Bump B');
+  // In react-0136 the manifest and both lockfiles conflicted in the same merge.
   await writeVersions(f.repo, '1', true, review ? '3' : '1');
   f.git('commit', '-qam', 'Add C and BackgroundTask'); f.git('push', '-q');
   const incoming = f.git('rev-parse', 'HEAD'), regeneratedPods = pods(review ? '3' : '2', true);
@@ -655,7 +654,9 @@ for (const review of [false, true]) test(review
   const path = process.env.PATH;
   process.env.PATH = `${bin}:${path}`;
   t.after(() => { process.env.PATH = path; });
-  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', checks: ['test -f ios/Pods/Manifest.lock'], prepare: {
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main',
+    ...(review ? { gates: { sensitive: [lock] } } : {}),
+    checks: ['test -f ios/Pods/Manifest.lock'], prepare: {
     install_command: 'mkdir -p node_modules',
     pod_command: `grep -q BackgroundTask Podfile.lock && mkdir -p Pods && cp '${f.root}/merged-pod-lock' Podfile.lock && cp Podfile.lock Pods/Manifest.lock`,
   } });
@@ -665,9 +666,11 @@ for (const review of [false, true]) test(review
   if (review) {
     const stuck = await f.state('stuck');
     assert.deepEqual(stuck.merge_review?.files, [lock], stuck.needs_you_reason);
+    assert.match(stuck.needs_you_reason, /ios\/Podfile\.lock is marked sensitive.*Open Merge review/);
     const folder = dirname(await f.store.taskFile(f.task.id));
     assert.equal(await readFile(join(folder, 'merge-review/0.proposed'), 'utf8'), regeneratedPods);
     assert.match(await readFile(join(folder, 'merge-review/0.conflict'), 'utf8'), /B \(2\)\n  - B \(3\)/);
+    assert.equal(f.git('-C', worktree, 'diff', '--name-only', '--diff-filter=U'), '');
     assert.equal(f.git('rev-parse', 'origin/main'), incoming);
     assert.ok((await f.store.transition(f.task.id, 'use-resolution')).ok);
   }
@@ -678,9 +681,9 @@ for (const review of [false, true]) test(review
   assert.ok(events.some(event => event.type === 'check-passed' && event.data.gate === 'check-0'));
   const landed = (file: string) => execFileSync('git', ['--git-dir', remote, 'show', 'main:' + file], { encoding: 'utf8' });
   assert.equal(landed(lock), regeneratedPods);
+  assert.equal(landed('package.json'), manifest('2', true));
+  assert.equal(landed('package-lock.json'), npm('2', true));
   if (!review) {
-    assert.equal(landed('package.json'), manifest('2', true));
-    assert.equal(landed('package-lock.json'), npm('2', true));
     assert.ok(!events.some(event => event.text.includes('Open Merge review')));
   }
 });
