@@ -101,7 +101,7 @@ test('Machine page shows learned provider levels', async t => {
   const { store, json } = await fixture(t);
   const { status, data: modern } = await json('/api/machine/page');
   assert.equal(status, 200);
-  assert.deepEqual(modern.provider_levels.map(({ agent, level }) => ({ agent, level })), [
+  assert.deepEqual(modern.provider_levels.map(({ agent, level }: { agent: string; level: number | null }) => ({ agent, level })), [
     { agent: 'claude', level: null }, { agent: 'codex', level: null },
   ]);
   assert.match(renderMachine(modern), /Agent turns[\s\S]*Claude[\s\S]*No learned limit for this hour[\s\S]*Codex/);

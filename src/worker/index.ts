@@ -453,7 +453,7 @@ export class Worker {
     const next = () => !task && !readCurrent && !session?.prepared ? copyWait(project) : 'Answering now.';
     if (!message.waiting_reason) await status(next());
     const availability = await routingState(this.store, settings, preferred);
-    const choice = usableRule(settings, project, step, task?.size, preferred, availability, Date.now(), this.#authGraceMs);
+    const choice = usableRule(settings, project, step, task?.size ?? 'medium', preferred, availability, Date.now(), this.#authGraceMs);
     if (!('use' in choice)) {
       if (choice.why) await status(choice.why);
       return;
@@ -556,7 +556,7 @@ export class Worker {
       if (session) { session.session_id = receipt.session_id || session.session_id; session.agent = rule.agent; session.model = rule.model; session.pause = pause; await this.store.writeChatSession(id, session); }
       // Decision discussion never changes task.md, even on a subscription pause.
       const current = await this.store.readSettings();
-      const next = usableRule(current, project, step, task?.size, rule, await providerState(this.store, current), Date.now(), this.#authGraceMs);
+      const next = usableRule(current, project, step, task?.size ?? 'medium', rule, await providerState(this.store, current), Date.now(), this.#authGraceMs);
       const waiting = 'use' in next ? 'Continuing the conversation with ' + providerName(next.use.agent) + '.' : next.why;
       await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: waiting, run: receipt.run });
       return;
@@ -576,7 +576,7 @@ export class Worker {
   }
   async #recover(task: Task): Promise<boolean> {
     const runs = await this.store.readRuns(task.id);
-    const processes = runs.filter(run => !run.ended && run.process_pid).map(run => ({ pid: run.process_pid!, identity: run.process_identity }));
+    const processes: { pid: number; identity?: string }[] = runs.filter(run => !run.ended && run.process_pid).map(run => ({ pid: run.process_pid!, identity: run.process_identity }));
     if (task.worker?.process) processes.push(task.worker.process);
     processes.push(...task.worker?.verify_processes ?? []);
     for (const previous of processes) {

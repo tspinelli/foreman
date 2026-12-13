@@ -600,7 +600,7 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
       items.push({ item: 'logs/' + task.id, name: task.id + ' build logs', paths: [], why: 'Kept', error: 'The logs folder is a symbolic link.' });
       continue;
     }
-    const paths = [];
+    const paths: string[] = [];
     for (const path of [join(folder, 'try.log'), join(folder, 'preparation.log'), ...(await readdir(runs).catch(() => [])).filter(n => n.endsWith('-base.log')).map(n => join(runs, n))]) if (await insideRoot(store.root, path) && await exists(path)) paths.push(path);
     if (!paths.length) continue;
     const expired = await finishedAt(store, task) < cutoff;

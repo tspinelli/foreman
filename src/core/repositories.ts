@@ -318,7 +318,7 @@ export async function repoCheck(path: unknown): Promise<any> {
     const folders = new Set<string>();
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith('.') || ['node_modules', 'data'].includes(entry.name)) continue;
-      const names = await readdir(join(folder, entry.name)).catch(() => []);
+      const names: string[] = await readdir(join(folder, entry.name)).catch(() => []);
       if (names.some(name => eslintConfig.test(name))) folders.add(entry.name);
       else if (names.includes('package.json')) {
         try {
@@ -356,7 +356,7 @@ export async function repoCheck(path: unknown): Promise<any> {
   if (!targets.size) notes.push('No Try-it command could be worked out.');
   if (!share.length) notes.push('No local files to share were found.');
   const buildGate = await detectBuildGate(folder, inventory, pkg);
-  if (buildGate?.note) notes.push(buildGate.note);
+  if (buildGate && 'note' in buildGate && buildGate.note) notes.push(buildGate.note);
   const build_gate = buildGate && { enabled: buildGate.enabled, command: buildGate.command };
   return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, test_files: inventory.filter(testFile), share, prepare, build_gate, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
 }

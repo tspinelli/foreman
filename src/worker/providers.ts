@@ -119,7 +119,7 @@ export function usableRule(settings: Settings, project: Project, step: Step, siz
 
 export async function oneShotRule(store: ForemanStore, settings: Settings, project: Project, step: Step, size?: Task['size']) {
   const preferred = modelRule(settings, project, step, size);
-  const choice = usableRule(settings, project, step, size, preferred, await routingState(store, settings, preferred), Infinity);
+  const choice = usableRule(settings, project, step, size ?? 'medium', preferred, await routingState(store, settings, preferred), Infinity);
   if ('use' in choice) return choice.use;
   throw new ForemanError(choice.why, 503, 'PROVIDERS_UNAVAILABLE');
 }

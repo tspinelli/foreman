@@ -8,13 +8,13 @@ function fakeCaffeinate(t: TestContext) {
   const calls: unknown[] = [];
   const children: ChildProcess[] = [];
   let stops = 0;
-  setKeepAwakeSpawner((command, args, options) => {
+  setKeepAwakeSpawner(((command, args, options) => {
     calls.push([command, args, options]);
     const child = new ChildProcess();
     child.kill = () => { stops++; return true; };
     children.push(child);
     return child;
-  });
+  }) as typeof import('node:child_process').spawn);
   t.after(() => {
     setKeepAwakeSpawner();
     wantAwake('jobs', false);

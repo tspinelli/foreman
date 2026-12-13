@@ -256,7 +256,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       cwd, signal, job: { store, project: project.id, kind: 'install', rank: options.kind === 'try-owner' ? 0 : 3 },
       slot: options.slot ?? release, stdout: output(), stderr: output(),
       env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' },
-    })).finally(() => outputWrites);
+    }, 'preparation')).finally(() => outputWrites);
     if (signal.aborted) throw signal.reason;
     if (networkFailed) {
       // A Git download can report the same DNS error as the CocoaPods spec server.

@@ -72,7 +72,7 @@ test('Tailscale access checks the socket, login, Host and Origin while preservin
   await store.transition(task.id, 'start-planning');
   const watch = await request({ Host: 'board.example.com', ...verified }, 'GET', `/api/tasks/${task.id}/watch`);
   assert.equal(watch.status, 200);
-  const { command } = await watch.json();
+  const { command } = await watch.json() as { command: string };
   assert.ok(command.includes(`'http://127.0.0.1:${port}'`));
   assert.ok(!command.includes('board.example.com'));
 
@@ -145,7 +145,7 @@ test('Traefik requires socket, secret, user, Host and write Origin and never ech
   assert.equal((await request({ ...verified, Host: 'other.example.com' })).status, 200);
   const rotated = await request({ ...verified, Origin: board }, 'POST', '/api/settings/proxy-secret');
   assert.equal(rotated.status, 200);
-  const { proxy_secret: replacement } = await rotated.json();
+  const { proxy_secret: replacement } = await rotated.json() as { proxy_secret: string };
   assert.equal(typeof replacement === 'string' && replacement !== secret, true);
   assert.equal(await readProxySecret(store) === replacement, true);
   await refused(verified);
@@ -286,7 +286,7 @@ test('Remote sign-ins retry after failure, deduplicate across routes and cap his
   await rm(path, { recursive: true });
   const old = Array.from({ length: 366 }, (_, i) => ({ day: '2020-01-01', at: '2020-01-01T00:00:00.000Z', who: `old${i}@example.com`, route: 'traefik' }));
   await writeFile(path, JSON.stringify({ entries: old }));
-  const entries = async () => JSON.parse(await readFile(path, 'utf8')).entries;
+  const entries = async (): Promise<typeof old> => JSON.parse(await readFile(path, 'utf8')).entries;
   for (const response of await Promise.all([fetch(base, { headers }), fetch(base, { headers })])) assert.equal(response.status, 200);
   const recorded = await until(async () => (await entries()).find(entry => entry.who === profile.allowed_sign_in), 3000);
   assert.equal(recorded.route, 'traefik');

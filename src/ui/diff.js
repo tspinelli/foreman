@@ -158,6 +158,8 @@ function updateViewers(mode) {
     viewers.get(section.parentElement)?.(mode);
   }
 }
+/** @param {object} host
+ * @param {{taskId?: string, api?: Function, url?: string, before?: string, after?: string, name?: string, patch?: string, taskChanges?: boolean, report?: object}} options */
 export function mountDiff(host, { taskId, api, url, before, after, name = "Changes", patch, taskChanges = false, report }) {
   const supplied = before !== undefined || after !== undefined || patch !== undefined;
   const canComment = taskId && !supplied && !url?.endsWith("/merge-diff");

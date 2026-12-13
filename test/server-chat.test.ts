@@ -16,7 +16,7 @@ test('task options create one follow-up task with the source plan', async t => {
   assert.equal(child.size, 'medium');
   assert.equal(child.request, `Return 42\n\nChosen option from: Audit answer (${task.id})`);
   assert.equal((await store.readAttachment(child.id, 'options-source-plan.md')).toString(), '# Options\nImplement the answer.');
-  assert.equal((await store.getTask(task.id)).options[0].task, child.id);
+  assert.equal((await store.getTask(task.id)).options![0].task, child.id);
   assert.equal((await json(path, 'POST', { index: 0 })).status, 409);
 });
 

@@ -165,6 +165,9 @@ export function stopDetails(task, stop, esc) {
   return full + setup;
 }
 
+/** @param {object} task
+ * @param {string | null} selected
+ * @param {{esc: Function, reason?: string, controls?: string, side?: string, activity?: string, live?: boolean, runningActions?: () => string, stop?: object | false | null, subject?: string, labelFor?: Function, showHolder?: boolean, showExplanation?: boolean, compact?: boolean}} options */
 export function stageRail(task, selected, { esc, reason, controls = "", side = "", activity, live, runningActions, stop = task.kind === "research" && taskStop(task, undefined, reason || ""), subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
   const stages = task.stages || [];
   if (!stages.length) return "";

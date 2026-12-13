@@ -14,12 +14,12 @@ test('dependency source is readable by path and skipped by broader searches and 
     const path = join(folder, 'Helper.swift');
     await writeFile(join(root, path), query);
     assert.equal(await researchFiles([root], 'read_file', { path }), query);
-    assert.match(await researchFiles([root], 'search_files', { path: folder, query }), /Helper\.swift:1: fixture source/);
+    assert.match(await researchFiles([root], 'search_files', { path: folder, query }) as string, /Helper\.swift:1: fixture source/);
   }
   await writeFile(join(root, 'ios', 'App.swift'), query);
   for (const path of [undefined, 'ios']) {
     for (const tool of ['list_files', 'search_files']) {
-      const result = await researchFiles([root], tool, { path, query });
+      const result = await researchFiles([root], tool, { path, query }) as string;
       assert.match(result, /App\.swift/);
       assert.doesNotMatch(result, /node_modules|Pods/);
     }

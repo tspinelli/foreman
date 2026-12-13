@@ -57,7 +57,7 @@ const budget = (value: any) => object(value) && count(value.minutes) && count(va
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
 export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (value.effort === undefined || ['auto', 'low', 'medium', 'high'].includes(value.effort)) && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
 export const supportedRule = (value: any, catalog: ModelCatalog) => modelRule(value, catalog) && Boolean(value.model) &&
-  catalog[value.agent].some(model => model.id === value.model && (value.effort === undefined || value.effort === 'auto' || model.efforts?.includes(value.effort)));
+  catalog[value.agent as keyof ModelCatalog].some(model => model.id === value.model && (value.effort === undefined || value.effort === 'auto' || model.efforts?.includes(value.effort)));
 export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['research', 'plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
 const categoryRules = (value: any, catalog?: ModelCatalog) => value === undefined || object(value) &&
   Object.entries(value).every(([category, rules]) => isCategory(category) && modelRules(rules, catalog));
@@ -120,8 +120,9 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
 }
 export const validCoresShare = (value: unknown): value is number => typeof value === 'number' && value >= 0.3 && value <= 0.9;
 export const testFileConcurrency = (value: any) => Number.isInteger(value) && value >= 1 && value <= 16;
-const gateKeys = ['types', 'lint', 'tests', 'tests_full', 'tests_full_at_landing', 'test_files_at_once', 'landing_limit', 'tests_always', 'tests_alone', 'sensitive'];
+const gateKeys = ['types', 'types_strict', 'lint', 'tests', 'tests_full', 'tests_full_at_landing', 'test_files_at_once', 'landing_limit', 'tests_always', 'tests_alone', 'sensitive'];
 export const gatePolicy = (value: any) => object(value) && Object.keys(value).every(key => gateKeys.includes(key))
+  && (value.types_strict === undefined || typeof value.types_strict === 'boolean')
   && (value.tests_full_at_landing === undefined || typeof value.tests_full_at_landing === 'boolean')
   && (value.test_files_at_once === undefined || testFileConcurrency(value.test_files_at_once))
   && (value.landing_limit === undefined || Number.isInteger(value.landing_limit) && value.landing_limit >= 0 && value.landing_limit <= 10)
@@ -328,7 +329,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');
   if (value.research?.report !== undefined) researchReport(value.research.report);
   validFile(object(value) && ['id', 'project', 'title', 'model', 'needs_you_reason', 'request', 'plan', 'result', 'owner_notes'].every(key => typeof value[key] === 'string') && /^[a-z0-9]+-\d{4}$/.test(value.id) && Boolean(value.title.trim()) && states.includes(value.state) && typeof value.needs_you === 'boolean' && ['direct', 'jira'].includes(value.source) && ['small', 'medium', 'large'].includes(value.size) && Array.isArray(value.steps) && value.steps.every((step: any) => steps.includes(step)) && agent(value.agent) && budget(value.budget) && date(value.created) && date(value.updated) && ['branch', 'base', 'worktree', 'jira_key', 'build'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'task');
-  validFile(value.options === undefined || Array.isArray(value.options) && value.options.every(o => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && (o.task === undefined || typeof o.task === 'string')), 'task options');
+  validFile(value.options === undefined || Array.isArray(value.options) && value.options.every((o: unknown) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && (o.task === undefined || typeof o.task === 'string')), 'task options');
   validFile(value.questions === undefined || strings(value.questions) && value.questions.length > 0 && value.questions.length <= 4 && value.questions.every((question: string) => question.trim()), 'task');
   validFile(value.check_merge === undefined || typeof value.check_merge === 'boolean', 'task');
   validFile(value.merged_base === undefined || typeof value.merged_base === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.merged_base), 'task merged base');
@@ -338,9 +339,9 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.lockfiles === undefined || podfileLockPaths(value.lockfiles), 'task CocoaPods lockfiles');
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
   validFile(value.plan_findings === undefined || planFindings(value.plan_findings), 'plan findings');
-  validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
-  validFile(value.build_runs === undefined || Array.isArray(value.build_runs) && value.build_runs.every(run => object(run) && date(run.at) && count(run.ms) && typeof run.ok === 'boolean'), 'task build runs');
-  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && (gate.ms === undefined || count(gate.ms)) && (gate.built_at === undefined || date(gate.built_at)) && (gate.commit === undefined || typeof gate.commit === 'string') && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= (value.arbitration?.[gate.key] ? 4 : 2) && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
+  validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
+  validFile(value.build_runs === undefined || Array.isArray(value.build_runs) && value.build_runs.every((run: unknown) => object(run) && date(run.at) && count(run.ms) && typeof run.ok === 'boolean'), 'task build runs');
+  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every((gate: unknown) => object(gate) && (gate.ms === undefined || count(gate.ms)) && (gate.built_at === undefined || date(gate.built_at)) && (gate.commit === undefined || typeof gate.commit === 'string') && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= (value.arbitration?.[gate.key] ? 4 : 2) && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
   validFile(['check_steps', 'watch_for'].every(key => value[key] === undefined || strings(value[key])), 'task');
   validFile(value.trying === undefined || object(value.trying) && date(value.trying.since) && typeof value.trying.running === 'boolean' && ['output', 'target', 'reason'].every(key => typeof value.trying[key] === 'string') && ['fast', 'full'].includes(value.trying.mode), 'task');
   const worker = value.worker;

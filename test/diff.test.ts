@@ -206,13 +206,13 @@ test('conflict sentences describe the kept occurrences and call out text found o
   assert.equal(conflictSentence(card), 'Kept both: the task added waive and block_only; main added ask, warning, and auto.');
   const multiline = { base: ['A'], ours: ['A', 'B'], theirs: ['A', 'C'], result: ['A', 'B', 'C'], sure: true };
   assert.equal(conflictSentence(multiline), 'Kept both: the task added B; main added C.');
-  assert.equal(resultOrigins(multiline).result.some(t => t.origin === 'new'), false);
+  assert.equal(resultOrigins(multiline).result.some((t: { origin: string }) => t.origin === 'new'), false);
   assert.equal(conflictSentence({ ...multiline, base: null, theirs: ['A'], result: multiline.ours }),
     'Rewrote this part; compare the versions below.');
   assert.equal(conflictSentence({ ...card, result: card.ours }), "Kept this task's version; main's change (ask, warning, and auto) was left out.");
   const edited = { ...card, result: ['waive waive ask original'] };
   const { result } = resultOrigins(edited);
-  assert.deepEqual(result.filter(t => t.text.trim()).map(t => t.origin), ['task', 'new', 'main', 'new']);
+  assert.deepEqual(result.filter((t: { text: string }) => t.text.trim()).map((t: { origin: string }) => t.origin), ['task', 'new', 'main', 'new']);
   assert.match(conflictSentence(edited), /wrote new text that is in neither version: waive and original\./);
   assert.equal(conflictSentence({ ...card, sure: false }), 'Rewrote this part; compare the versions below.');
 });
@@ -240,7 +240,7 @@ function viewer(before: string, after: string) {
     innerHTML: '',
     contains: () => true,
     querySelector: () => null,
-    addEventListener: (name, fn) => listeners.set(name, fn),
+    addEventListener: (name: string, fn: Function) => listeners.set(name, fn),
   };
   mountDiff(host, { before, after, name: 'Rules' });
   return { host, split: () => listeners.get('click')({ target: { closest: () => ({ dataset: { view: 'split' } }) } }) };

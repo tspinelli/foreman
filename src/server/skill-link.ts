@@ -117,7 +117,7 @@ export async function fetchCandidates(input: any, options: FetchOptions = {}): P
       if (match[3] !== 'tags' || !heads.has(name)) refs.set(name, match[1]);
     }
     let ref = typeof input?.ref === 'string' ? input.ref : 'HEAD', path = typeof input?.path === 'string' ? input.path : '';
-    if (path.split('/').some(p => p === '..' || p === '.') || /[\\\x00-\x1f]/.test(path) || ref.startsWith('-') || /[\x00-\x20]/.test(ref)) throw new ForemanError('Invalid saved git ref or path.');
+    if (path.split('/').some((p: string) => p === '..' || p === '.') || /[\\\x00-\x1f]/.test(path) || ref.startsWith('-') || /[\x00-\x20]/.test(ref)) throw new ForemanError('Invalid saved git ref or path.');
     if (link.tail.length) {
       let found = false;
       for (let n = link.tail.length; n > 0; n--) {

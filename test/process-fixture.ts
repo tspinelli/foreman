@@ -36,6 +36,7 @@ if (!await processIdentity(process.pid)) {
     if (!processGroupAlive(pid)) throw new Error('Process is gone');
     return { stdout: `foreman-cmd-${markers.get(pid) ?? 'unrelated'}`, stderr: '' };
   };
-  childProcess.execFile = replacement as typeof original;
+  // The fixture provides the promise overload through promisify.custom, not Node’s __promisify__ declaration.
+  childProcess.execFile = replacement as unknown as typeof original;
   syncBuiltinESMExports();
 }

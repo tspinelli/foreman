@@ -25,7 +25,7 @@ test('Context reuses a snapshot until the project changes', async t => {
   assert.equal(readUsage.mock.callCount(), reads);
   await store.writeNote('ibird-react', 'cache-check.md', '# Cache check');
   const updated = await json(path);
-  assert.ok(updated.data.note_activity.some(note => note.file === 'cache-check.md'));
+  assert.ok(updated.data.note_activity.some((note: { file: string }) => note.file === 'cache-check.md'));
 });
 
 // Catches wrong routes/envelopes, non-persisted transitions, unsafe inputs and omitted records.
@@ -120,7 +120,7 @@ test('research notes can be opened and saved through the Notes API', async t => 
   assert.equal((await json(path)).data.content, '# Research report');
   assert.equal((await json(path, 'PUT', { content: '# Updated report' })).status, 200);
   assert.equal((await json(path)).data.content, '# Updated report');
-  assert.ok((await json('/api/notes/ibird-react')).data.notes.some(note => note.file === 'research/2026-11-16-answer.md'));
+  assert.ok((await json('/api/notes/ibird-react')).data.notes.some((note: { file: string }) => note.file === 'research/2026-11-16-answer.md'));
   assert.equal((await json('/api/notes/ibird-react/research%2Fnested%2Fanswer.md', 'PUT', { content: 'No' })).status, 404);
 });
 
@@ -129,7 +129,7 @@ test('research proposals create ordinary tasks with reports and links in both di
   const creation = await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Which answer?', request: 'Investigate', kind: 'research' });
   assert.equal(creation.status, 201);
   const { task } = creation.data;
-  const report = { question: 'Which answer?', short_answer: '42', findings: [{ title: 'Code', detail: 'Test expects 42', sources: [{ title: 'Test', path: 'answer.test.js' }] }], options: [], recommendation: 'Fix it', uncertain: [], flags: [], proposals: [{ title: 'Fix answer', request: 'Return 42', size: 'small', finding: 1 }, { title: 'Other', request: 'Other work', size: 'medium', finding: 1 }] };
+  const report: import('../src/core/types.ts').ResearchReport = { question: 'Which answer?', short_answer: '42', findings: [{ title: 'Code', detail: 'Test expects 42', sources: [{ title: 'Test', path: 'answer.test.js' }] }], options: [], recommendation: 'Fix it', uncertain: [], flags: [], proposals: [{ title: 'Fix answer', request: 'Return 42', size: 'small', finding: 1 }, { title: 'Other', request: 'Other work', size: 'medium', finding: 1 }] };
   await store.writeNote('ibird-react', 'research/2026-11-16-answer.md', '# Research report');
   await store.updateTask(task.id, t => ({ ...t, state: 'ready', needs_you: true, research: { report, note: 'research/2026-11-16-answer.md' } }));
   const created = await json(`/api/tasks/${task.id}/research-tasks`, 'POST', { indexes: [0] });
@@ -145,7 +145,7 @@ test('research proposals create ordinary tasks with reports and links in both di
   await store.transition(child.id, 'plan-ready');
   assert.equal((await store.getTask(child.id)).state, 'plan-ready');
   assert.equal((await store.readAttachment(child.id, 'research-report.md')).toString(), '# Research report');
-  assert.deepEqual((await store.getTask(task.id)).research.created, [child.id]);
+  assert.deepEqual((await store.getTask(task.id)).research!.created, [child.id]);
   await json(`/api/tasks/${task.id}/seen`, 'POST');
   assert.equal((await store.getTask(task.id)).needs_you, false);
 });

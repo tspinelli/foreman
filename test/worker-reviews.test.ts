@@ -31,7 +31,7 @@ test('a review fix that changes nothing stops with the fixer explanation', async
   assert.equal(stuck.agent_note, 'Stopped: the change needs approval for @scope/pkg 1.2.3.');
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code']);
   assert.equal(stuckReason(stuck.needs_you_reason).key, 'fix-no-change');
-  const review = stuck.gates!.find(g => g.key === 'review')!;
+  const review = stuck.gates!.find((g: Gate) => g.key === 'review')!;
   assert.equal(review.status, 'failed');
   assert.ok(stuck.result.includes(`${review.name}: failed.`));
   const accepted = await f.store.transition(stuck.id, 'accept-anyway');
@@ -354,8 +354,8 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
     tests: `${process.execPath} --test answer.test.js`,
   } });
   await f.start(); const ready = await f.state('ready');
-  assert.deepEqual(ready.gates!.map(g => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed'], ['review', 'passed'], ['security', 'passed']]);
-  assert.ok(ready.gates!.find(g => g.key === 'review')!.detail.length > 140);
+  assert.deepEqual(ready.gates!.map((g: Gate) => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed'], ['review', 'passed'], ['security', 'passed']]);
+  assert.ok(ready.gates!.find((g: Gate) => g.key === 'review')!.detail.length > 140);
   for (const line of ready.result.split('Gates:\n')[1].split('\n')) assert.ok(line.split(/: \w+\. /)[1].length <= 140);
   const runDir = join(dirname(await f.store.taskFile(ready.id)), 'runs');
   assert.equal((await readFile(join(runDir, ready.gates![0].log!), 'utf8')).length, 70000);

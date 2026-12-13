@@ -153,7 +153,7 @@ test('scenario: a secret found at landing stops the task, allow once lands it an
   const { f, base, stuck, finding } = await secretsLanding(t);
   assert.match(stuck.needs_you_reason, /^Secrets found before landing: keys\.txt line 2 \(example-rule\)/);
   assert.deepEqual(stuck.secrets?.found, [finding]);
-  assert.equal(stuck.gates?.find(gate => gate.key === 'secrets')?.status, 'failed');
+  assert.equal(stuck.gates?.find((gate: Gate) => gate.key === 'secrets')?.status, 'failed');
   assert.equal(f.git('rev-parse', 'origin/main'), base);
   const [sendBack, allow] = stopActions(taskSummary(stuck), () => ({}))!;
   assert.equal(sendBack.label, 'Send back to remove it');
@@ -396,7 +396,7 @@ test('scenario: a confirmed landing regression gets one automatic fix and a fail
   assert.match(failedRepair.needs_you_reason, /Project check 1 still fails after the landing fix.*src\/ui\/app\.js/);
   const summary = taskSummary(failedRepair);
   assert.deepEqual('worker' in summary && summary.worker, { landing_fix: { gate: 'check-0' } });
-  assert.equal(transition({ ...failedRepair, gates: failedRepair.gates?.map(gate => ({ ...gate, key: 'lint' })) }, 'accept-anyway').ok, false);
+  assert.equal(transition({ ...failedRepair, gates: failedRepair.gates?.map((gate: Gate) => ({ ...gate, key: 'lint' })) }, 'accept-anyway').ok, false);
   const override = transition(failedRepair, 'accept-anyway');
   assert.ok(override.ok);
   assert.equal(override.task.gates?.find(gate => gate.key === 'check-0')?.status, 'overridden');

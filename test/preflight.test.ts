@@ -90,9 +90,9 @@ test('Cut checks the push destination and extra commands before reserving a rele
   await store.saveProject({ repo, base: 'main', release: 'sh "scripts/missing release.sh"', release_checks: ['echo test-failure; exit 1'] }, 'ibird-react');
   const refused = await json(path, 'POST', { anyway: true });
   assert.equal(refused.status, 409);
-  assert.equal(refused.data.checks.find(c => c.id === 'remote').status, 'fail');
-  assert.equal(refused.data.checks.find(c => c.id === 'command').status, 'fail');
-  assert.equal(refused.data.checks.find(c => c.id === 'extra-0').output, 'test-failure');
+  assert.equal(refused.data.checks.find((c: { id: string }) => c.id === 'remote').status, 'fail');
+  assert.equal(refused.data.checks.find((c: { id: string }) => c.id === 'command').status, 'fail');
+  assert.equal(refused.data.checks.find((c: { id: string }) => c.id === 'extra-0').output, 'test-failure');
   await assert.rejects(access(await store.path('projects', 'ibird-react', 'release.json')), { code: 'ENOENT' });
 
   await git('-C', repo, 'remote', 'set-url', '--push', 'origin', origin);
@@ -100,7 +100,7 @@ test('Cut checks the push destination and extra commands before reserving a rele
   await store.saveProject({ release_checks: [], release }, 'ibird-react');
   const warning = await json(path, 'POST', {});
   assert.equal(warning.status, 409);
-  const command = warning.data.checks.find(c => c.id === 'command');
+  const command = warning.data.checks.find((c: { id: string }) => c.id === 'command');
   assert.equal(command.status, 'warn');
   for (const argument of ['build/App.xcarchive', 'build/log.js', 'HEAD:refs/heads/main', 'key:dir/file.p8', 'foreman-missing-fixture-program']) {
     assert.ok(command.detail.includes(argument), argument);

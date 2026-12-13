@@ -178,7 +178,7 @@ test('scenario: a deep review runs one second opinion, including when the first 
     assert.deepEqual(runs.map(({ agent, model }) => ({ agent, model })), resumed ? [secondOpinion] : [deepReview, secondOpinion]);
     assert.equal(ready.research.follow_up, undefined);
     assert.deepEqual(ready.budget, combined);
-    assert.deepEqual(ready.research.report.verdicts.map(v => v.verdict), ['Confirmed', 'Unproven']);
+    assert.deepEqual(ready.research.report.verdicts.map((v: { verdict: string }) => v.verdict), ['Confirmed', 'Unproven']);
     assert.match(ready.result, /It returns zero\.[\s\S]+## Follow-up:[\s\S]+## Second opinion verdicts/);
     assert.match(ready.result, /Current answer \\\| answer\.js/);
     assert.doesNotMatch(ready.result, /Uncheckpointed append/);
@@ -532,8 +532,8 @@ test('an answered decision with uncommitted work is saved before the ask and the
   await f.store.transition(f.task.id, 'choose', 'Check the branch.');
   await f.state('ready');
   const asks = (await f.store.readEvents(f.task.id)).filter(event => event.data.ask?.kind === 'decide');
-  assert.equal(asks[0].data.ask.copy.dirty, false);
-  assert.ok(asks.some(event => event.type === 'ask-default' && event.data.ask.default === 'checks'));
+  assert.equal(asks[0].data.ask!.copy.dirty, false);
+  assert.ok(asks.some(event => event.type === 'ask-default' && event.data.ask!.default === 'checks'));
 });
 
 test('scenario: the owner finishes the work in a terminal and retries once', async t => {
@@ -679,7 +679,7 @@ test('scenario: foreman-0311 closes a report decision after a written answer wit
   const task = await f.state('decision');
   assert.equal(task.outcome, 'code');
   const runCount = (await f.store.readRuns(task.id)).length;
-  const choice = task.decision.choices.find(choice => choice.action === 'none')!;
+  const choice = task.decision.choices.find((choice: { action?: string }) => choice.action === 'none')!;
 
   const closed = await f.store.transition(task.id, 'choose', choice.label + ' — ' + choice.effect);
   assert.ok(closed.ok);
@@ -714,8 +714,8 @@ test('scenario: db-0008 an already-done reply on a task with changes goes to che
   await f.start();
   const ready = await f.state('ready'), events = await f.store.readEvents(task.id);
   assert.equal(events.some(event => event.type === 'decision-needed'), false);
-  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
-  assert.deepEqual(ready.options?.map(option => option.request), ['Use a number — Show 42.', 'Use words — Spell out the answer.']);
+  assert.ok(ready.gates.some((gate: Gate) => gate.status === 'passed'));
+  assert.deepEqual(ready.options?.map((option: { title: string; request: string }) => option.request), ['Use a number — Show 42.', 'Use words — Spell out the answer.']);
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
   f.git('commit', '-qam', 'Same result on main');
   assert.equal(await count(), 0);
@@ -734,8 +734,8 @@ for (const reply of ['decision', 'completed-summary']) test('scenario: foreman-0
   await f.start();
   const ready = await f.state('ready'), events = await f.store.readEvents(task.id);
   assert.equal(events.some(event => event.type === 'decision-needed'), false);
-  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
-  assert.deepEqual(ready.options?.map(option => option.title) ?? [], reply === 'decision'
+  assert.ok(ready.gates.some((gate: Gate) => gate.status === 'passed'));
+  assert.deepEqual(ready.options?.map((option: { title: string; request: string }) => option.title) ?? [], reply === 'decision'
     ? ['Use a 15-second safety interval', 'Document what can still wake an idle worker'] : []);
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
   f.git('commit', '-qam', 'Same result on main');
@@ -762,7 +762,7 @@ for (const action of ['stop-here', 'finish-unlanded'] as const) test('scenario: 
   const codeRuns = async () => (await f.store.readRuns(waiting.id)).filter(run => run.step === 'code').length;
   const before = await codeRuns();
   assert.equal(waiting.unlanded, 1);
-  assert.deepEqual(waiting.decision.choices.map(choice => choice.action), ['code', 'code']);
+  assert.deepEqual(waiting.decision.choices.map((choice: { action?: string }) => choice.action), ['code', 'code']);
   const stop = await f.store.transition(waiting.id, action);
   assert.ok(stop.ok);
   if (action === 'finish-unlanded') {
@@ -1177,7 +1177,7 @@ test('scenario: consecutive failed machine readings send one outage notice and o
     },
     notice: (text, kind, recovered) => { notices.push({ text, kind, recovered }); },
   });
-  const needs = { cores: 1, memory: 1, rank: 2 };
+  const needs = { cores: 1, memory: 1, rank: 2 } as const;
   scheduler.register('build', 'Release build', needs).start();
   const job = scheduler.register('job', 'Waiting check', needs);
 
@@ -1187,7 +1187,7 @@ test('scenario: consecutive failed machine readings send one outage notice and o
   failure = undefined;
   await job.poll();
   assert.equal(scheduler.readingError(), undefined);
-  assert.deepEqual(notices, []);
+  assert.deepEqual([...notices], []);
 
   now = 5_000;
   failure = 'Process list unavailable';
@@ -1197,7 +1197,7 @@ test('scenario: consecutive failed machine readings send one outage notice and o
   await job.poll();
   assert.match(scheduler.readingError() ?? '', /Process list timed out/);
   assert.equal(job.claim(), false);
-  assert.deepEqual(notices, []);
+  assert.deepEqual([...notices], []);
 
   now++;
   await Promise.all([job.poll(), job.poll()]);
@@ -1410,7 +1410,7 @@ for (const mode of ['worktree only', 'cached packages', 'changed packages']) tes
     }, 15000);
     assert.equal((await f.store.getTask(f.task.id)).state, mode === 'changed packages' ? 'running' : 'checking');
     if (mode !== 'worktree only') assert.equal(await readFile(installs, 'utf8'), 'install\n');
-    if (mode !== 'changed packages') assert.ok(!events.some(event => event.text.includes('after the test run')));
+    if (mode !== 'changed packages') assert.ok(!events.some((event: { text: string }) => event.text.includes('after the test run')));
   } finally { await release(); }
   await f.state('ready');
   if (mode === 'changed packages') assert.equal(await readFile(installs, 'utf8'), 'install\ninstall\n');

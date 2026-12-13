@@ -62,7 +62,7 @@ export function timeMachineAdvice(path: string) {
 }
 
 export async function projectBackupChecks(project: Project, signal: AbortSignal) {
-  const items = [];
+  const items: { group: 'disk'; id: string; title: string; status: 'warn'; message: string }[] = [];
   if (process.platform !== 'darwin') return items;
   const repo = await realpath(project.repo).catch(() => undefined);
   if (!repo) return items;

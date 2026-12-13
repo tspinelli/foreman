@@ -16,7 +16,7 @@ test('Context can keep an active note during its last seven days', async t => {
   const transport = memoryAgent(server), fetch = httpFetch(transport);
   t.after(() => { transport.destroy(); server.closeAllConnections(); server.close(); });
   const url = 'http://127.0.0.1:4319/api/projects/trial/context';
-  const activity = async () => (await (await fetch(url)).json() as any).note_activity.find(note => note.file === file);
+  const activity = async () => (await (await fetch(url)).json() as { note_activity: { file: string }[] }).note_activity.find(note => note.file === file);
   const act = (action: string) => fetch(url + '/retired-note', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, action }) });
   assert.deepEqual(await activity(), { file, count: 0, last: null, retired: false, retiring_soon: true });
   assert.equal((await act('delete')).status, 409);

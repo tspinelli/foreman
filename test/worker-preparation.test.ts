@@ -49,7 +49,7 @@ test('scenario: ibird-0038 adopts the generated lock and checks the answered dep
   assert.equal(ready.research?.note, undefined);
   assert.equal(ready.agent_note, undefined);
   assert.equal(ready.report_finding, undefined);
-  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
+  assert.ok(ready.gates.some((gate: import('../src/core/types.ts').Gate) => gate.status === 'passed'));
   assert.equal(await ownerCount(f), 2);
 });
 
@@ -122,7 +122,7 @@ test('scenario: a preparation failure followed by one retry reaches Ready withou
   const ready = await f.state('ready');
   assert.equal((await f.store.readRuns(task.id)).length, runs.length);
   assert.ok((await f.store.readEvents(task.id)).some(event => event.type === 'retry-checks'));
-  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
+  assert.ok(ready.gates.some((gate: import('../src/core/types.ts').Gate) => gate.status === 'passed'));
   assert.equal(await ownerCount(f), 1);
 });
 
@@ -224,8 +224,8 @@ test('configured full-build checks share the build slot and receive the stable f
   await f.start(); await f.state('checking');
   await release();
   const ready = await f.state('ready');
-  assert.equal(ready.gates!.find(gate => gate.key === 'check-0')!.status, 'passed');
-  const log = await f.store.readRunLog(ready.id, ready.gates!.find(gate => gate.key === 'check-0')!.log!);
+  assert.equal(ready.gates!.find((gate: import('../src/core/types.ts').Gate) => gate.key === 'check-0')!.status, 'passed');
+  const log = await f.store.readRunLog(ready.id, ready.gates!.find((gate: import('../src/core/types.ts').Gate) => gate.key === 'check-0')!.log!);
   assert.ok(log.includes(join(f.store.root, 'cache/builds/trial')));
 });
 
@@ -247,7 +247,7 @@ test('Build gate simulator builds use the Try it compilation cache and retry', a
     await f.store.writeProject({ ...await f.store.getProject('trial'), try: [{ name: 'iPhone', full: command }], build_gate: { enabled: true, command } });
     await f.start();
     const task = await f.state('ready');
-    const gate = task.gates!.find(gate => gate.key === 'build')!;
+    const gate = task.gates!.find((gate: import('../src/core/types.ts').Gate) => gate.key === 'build')!;
     assert.equal(gate.status, 'passed');
     const configs = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const config = await f.store.path('cache', 'xcode-cas', 'trial', 'foreman.xcconfig');
@@ -299,7 +299,7 @@ test('Build gate skips JavaScript, fixes compiler errors, and stops on machine e
       }
     } finally { await release?.(); }
     const task = await f.state(mode === 'disk' ? 'stuck' : 'ready');
-    const gate = task.gates!.find(gate => gate.key === 'build')!;
+    const gate = task.gates!.find((gate: import('../src/core/types.ts').Gate) => gate.key === 'build')!;
     if (mode === 'javascript') {
       assert.equal(gate.status, 'skipped');
       assert.match(gate.detail, /only JavaScript/);
@@ -307,14 +307,14 @@ test('Build gate skips JavaScript, fixes compiler errors, and stops on machine e
     } else if (mode === 'disk') {
       assert.match(task.needs_you_reason, /^Foreman's check failed at Build: .*disk space/);
       assert.equal(gate.rounds, 0);
-      assert.deepEqual(task.build_runs?.map(run => run.ok), [false]);
+      assert.deepEqual(task.build_runs?.map((run: { ok: boolean }) => run.ok), [false]);
     } else {
       assert.equal(gate.status, 'passed');
       assert.match(gate.detail, /^Built in/);
       assert.ok(gate.ms! >= 0);
       assert.match(gate.commit!, /^[a-f0-9]{40}$/);
       assert.equal(gate.rounds, mode === 'compiler' ? 1 : 0);
-      assert.deepEqual(task.build_runs?.map(run => run.ok), mode === 'compiler' ? [false, true] : [true]);
+      assert.deepEqual(task.build_runs?.map((run: { ok: boolean }) => run.ok), mode === 'compiler' ? [false, true] : [true]);
       const baseline = JSON.parse(await readFile(await f.store.path('projects', 'trial', 'native-builds.json'), 'utf8'));
       assert.ok(baseline['build gate'].hash);
     }

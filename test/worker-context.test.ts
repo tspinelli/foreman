@@ -148,7 +148,7 @@ test('missing check steps get one instruction-only agent reply without a gate fi
   assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
   assert.deepEqual(ready.watch_for, ['Other answers still open.']);
   assert.equal((await f.store.readRuns(f.task.id)).length, 2);
-  assert.ok(ready.gates!.every(g => g.rounds === 0));
+  assert.ok(ready.gates!.every((g: import('../src/core/types.ts').Gate) => g.rounds === 0));
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /FOREMAN_CHECK_STEPS_ONLY/);
 });
 

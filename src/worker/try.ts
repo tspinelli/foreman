@@ -238,7 +238,7 @@ export class TryManager {
               const head = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
               const copy = await temporaryCopy(this.store, project, 'feature-try');
               holder.dispose = async () => { await removeCopy(this.store, project, { worktree: copy, force: true }).catch(() => {}); };
-              const job = { store: this.store, project: project.id, rank: owner ? 0 : 2 };
+              const job = { store: this.store, project: project.id, rank: owner ? 0 : 2 } as const;
               await jobScope.run({ ...job, kind: 'prepare' }, () => git(project.repo, ['worktree', 'add', '--detach', copy, head], signal));
               try {
                 await jobScope.run({ ...job, kind: 'merge', resource: copy }, () => git(copy, ['merge', '--no-edit', tip], signal));

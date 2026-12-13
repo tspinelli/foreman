@@ -22,7 +22,7 @@ test('each scheduler job has declared costs and at most one exclusive resource',
       { cores, memory, rank, ...(exclusive ? { exclusive } : {}) });
   }
   assert.equal(declaredNeeds({ kind: 'test', project, parallelFiles: 3 }).cores, 3);
-  const store = { path: async () => '' };
+  const store = { root: '', path: async () => '' };
   assert.deepEqual([tryJob(store, project, { mode: 'full', target: 'Web' }, true), tryJob(store, project, { mode: 'fast', target: 'iPad' }, true)].map(job => [job.kind, declaredNeeds(job).exclusive]),
     [['build', 'build-folder:field-guide'], ['try', 'simulator:iPad']]);
   assert.deepEqual(declaredNeeds({ kind: 'merge', project, resource: 'feature-try-copy', rank: 0 }),
@@ -39,7 +39,7 @@ test('the costs endpoint and job needs switch to measured costs at five samples'
   const getRow = async () => {
     const response = await json('/api/machine/costs');
     assert.equal(response.status, 200);
-    return response.data.costs.find(row => row.project === job.project && row.kind === job.kind);
+    return response.data.costs.find((row: { project: string; kind: string }) => row.project === job.project && row.kind === job.kind);
   };
   assert.deepEqual(await getRow(), { project: job.project, kind: job.kind, declared: prior, measured: null, usualSeconds: 4, samples: 4 });
 
@@ -59,7 +59,7 @@ test('the costs endpoint and job needs switch to measured costs at five samples'
 
 test('tracked command completion waits for the cost sample to be saved', async t => {
   const { store } = await fixture(t);
-  const probe = t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
+  const probe = t.mock.method(childProcess, 'execFile', (_file: string, _args: string[], _options: unknown, callback: (error: null, output: string) => void) => {
     queueMicrotask(() => callback(null, '123 1 123 0:00.01 1024\n'));
     return { pid: 456 };
   });

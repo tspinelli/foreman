@@ -187,7 +187,7 @@ export function noticeWithButtons(task: Task, project: string, staged: ReturnTyp
 export function cardText(task: Task, project: string, backlog: boolean, stage: string, detail: string, activity: string | undefined, url: string) {
   return [`${task.id} (${telegramLine(project, 80)})`, backlog ? 'In the backlog' : telegramState(task, stage), telegramLine(task.title), telegramLine(detail),
     ...(task.questions ?? []).slice(0, 4).map(question => telegramLine(question)), activity !== undefined && 'Last activity: ' + telegramLine(activity),
-    openLine(url)].filter(Boolean).map(html).join('\n');
+    openLine(url)].filter((line): line is string => Boolean(line)).map(html).join('\n');
 }
 
 export function helpText(project?: string) {

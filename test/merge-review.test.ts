@@ -72,7 +72,7 @@ test('several places step in order, and a new proposal starts at the first place
   host.step(1);
   syncMergeReview(host, task, api, () => {});
   assert.equal(requests, 1);
-  assert.equal(host.replacement, undefined);
+  assert.deepEqual([host.replacement], [undefined]);
   syncMergeReview(host, { ...task, merge_review: { incoming: 'second' } }, api, () => {});
   assert.equal(requests, 2);
   const fresh = host.replacement;
@@ -103,7 +103,7 @@ test('the merge review offers manual resolution and the task then shows its fold
   const failed = { ...task, merge_review: { ...task.merge_review, checks: { passed: [], failed: [{ name: 'Type check', output: 'Duplicate event' }] } } };
   const failedActions = actionsFor(failed);
   assert.equal(failedActions.find((action: { primary?: boolean }) => action.primary).key, 'retry-note');
-  const warnings = mergeReviewHtml(failed, (task, options) => actionsHtml(task, { ...options, stop: { recommendation: { key: 'use-resolution' } } }));
+  const warnings = mergeReviewHtml(failed, (task: typeof failed, options: object) => actionsHtml(task, { ...options, stop: { recommendation: { key: 'use-resolution' } } }));
   assert.match(warnings, /class="" data-act="use-resolution"[^>]*>Approve anyway \(fails its checks\)/);
   assert.match(warnings, /class="primary" data-act="retry-note"[^>]*>Ask for a different merge/);
 

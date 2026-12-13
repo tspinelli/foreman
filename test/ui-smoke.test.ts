@@ -58,7 +58,7 @@ class Element extends EventTarget {
     set: (_, key: string, value: string) => { this.setAttribute(this.dataAttribute(key), value); return true; },
   });
   private dataAttribute(key: string) { return 'data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); }
-  get nextSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
+  get nextSibling(): Element | null { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
   get nextElementSibling() {
     const siblings = this.parentNode?.children ?? [];
     return siblings.slice(siblings.indexOf(this) + 1).find(node => node.nodeType === 1);
@@ -200,7 +200,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   const pending = new Set<Promise<Response>>();
   const requests: string[] = [];
   let allowStartSelection = false;
-  const frames = new Map<number, FrameRequestCallback>();
+  const frames = new Map<number, (time: number) => void>();
   let frameId = 0;
 
   const document = new Element('document');
@@ -223,7 +223,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     addEventListener: noop, removeEventListener: noop, scrollY: 0, scrollTo: noop,
     ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer,
     EventSource: class { addEventListener = noop; }, HTMLElement: Element, customElements: { get: () => undefined, define: noop },
-    requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; },
+    requestAnimationFrame: (callback: (time: number) => void) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id: number) => { frames.delete(id); },
     matchMedia: () => ({ matches: true, addEventListener: noop }),
     getComputedStyle: () => ({ getPropertyValue: () => '#000000' }),

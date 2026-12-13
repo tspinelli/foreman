@@ -84,7 +84,7 @@ async function writeDemo(destination: string) {
         await mkdir(marker, { recursive: true });
       }
     }
-    const owner = { agent: 'codex', rules: '' };
+    const owner = { agent: 'codex' as const, rules: '' };
     await store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',
       checks: ['npx tsc --noEmit'],
       repo: '/private/tmp/foreman-demo-ibird-react', base: 'main', release: 'true' });

@@ -138,9 +138,12 @@ function warningsPanel(alerts, now) {
     }, "No warnings are listed yet. Keep this page open for the next reading.", "cols")}`;
 }
 
+/** @param {{now: number, reading: object, running?: object[], waiting?: ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>,
+ * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").sizeReport>>,
+ * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, cpu_percent?: number, load_one?: number, alerts?: object[], slept_today_ms?: number, cores_share_while_active?: number}} data */
 export function renderMachine({ now, reading, running = [],
   waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], slept_today_ms = 0,
-  cores_share_while_active, file_sizes = /** @type {Awaited<ReturnType<typeof import("../worker/size-tidy.ts").sizeReport>>} */ ([]) }) {
+  cores_share_while_active, file_sizes = [] }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task

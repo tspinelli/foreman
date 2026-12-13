@@ -36,7 +36,7 @@ test('saving remaining changes moves untracked tsx caches out and preserves plan
   const events: { type: string; text: string; data?: Record<string, unknown> }[] = [];
   const host = {
     store: {
-      getProject: async () => ({ id: 'trial', name: 'Trial', repo: worktree, subdir: 'app', setup: '', checks: [] }),
+      getProject: async (): Promise<Project> => ({ id: 'trial', name: 'Trial', repo: worktree, subdir: 'app', setup: '', checks: [], agent: 'codex', rules: '' }),
       path: async (...parts: string[]) => join(root, ...parts),
     },
     event: async (_id: string, type: string, text: string, data?: Record<string, unknown>) => { events.push({ type, text, data }); },
@@ -78,7 +78,7 @@ async function sharedSaveFixture(t: TestContext, folder = 'repo') {
   git('add', '.gitignore');
   git('commit', '-qm', 'Base fixture');
   await mkdir(join(worktree, 'app'));
-  const project: Project = { id: 'trial', name: 'Trial', repo: worktree, subdir: 'app', setup: '', checks: [], share: ['inputs'] };
+  const project: Project = { id: 'trial', name: 'Trial', repo: worktree, subdir: 'app', setup: '', checks: [], agent: 'codex', rules: '', share: ['inputs'] };
   const task = { id: 'trial-0001', title: 'Save changes', project: project.id, worktree } as Task;
   const events: { type: string; text: string }[] = [];
   const host = {

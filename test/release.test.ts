@@ -510,7 +510,7 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   await until(async () => !releases.alive);
   const featureBuild = await releases.view('trial');
   const state = featureBuild.feature_state!;
-  assert.equal(state.ok, true, state.result);
+  assert.equal(state.ok, true, state.result ?? 'Release failed');
   assert.equal(state.build, '2');
   assert.equal(state.output, `${branch}|2|1|${version}\n${heading}\n\nCheck the background assets.\n`);
   assert.equal(state.tip, storyCommit);
@@ -520,7 +520,7 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   assert.match(state.unpushed!, /remote refuses feature version commit/);
   assert.equal(state.result, `Feature build 2 of Background Assets (${branch} at ${storyCommit.slice(0, 8)}) went out, but its version commit is not on ${branch} yet. Press Push it now before the next build of this feature. Jira was not updated.`);
   assert.match(releaseText(project.name, state), new RegExp(`Feature build: Background Assets at ${storyCommit.slice(0, 8)}`));
-  assert.deepEqual(featureBuild.features.map(({ ahead, behind }) => ({ ahead, behind })), [{ ahead: 1, behind: 0 }]);
+  assert.deepEqual(featureBuild.features.map(feature => 'ahead' in feature && { ahead: feature.ahead, behind: feature.behind }), [{ ahead: 1, behind: 0 }]);
   await assert.rejects(releases.start('trial', '', branch), /Push it first/);
   assert.equal(featureBuild.state, undefined);
   assert.deepEqual(featureBuild.waiting.map(task => task.id), [baseTask.id]);
@@ -545,7 +545,7 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   await releases.start('trial');
   await until(async () => !releases.alive);
   const shipped = (await releases.view('trial')).state!;
-  assert.equal(shipped.ok, true, shipped.result);
+  assert.equal(shipped.ok, true, shipped.result ?? 'Release failed');
   assert.deepEqual(new Set(shipped.carried), new Set([story.id, baseTask.id]));
   assert.equal((await f.store.getTask(story.id)).build, shipped.build);
   assert.deepEqual(writes.slice(1).map(write => write.path.split('/').at(-1)), ['transitions', 'assignee', 'comment']);
@@ -565,11 +565,12 @@ test('the next base release uses a higher build number while a feature release i
   f.git(f.repo, 'commit', '--allow-empty', '-qm', 'New base work'); f.git(f.repo, 'push');
   const base = f.git(f.repo, 'rev-parse', 'HEAD');
   const [feature] = (await f.releases.view('trial')).features;
+  assert.ok('behind' in feature);
   assert.deepEqual([feature.behind, feature.ahead], [1, 0]);
 
   await f.releases.start('trial', '', branch); await f.wait();
   const featureState = (await f.releases.view('trial')).feature_state!;
-  assert.equal(featureState.ok, true, featureState.result);
+  assert.equal(featureState.ok, true, featureState.result ?? 'Release failed');
   assert.equal(featureState.unpushed, undefined);
   assert.equal(featureState.build, '2');
   assert.equal(f.git(f.repo, 'rev-parse', 'origin/' + branch), featureState.commit);
@@ -581,7 +582,7 @@ test('the next base release uses a higher build number while a feature release i
   assert.equal(await recovered.nextBuild('trial'), '3');
   await recovered.start('trial'); await until(async () => !recovered.alive);
   const baseState = (await recovered.view('trial')).state!;
-  assert.equal(baseState.ok, true, baseState.result);
+  assert.equal(baseState.ok, true, baseState.result ?? 'Release failed');
   assert.equal(baseState.build, '3');
   assert.equal(f.git(f.repo, 'rev-parse', 'origin/main^'), base);
 });

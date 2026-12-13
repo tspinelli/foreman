@@ -237,7 +237,7 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   const full = "printf 'full\\n'; exec sleep 60";
   const fast = "printf '\\033[32mfast\\033[0m\\n'; exec sleep 60";
   await store.writeProject({ ...f.project, try: [{ name: 'phone', full, fast }] });
-  const tasks = [];
+  const tasks: Task[] = [];
   for (let i = 0; i < 2; i++) {
     const task = await store.createTask('trial', { title: 'Try', request: '' });
     tasks.push(await store.updateTask(task.id, task => ({ ...task, state: 'ready', worktree: f.tree, base: f.base })));
@@ -316,7 +316,7 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   const f = await repoFixture(t), { store, json, beforeClose } = await fixture(t);
   const command = 'mkdir "$FOREMAN_BUILD_DIR/in-progress" || exit 8; printf "folder=%s\\n" "$FOREMAN_BUILD_DIR"; sleep 0.6; rmdir "$FOREMAN_BUILD_DIR/in-progress"; printf "finished\\n"';
   await store.writeProject({ ...f.project, try: [{ name: 'phone', full: command }] });
-  const tasks = [];
+  const tasks: Task[] = [];
   for (let i = 0; i < 3; i++) {
     const task = await store.createTask('trial', { title: 'Build', request: '' });
     tasks.push(await store.updateTask(task.id, task => ({ ...task, state: 'ready', worktree: f.tree, base: f.base })));
@@ -324,7 +324,7 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   beforeClose(async () => { for (const task of tasks) await json(`/api/tasks/${task.id}/try/stop`, 'POST', {}); });
   // Accelerate any reintroduced five-minute timeout. Native builds must never use it.
   const timeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms >= 300000 ? 10 : ms));
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms >= 300000 ? 10 : ms));
   const { acquireBuildSlot, heavyLane } = await import('../src/worker/build-queue.ts');
   const { setSchedulerMachineReader } = await import('../src/worker/scheduler-admission.ts');
   const { buildDirectory } = await import('../src/worker/preparation.ts');
@@ -387,10 +387,10 @@ test('Leftover build detection finds the holder by folder, recognises Foreman an
   const realPs = commandModule.ps.run;
   let owned = false;
   let referenced = folder;
-  commandModule.ps.run = async (args: string[], options: any) => {
+  commandModule.ps.run = (args, options) => {
     if (args[0] !== '-axo') return realPs(args, options);
-    if (!processGroupAlive(child.pid!)) return { stdout: '', stderr: '' };
-    return { stdout: `${child.pid} ${child.pid} ${owned ? `foreman-cmd-${child.identity}` : 'external-build'}\n${child.pid! + 1} ${child.pid} xcodebuild -derivedDataPath ${referenced}\n`, stderr: '' };
+    const alive = processGroupAlive(child.pid!);
+    return Object.assign(Promise.resolve({ stdout: alive ? `${child.pid} ${child.pid} ${owned ? `foreman-cmd-${child.identity}` : 'external-build'}\n${child.pid! + 1} ${child.pid} xcodebuild -derivedDataPath ${referenced}\n` : '', stderr: '' }), { child });
   };
   t.after(() => { commandModule.ps.run = realPs; });
   referenced = folder + '-other'; assert.deepEqual(await findBuilds(folder), []); referenced = folder;
@@ -579,7 +579,7 @@ test('opening the simulator app does not confirm a task until Metro serves its i
   const session = new AbortController();
   let opened = false, output = '';
   const services = {
-    fetch: async (url: string) => {
+    fetch: async (url: Parameters<typeof fetch>[0]) => {
       assert.equal(url, 'http://127.0.0.1:8123/status');
       return new Response('packager-status:running');
     },

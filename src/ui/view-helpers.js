@@ -137,6 +137,7 @@ const numberOptions = (values, selected, suggested) => [...new Set([...(values =
 const testFileLimits = Array.from({ length: 16 }, (_, i) => i + 1);
 const section = (title, n, body, cls = "sheet", key = title) => `<section class="${cls}" data-key="${esc(key)}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
 
+/** @param {{key: string, status: string, done_status: string, build?: string, moved?: string, pending?: string, waiting?: boolean}} ticket */
 function jiraDoneHint({ key, status, done_status, build, moved, pending, waiting }) {
   if (done_status && status === done_status) return null;
   if (pending) return { text: `Jira update failed: ${pending}`, update: true };

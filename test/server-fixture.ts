@@ -12,7 +12,7 @@ import { recordProviderProbe } from '../src/worker/providers.ts';
 import { memoryAgent, httpFetch } from './http-fixture.ts';
 
 export function addSampleProject(store: ForemanStore, repo: string) {
-  const owner = { agent: 'codex', rules: '' };
+  const owner = { agent: 'codex' as const, rules: '' };
   return store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', repo, subdir: '', base: 'Develop',
     setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], shared_rules: '' });
 }

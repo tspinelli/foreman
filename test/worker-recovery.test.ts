@@ -69,7 +69,7 @@ test('stuck retry rechecks existing branch work with fresh gates when the coder 
   const updatedBase = f.git('rev-parse', 'HEAD');
   await f.store.transition(f.task.id, 'retry'); const ready = await f.state('ready');
   assert.equal(ready.base, updatedBase);
-  assert.ok(ready.gates!.every(gate => gate.status === 'passed' || gate.status === 'skipped'));
+  assert.ok(ready.gates!.every((gate: import('../src/core/types.ts').Gate) => gate.status === 'passed' || gate.status === 'skipped'));
   assert.equal(transition(ready, 'accept').ok, true);
   assert.ok((await f.store.readEvents(f.task.id)).some(event => event.text === 'Nothing new to change; checking the work already on the branch.'));
 });
@@ -269,7 +269,7 @@ test('a task uses an available reviewer when the configured provider fails an up
   await f.store.pauseChat('claude', { kind: 'upgrade', until: 8640000000000000 });
   await f.start();
   const ready = await f.state('ready');
-  assert.equal(ready.gates?.find(g => g.key === 'review')?.status, 'passed');
+  assert.equal(ready.gates?.find((g: import('../src/core/types.ts').Gate) => g.key === 'review')?.status, 'passed');
   const review = (await f.store.readRuns(f.task.id)).find(r => r.step === 'review');
   assert.equal(review?.agent, 'codex');
   assert.equal((await f.store.chatPauses()).claude?.kind, 'upgrade');

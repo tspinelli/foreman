@@ -18,7 +18,7 @@ test('chat steers a running task and the task still passes its gates', async t =
   const runs = await f.store.readRuns(ready.id);
   assert.equal(runs.at(-1)!.step, 'chat'); assert.notEqual(runs.at(-1)!.session_id, 'hanging-session');
   assert.match((await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt, /The owner says: Please continue with 42/);
-  assert.ok(ready.gates!.some(g => g.status === 'passed'));
+  assert.ok(ready.gates!.some((g: import('../src/core/types.ts').Gate) => g.status === 'passed'));
   assert.equal((await readdir(ready.worktree!)).some(name => name.startsWith('.foreman-chat')), false);
   assert.equal(execFileSync('git', ['-C', ready.worktree!, 'ls-files'], { encoding: 'utf8' }).includes('.foreman-chat'), false);
 });
@@ -44,7 +44,7 @@ test('steering during checking continues coding and restarts gates without fix r
     if (run.step === 'chat') assert.ok(prompt.includes(`The owner says: ${text}`));
     else assert.doesNotMatch(prompt, /The owner says:/);
   }
-  assert.ok(ready.gates!.every(g => g.rounds === 0 && ['passed', 'skipped'].includes(g.status)));
+  assert.ok(ready.gates!.every((g: import('../src/core/types.ts').Gate) => g.rounds === 0 && ['passed', 'skipped'].includes(g.status)));
   const messages = await f.store.readChat('task', ready.id);
   assert.equal(messages.find(m => m.reply_to === message.id)?.text, 'I will continue with 42.');
   const events = await f.store.readEvents(ready.id);
@@ -102,9 +102,9 @@ test('project chat edits its copy and hands it to a task through every gate', as
   const ready = await until(async () => { const latest = await f.store.getTask(task.id); if (latest.state === 'stuck') throw new Error(JSON.stringify(latest)); return latest.state === 'ready' && latest; });
   assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
   assert.deepEqual(ready.watch_for, ['Other answers still open.']);
-  assert.ok(ready.gates.some(g => g.key === 'review' && g.status === 'passed'));
+  assert.ok(ready.gates.some((g: import('../src/core/types.ts').Gate) => g.key === 'review' && g.status === 'passed'));
   assert.ok((await f.store.readRuns(task.id)).filter(r => r.step === 'review').every(r => r.agent !== task.agent));
-  assert.ok(ready.gates.some(g => g.key === 'check-0' && g.status === 'passed'));
+  assert.ok(ready.gates.some((g: import('../src/core/types.ts').Gate) => g.key === 'check-0' && g.status === 'passed'));
   assert.equal((await readFile(join(f.repo, 'answer.js'), 'utf8')).trim(), 'export const answer = 0;');
   assert.deepEqual(await f.store.readChat('project', 'trial'), []);
   assert.ok((await f.store.readUsage()).some(u => u.task === 'chat:trial' && u.step === 'chat'));

@@ -88,7 +88,7 @@ export async function releasePreflight(store: ForemanStore, id: string, refresh 
   async function check(): Promise<Preflight> {
     const root = resolve(project.repo, project.subdir), until = Date.now() + 20000;
     const result: Preflight = { checked_at: new Date().toISOString(), problems: [] };
-    const git = async (...args: string[]) => {
+    const git = async (...args: string[]): Promise<string> => {
       if (Date.now() >= until) { result.partial = true; return ''; }
       try { return (await run('git', ['-C', root, ...args], { timeout: Math.max(1, until - Date.now()), maxBuffer: 16 * 1024 * 1024 })).stdout; }
       catch (error: any) { if (error.killed || Date.now() >= until) { result.partial = true; return error.stdout ?? ''; } if (error.code === 1 && args[0] === 'grep') return ''; throw error; }

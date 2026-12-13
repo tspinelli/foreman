@@ -3,9 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 const [base, id] = process.argv.slice(2);
 const taskUrl = base + '/api/tasks/' + encodeURIComponent(id);
 
-async function request(path: string, method = 'GET') {
+async function request<T>(path: string, method = 'GET') {
   const response = await fetch(taskUrl + path, { method });
-  const data = await response.json();
+  const data = await response.json() as T & { error?: string };
   if (!response.ok) throw new Error(data.error || 'Foreman could not open this view. Open a running task and try again.');
   return data;
 }
@@ -15,8 +15,8 @@ try {
   let run = null;
   let printed = 0;
   for (;;) {
-    const { task } = await request('');
-    const output = await request('/console');
+    const { task } = await request<{ task: { state: string } }>('');
+    const output = await request<{ run: number | null; step: string | null; total: number; lines: string[] }>('/console');
     if (run !== output.run) {
       run = output.run;
       printed = 0;

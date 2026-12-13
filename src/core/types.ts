@@ -52,7 +52,7 @@ export interface Settings {
   folders?: { name: string; projects: string[] }[]; // board folders, in the owner's order
   worker?: WorkerSettings;
 }
-export interface GatePolicy { types?: string; lint?: string; tests?: string; tests_full?: string; tests_full_at_landing?: boolean; test_files_at_once?: number; landing_limit?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
+export interface GatePolicy { types?: string; types_strict?: boolean; lint?: string; tests?: string; tests_full?: string; tests_full_at_landing?: boolean; test_files_at_once?: number; landing_limit?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
 export interface Gate {
   tests_ran?: string[]; tests_skipped?: number; tests_reason?: string; landing_tests?: string;
   load_related?: { retried: true; passed: boolean } | { retried: false; reason: string };
@@ -85,7 +85,8 @@ export interface Project {
   keep_finished_days?: number;
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   task_prefix?: string;
-  jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices agent: Agent; rules: string;
+  jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices
+  agent: Agent; rules: string;
   keep_local_base?: boolean; // fast-forward the owner's local base after pushes; absent = on
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
@@ -280,9 +281,8 @@ export interface TaskInput {
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk; wait_kind?: WaitKind } }
 export interface AgentUsage {
-  num_turns?: number;
   total_cost_usd: number; session_id: string;
-  num_turns: number; duration_ms: number; subtype: string; cost_is_estimate: true;
+  num_turns?: number; duration_ms: number; subtype: string; cost_is_estimate: true;
   usage: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number };
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }

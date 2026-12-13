@@ -1,3 +1,4 @@
+/** @type {[RegExp, string, string[]][]} */
 export const routes = [
   [/^\/setup$/, "setup", []],
   [/^\/search$/, "search", []],

@@ -112,7 +112,7 @@ test('the shared start queues backlog IDs and an imported Jira ticket in order',
   assert.deepEqual([one.id, two.id, three.jira_key], [first.id, second.id, 'HELP-71']);
   assert.deepEqual(two.after, [first.id]);
   assert.deepEqual(three.after, [second.id]);
-  assert.ok(started.data.tasks.every(task => task.backlog === false));
+  assert.ok(started.data.tasks.every((task: { backlog: boolean }) => task.backlog === false));
   assert.deepEqual(writes, []);
   // The worker clears Starts after once the preceding task lands.
   await store.editTask(three.id, { after: [] });

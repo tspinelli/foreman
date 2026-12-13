@@ -71,7 +71,7 @@ function parseSpec(text: string, file: string, pkg?: string): Spec | undefined {
   let name, minimum, dependencies: Requirement[];
   if (file.endsWith('.json')) {
     let data;
-    try { data = JSON.parse(text, { maxAliasCount: 50 }); } catch { return; }
+    try { data = JSON.parse(text); } catch { return; }
     name = data?.name;
     minimum = data?.platforms?.ios;
     dependencies = Object.entries(data?.dependencies ?? {}).map(([name, ranges]) => ({

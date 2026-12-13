@@ -6,6 +6,8 @@ import { compactStageRail, duration } from "./stage-rail.js";
 const taskLink = id => "/t/" + encodeURIComponent(id);
 const projectLink = id => "/p/" + encodeURIComponent(id);
 
+/** @param {object} review
+ * @param {{project: string, projectName: string, dot: string, task?: object, nextBuild?: string, stoppedActions?: string}} options */
 export function featureFinishHtml(review, { project, projectName, dot, task, nextBuild, stoppedActions = "" }) {
   const { name, stories, base, current, featureMoved, size } = review;
   const counted = stories.filter(story => story.kind !== "research" && story.state !== "cancelled");

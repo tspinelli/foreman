@@ -185,7 +185,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
         } else detail = `No new problems (${problems.length} were already there before this change).`;
         if (baseline.environment && !failure) detail += ' ' + baseline.environment;
       }
-    } else detail = 'No new problems (0 were already there before this change).';
+    } else detail = gate.key === 'types' && project.gates?.types_strict ? 'Type check passed.' : 'No new problems (0 were already there before this change).';
     if (loadRelated?.retried) log = log.replace('.log', '-rerun.log');
     if (output.detail) detail = output.detail + ' ' + detail;
     if (tests) {

@@ -436,15 +436,15 @@ test('suggested research tasks respect display order, run mode and pick-one alte
     }
     const created = await json(path, 'POST', input);
     assert.equal(created.status, 200);
-    const { tasks, rows } = created.data;
+    const { tasks, rows }: { tasks: import('../src/core/types.ts').Task[]; rows: { task: { position: number } }[] } = created.data;
     assert.deepEqual(tasks.map(task => task.title), ['Proposal 3', 'Proposal 1', 'Proposal 2']);
     assert.deepEqual(tasks.map(task => task.after ?? []), mode === 'ordered' ? [[], [tasks[0].id], [tasks[1].id]] : [[], [], []]);
     assert.ok(tasks.every(task => task.state === 'inbox' && Boolean(task.backlog) === (mode === 'backlog') && !task.plan));
     assert.deepEqual(rows.map(row => row.task.position), [1, 2, 3]);
     assert.deepEqual((await store.getTask(source.id)).research?.created, tasks.map(task => task.id));
     const retry = await json(path, 'POST', input);
-    assert.deepEqual(retry.data.tasks.map(task => task.id), tasks.map(task => task.id));
-    const refreshed = (await json(path)).data;
+    assert.deepEqual(retry.data.tasks.map((task: { id: string }) => task.id), tasks.map(task => task.id));
+    const refreshed: { rows: typeof rows } = (await json(path)).data;
     assert.deepEqual(refreshed.rows.map(row => row.task.position), [2, 3, 1]);
   }
 });
@@ -487,7 +487,7 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   assert.deepEqual(overview.data.review_notes, { review: [], security: [{ id: 'note', priority: 'P3', text: remark }] });
   assert.equal(overview.data.review_rounds.review[0].findings[0].text, 'Save the changes.');
   assert.equal(overview.data.latest_activity, 'Reading task history.');
-  assert.ok(overview.data.latest_events.some(event => event.text === 'Reading task history.'));
+  assert.ok(overview.data.latest_events.some((event: { text: string }) => event.text === 'Reading task history.'));
   assert.equal(overview.data.task.current_stage, 'Plan');
   assert.equal(overview.data.task.stages[0].name, 'Plan');
   assert.ok(overview.data.task.stages[2].checks.length);
@@ -496,7 +496,7 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   assert.equal(reviews.mock.callCount(), 0);
   const history = await json(path + '?view=history');
   assert.deepEqual(history.data.review_rounds.review, overview.data.review_rounds.review);
-  assert.ok(history.data.events.some(event => event.text === 'Reading task history.'));
+  assert.ok(history.data.events.some((event: { text: string }) => event.text === 'Reading task history.'));
   assert.equal(runs.mock.callCount(), 1);
   assert.equal(reviews.mock.callCount(), 1);
 });
@@ -519,15 +519,15 @@ test('project stages stay lightweight while board stages reuse cached task histo
   assert.equal(page.data.tasks[0].id, task.id);
   assert.ok(!('branches' in page.data));
   assert.ok(!('share_access' in page.data));
-  assert.ok(page.data.tasks[0].stages.every(stage => !('working_ms' in stage) && !('checks' in stage)));
+  assert.ok(page.data.tasks[0].stages.every((stage: { name: string; state: string }) => !('working_ms' in stage) && !('checks' in stage)));
   assert.equal(events.mock.callCount(), 0);
   assert.equal(runs.mock.callCount(), 0);
   const overview = await json('/api/overview');
   assert.equal(overview.data.needs_you[0].id, task.id);
-  assert.equal(overview.data.needs_you[0].stages.find(stage => stage.name === 'Verify').state, 'waiting on you');
+  assert.equal(overview.data.needs_you[0].stages.find((stage: { name: string; state: string }) => stage.name === 'Verify').state, 'waiting on you');
   // The project infers earlier states from Verify, while the board has no recorded visits to Plan or Build for this task.
-  assert.deepEqual(page.data.tasks[0].stages.map(stage => stage.state), ['done', 'done', 'waiting on you', 'not started', 'not started']);
-  assert.deepEqual(overview.data.needs_you[0].stages.map(stage => stage.state), ['skipped', 'skipped', 'waiting on you', 'not started', 'not started']);
+  assert.deepEqual(page.data.tasks[0].stages.map((stage: { name: string; state: string }) => stage.state), ['done', 'done', 'waiting on you', 'not started', 'not started']);
+  assert.deepEqual(overview.data.needs_you[0].stages.map((stage: { name: string; state: string }) => stage.state), ['skipped', 'skipped', 'waiting on you', 'not started', 'not started']);
   assert.equal(events.mock.callCount(), 1);
   assert.equal(runs.mock.callCount(), 1);
   await json('/api/overview');
@@ -584,7 +584,7 @@ test('ordered chat suggestions share a newly created feature', async t => {
     indexes: [0, 1, 2], mode: 'ordered', new_feature: 'Suggested Assets',
   });
   assert.equal(batch.status, 200);
-  assert.ok(batch.data.tasks.every(task => task.feature === 'feature/suggested-assets'));
+  assert.ok(batch.data.tasks.every((task: { feature: string }) => task.feature === 'feature/suggested-assets'));
   assert.deepEqual(batch.data.tasks[1].after, [batch.data.tasks[0].id]);
-  assert.deepEqual(batch.data.message.suggestions.map(s => s.done), batch.data.tasks.map(task => task.id));
+  assert.deepEqual(batch.data.message.suggestions.map((s: { done: string }) => s.done), batch.data.tasks.map((task: { id: string }) => task.id));
 });

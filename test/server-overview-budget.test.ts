@@ -19,7 +19,7 @@ test('a 250-task board fits the overview response time and size budgets', async 
   assert.equal(JSON.parse(payload).running.length, 250);
   assert.ok(Buffer.byteLength(payload) <= 300_000);
   const { data } = await json('/api/health');
-  const durationStatus = data.items.find(item => item.id === 'overview-duration')?.status;
+  const durationStatus = data.items.find((item: { id: string }) => item.id === 'overview-duration')?.status;
   assert.ok(durationStatus === 'pass' || elapsed >= 300 && durationStatus === 'warn');
-  assert.equal(data.items.find(item => item.id === 'overview-size')?.status, 'pass');
+  assert.equal(data.items.find((item: { id: string }) => item.id === 'overview-size')?.status, 'pass');
 });

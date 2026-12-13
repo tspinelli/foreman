@@ -52,7 +52,7 @@ async function telegramFixture(t: test.TestContext, forum = false) {
   t.after(() => telegram.stop());
   const connection = (await json('/api/projects/ibird-react/telegram', 'PUT', { token: 'fixture-private' })).data;
   assert.equal(connection.configured, true); assert.equal(connection.paired, false); assert.match(connection.pairing_code, /^\d{6}$/);
-  const message = (text: string, extra = {}, owner = 1) => ({ message_id: nextId++, from: { id: owner }, chat: { id: 10, type: forum ? 'supergroup' : 'private', is_forum: forum, title: 'Team' }, text, ...extra });
+  const message = (text: string, extra: Record<string, unknown> & { message_thread_id?: number } = {}, owner = 1) => ({ message_id: nextId++, from: { id: owner }, chat: { id: 10, type: forum ? 'supergroup' : 'private', is_forum: forum, title: 'Team' }, text, ...extra });
   let updateId = 1;
   const push = (message: any) => updates.push({ update_id: updateId++, message });
   telegram.start();

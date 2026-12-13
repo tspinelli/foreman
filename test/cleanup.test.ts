@@ -170,7 +170,7 @@ test('prepared pruning waits for the lock and keeps active and recent copies in 
   }
   let held = true;
   const readdir = fs.readdir;
-  const spy = t.mock.method(fs, 'readdir', (path, options) => {
+  const spy = t.mock.method(fs, 'readdir', (path: string, options: { withFileTypes: true }) => {
     if (path === root) assert.equal(held, false, 'Pruning must take the preparation lock before reading candidates');
     return readdir(path, options);
   });

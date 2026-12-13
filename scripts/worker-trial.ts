@@ -37,30 +37,32 @@ try {
     const fixture = await import('../test/http-fixture.ts'); agent = fixture.memoryAgent(server); fetch = fixture.httpFetch(agent) as typeof globalThis.fetch; base = 'http://127.0.0.1';
   }
   await worker.start();
-  const json = async (path: string, body?: unknown) => {
+  const json = async <T>(path: string, body?: unknown) => {
     const response = await fetch(base + path, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const value = await response.json(); if (!response.ok) throw new Error(JSON.stringify(value)); return value;
+    const value = await response.json(); if (!response.ok) throw new Error(JSON.stringify(value)); return value as T;
   };
-  const { task } = await json('/api/projects/trial/tasks', { title: 'Correct the tiny script answer', request: 'Change answer.js so its exported answer is 42 and the existing node --test passes. Keep the test unchanged. This is a small one-file fix; make a local commit.' });
-  const deadline = Date.now() + 10 * 60000; let last = ''; let result;
+  const { task } = await json<{ task: { id: string } }>('/api/projects/trial/tasks', { title: 'Correct the tiny script answer', request: 'Change answer.js so its exported answer is 42 and the existing node --test passes. Keep the test unchanged. This is a small one-file fix; make a local commit.' });
+  const deadline = Date.now() + 10 * 60000; let last = '';
+  type Trial = { task: import('../src/core/types.ts').Task; events: { type: string }[]; runs: import('../src/core/types.ts').RunReceipt[] };
+  let result: Trial | undefined;
   while (Date.now() < deadline) {
-    result = await json(`/api/tasks/${task.id}`);
+    result = await json<Trial>(`/api/tasks/${task.id}`);
     if (result.task.state !== last) { console.log(result.task.state); last = result.task.state; }
     if (result.task.state === 'plan-ready') await json(`/api/tasks/${task.id}/actions/approve`, {});
     if (result.task.state === 'ready') break;
     if (result.task.state === 'stuck') throw new Error(result.task.needs_you_reason);
-    if (result.events.some((e: any) => e.type === 'limit-paused')) throw new Error('The subscription CLI paused; sign in or wait for its reset, then rerun this isolated trial.');
+    if (result.events.some(e => e.type === 'limit-paused')) throw new Error('The subscription CLI paused; sign in or wait for its reset, then rerun this isolated trial.');
     await new Promise(resolve => setTimeout(resolve, 500));
   }
   assert.equal(result?.task.state, 'ready');
-  const worktree = result.task.worktree;
+  const worktree = result.task.worktree!;
   assert.match(await readFile(join(worktree, 'answer.js'), 'utf8'), /42/);
   assert.match(git('show', 'main:answer.js'), /answer = 0/);
   const diff = await json(`/api/tasks/${task.id}/diff`);
   assert.ok(JSON.stringify(diff).includes('42')); assert.match(result.task.result, /passed/);
-  assert.ok(result.runs.every((r: any) => r.ended && r.exit === 0 && r.session_id));
-  assert.ok(result.runs.some((r: any) => r.step === 'code' && r.commits.length));
-  const usage = await json('/api/usage?project=trial'); assert.equal(usage.totals.runs, result.runs.length);
+  assert.ok(result.runs.every(r => r.ended && r.exit === 0 && r.session_id));
+  assert.ok(result.runs.some(r => r.step === 'code' && r.commits.length));
+  const usage = await json<{ totals: { runs: number } }>('/api/usage?project=trial'); assert.equal(usage.totals.runs, result.runs.length);
   const report = { mode: fake ? 'fake' : 'real', root, task: task.id, state: result.task.state, branch: result.task.branch, worktree, result: result.task.result, runs: result.runs, usage: usage.totals, diff };
   await mkdir('.build', { recursive: true });
   await writeFile(`.build/brief-2-${fake ? 'fake' : 'real'}-trial.json`, JSON.stringify(report, null, 2) + '\n');

@@ -68,7 +68,7 @@ test('lessons capture stuck and owner corrections, receipts, learned facts and w
   await f.store.updateTask(task.id, task => ({ ...task, state: 'ready' }));
   await f.store.transition(task.id, 'request-changes', 'Keep the existing format.');
   await f.store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: task.created, ended: task.created, exit: 0, tokens: { input: 100, cached: 0, output: 10 }, commits: [], session_id: 'test' });
-  const lessons = (await readFile(join(f.store.root, 'projects/trial/lessons.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const lessons = (await readFile(join(f.store.root, 'projects/trial/lessons.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.ok(lessons.some(l => l.kind === 'stuck' && l.text === 'A check failed.'));
   assert.ok(lessons.some(l => l.kind === 'request-changes' && /existing format/.test(l.text)));
   assert.ok(lessons.some(l => l.kind === 'run' && l.tokens === 110));

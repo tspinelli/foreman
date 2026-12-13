@@ -208,7 +208,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const holdsChecks = () => selfUpdate.holdsChecks();
   const restartWork = () => runningChecks(store.root);
   const restartBusy = () => agentRunsActive() || commandsActive();
-  Object.assign(selfUpdate.options, { exit: (reexec?: boolean, node?: string) => { changingLoginItem = true; updateExit?.(reexec, node); }, idle: async urgent => {
+  Object.assign(selfUpdate.options, { exit: (reexec?: boolean, node?: string) => { changingLoginItem = true; updateExit?.(reexec, node); }, idle: async (urgent: boolean) => {
     if (cliReserved || cliMaintenance || changingLoginItem || activeRequests || restartBlocked() || !urgent && restartBusy()) return false;
     restartDraining = changingLoginItem = true;
     options.worker?.pauseForRestart();
@@ -1023,7 +1023,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': bytes.length, 'Cache-Control': 'no-cache' });
       return res.end(bytes);
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req)) }, 201);
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req) as import('../core/types.ts').AttachmentInput) }, 201);
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments\/([^/]+)$/)) && method === 'GET') {
       const bytes = await store.readAttachment(match[1], match[2]);
       res.writeHead(200, { 'Content-Type': contentType(match[2]), 'Content-Length': bytes.length, 'Cache-Control': 'no-cache',

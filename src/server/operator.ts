@@ -70,7 +70,7 @@ export class StuckOperator {
       for (let i = last - 1; adopting && i >= 0; i--) {
         const copy = events[i].data.ask?.copy;
         if (!copy) continue;
-        if (['head', 'base', 'dirty'].some(field => copy[field] !== ask.copy[field])) break;
+        if ((['head', 'base', 'dirty'] as const).some(field => copy[field] !== ask.copy[field])) break;
         episode = i;
       }
       let action = '', button = '', details: Awaited<ReturnType<typeof buildDetails>> | undefined;

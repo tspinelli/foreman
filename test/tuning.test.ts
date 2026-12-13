@@ -69,7 +69,7 @@ test('usage groups step, model and effort with estimated costs, turns and comple
   const record = async (id: string, run: number, model: string, output: number, cost?: number, turns?: number, chat = false) => {
     await store.recordRun(id, { run, agent: 'claude', model, step: chat ? 'chat' : 'code', ...(chat ? { chat_step: 'code' as const } : {}),
       started: time(run * 2), ended: time(run * 2 + 1), exit: 0, tokens: { input: 100, cached: 0, output }, commits: [], session_id: '',
-      ...(cost === undefined ? {} : { usage: { total_cost_usd: cost, num_turns: turns, session_id: '', usage: { input_tokens: 100, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {} } }) });
+      ...(cost === undefined ? {} : { usage: { total_cost_usd: cost, num_turns: turns, duration_ms: 2000, subtype: 'success', cost_is_estimate: true, session_id: '', usage: { input_tokens: 100, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {} } }) });
   };
   await record(done.id, 1, 'sonnet', 10, 1, 2);
   await store.appendEvent(done.id, { t: time(3), type: 'check-failed', text: 'Check failed', data: {} });
@@ -284,7 +284,7 @@ test('a failed history write restores project settings instead of leaving an unr
   const historyPath = await store.path('projects', before.id, 'tuning.json');
   await reported(store);
   let fail = true;
-  t.mock.method(store, 'writeProject', async project => {
+  t.mock.method(store, 'writeProject', async (project: import('../src/core/types.ts').Project) => {
     const saved = await write(project);
     if (fail) { fail = false; await mkdir(historyPath); }
     return saved;

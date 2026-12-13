@@ -100,7 +100,7 @@ test('exec events produce final JSON, session, tokens and readable tool activity
   assert.match(parser.push({ type: 'item.started', item: { type: 'command_execution', command: 'node --test' } })!.text, /Running the tests/);
   assert.match(parser.push({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'tiny.js' }] } })!.text, /Editing tiny.js/);
   parser.push({ type: 'item.completed', item: { type: 'command_execution', aggregated_output: 'usage limit reached', exit_code: 0 } });
-  assert.equal(parser.pause, undefined);
+  assert.deepEqual([parser.pause], [undefined]);
   parser.push({ type: 'item.completed', item: { type: 'agent_message', text: '{"summary":"Fixed"}' } });
   parser.push({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 5 } });
   assert.equal(parser.final, '{"summary":"Fixed"}');
@@ -500,8 +500,8 @@ test('research file tools read code and notes while refusing env files, credenti
   await writeFile(join(notes, 'screenshot.png'), png);
   assert.deepEqual(await researchFiles([code, notes], 'read_file', { path: join(notes, 'screenshot.png') }), { type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
   const list = await researchFiles([code, notes, join(dir, 'missing-attachments')], 'list_files', {});
-  assert.doesNotMatch(list, /\.env|credentials|secrets|linked/);
-  assert.match(await researchFiles([code, notes], 'search_files', { query: '42' }), /answer.ts:1/);
+  assert.doesNotMatch(list as string, /\.env|credentials|secrets|linked/);
+  assert.match(await researchFiles([code, notes], 'search_files', { query: '42' }) as string, /answer.ts:1/);
   for (const path of ['.env', 'credentials.json', 'secrets.json', join(store, 'secrets.json'), '../outside', 'linked']) await assert.rejects(researchFiles([code, notes], 'read_file', { path }));
   await assert.rejects(researchFiles([code], 'write_file', { path: 'answer.ts' }));
 });

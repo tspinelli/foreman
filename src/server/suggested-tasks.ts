@@ -85,7 +85,7 @@ function reviewTitle(source: Source, row: Suggestion) {
   return `Review follow-up for ${source.task!.id}: ${row.title.slice(0, 80)}`;
 }
 
-function unfinishedSelection(rows: Awaited<ReturnType<typeof receipts>>) {
+function unfinishedSelection(rows: Awaited<ReturnType<typeof receipts>>): { indexes: number[]; mode: Mode; feature?: string; new_feature?: string } | undefined {
   for (const row of rows) {
     const receipt = row.task?.suggested_from;
     if (!receipt?.position) continue;

@@ -924,7 +924,7 @@ test('Context switches between four flat lists and updates the waiting count and
   await context.load({ p: 'trial' });
   assert.match(html, /class="context-waiting">Waiting for you \(1\)/);
   assert.match(active('waiting'), /Check downloads[\s\S]*Keep the last copy[\s\S]*<summary[^>]*>View change<\/summary>[\s\S]*>Approve<.*class="quiet"[^>]*>Reject</);
-  assert.equal(renderedDiff.options, undefined);
+  assert.deepEqual([renderedDiff.options], [undefined]);
   await handlers.get('toggle')!({ target: details });
   assert.equal(renderedDiff.options?.after, 'After');
   await context.act('approve', 'a1', false, button);
@@ -1897,7 +1897,7 @@ test('suggestion controls default dependent work to ordered and offer alternativ
   assert.match(list.innerHTML, /Make all 2 tasks/);
   assert.match(list.innerHTML, /Small[\s\S]+Offline copy[\s\S]+Make this a task/);
   assert.match(list.innerHTML, /A new feature: Offline reading/);
-  list.rows.forEach(row => { row.alternative = true; });
+  list.rows.forEach((row: { alternative?: boolean }) => { row.alternative = true; });
   list.paint();
   assert.doesNotMatch(list.innerHTML, /data-batch|data-mode|data-feature/);
   assert.equal((list.innerHTML.match(/Make this a task/g) ?? []).length, 2);

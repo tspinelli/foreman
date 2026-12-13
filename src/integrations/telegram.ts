@@ -688,7 +688,7 @@ export class Telegram {
     if (save) {
       const { id, suggestion } = ref.answer!;
       const result = await suggestedTasks(this.store, task ? 'task' : 'project', task?.id ?? ref.project, 'chat', id, { indexes: [suggestion], mode: 'backlog' });
-      await this.#backlogReceipt(connection, ref.thread, result.tasks![0]);
+      await this.#backlogReceipt(connection, ref.thread, (result as { tasks: Task[] }).tasks[0]);
       await this.#closeRoute(ref);
       await this.#call(connection.token, 'editMessageReplyMarkup', { chat_id: ref.chat, message_id: ref.message, reply_markup: { inline_keyboard: [] } }).catch(() => {});
     } else if (!task || !telegramActions(task).includes(action)) {

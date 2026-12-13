@@ -53,7 +53,7 @@ async function fixture(t: TestContext, version = '2.12.0') {
     simulator: async () => ({ installed: 'development', device: { udid, name: 'iPhone Simulator', dataPath: '', state: 'Shutdown' },
       scheme: 'exp+demo', bundle: 'app.example', identity: undefined }),
     native: async () => undefined,
-    nonce: () => 'fixture',
+    nonce: () => '00000000-0000-4000-8000-000000000001',
     slot: async (_store, _project, _id, _signal, work) => work(Object.assign(async () => {}, { token: 'test' })),
     base: async (_store, _project, input, _scratch, _signal, visit) => {
       assert.equal(input.base, 'before-commit');
@@ -116,7 +116,7 @@ test('screen proof requires a simulator selector and checks runtime flags', asyn
 
 test('screen proof leaves an existing file at the temporary flow name untouched', async t => {
   const { before, run, task, reached } = await fixture(t);
-  const file = join(before, '.maestro', `.foreman-screen-proof-${task.id}-fixture.yaml`);
+  const file = join(before, '.maestro', `.foreman-screen-proof-${task.id}-00000000-0000-4000-8000-000000000001.yaml`);
   const bytes = Buffer.from('This existing project file belongs to the owner.\n');
   await writeFile(file, bytes);
   assert.match((await run())?.reason ?? '', /already exists/);

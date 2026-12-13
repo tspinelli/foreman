@@ -104,7 +104,7 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
       assert.match(item.key, /^S\d+$/);
     }
   }
-  assert.ok(!(await f.store.readRuns(task.id)).some(run => run.step === 'fix'));
+  assert.ok(!(await f.store.readRuns(task.id)).some(run => run.fix_round !== undefined));
 });
 
 test('scenario: a missing Playwright text snapshot reaches the sorted fix round', async t => {

@@ -227,6 +227,7 @@ export async function confirmProblems(host: CheckHost, ctx: Context, command: st
 
 export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string):
   Promise<{ problems: string[]; unusable?: string; environment?: string }> {
+  if (gate.key === 'types' && project.gates?.types_strict) return { problems: [] };
   if (tests && !failed?.length) return { problems: [] };
   const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
   if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
@@ -238,7 +239,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     const taskCwd = await workdir(task.worktree!, project.subdir);
     const taskRoot = await realpath(task.worktree!);
     // Reuse setup's installed state, including workspace-root dependencies in monorepos.
-    const scope = gateScope(project.gates?.[gate.key] ?? '');
+    const scope = gateScope(project.gates?.[gate.key as 'types' | 'lint' | 'tests' | 'tests_full'] ?? '');
     const dir = scope?.dir ?? commandDir(configured);
     if (dir && !await stat(resolve(baseCwd, dir)).catch(() => undefined)) return { problems: [], unusable: 'The original revision has no ' + dir + ' directory.' };
     if (dir) await workdir(baseCwd, dir);

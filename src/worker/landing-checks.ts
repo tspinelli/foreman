@@ -118,7 +118,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     }
     results.push({ gate: gate.key, sorted, headline: headline ?? (failureOutput ? failureHeadline(failureOutput) : undefined), command, ...result, exit, output });
     const status = exit ? 'failed' : 'passed';
-    const outcome = exit ? headline ? output : firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`;
+    const outcome = exit ? headline ? output : firstLine(output) : gate.key === 'types' && project.gates?.types_strict ? 'Type check passed.' : knownTests || `No new problems (${known} were already there before this change).`;
     const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + outcome + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
     if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
     if (recorded && (!tests || exit || task.gates?.find(g => g.key === gate.key)?.status === 'failed')) await host.gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });

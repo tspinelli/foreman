@@ -213,7 +213,7 @@ test('each hiccup uses its declared retry steps and then gives up', () => {
     const repair = { t: stop.event.t, type: 'operator-repair', text: step.text(action ?? 'Build again', row.label), data: { auto: true } };
     assert.match(repair.text, /^Foreman repaired this itself:/);
     for (const event of [repair, { ...repair, data: { ...repair.data, hiccup: kind } }]) {
-      const used = nextTry(row, [stop.event, event]);
+      const used: ReturnType<typeof nextTry> = nextTry(row, [stop.event, event]);
       assert.equal(used.step, undefined);
       assert.equal(used.n, 1);
       assert.match(row.gaveUp(reason, used.n, used.earlier!), /^The same problem came back\./);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mapOn, type Project } from '../src/core/types.ts';
 import { sensitivePath } from '../src/worker/config.ts';
 
-const project: Project = { id: 'db-manager', name: 'DB Manager', repo: '', subdir: '', setup: '', checks: [] };
+const project: Project = { id: 'db-manager', name: 'DB Manager', repo: '', subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
 
 test('empty sensitive list uses the built-in defaults', () => {
   const withEmptyList = { ...project, gates: { sensitive: [] } };

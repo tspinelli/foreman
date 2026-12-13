@@ -141,7 +141,7 @@ test('Verify lists configured checks in order and reports test progress and fix 
   assert.equal(open.fix_rounds, 1);
   assert.equal(open.label, 'Tests, 1 min left');
   const tests = open.checks?.find(item => item.key === 'tests');
-  assert.deepEqual(tests && 'files_total' in tests ? [tests.files_done, tests.files_total] : [], [2, 4]);
+  assert.deepEqual(tests && 'files_total' in tests && 'files_done' in tests ? [tests.files_done, tests.files_total] : [], [2, 4]);
   const capped = read(project, row, { ...expected, checks: new Map([['tests', 30_000]]) });
   assert.equal(capped.label, 'Tests, less than a minute left');
   const cappedTests = capped.checks?.find(item => item.key === 'tests');

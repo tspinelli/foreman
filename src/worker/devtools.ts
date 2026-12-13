@@ -103,7 +103,7 @@ export async function openBrowser(browser: string, origin: string, profile: stri
     socket.addEventListener('error', () => shutdown(new Error('The Chrome DevTools connection failed.')));
     socket.addEventListener('message', event => {
       try {
-        const message = JSON.parse((event as MessageEvent<string>).data);
+        const message = JSON.parse((event as MessageEvent & { data: string }).data);
         const reply = pending.get(message.id);
         if (reply) {
           if (message.error) reply.reject(new Error('Chrome DevTools rejected a command: ' + message.error.message));

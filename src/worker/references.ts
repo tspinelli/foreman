@@ -46,7 +46,7 @@ async function referenceInfo(root: string, path: string, project: Project) {
   for (const part of normal.split(sep)) {
     current = join(current, part);
     if (privateReference(project, current)) return { issue: { path: current, kind: 'private' } as Issue };
-    info = await inspect(join(root, current)).catch(error => { if (!missing(error)) throw error; });
+    info = await inspect(join(root, current)).catch(error => { if (!missing(error)) throw error; return undefined; });
     if (!info) return { issue: { path: normal, kind: 'missing' } as Issue };
     if (info.isSymbolicLink()) return { issue: { path: current, kind: 'link' } as Issue };
     if (!info.isDirectory() && (!info.isFile() || current !== normal)) return { issue: { path: current, kind: 'type' } as Issue };

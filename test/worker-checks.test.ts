@@ -47,7 +47,7 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
     }
     await f.start();
     const task = await f.state('decision');
-    const key = task.test_weakening.find(f => f.kind === 'Test skipped or restricted').key;
+    const key = task.test_weakening.find((f: { kind: string }) => f.kind === 'Test skipped or restricted').key;
     const choices: NonNullable<Task['decision']>['choices'] = task.decision.choices;
     assert.ok(choices.some(choice => choice.label.startsWith('Waive this finding: ' + key) && choice.waive?.length));
     const review = (await f.store.readReviews(task.id)).at(-1)!;
@@ -66,7 +66,7 @@ test('scenario: a malformed fix decision with only scan findings reaches a waive
   const f = await fixture(t, 'add-skip malformed-fix-decision', true);
   await f.start();
   const task = await f.state('decision');
-  const skip = task.test_weakening.find(f => f.kind === 'Test skipped or restricted');
+  const skip = task.test_weakening.find((f: { kind: string }) => f.kind === 'Test skipped or restricted');
   assert.ok(skip.blocking);
   assert.doesNotThrow(() => parseDecision(task.decision));
   const choices: NonNullable<Task['decision']>['choices'] = task.decision.choices;
@@ -170,7 +170,7 @@ test('scenario: review starts after a project check that needs a withheld shared
   assert.ok(deferred >= 0 && deferred < check, 'The review wait must be recorded before the project check passes');
   const review = events.findIndex(e => e.type === 'gate-started' && e.data.gate === 'review');
   assert.ok(check >= 0 && review > check, 'The project check must pass before review starts');
-  assert.equal(task.gates!.find(g => g.key === 'check-0')?.status, 'passed');
+  assert.equal(task.gates!.find((g: Gate) => g.key === 'check-0')?.status, 'passed');
 });
 
 test('scenario: a withheld shared file is present in the task and baseline checks', async t => {
@@ -186,6 +186,17 @@ test('scenario: a withheld shared file is present in the task and baseline check
   assert.equal(rows.length, 2);
   assert.equal(rows[0], `${await realpath(task.worktree!)} present`);
   assert.match(rows[1], /\/_temporary-baseline-[^/]+ present$/);
+});
+
+test('scenario: strict type checks fail even when the original revision has the same error', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const types = "echo 'answer.js(1,1): error TS1001: Existing error'; exit 1";
+  await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { types, types_strict: true } });
+  await f.start();
+  const task = await f.state('stuck');
+  const gate = task.gates!.find((g: Gate) => g.key === 'types')!;
+  assert.equal(gate.status, 'failed');
+  assert.match(gate.detail, /TS1001/);
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {
@@ -208,7 +219,7 @@ process.exit(1);
   await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['.fake-shared-input'], checks: [command], gates: { types: command } });
   await f.start(); const task = await f.state(regression ? 'stuck' : 'ready');
   // Verify runs both gates (same command) side by side; whichever fails first stops the other, and each gate has its own two fix rounds.
-  const gate = task.gates!.find(g => regression ? g.status === 'failed' : g.key === 'types')!;
+  const gate = task.gates!.find((g: Gate) => regression ? g.status === 'failed' : g.key === 'types')!;
   assert.equal(gate.status, regression ? 'failed' : 'passed');
   assert.match(gate.detail, regression ? /^1 new problem: .*TS1003/ : /^No new problems \(2 were already there before this change\)\.$/);
   const runs = await f.store.readRuns(f.task.id);
@@ -220,8 +231,8 @@ process.exit(1);
   assert.deepEqual(rounds(runs, gate.key), regression ? [1, 2] : []);
   assert.match(JSON.stringify(rounds(runs, other)), regression ? upToTwo : /^\[\]$/);
   assert.equal(runs.length, 1 + rounds(runs, gate.key).length + rounds(runs, other).length);
-  if (!regression) assert.equal(task.gates!.find(g => g.key === 'check-0')!.detail, gate.detail);
-  const results = (await f.store.readEvents(task.id)).filter(e => (regression ? ['types', 'check-0'] : ['types']).includes(e.data.gate) && ['check-passed', 'check-failed', 'gate-finished'].includes(e.type));
+  if (!regression) assert.equal(task.gates!.find((g: Gate) => g.key === 'check-0')!.detail, gate.detail);
+  const results = (await f.store.readEvents(task.id)).filter(e => (regression ? ['types', 'check-0'] : ['types']).includes(e.data.gate as string) && ['check-passed', 'check-failed', 'gate-finished'].includes(e.type));
   assert.equal(results.length, runs.length);
   assert.ok(results.every(e => e.text.includes(gate.detail) && !e.text.includes(f.root)));
   assert.equal(f.git('worktree', 'list', '--porcelain').match(/worktree /g)?.length, 2);
@@ -363,7 +374,7 @@ test('native check diagnostics retain relative paths when run in the build copy'
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [command], try: [{ name: 'phone', full: command }] });
   await f.start();
   const task = await f.state('stuck');
-  const gate = task.gates!.find(g => g.key === 'check-0')!;
+  const gate = task.gates!.find((g: Gate) => g.key === 'check-0')!;
   assert.match(gate.detail, /ios\/Foo\.m: error: broken native input/);
   assert.ok(!gate.detail.includes('_build'));
   const log = await readFile(join(dirname(await f.store.taskFile(task.id)), 'runs', gate.log!), 'utf8');
@@ -634,7 +645,7 @@ test('a test runner that cannot start stops without fixes and permits retry or a
   const project = await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: command } });
   const worker = await f.start(); const stuck = await f.state('stuck');
   assert.equal(stuck.needs_you_reason, "The check itself couldn't run: Validation Error: missing preset.");
-  const gate = stuck.gates!.find(g => g.key === 'tests')!;
+  const gate = stuck.gates!.find((g: Gate) => g.key === 'tests')!;
   assert.equal(gate.status, 'failed'); assert.equal(gate.rounds, 0);
   assert.equal(gate.detail, stuck.needs_you_reason);
   const { passedTree, cleanTree } = await import('../src/worker/related-tests.ts');
@@ -667,11 +678,11 @@ test('a new gate regression gets two fix rounds then accept-anyway overrides and
   assert.equal(runs[2].effort_requested, 'medium');
   assert.equal(runs[2].escalation?.rung, 1);
   assert.ok((await f.store.readEvents(f.task.id)).some(e => e.type === 'escalated' && e.text.includes('A fix round failed')));
-  const failed = stuck.gates!.find(g => g.status === 'failed')!; assert.equal(failed.rounds, 2);
+  const failed = stuck.gates!.find((g: Gate) => g.status === 'failed')!; assert.equal(failed.rounds, 2);
   assert.match(await readFile(join(dirname(await f.store.taskFile(stuck.id)), 'runs', failed.log!), 'utf8'), /./);
   const accepted = await f.store.transition(stuck.id, 'accept-anyway', undefined, undefined, { build: '105' });
   assert.ok(accepted.ok); if (accepted.ok) assert.equal(accepted.task.state, 'landing');
-  const done = await f.state('done'); assert.equal(done.gates!.find(g => g.key === failed.key)!.status, 'overridden');
+  const done = await f.state('done'); assert.equal(done.gates!.find((g: Gate) => g.key === failed.key)!.status, 'overridden');
   assert.equal(done.build, '105'); assert.equal((await f.store.getProject('trial')).last_build, '105');
   assert.ok((await f.store.readEvents(stuck.id)).some(e => e.text === `Accepted with ${failed.name} failing.`));
 });
@@ -703,7 +714,7 @@ exit 1`;
   await f.store.writeProject({ ...project, checks: [command] });
   await f.start();
   const ready = await f.state('ready');
-  assert.match(ready.gates!.find(g => g.key === 'check-0')!.detail, /flaky/);
+  assert.match(ready.gates!.find((g: Gate) => g.key === 'check-0')!.detail, /flaky/);
   const pressure = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'load-related-check');
   assert.equal(pressure.length, 1);
   assert.match(pressure[0].text, /original revision/);
@@ -725,7 +736,7 @@ exit 1`;
   await f.store.writeProject({ ...project, checks: [command] });
   await f.start();
   const stuck = await f.state('stuck');
-  const gate = stuck.gates!.find(g => g.key === 'check-0')!;
+  const gate = stuck.gates!.find((g: Gate) => g.key === 'check-0')!;
   assert.equal(gate.status, 'failed');
   assert.match(gate.detail, /1 new problem: FAIL .* › newly persistent failure/);
   const runs = join(dirname(await f.store.taskFile(stuck.id)), 'runs');

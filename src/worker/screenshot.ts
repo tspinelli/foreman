@@ -136,7 +136,7 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
             async tasks() {
               const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
               if (!response.ok) throw new Error('The demo could not list its open tasks.');
-              return (await response.json()).tasks;
+              return (await response.json() as { tasks: Parameters<typeof dataPrint>[0] }).tasks;
             },
           });
         } finally { await session.close(); }

@@ -112,7 +112,7 @@ test('a warm watched scan skips task and chat I/O and refreshes changed paths', 
   await store.saveChat('task', first.id, chat);
   // Deliver watch events explicitly so OS event batching cannot invalidate the warm scan.
   const listeners = new Map<string, (event: 'rename', name: string) => void>();
-  const watcher = t.mock.method(syncFs, 'watch', (path, _options, onChange) => {
+  const watcher = t.mock.method(syncFs, 'watch', (path: string, _options: unknown, onChange: (event: 'rename', name: string) => void) => {
     listeners.set(String(path), onChange);
     return Object.assign(new EventEmitter(), { close() {} });
   });

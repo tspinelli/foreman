@@ -236,7 +236,7 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
   const sensitive = files.some(file => sensitivePath(project, file) || task.lane_exit && sensitivePath(project, posix.join(project.subdir || '.', file)));
   const gates: Gate[] = [];
   const add = (key: string, name: string, why: string) => gates.push({ key, name, why, status: 'pending', detail: '', rounds: 0 });
-  for (const [key, name] of [['types', 'Type check'], ['lint', 'Lint check'], ['tests', 'Related tests']]) {
+  for (const [key, name] of [['types', 'Type check'], ['lint', 'Lint check'], ['tests', 'Related tests']] as const) {
     if (key === 'tests' || project.gates?.[key] || task.requested_gates?.includes(key)) add(key, name, `This project requires ${key === 'tests' ? 'related tests' : key === 'types' ? 'type checks' : 'lint checks'} for every code task.`);
   }
   if (task.lane === 'fast') return gates.map(g => ({ ...g, why: 'Quick change: ' + g.why }));
@@ -270,7 +270,7 @@ export function commandDir(command: string) {
 export function gateCommand(project: Project, gate: Gate, files: string[]): { command?: string; reason?: string } {
   if (gate.key === 'build') return project.build_gate?.enabled ? { command: project.build_gate.command.trim() } : { reason: 'The Build gate is off in Project settings.' };
   if (gate.key.startsWith('check-')) return { command: project.checks[Number(gate.key.slice(6))] };
-  const template = project.gates?.[gate.key];
+  const template = project.gates?.[gate.key as 'types' | 'lint' | 'tests' | 'tests_full'];
   if (!template) return { reason: `No ${gate.key} command is configured for this project.` };
   // Known tools accept only their source file types. Other configured commands receive all files.
   const scope = gateScope(template);

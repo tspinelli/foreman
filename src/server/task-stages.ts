@@ -360,7 +360,7 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
     const reason = active ? waitingReason(task, state) ?? queueReason(task, ahead, live, stageMachineWait(state, machineWait)) : undefined;
     const holder = state === 'waiting on you' || name === 'You' ? 'you'
       : active && state === 'in progress' && agentRunning && !reason ? { agent: task.agent, model: task.model } : 'foreman';
-    const activity = name === 'Verify' ? check?.name : task.state === 'setup' && name === 'Build' ? 'Getting the project ready' : undefined;
+    const activity = name === 'Verify' ? check?.name : undefined;
     return { name, state, label: stageLabel(name, state, reason, quick, 0, activity), holder,
       waiting_reason: reason, queue_ahead: active ? ahead : undefined, expected_ms: unfinished(state) ? expected?.stages.get(name) : undefined };
   }) };
@@ -596,7 +596,7 @@ export class TaskStages {
         stages: result.stages.map(({ checks, ...stage }) => ({ ...stage,
           ...(stage.name === history.current.stage && { current: true }),
           is_testing: live && checks?.some(check => ['tests', 'landing-tests'].includes(check.key) && check.status === 'running'),
-          remaining_ms: checks?.find(check => check.status === 'running' && 'remaining_ms' in check)?.remaining_ms ??
+          remaining_ms: (checks?.find(check => check.status === 'running' && 'remaining_ms' in check) as { remaining_ms?: number } | undefined)?.remaining_ms ??
             (stage.state === 'in progress' && stage.expected_ms !== undefined ? Math.max(0, stage.expected_ms - stage.working_ms) : undefined),
         })),
         stage_since: new Date(history.current.from).toISOString(),
