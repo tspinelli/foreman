@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TaskEvent } from '../src/core/types.ts';
-import { planSentBack } from '../src/worker/plan-answer.ts';
+import { planSentBack, planWithRetry } from '../src/worker/plan-answer.ts';
+
+test('planning retries a directory entry and accepts the corrected file list', async () => {
+  const draft = { outcome: 'code', size: 'small', steps: ['code'], plan_markdown: 'Add help.', done_when: 'Help opens.' };
+  const corrected = { ...draft, files: ['client/public/help/index.html'], areas: { 'client/public/help/index.html': ['Help index'] } };
+  const prompts: string[] = [];
+  const reasons: string[] = [];
+  const plan = planWithRetry(async extra => {
+    prompts.push(extra);
+    return prompts.length === 1 ? { ...draft, files: ['client/public/help/'] } : corrected;
+  }, async reason => { reasons.push(reason); });
+
+  assert.deepEqual(await plan('Keep the help in the app.'), corrected);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /Keep the help in the app\.[\s\S]*omit directory entries/);
+  assert.deepEqual(reasons, ['The planner returned invalid project-relative files.']);
+});
 
 test('a sent-back plan still needs replacing after the owner retries a stuck re-plan', () => {
   const event = (type: string, action: string, from: string, to: string): TaskEvent =>

@@ -226,12 +226,14 @@ test('scenario: a plan check the provider rejects as too long uses the original 
   assert.ok((await f.store.readRuns(task.id)).some(run => run.step === 'critic' && run.exit === 1));
 });
 
-for (const failure of ['sent-back', 'missing-answer', 'invalid-areas']) test('scenario: task planning recovers from ' + failure, async t => {
+for (const failure of ['sent-back', 'missing-answer', 'invalid-areas', 'invalid-files']) test('scenario: task planning recovers from ' + failure, async t => {
   const f = await fixture(t);
   const sentBack = failure === 'sent-back';
   const draft = { outcome: 'code', size: 'medium', files: ['answer.js'], steps: ['code', 'check'], plan_markdown: 'Original plan.', done_when: 'The answer test passes.' };
-  const invalid = failure === 'invalid-areas' ? { ...draft, areas: { 'another.js': ['Change the answer'] } } : 'No structured answer.';
-  const reason = failure === 'invalid-areas' ? 'The planner returned invalid file areas.' : 'The agent finished without the structured answer Foreman asked for.';
+  const invalid = failure === 'invalid-files' ? { ...draft, files: ['client/public/help/'] } :
+    failure === 'invalid-areas' ? { ...draft, areas: { 'another.js': ['Change the answer'] } } : 'No structured answer.';
+  const reason = failure === 'invalid-files' ? 'The planner returned invalid project-relative files.' :
+    failure === 'invalid-areas' ? 'The planner returned invalid file areas.' : 'The agent finished without the structured answer Foreman asked for.';
   const answers = sentBack ? [draft, invalid, invalid, { ...draft, plan_markdown: 'Replacement plan.' }] : [invalid, invalid];
   const stub = join(f.root, 'plan-answers.mjs');
   await writeFile(stub, `import ${JSON.stringify(new URL('./fixtures/provider-status.mjs', import.meta.url).href)};

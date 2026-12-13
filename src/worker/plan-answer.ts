@@ -2,6 +2,8 @@ import { isCategory } from '../core/task-kinds.ts';
 import type { TaskEvent } from '../core/types.ts';
 import { fileList, npmSpec, object, plannedAreas, podfileLockPaths } from '../core/validation.ts';
 
+const invalidFiles = 'The planner returned invalid project-relative files.';
+
 export function dependencyIds(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
 }
@@ -13,7 +15,7 @@ export function validatePlan(value: any) {
   if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
   if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
   if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
-  if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
+  if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error(invalidFiles);
   if (!plannedAreas(value.areas, value.files)) throw new Error('The planner returned invalid file areas.');
   if (!['code', 'decision', 'research', 'staged'].includes(value.outcome)) throw new Error('The planner must choose a task outcome.');
   // "staged" means only: a report and decision first, then code. A planner that splits code work into several steps means a code plan; its steps are already in the plan text.
@@ -36,6 +38,7 @@ export function planSentBack(events: TaskEvent[]): boolean {
 const retryableAnswers = [
   'The agent finished without the structured answer Foreman asked for.',
   'The planner returned invalid file areas.',
+  invalidFiles,
 ];
 
 export function planWithRetry(run: (extra: string) => Promise<any>, recordRetry: (reason: string) => Promise<void>) {
@@ -51,7 +54,10 @@ export function planWithRetry(run: (extra: string) => Promise<any>, recordRetry:
       if (retried || !(error instanceof Error) || !retryableAnswers.includes(error.message)) throw error;
       retried = true;
       await recordRetry(error.message);
-      return answer([extra, 'Foreman rejected the previous planning answer. ' + error.message + ' Return a corrected structured answer.'].filter(Boolean).join('\n\n'));
+      const guidance = error.message === invalidFiles
+        ? ' List up to 100 individual files relative to the project root. Use forward slashes and omit directory entries, leading or trailing slashes, and . or .. path segments. Use the same file paths as keys in areas.'
+        : '';
+      return answer([extra, 'Foreman rejected the previous planning answer. ' + error.message + ' Return a corrected structured answer.' + guidance].filter(Boolean).join('\n\n'));
     }
   };
 }
