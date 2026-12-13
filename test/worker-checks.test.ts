@@ -197,6 +197,10 @@ test('scenario: strict type checks fail even when the original revision has the 
   const gate = task.gates!.find((g: Gate) => g.key === 'types')!;
   assert.equal(gate.status, 'failed');
   assert.match(gate.detail, /TS1001/);
+  const fix = (await f.store.readRuns(task.id)).find(run => run.fix_gate === 'types');
+  assert.ok(fix, 'Expected a Type check fix round');
+  const { prompt } = await f.store.readRunFiles(task.id, fix.run);
+  assert.match(prompt, /Account for every confirmed TypeScript diagnostic at its reported location\. Inspect related uses of the same value or fixture, and read the full check log if a diagnostic message is clipped\./);
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {

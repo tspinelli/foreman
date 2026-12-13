@@ -312,6 +312,9 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
         let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await host.store.taskFile(ctx.id)), 'runs', log!)}`;
         extra += '\n' + (model ? 'Resolve only these findings. If you changed a test, include its file, name and reason in test_updates.' : sorted || sortedFix('', failure, []));
+        if (gate.key === 'types') {
+          extra += '\nAccount for every confirmed TypeScript diagnostic at its reported location. Inspect related uses of the same value or fixture, and read the full check log if a diagnostic message is clipped.';
+        }
         if (gate.key === 'lint') extra += '\nFix only the reported problems on lines this task changed. You may use auto-fix on those files only. Preserve unrelated lines and never run auto-fix on the whole project.';
         await host.save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, weak_before: task.test_weakening?.map(f => f.key) ?? [] }; return task; });
         await fixGate(host, ctx, project, cwd);
