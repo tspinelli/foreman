@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { ForemanStore, atomicWrite, states as taskStates, transition } from '../src/core/index.ts';
 import { markdown, taskBody } from '../src/core/files.ts';
-import { propose } from '../src/core/proposals.ts';
+import { propose, saveProposal } from '../src/core/proposals.ts';
+import { suggestionHistory, suggestionImpact, type EvidenceTask } from '../src/core/suggestions.ts';
 import { renderResearch } from '../src/core/research.ts';
 import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
@@ -418,6 +419,7 @@ async function writeDemo(destination: string) {
       }));
     }
     await seedLowRisk(store, fieldGuide);
+    await seedSuggestions(store, skill, now);
     if (large) await seedAtlas(store);
     if (updateCount) {
       const tasks = [];
@@ -436,6 +438,40 @@ async function writeDemo(destination: string) {
     else console.log(`Created demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
+}
+
+async function seedSuggestions(store: ForemanStore, skill: string, now: string) {
+  const project = 'field-guide', file = 'src/ui/downloads.ts', category = 'logic' as const;
+  const at = (days: number) => new Date(Date.parse(now) + days * 86400000).toISOString();
+  const done = async (title: string, day: number, proposal_id?: string) => {
+    const task = await store.createTask(project, { title, request: title, proposal_id },
+      task => ({ ...task, state: 'done', category, files: [file], created: at(day - 1), updated: at(day) }));
+    await store.appendEvent(task.id, { t: at(day), type: 'done', text: 'Finished', data: {} });
+    return task;
+  };
+  const defect = 'An interrupted update replaces the last complete download.';
+  const reviewed: EvidenceTask[] = [];
+  for (const [i, title] of ['Keep the saved guide after a failed retry', 'Resume an interrupted guide download', 'Refresh the offline guide after reconnecting'].entries()) {
+    const task = await done(title, i < 2 ? i - 5 : -1);
+    await store.appendEvent(task.id, { t: at(i < 2 ? i - 6 : -2), type: 'gate-finished', text: 'Review requested changes.',
+      data: { gate: 'review', status: 'failed', findings: [{ text: defect }] } });
+    reviewed.push({ id: task.id, title, count: 1, signals: ['review'] });
+  }
+  const match = [{ category, paths: [file] }];
+  const reviewer = await saveProposal(store, { id: '05810000-0000-4000-8000-000000000001', project, kind: 'agent-new', status: 'open',
+    title: 'Review interrupted downloads', why: 'Three reviews found the same offline regression.', created: now, path: '.claude/agents/offline-download-reviewer.md', before: null,
+    after: `---\nname: offline-download-reviewer\ndescription: Checks interrupted updates to saved guides.\n---\n${defect}\n\nInspect ${file} for the replacement path.\n- Verify the old guide stays readable during retries.\n- Check that a failed download leaves the saved guide intact.\n`,
+    key: defect, expected: 'Catch replacements that discard the last complete guide before they land.', prompt_tokens: { listed: 32, opened: 86 },
+    match, evidence: reviewed.map(t => t.id), evidence_tasks: reviewed });
+  const id = '05810000-0000-4000-8000-000000000002';
+  const apply = await done('Apply the offline reading skill', -2, id);
+  const adopted = await saveProposal(store, { id, project, kind: 'skill-new', status: 'approved', task: apply.id, created: at(-3),
+    title: 'Check offline reading', why: 'Saved guides need the same verification when downloads change.', key: 'Verify offline reading',
+    expected: 'Catch offline reading regressions during verification.', before: null, after: skill, match,
+    evidence: reviewed.slice(0, 2).map(t => t.id), evidence_tasks: reviewed.slice(0, 2), prompt_tokens: { listed: 31, opened: 72 },
+    path: await store.path('skills', 'check-offline-reading', 'SKILL.md'), scope: 'shared' });
+  const proposals = [reviewer, adopted];
+  await suggestionImpact(store, project, proposals, await suggestionHistory(store, project, [], proposals));
 }
 
 async function seedLowRisk(store: ForemanStore, repo: string) {

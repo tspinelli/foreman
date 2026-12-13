@@ -5,11 +5,19 @@ import { relative } from 'node:path';
 import { git } from './repositories.ts';
 import { contextBase } from './context-files.ts';
 
-/** Only tool inputs count, never prompts, prose or command output. */
 export function detectSkillsUsed(transcript: string): string[] {
+  return detectContextUsed(transcript, /(?:^|[\s/'"])(?:[^\s'";|]*\/)?skills\/([a-z0-9]+(?:-[a-z0-9]+)*)\/SKILL\.md(?=$|[\s'";|])/g, true);
+}
+
+export function detectAgentsUsed(transcript: string): string[] {
+  return detectContextUsed(transcript, /(?:^|[\s/'"])\.claude\/agents\/([\w.-]+)\.md(?=$|[\s'";|])/g);
+}
+
+/** Only tool inputs count, never prompts, prose or command output. */
+function detectContextUsed(transcript: string, pattern: RegExp, nativeSkill = false): string[] {
   const names = new Set<string>();
   const paths = (text: string) => {
-    for (const match of text.replaceAll('\\', '/').matchAll(/(?:^|[\s/'"])(?:[^\s'";|]*\/)?skills\/([a-z0-9]+(?:-[a-z0-9]+)*)\/SKILL\.md(?=$|[\s'";|])/g)) names.add(match[1]);
+    for (const match of text.replaceAll('\\', '/').matchAll(pattern)) names.add(match[1]);
   };
   const command = (text: string) => {
     // Recognize the read commands emitted by the supported CLIs, including shell wrappers.
@@ -22,14 +30,15 @@ export function detectSkillsUsed(transcript: string): string[] {
   const reads = new Map<string, string>(), commands = new Map<string, string>();
   for (const line of transcript.split('\n')) {
     let event: any; try { event = JSON.parse(line); } catch { continue; }
-    for (const block of event.message?.content ?? []) {
+    const content = event?.message?.content;
+    for (const block of Array.isArray(content) ? content : []) {
       if (block.type === 'tool_use' && block.name === 'Read') reads.set(block.id ?? String(reads.size), String(block.input?.file_path ?? ''));
       if (block.type === 'tool_result' && block.is_error) { reads.delete(block.tool_use_id); commands.delete(block.tool_use_id); }
       if (block.type === 'tool_use' && block.name === 'Bash') commands.set(block.id ?? String(commands.size), String(block.input?.command ?? ''));
       // Claude's native Skill tool uses the same tool_use envelope as Read.
-      if (block.type === 'tool_use' && block.name === 'Skill' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(block.input?.skill)) names.add(block.input.skill);
+      if (nativeSkill && block.type === 'tool_use' && block.name === 'Skill' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(block.input?.skill)) names.add(block.input.skill);
     }
-    if (event.type === 'item.completed' && ['command_execution', 'commandExecution'].includes(event.item?.type) && event.item.exit_code === 0) command(String(event.item.command ?? ''));
+    if (event?.type === 'item.completed' && ['command_execution', 'commandExecution'].includes(event.item?.type) && event.item.exit_code === 0) command(String(event.item.command ?? ''));
   }
   for (const path of reads.values()) paths(path);
   for (const text of commands.values()) command(text);

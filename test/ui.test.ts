@@ -25,6 +25,7 @@ import { usageFigures, savings } from '../src/ui/usage-tiles.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
+import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc, md, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
@@ -897,6 +898,7 @@ test('Context switches between four flat lists and updates the waiting count and
   };
   const details = { open: true, dataset: { proposalChange: proposal.id }, querySelector: () => ({ hasChildNodes: () => false }) };
   const context = runInNewContext(source.slice(source.indexOf('const tabs')).replace('export const context', 'const context') + '\ncurrent = context; context;', {
+    adoptedSuggestions, suggestionEvidence, suggestionForFile,
     contextNotes, ago, when, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
     document: { getElementById: (id: string) => id === 'context-body' ? body : id === 'proposal-diff-a1' ? details : id.startsWith('context-tab-') ? { focus: () => { focused = id; } } : null },
     patch: (_: unknown, markup: string) => { html = markup; },

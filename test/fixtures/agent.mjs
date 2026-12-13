@@ -147,7 +147,11 @@ if (prompt.startsWith('Probe background sleep')) {
     : { outcome: 'refresh', explanation: 'The newer text adds a rule to keep.', after: current + '\n' + approved });
 } else if (step === 'improve') {
   if (claude && !JSON.parse(args[args.indexOf('--settings') + 1]).permissions.additionalDirectories.some(dir => dir.endsWith('/notes'))) throw new Error('Missing project notes directory');
-  done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{ kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.', after: 'Use the project check.', tasks: ['trial-0002', 'trial-0003'] }] });
+  done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{
+    kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.',
+    expected: 'Catch syntax errors in the answer module before landing.',
+    after: 'Old rule.\nRun node --check answer.js before landing the answer changes.', tasks: ['trial-0002', 'trial-0003'],
+  }] });
 } else if (step === 'chat') {
   if (prompt.includes('verify-chat-image')) {
     const path = prompt.match(/Images the owner attached \(view them; do not edit or commit them\): (.+)/)?.[1];

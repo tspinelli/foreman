@@ -15,6 +15,7 @@ import { taskNote } from './topic-notes.ts';
 import { searchKnowledge } from './knowledge.ts';
 import { skillUsage } from './skill-usage.ts';
 import { isMapNote, lintMap } from './map-context.ts';
+import { readSuggestionImpact } from './suggestions.ts';
 
 export const start = '<!-- foreman:start -->', end = '<!-- foreman:end -->';
 const lines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
@@ -348,6 +349,9 @@ export async function projectContext(store: ForemanStore, id: string) {
     return { file: note.file, title: header.description || note.file, refreshed: header.refreshed ?? note.updated,
       reason: header.reason, description_stale: header.description_stale === true };
   }) : [];
+  const suggestion_impact = await readSuggestionImpact(store, id, await listProposals(store, id));
   return { map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
-    receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents, skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+    receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
+    skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length,
+    lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard, suggestion_impact };
 }

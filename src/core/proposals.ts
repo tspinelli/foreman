@@ -12,6 +12,7 @@ import { importsAgents, sharedRules, sharedProjects } from './rules.ts';
 import { git } from './repositories.ts';
 import { skillFiles, fileHash } from './skill-files.ts';
 import type { SkillFile } from './skill-files.ts';
+import type { EvidenceTask, PromptTokens, SuggestionMatch } from './suggestions.ts';
 
 export interface Proposal {
   id: string; project: string; kind: 'context-list-off' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
@@ -21,7 +22,10 @@ export interface Proposal {
   resolution?: string;
   refresh_of?: string;
   refreshed_by?: string;
+  expected?: string; key?: string; evidence_tasks?: EvidenceTask[];
+  match?: SuggestionMatch; prompt_tokens?: PromptTokens; decided?: string;
 }
+type ProposalEvidence = Pick<Proposal, 'expected' | 'key' | 'evidence_tasks' | 'match' | 'prompt_tokens'>;
 const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
 async function ownProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
   await store.getProject(project); const dir = await store.path('projects', project, 'proposals');
@@ -63,7 +67,10 @@ function ownerOnlyRule(text: string) {
   return /must be observed|before acceptance|on a device|Try it[^.\n]*before|owner must approve/i.test(text);
 }
 
-export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean }): Promise<Proposal> {
+export async function propose(store: ForemanStore, projectId: string, input: {
+  kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean;
+  before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean;
+} & ProposalEvidence): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -132,7 +139,11 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
     if (previous) return previous;
     const id = randomUUID();
     if (files) await atomicWrite(await store.path('projects', projectId, 'proposals', id + '.files.json'), JSON.stringify(files));
-    return saveProposal(store, { id, project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(files ? { files: files.map(({ base64, text, ...file }) => file) } : {}), ...(input.cautions ? { cautions: input.cautions } : {}), ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
+    const { expected, key, evidence_tasks, match, prompt_tokens } = input;
+    return saveProposal(store, { id, project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after,
+      created: new Date().toISOString(), status: 'open', expected, key, evidence_tasks, match, prompt_tokens,
+      ...(files ? { files: files.map(({ base64, text, ...file }) => file) } : {}), ...(input.cautions ? { cautions: input.cautions } : {}),
+      ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
   });
 }
 export async function editSkill(store: ForemanStore, projectId: string, name: string, content: string, source?: string) {
@@ -167,7 +178,7 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
   return withLock(store.root + '/proposal/' + id, async () => {
     const proposal = await getProposal(store, id);
     if (proposal.status !== 'open') throw new ForemanError('That proposal has already been decided.', 409);
-    if (!approve) return saveProposal(store, { ...proposal, status: 'rejected' });
+    if (!approve) return saveProposal(store, { ...proposal, status: 'rejected', decided: new Date().toISOString() });
     if (proposal.kind === 'context-list-off') {
       const list = contextLists.find(list => list === proposal.path);
       if (!list) throw new ForemanError('This proposal has an unknown context list.', 409);

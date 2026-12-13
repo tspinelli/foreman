@@ -14,8 +14,9 @@ import type { ForemanStore } from '../core/store.ts';
 import type { Project, RunReceipt } from '../core/types.ts';
 import { atomicWrite, textFile, jsonLines, withLock } from '../core/files.ts';
 import { lastJson } from './index.ts';
-import { contextSizes, contextIndex, listSkills, listAgents, passState, projectContext, prepareSkills } from '../core/context.ts';
+import { contextSizes, contextIndex, listSkills, listAgents, managedRules, passState, projectContext, prepareSkills, repoPath } from '../core/context.ts';
 import { propose, listProposals } from '../core/proposals.ts';
+import { checkSuggestion, flaggedRemoval, flaggedRemovals, suggestionHistory, suggestionImpact, suggestionKinds } from '../core/suggestions.ts';
 import { oneShotRule } from './providers.ts';
 import { runAgent } from './runner.ts';
 import { detectSkillsUsed } from '../core/skill-usage.ts';
@@ -74,6 +75,11 @@ export class ImprovementRunner {
     const since = lessons.slice(state.lesson_count ?? 0);
     const notes = await store.listNotes(project.id, false), skills = await listSkills(store, project), agents = await listAgents(project);
     const prior = await listProposals(store, project.id);
+    const history = await suggestionHistory(store, project.id, lessons, prior);
+    const impact = await suggestionImpact(store, project.id, prior, history);
+    const removals = flaggedRemovals(prior, impact);
+    const managedBefore = managedRules(await textFile(await repoPath(project, 'AGENTS.md'), ''));
+    const ownerRules = 'rules' in project && typeof project.rules === 'string' ? project.rules : '';
     const runDir = await store.path('projects', project.id, 'improvements', randomUUID()); await mkdir(runDir, { recursive: true });
     const tree = await temporaryCopy(store, project, 'improvement');
     // A clean, detached tree also protects against agents accidentally changing the owner's checkout.
@@ -85,8 +91,19 @@ export class ImprovementRunner {
       const managed = index.slice(index.indexOf('\n') + 1).split(/\n\n(?:Notes|Skills) index/)[0];
       const prompt = `FOREMAN_STEP: improve
 Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Use the Skills index and read relevant notes in ${join(store.root, 'projects', project.id, 'notes')}. Return STRICT JSON only:
-{"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-update|agent-remove","name":"skill-name or agent filename without .md when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules, SKILL.md or agent file; null for removal/promote"}]}
-Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies into rules. Propose at most FIVE items. A new skill requires the same MULTI-STEP procedure in at least TWO distinct tasks, not a one-off fact. Write rules an agent step can satisfy. Put anything needing the owner's eyes, a device, a release or approval under owner checks. Rules require a repeated REPO-WIDE owner correction in at least two tasks. Use repeated review-overruled lessons to propose reviewer guidance for owner approval. Prefer no proposal when evidence is weak. Skill descriptions: third person, what it does + when to use + keywords, at most 1024 chars; body: goal, objective steps, default choice, clearly marked gotchas, verification; at most 200 lines. Managed block including markers at most 60 lines. Skill quality problems may be fixed without recurrence. Propose promotion only when a second project needs the same skill. Rejected proposals must never recur. For rules after is the entire revised managed block content, without markers.
+{"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],
+"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-new|agent-update|agent-remove",
+"name":"skill name or agent filename without .md, when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id"],"after":"complete managed rules, SKILL.md or agent file, or null for skill/agent removal or promotion",
+"expected":"what should change","procedure":"short procedure name for skill-new","defect_class":"one sentence for agent-new","look_at":["file, folder or symbol for agent-new"]}]}
+Deduplicate, correct, merge or remove notes. Keep note bodies out of rules. Propose at most five items. Prefer no proposal when evidence is weak.
+For each new rule, skill or reviewer, cite finished tasks from the summary below that back its exact subject. Fill expected. Repeat a rejected suggestion only with newer supporting finished work. Omit role or expertise claims, including language and seniority personas.
+For rule-add, cite at least two tasks with a correction or blocking review signal about the same project convention. Give an actionable instruction. Send the entire revised managed block without markers, preserving existing lines. The block including markers has a 60-line limit.
+${!managedBefore && ownerRules ? 'The managed block is empty. Project rules below are owner instructions. Do not copy them into the block.' : ''}
+Put rules that need the owner's eyes, a device, a release or approval under owner checks. Write other rules an agent step can satisfy.
+For skill-new, cite at least two tasks that repeat the same named procedure. Give at least three numbered steps including an exact command, path or symbol. The skill needs a third-person description of when to use it (at most 1024 chars), a goal, steps with a default, gotchas and verification (at most 200 lines).
+For agent-new, cite at least three tasks with a blocking finding, fix round, Fix again or send-back about the named defect or a look_at location. Repeat the defect class verbatim in the brief, name a look_at location and give two concrete checks starting with action verbs.
+Give the agent a description and use its filename without .md as the front matter name.
+Use new lessons, including overruled findings, for upkeep. A skill quality fix needs no recurrence. Promote only if a second project needs the skill. Do not repeat rejected upkeep. For flagged removals below, propose removing the named skill/agent or only the listed rule lines, without needing new lessons.
 
 ${agentBoundaries}
 
@@ -99,6 +116,12 @@ Skill checks: ${JSON.stringify(skills.map(s => ({ name: s.name, scope: s.scope, 
 Agents: ${JSON.stringify(agents.map(({ id, name, description, path }) => ({ id, name, description, path })))}. You may propose editing or removing an agent file when repeated lessons support it. Preserve valid name and description front matter when editing.
 Lessons since last pass:
 ${since.map(l => JSON.stringify(l)).join('\n')}
+Recent finished tasks from this project (evidence for new suggestions only):
+${JSON.stringify(history.summary)}
+Adopted suggestion outcomes (fix rounds, send-backs and reopened tasks per matching task):
+${JSON.stringify(impact.map(row => ({ ...row, title: prior.find(p => p.id === row.id)?.title })))}
+Flagged removals:
+${JSON.stringify(removals)}
 Previous proposals (including rejections): ${JSON.stringify(prior.map(({ id, kind, title, why, path, status }) => ({ id, kind, title, why, path, status, file: join(store.root, 'projects', project.id, 'proposals', id + '.json') })))}
 Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.listProjects()).filter(p => p.id !== project.id).map(async p => ({ project: p.id, skills: (await listSkills(store, p)).map(s => ({ name: s.name, description: s.description })) }))))}
 `;
@@ -114,23 +137,43 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
       const value = lastJson(result.parser.final);
       if (!value) throw new Error('The improvement agent did not return JSON.');
       if (!Array.isArray(value.notes) || !Array.isArray(value.proposals)) throw new Error('The improvement agent did not return notes and proposals.');
+      const latestProposals = value.proposals.length ? await listProposals(store, project.id) : prior;
       let count = 0, proposed = 0, changedNotes = 0;
       for (const item of value.proposals) {
         if (count >= 5) break;
         if (!item || typeof item.kind !== 'string' || !Array.isArray(item.tasks) || typeof item.title !== 'string' || typeof item.why !== 'string' || !item.why.trim()) continue;
+        const { kind, name, title, why, after } = item;
+        const input = { kind, name, title, why, after };
+        const newSuggestion = suggestionKinds.some(k => k === kind);
+        const target = kind === 'rule-add' ? join(project.subdir, 'AGENTS.md') : kind === 'agent-new'
+          ? join(project.subdir, '.claude/agents', String(name) + '.md') : join(project.subdir, '.claude/skills', String(name), 'SKILL.md');
+        const verified = newSuggestion && checkSuggestion(item, history.summary, latestProposals, managedBefore, target, ownerRules);
+        if (newSuggestion && !verified) continue;
+        if (!newSuggestion && !['rule-remove', 'skill-update', 'skill-remove', 'skill-promote', 'agent-update', 'agent-remove'].includes(kind)) continue;
+        const removal = !newSuggestion && flaggedRemoval(item, managedBefore, removals);
         const evidence = since.filter(l => item.tasks?.includes(l.task));
         const tasks = new Set(evidence.map(l => l.task));
         const existing = skills.find(s => s.name === item.name);
         const qualityFix = item.kind === 'skill-update' && existing?.problems.length;
-        if (item.kind.startsWith('rule-')) {
-          if (new Set(evidence.filter(l => ['request-changes', 'change-plan', 'retry', 'review-overruled'].includes(l.kind)).map(l => l.task)).size < 2) continue;
-        } else if (!qualityFix && tasks.size < 2) continue;
+        if (!verified && !removal) {
+          if (kind === 'rule-remove') {
+            if (new Set(evidence.filter(l => ['request-changes', 'change-plan', 'retry', 'review-overruled'].includes(l.kind)).map(l => l.task)).size < 2) continue;
+          } else if (!qualityFix && tasks.size < 2) continue;
+        }
         if (item.kind === 'skill-promote') {
           let second = false;
           for (const other of await store.listProjects()) if (other.id !== project.id && (await listSkills(store, other)).some(s => s.name === item.name)) second = true;
           if (!second) continue;
         }
-        try { const proposal = await propose(store, project.id, item); count++; if (proposal.status === 'open' && !prior.some(p => p.id === proposal.id)) proposed++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
+        try {
+          const rulesGuard = kind === 'rule-add' || removal && kind === 'rule-remove' ? { before: managedBefore } : {};
+          const retryRejected = verified && latestProposals.some(p => p.status === 'rejected' && p.kind === kind && p.after === verified.after);
+          const proposal = await propose(store, project.id, { ...input, ...rulesGuard,
+            ...(verified ? { ...verified, retryRejected } : removal ? { evidence: removal.evidence } : {}) });
+          count++; if (proposal.status === 'open' && !latestProposals.some(p => p.id === proposal.id)) {
+            proposed++; latestProposals.push(proposal);
+          }
+        } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
       }
       for (const note of value.notes) {
         if (!note || typeof note.file !== 'string' || taskNote(note.file) || /^(map|sources)\//.test(note.file) || note.content !== null && typeof note.content !== 'string') continue;

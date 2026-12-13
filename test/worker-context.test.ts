@@ -33,8 +33,9 @@ test('fake improvement creates proposals, edits notes and approved rules land th
   for (let n = 0; n < 2; n++) {
     const task = await f.store.createTask('trial', { title: 'Earlier task', request: '' });
     await f.store.updateTask(task.id, task => ({ ...task, state: 'ready' }));
-    await f.store.transition(task.id, 'request-changes', 'Use the project check.');
-    await f.store.updateTask(task.id, task => ({ ...task, state: 'done' }));
+    assert.ok((await f.store.transition(task.id, 'request-changes', 'Run node --check answer.js before landing.')).ok);
+    await f.store.updateTask(task.id, task => ({ ...task, state: 'landing' }));
+    assert.ok((await f.store.transition(task.id, 'landed')).ok);
   }
   await f.store.writeNote('trial', 'stale.md', '# Stale note\nOld information.\n');
   const { requestImprovement, listProposals, decideProposal } = await import('../src/core/proposals.ts');
@@ -42,12 +43,14 @@ test('fake improvement creates proposals, edits notes and approved rules land th
   await f.start();
   const proposals = await until(async () => { const p = await listProposals(f.store, 'trial'); return p.length && p; });
   assert.equal(proposals[0].kind, 'rule-add'); assert.match(proposals[0].why, /project check/);
+  assert.equal(proposals[0].evidence_tasks?.length, 2);
   await until(async () => (await f.store.readNote('trial', 'stale.md')).content === '# Current note\nUse project checks.\n');
   assert.equal(f.git('show', 'main:AGENTS.md'), 'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\n<!-- foreman:end -->\r\nOwner suffix');
   const approved = await decideProposal(f.store, proposals[0].id, true);
   assert.equal(approved.status, 'applying');
   await until(async () => (await f.store.getTask(approved.task!)).state === 'done');
-  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:AGENTS.md'], { encoding: 'utf8' }), 'Owner preface\r\n<!-- foreman:start -->\r\nUse the project check.\r\n<!-- foreman:end -->\r\nOwner suffix\r\n');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:AGENTS.md'], { encoding: 'utf8' }),
+    'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\nRun node --check answer.js before landing the answer changes.\r\n<!-- foreman:end -->\r\nOwner suffix\r\n');
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:CLAUDE.md'], { encoding: 'utf8' }), 'Existing instructions.\n@AGENTS.md\n');
   await until(async () => (await listProposals(f.store, 'trial'))[0].status === 'approved');
   assert.equal((await f.store.readRuns(approved.task!)).length, 0);

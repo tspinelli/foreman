@@ -3,6 +3,7 @@ import { view, patch, tnum, projectName, trail, current, mountDiff, pollWhenVisi
 import { ago } from "./number-format.js";
 import { api, esc, tokens, when } from "./view-helpers.js";
 import { contextNotes } from "./context-notes.js";
+import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from "./context-suggestions.js";
 
 const tabs = [
   ["waiting", "Waiting for you", "Review suggested changes and choose which ones to apply."],
@@ -186,13 +187,15 @@ export const context = {
       const bulk = open.length > 1 ? `<div class="actions"><button data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Select several changes to approve them together. Selected repository changes land in one task. The rest stay here.</p>` : "";
       const history = resolved.length ? `<details class="adv" id="context-proposal-history"><summary>Previous proposal outcomes</summary><ul class="rows flat">${resolved.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">${esc(p.resolution)} ${p.task ? `<a href="/t/${esc(p.task)}">Open the original task</a>` : ""}</span></li>`).join("")}</ul></details>` : "";
       return `${open.length ? `<ul class="rows flat context-rows">${open.map((p, i) => this.proposalRow(p, open.length > 1, i === 0)).join("")}</ul>` : '<p class="empty">Nothing is waiting for you. A project review can suggest changes.</p>'}${bulk}
-        ${applying.length ? `<ul class="rows flat">${applying.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress.</span></li>`).join("")}</ul>` : ""}${history}`;
+        ${applying.length ? `<ul class="rows flat">${applying.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">${p.match ? "Waiting to be applied." : "Approved."} <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress.</span></li>`).join("")}</ul>` : ""}
+        ${adoptedSuggestions(this.proposals, this.data.suggestion_impact)}${history}`;
     },
     proposalRow(p, canPick, first) {
       const listOff = p.kind === "context-list-off", rule = p.kind.startsWith("rule-"), disabled = this.busy ? "disabled" : "";
       const approve = p.refresh_of ? "Approve refreshed edit" : "Approve";
       return `<li data-key="proposal-${esc(p.id)}">
         <div><strong>${esc(p.title)}</strong><p>${esc(p.why)}</p>${p.resolution ? `<p class="hint">${esc(p.resolution)}</p>` : ""}</div>
+        ${suggestionEvidence(p)}
         <details class="adv context-row-detail" id="proposal-diff-${esc(p.id)}" data-proposal-change="${esc(p.id)}"><summary aria-label="View change for ${esc(p.title)}">View change</summary>
           ${listOff ? '<p>This change removes a list from future prompts. You can still find its entries in Foreman.</p>' : `<p>File <code>${esc(p.path)}</code></p>
             <p class="hint">The diff marks added and removed lines with + and −.</p>
@@ -200,7 +203,7 @@ export const context = {
             ${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}
             ${p.after == null ? `<p class="hint">${p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."}</p>` : ""}
             <div data-diff-host></div>`}
-          ${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+          ${!p.evidence_tasks?.length && p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
           ${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}
           ${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
           ${rule && this.data.rules.claude_warning ? '<p class="hint">Approving also adds @AGENTS.md to CLAUDE.md so Claude reads these rules.</p>' : ""}
@@ -245,6 +248,7 @@ export const context = {
         </ul>
         <details class="adv" id="context-agent-files" ${saving && editing?.startsWith("agent:") ? "data-loading" : ""}><summary>Agent files (${agents.length})</summary><p class="hint">Agents can read these files when relevant.</p>
           ${agents.length ? `<ul class="rows flat context-rows">${agents.map(agent => `<li><strong>${esc(agent.name)}</strong><span class="sub">${esc(agent.description)}, <code>${esc(agent.path)}</code>, ${esc(agent.lines)} lines</span>
+            ${suggestionForFile(this.proposals, this.data.suggestion_impact, "agent-new", agent.id)}
             <details class="adv context-row-detail" id="context-agent-${esc(agent.id)}" ${saving && editing === "agent:" + agent.id ? "data-loading" : ""}><summary>Read or edit this agent</summary><p class="hint">Saving creates a proposal for your approval.</p>${this.fileEditor("agent:" + agent.id, agent.content, agent.name)}</details></li>`).join("")}</ul>` : '<p class="empty">No agent files on the base branch. Add an agent from a link under Skills.</p>'}</details>
         <details class="adv" id="context-scorecard"><summary>Project scorecard</summary>${this.scorecard(scorecard)}</details>`;
     },
@@ -256,6 +260,7 @@ export const context = {
         return `<li data-key="skill-${esc(skill.name)}">
           <div><strong>${esc(skill.name)}</strong><p>${esc(skill.description || "No description yet.")}</p><p class="hint">${skill.scope === "shared" ? "Shared skill" : "Project skill"}, opened in ${esc(skill.used)} of the last ${esc(skill.recent_runs)} runs</p></div>
           <button type="button" class="context-switch context-row-action" role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" aria-disabled="${Boolean(this.busy)}">${skill.enabled ? "On" : "Off"}</button>
+          ${suggestionForFile(this.proposals, this.data.suggestion_impact, "skill-new", skill.name)}
           <details class="adv context-row-detail" id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}" ${result?.content == null && !result?.error ? "data-loading" : ""}><summary>Read this skill</summary>
             ${skill.last_used ? `<p class="hint">Last opened ${esc(ago(skill.last_used))}.</p>` : ""}
             ${skill.history_pending ? '<p class="hint">Foreman is reading older run history. Counts may increase shortly.</p>' : !skill.last_used && skill.runs_since_added >= 10 ? '<p class="hint">Agents have not opened this skill. Check whether its description matches the work.</p>' : ""}
@@ -273,7 +278,7 @@ export const context = {
       const due = next.due ? "The next automatic review is due now." : `The next automatic review is due ${when(next.at)} or after ${next.tasks_remaining} more finished ${next.tasks_remaining === 1 ? "task" : "tasks"}, whichever comes first.`;
       return `<section class="card stack" aria-labelledby="context-review-title"><h2 id="context-review-title">Review this project</h2>
         ${active ? `<p role="status">${esc(active)}</p>` : ""}<p>${esc(last)}</p><p class="soft">${esc(due)}</p>
-        <p class="hint">Review notes, rules, agents and skills. Suggested rule and skill changes appear under Waiting for you.</p>
+        <p class="hint">Review notes, rules, skills and reviewer agents. Suggestions appear under Waiting for you.</p>
         <div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>Review this project now</button></div></section>`;
     },
     scorecard(scorecard) {
