@@ -74,6 +74,14 @@ test('skills need three exact steps and task text about the procedure or a comma
   assert.equal(checkSuggestion(script, scriptRuns, [], '', skill.name)?.evidence.length, 3);
 });
 
+test('a command with a file argument counts as one skill reference', () => {
+  for (const command of ['node --test test/file-size.test.ts', 'node --check answer.js']) {
+    const proposal = { ...skill, after: front(skill.name, `1. Run \`${command}\`.\n2. Run npm test.\n3. Close the guide.`) };
+    const singleCheck = ['one', 'two'].map(id => row(id, { files: [], signals: [{ kind: 'procedure', text: `Ran ${command}.` }] }));
+    assert.equal(checkSuggestion(proposal, singleCheck, [], '', skill.name), undefined);
+  }
+});
+
 test('reviewers need three tasks about their defect or review location and a concrete brief', () => {
   const unrelated = history.map(task => ({ ...task, files: ['src/scroll.ts'], signals: [{ kind: 'review' as const, text: 'Scrolling skips range labels.' }] }));
   assert.equal(checkSuggestion(agent, unrelated, [], '', agent.name), undefined);

@@ -136,7 +136,7 @@ function references(text: string) {
   const source = text.replace(/\b(?:e\.g|i\.e)\.?(?=\W|$)|\b(?:and\/or|read\/write)\b/gi, ' ');
   const paths = source.match(pathPattern) ?? [];
   const symbols = source.match(/\b(?:[a-z]+[A-Z]\w*|[A-Z]{2,}(?:_[A-Z\d]+)+|[A-Z][a-z]+[A-Z]\w*|[a-z]+_[a-z_]\w*|[\w.]+(?=\(\)))/g) ?? [];
-  const commands = (source.match(/\b(?:(?:npm|pnpm|yarn|bun) +run +[\w:.-]+|(?:node|npm|npx|pnpm|yarn|bun|git|make|python[\d.]*|ruby|bash|sh|swift|xcodebuild|gradle|docker|psql|sqlite3) +(?!run\b|sure\b|sense\b|the\b|a\b|an\b)[\w./-]+)(?: +--?[\w-]+)*/g) ?? [])
+  const commands = (source.match(/\b(?:(?:npm|pnpm|yarn|bun) +run +[\w:.-]+|(?:node|npm|npx|pnpm|yarn|bun|git|make|python[\d.]*|ruby|bash|sh|swift|xcodebuild|gradle|docker|psql|sqlite3) +(?!run\b|sure\b|sense\b|the\b|a\b|an\b)[\w./-]+)(?: +(?:--?[\w-]+|(?:[\w.-]+\/)+[\w.-]+\/?|[\w-]+\.[a-zA-Z][a-zA-Z\d]{0,9}\b))*/g) ?? [])
     .map(command => command.replace(/\.$/, ''));
   const marked = [...source.matchAll(/`([a-zA-Z_]\w*)`|`(just +[\w:-]+(?: +[\w./=-]+)*)`/g)]
     .map(m => m[1] ?? m[2]).filter(ref => !generic.has(ref.toLowerCase()) && !/^just +(?:make|read|use)\b/.test(ref));
