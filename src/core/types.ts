@@ -115,6 +115,7 @@ export interface Project {
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   plan_critic?: boolean;
   research_web?: boolean; research_budget?: Budget;
+  research_team?: boolean;
   effort_trial?: { step: 'plan' | 'code' | 'review'; effort?: Effort; started: string; id?: string; category?: Category; arms?: [ModelRule, ModelRule] };
   auto_tune?: boolean;
 }
@@ -146,6 +147,18 @@ export interface ResearchReport {
   verdicts?: { item: string; verdict: 'Confirmed' | 'Wrong' | 'Unproven'; reason: string }[];
   proposals: { title: string; request: string; size: Task['size']; finding: number; alternative?: boolean; order_reason?: string }[]; flags: string[];
   feature_name?: string; suggestion_note?: string;
+}
+export type TeamChoice = 'auto' | 'one' | 'team';
+export interface ResearchPart {
+  question: string; areas: string[]; reason: string;
+  state: 'starting' | 'running' | 'done' | 'failed' | 'withdrawn' | 'skipped';
+  run?: number; model?: string; answer?: string; findings?: string[]; tokens?: number; agent_ms?: number;
+}
+export interface ResearchTeam {
+  kind: 'deep' | 'research'; reason: string; cap: number; parts: ResearchPart[];
+  phase: 'split' | 'parts' | 'report' | 'finished'; started: number; after_run: number; spent_before: number;
+  split_run?: number; reconcile?: boolean; automatic_second_opinion?: boolean;
+  tokens_total: number; tokens_overhead: number; agent_ms: number; elapsed_ms: number;
 }
 export type ReviewGate = 'review' | 'security';
 export interface Ruling {
@@ -195,6 +208,7 @@ export interface Task {
   from_research?: string;
   deep_review?: ModelRule;
   second_opinion?: ModelRule;
+  team?: ResearchTeam; team_choice?: TeamChoice;
   suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
   suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };
@@ -276,6 +290,7 @@ export interface TaskInput {
   also_read?: string[];
   title: string; request: string; lane?: Task['lane']; feature?: string; from_branch?: string;
   category?: Task['category']; kind?: Task['kind']; deep_review?: boolean; second_opinion?: boolean; backlog?: boolean;
+  team_choice?: TeamChoice;
   after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira';
   proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'];
 }

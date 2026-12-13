@@ -322,7 +322,17 @@ async function writeDemo(destination: string) {
       const note = `research/${task.id}.md`;
       const content = renderResearch(report, { date: new Date().toISOString().slice(0, 10), model: 'Demo', task: task.id });
       await store.writeNote('field-guide', note, content);
-      await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
+      await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note },
+        ...(!alternatives ? { team: {
+          kind: 'research', cap: 3, phase: 'finished', reason: 'Foreman found three independent parts of the offline reading flow.',
+          started: Date.now() - 43_000, after_run: 0, split_run: 1, spent_before: 0, reconcile: true,
+          tokens_total: 22_400, tokens_overhead: 8_000, agent_ms: 72_000, elapsed_ms: 43_000,
+          parts: report.findings.map((finding, index) => ({
+            question: finding.title + '?', areas: [['downloads', 'reader', 'tests'][index]], reason: 'This part can be checked on its own.',
+            state: 'done', run: index + 2, model: 'Demo model', answer: finding.detail, findings: ['See offline.md.'], tokens: 4800, agent_ms: 16_000,
+          })),
+        } } : {}),
+      }));
     }
     for (const [variant, title, status, detail] of [
       ['installed', 'Check the installed photo labels at launch', 'passed', 'The app stayed open for 20 seconds.'],
@@ -433,6 +443,8 @@ async function writeDemo(destination: string) {
       await atomicWrite(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'field-guide', at: new Date().toISOString(),
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
+    await store.createTask('field-guide', { title: 'Review downloaded map storage', kind: 'research', backlog: true,
+      request: 'Where do saved maps live and when is a downloaded map replaced?' });
     await seedTuning(store, now);
     if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
     else console.log(`Created demo tasks across two projects in ${store.root}.`);

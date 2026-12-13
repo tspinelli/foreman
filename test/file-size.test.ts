@@ -5,11 +5,11 @@ import test from 'node:test';
 
 const byteLimits: Record<string, number> = {
   'src/core/store.ts': 89842,
-  'src/server/app.ts': 92061,
+  'src/server/app.ts': 92079,
   'src/ui/app.js': 140425,
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 92600,
-  'src/worker/index.ts': 132176,
+  'src/worker/index.ts': 131434,
 };
 
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.

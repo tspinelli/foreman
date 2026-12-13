@@ -62,7 +62,7 @@ import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
-import { pairedResearch, pairedResearchChoice, saveReport, storeResearchReport, researchRule, researchWithRetry, SECOND_OPINION_QUESTION } from './second-opinion.ts';
+import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
@@ -70,9 +70,10 @@ import { checkPages, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, batchWait, carry, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
-import { planFindings, object, batchPlan } from '../core/validation.ts';
+import { planFindings, object } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
 import { dependencyIds, planSentBack, planWithRetry, validatePlan } from './plan-answer.ts';
+import { claimRun, reportRuns, runResearch, teamAttemptBudget, withdrawTeamTurn, type TeamTurn } from './team.ts';
 import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork } from './agent-network.ts';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
 
@@ -129,7 +130,7 @@ export interface Context {
   id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean; tests: boolean };
   spent: number; testsSpent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
-  reask?: { session: string; text: string };
+  reask?: { session: string; text: string }; teamTurn?: TeamTurn;
 }
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
@@ -501,9 +502,9 @@ export class Worker {
     const context = await promptContext(this.store, project, root);
     let prompt = `FOREMAN_STEP: chat\n${instruction}\n${await chatSuggestionInstruction(this.store)}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. ${readCurrent ? 'Read the current checkout without changing it.' : 'Stay inside this worktree; never touch the owner checkout.'} No dependency changes without saying so. Never read or print credentials.\n${guidance}${troubleshootingPrompt(extraRead)}\n${controls}\n${sources}\n${context.rulePrefix}\n\n${context.index}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
     prompt += `\n\n${agentBuildBoundary}`;
-    const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
+    const numbers = task ? [] : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
     const receipt: RunReceipt = { ...rule, ...(choice.why ? { fallback: { from: (preferred.agent + ' ' + preferred.model).trim(), reason: availability[preferred.agent].problem ?? 'limit' } } : {}), context_bytes: context.bytes, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
-    const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
+    const transcript = task ? await claimRun(this.store, id, receipt, prompt) : await this.store.writeChatRun(scope, id, receipt, prompt);
     this.store.changes.emit('change', { path: transcript, activity: { id, text: 'Thinking about your message.' } });
     const turn = new AbortController();
     let writes = Promise.resolve();
@@ -1100,37 +1101,14 @@ export class Worker {
     await this.#save(ctx, t => ({ ...t, agent_note: decision.report, report_finding: finding }));
   }
   async #research(ctx: Context, project: Project, task: Task): Promise<void> {
-    if (task.worker?.pause) task = await this.#save(ctx, t => { delete t.worker!.pause; return t; });
-    if (task.state === 'inbox' || task.state === 'queued') task = await this.#move(ctx, 'research');
-    if (task.state !== 'running') return;
-    if (!task.worktree) {
-      const settings = await this.store.readSettings();
-      const base = (await latestTaskBase(project, task, ctx.controller.signal)).commit;
-      const tree = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id);
-      await mkdir(dirname(tree), { recursive: true });
-      await git(project.repo, ['worktree', 'add', '--detach', tree, base], ctx.controller.signal);
-      task = await this.#save(ctx, t => ({ ...t, base, worktree: tree }));
-    }
-    task = await this.#freshStart(ctx, project, task);
-    task = await this.#copyFromBranch(ctx, task);
-    await mkdir(join(this.store.root, 'projects', project.id, 'notes'), { recursive: true });
-    if (task.kind === 'batch') {
-      const planned = batchPlan(await this.#agent(ctx, project, 'plan', await workdir(task.worktree!, project.subdir)), task.batch!.items);
-      await this.#save(ctx, t => ({ ...t, batch: { ...t.batch!, ...planned } }));
-      await this.#move(ctx, 'report-ready');
-      return;
-    }
-    while (!task.second_opinion || !task.research?.report || task.research.follow_up) {
-      const report = await researchWithRetry(async () => this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
-      if (task.research?.follow_up === SECOND_OPINION_QUESTION && !report.verdicts) throw new ForemanError('The second opinion did not include verdicts.');
-      task = await this.#save(ctx, await storeResearchReport(this.store, project, task, report));
-      if (task.research?.follow_up !== SECOND_OPINION_QUESTION) break;
-    }
-    await this.#move(ctx, 'report-ready');
+    await runResearch({ store: this.store, save: this.#save.bind(this), agent: this.#agent.bind(this),
+      attempt: this.#agentAttempt.bind(this, undefined), event: this.#event.bind(this), move: this.#move.bind(this),
+      freshStart: this.#freshStart.bind(this), copyFromBranch: this.#copyFromBranch.bind(this) }, ctx, project, task);
   }
   async #agent(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     let previous: RunReceipt | undefined;
-    const latestRuns = await this.store.readRuns(ctx.id);
+    const runs = await this.store.readRuns(ctx.id);
+    const latestRuns = step === 'research' ? reportRuns(await this.#task(ctx), runs) : runs;
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
     for (;;) {
       const message = (await this.store.readChat('task', ctx.id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
@@ -1150,12 +1128,12 @@ export class Worker {
     const judging = step === 'arbiter' || step === 'critic';
     const configuredStep = step === 'arbiter' || step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
     const trialStep = configuredStep === 'security' ? 'review' : configuredStep === 'research' ? 'plan' : configuredStep;
-    if (!task.deep_review && !judging && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
+    if (!ctx.teamTurn && !task.deep_review && !judging && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
     const category = taskCategory(task).category;
     const trialRule = !judging && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
-    let rule = (step === 'research' ? researchRule(task) : undefined) ?? trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
-    const paired = step === 'research' && pairedResearch(task);
+    let rule = ctx.teamTurn?.rule ?? (step === 'research' ? researchRule(task) : undefined) ?? trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
+    const paired = Boolean(ctx.teamTurn) || step === 'research' && pairedResearch(task);
     const categoryRules = [project.model_rules_by_category?.[category], settings.model_rules_by_category?.[category]];
     let categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(rule));
     const originalExtra = extra;
@@ -1217,7 +1195,8 @@ export class Worker {
       }
     }
     const block = availability[rule.agent];
-    const capacity = capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category);
+    if (ctx.teamTurn && (block.problem || block.atCapacity)) withdrawTeamTurn(ctx);
+    const capacity = !ctx.teamTurn ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
     if (capacity && 'stuck' in capacity) throw new Error(capacity.stuck);
     const choice: ReturnType<typeof usableRule> = capacity ?? (paired ? pairedResearchChoice(rule, block)
       : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs));
@@ -1240,10 +1219,10 @@ export class Worker {
     rule = selected;
     const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
       : rule.model !== author.model ? 'other-model' : 'fresh-session';
-    if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
-    if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
+    if (!ctx.teamTurn && !instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
+    if (task.worktree && !ctx.teamTurn) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, project, task);
-    if (task.worktree) await shareFiles(project, task.worktree, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), task, this.store);
+    if (task.worktree && (!ctx.teamTurn || ctx.teamTurn.split || ctx.teamTurn.opinion)) await shareFiles(project, task.worktree, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), task, this.store);
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};
@@ -1252,7 +1231,8 @@ export class Worker {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
       else extra = await fittedDiff(this.#reviewHost(), ctx, project, promptTask, step, extraRead);
     }
-    let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence, ctx.controller.signal);
+    const filesOnly = ctx.teamTurn && !ctx.teamTurn.opinion;
+    let prompt = await promptFor(this.store, filesOnly ? { ...project, research_web: false } : project, promptTask, step, extra, extraRead, context_bytes, independence, ctx.controller.signal);
     if (continuation && independence !== 'fresh-session') {
       prompt += `\nConversation history:\n${(await this.store.chatConversation('task', ctx.id)).messages.map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
@@ -1262,12 +1242,12 @@ export class Worker {
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
     const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
-      run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
-    await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
+      run: 0, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
+    const transcript = await claimRun(this.store, ctx.id, receipt, prompt);
+    await ctx.teamTurn?.claimed?.(receipt);
     if (escalation) await this.#event(ctx.id, 'escalated', `Retrying on ${rule.model}, ${effort.requested} effort because ${escalation.reason}.`);
     const taskDir = dirname(await this.store.taskFile(ctx.id));
-    const transcript = join(taskDir, 'runs', String(receipt.run), 'transcript.jsonl');
-    const budget = agentAttemptBudget(ctx, task, receipt);
+    const budget = (ctx.teamTurn ? teamAttemptBudget : agentAttemptBudget)(ctx, task, receipt);
     const edited = new Set<string>();
     let activityWrites = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
@@ -1304,17 +1284,17 @@ export class Worker {
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       const reask = ctx.reask;
       if (reask) { prompt += reask.text; await this.store.writeRun(ctx.id, receipt, { prompt }); }
-      const probes = step === 'research';
+      const probes = step === 'research' && !filesOnly;
       let earlier = { input: 0, cached: 0, output: 0 };
       const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await budget.run(rule.agent, initialSnapshot, async () => runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
-        onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
+        onWait: async reason => { if (ctx.teamTurn) withdrawTeamTurn(ctx); ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: budget.onRunning,
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
-        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(receipts, rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: turn.web, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(reportRuns(task, receipts), rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: ctx.teamTurn || probes ? turn.web : undefined, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
         ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),
-        onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
+        onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); await ctx.teamTurn?.started?.(); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
           if (!turn.fresh) receipt.session_id = parser.sessionId;
@@ -1355,7 +1335,7 @@ export class Worker {
       if (!instructionsOnly && (step === 'code' || step === 'fix')) handOver = testRunHandOver(answer);
       if (limit && !handOver && !outcome.parser.pause) throw new SandboxBlocked(limit, outcome.parser.final);
       if (!outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined)
+        if (!ctx.teamTurn && !instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined)
           rerun = await this.#dependsOn(ctx, project, task, answer.depends_on, !dependencyRetry);
         if (!rerun && !instructionsOnly && step === 'code' && answer?.decision && !projectMismatch(answer) && await answerApprovedDecision(this.store, await this.#task(ctx), answer.decision)) rerun = 'approved-decision';
       }
@@ -1423,6 +1403,8 @@ export class Worker {
       if (failure.kind === 'auth') await this.store.pauseChat(rule.agent, { kind: failure.kind, until: failure.until ?? since + 15 * 60000, since });
     }
     if (!outcome || failure) {
+      if (ctx.teamTurn?.opinion && failure?.kind === 'limit') withdrawTeamTurn(ctx, 'the other provider reached its limit');
+      if (ctx.teamTurn) throw new Error('The research turn was unavailable.');
       const current = await this.store.readSettings();
       const state = await routingState(this.store, current, rule, reviewing);
       const retry: ReturnType<typeof usableRule> = paired ? pairedResearchChoice(rule, state[rule.agent])

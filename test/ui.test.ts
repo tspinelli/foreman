@@ -8,7 +8,8 @@ import { testsBudgetStop } from '../src/core/stuck-reasons.ts';
 import type { Task, TaskEvent } from '../src/core/types.ts';
 import { confirmAction } from '../src/ui/confirm-dialog.js';
 import { imagePreview } from '../src/ui/chat.js';
-import { researchPage } from '../src/ui/page-research.js';
+import { researchPage, wireTeamChoice } from '../src/ui/page-research.js';
+import { projectTeamField } from '../src/ui/team.js';
 import { acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import { retryNote } from '../src/ui/stop-actions.js';
 import { bindBacklog } from '../src/ui/backlog-rows.js';
@@ -770,7 +771,7 @@ test('Project settings give every existing field one home across six sections', 
     'const setupModule = { retentionField }; ({ projectPanels, projectFields, sections, anchors })',
   ].join('\n'), {
     store: { overview: {} }, pcOf: () => 'blue', PROJECT_COLORS: ['blue'], testFileLimits: [1, 2],
-    jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String, lowRiskSettingsHost,
+    jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String, lowRiskSettingsHost, projectTeamField,
   });
   const project = { id: 'trial', name: 'Trial', base: 'main' };
   const branches = ['main', 'next'];
@@ -781,7 +782,7 @@ test('Project settings give every existing field one home across six sections', 
     checks: ['pf-g-types', 'pf-g-tests', 'pf-build-enabled', 'pf-g-sens'],
     release: ['pf-try', 'pf-release', 'pf-release-checks', 'pf-release-style', 'pf-exports'],
     connections: ['pf-jira-connection', 'pf-jira', 'pf-tg-connection'],
-    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'low-risk-settings', 'project-model-table', 'project-tuning', 'kind-models'],
+    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'pf-research-team', 'low-risk-settings', 'project-model-table', 'project-tuning', 'kind-models'],
     preparation: ['pf-setup-review', 'pf-packages', 'pf-share', 'pf-rules', 'pf-map'],
   };
   const nav = settingsNav(render.sections, 'Project settings sections');
@@ -1364,7 +1365,7 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   const requestBodies: string[] = [];
   let submit: (event: { preventDefault(): void }) => Promise<void>;
   const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-pictures-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options',
-    'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review', 'c-second-field', 'c-second-opinion',
+    'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review', 'c-second-field', 'c-second-opinion', 'c-team-choice',
     'c-also-field', 'c-backlog', 'c-after-sum', 'c-links'].map(id => [id, {
     value: '', textContent: '', placeholder: '', checked: false, hidden: ['c-extra', 'c-deep-field', 'c-second-field'].includes(id),
     querySelectorAll: () => id === 'c-also-field' && also.checked ? [also] : [],
@@ -1446,11 +1447,14 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(fields['c-title'].value, 'Which library version should we use?');
   for (kind of ['change', 'research']) {
     fields['c-title'].value = 'Read another project';
+    fields['c-team-choice'].value = 'team';
     also.checked = true;
     listeners.get(kind)!();
     assert.equal(fields['c-also-field'].hidden, false);
     await submit!({ preventDefault() {} });
-    assert.deepEqual(JSON.parse(requestBodies.at(-1)!).also_read, ['other']);
+    const body = JSON.parse(requestBodies.at(-1)!);
+    assert.deepEqual(body.also_read, ['other']);
+    assert.equal(body.team_choice, kind === 'research' ? 'team' : undefined);
     assert.equal(also.checked, false);
   }
 });
@@ -1794,7 +1798,7 @@ test('research page uses task styling, live history and usage without note metad
   const start = source.indexOf('    paint(immediate', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
-    bind() {}, api() {}, researchModule: { researchPage }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, api() {}, researchModule: { researchPage, wireTeamChoice }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,

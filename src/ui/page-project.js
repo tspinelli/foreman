@@ -1,3 +1,4 @@
+import { agentsField } from "./team.js";
 import { projectTabs } from "./project-tabs.js";
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, paintNav } from "./app.js";
 import { needsRow, snoozed } from "./needs-row.js";
@@ -18,7 +19,8 @@ function projectComposer(branchOptions, otherProjects) {
       <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p>
       <p class="hint" id="c-pictures-hint" hidden></p>
       <div id="c-deep-field" hidden><label class="pick"><input type="checkbox" id="c-deep-review" aria-describedby="c-deep-hint"> Deep review</label>
-        <p class="hint" id="c-deep-hint">Use the strongest available model for a thorough review.</p></div>
+        <p class="hint" id="c-deep-hint">Use the strongest available model for a thorough review.</p>
+        ${agentsField("c-team-choice")}</div>
       <div id="c-second-field" hidden><label class="pick"><input type="checkbox" id="c-second-opinion" aria-describedby="c-second-hint"> Second opinion</label>
         <p class="hint" id="c-second-hint">A model from another provider checks the first report against the code. This gets one extra Deep review allowance.</p></div>
       <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div>
@@ -152,6 +154,7 @@ export const project = {
       title.addEventListener("input", updatePictures);
       details.addEventListener("input", updatePictures);
       const deepReview = document.getElementById("c-deep-review");
+      const teamChoice = document.getElementById("c-team-choice");
       const secondOpinion = document.getElementById("c-second-opinion");
       const secondField = document.getElementById("c-second-field");
       const updateSecondOpinion = this.updateSecondOpinion = () => {
@@ -226,7 +229,7 @@ export const project = {
           const research = researchSelected();
           await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: {
             ...featuresModule.taskBranchFields(feature), title: title.value.trim(), request: req.value,
-            ...(research ? { kind: "research", deep_review: deepReview.checked, second_opinion: !secondField.hidden && secondOpinion.checked }
+            ...(research ? { kind: "research", team_choice: teamChoice.value, deep_review: deepReview.checked, second_opinion: !secondField.hidden && secondOpinion.checked }
               : { lane: form.querySelector("#c-lane").value || undefined }),
             attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog",
             also_read: selectedAlso().map(input => input.value),
@@ -238,6 +241,7 @@ export const project = {
           updateAfter(); after.open = false;
           featuresModule.resetTaskBranches(feature); title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles();
           deepReview.checked = false;
+          teamChoice.value = "auto";
           updateSecondOpinion();
           options.open = false;
           expand(false);

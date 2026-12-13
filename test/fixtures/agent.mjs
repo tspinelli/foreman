@@ -118,6 +118,14 @@ if (prompt.startsWith('Probe background sleep')) {
 } else if (step === 'feature_message') {
   if (prompt.includes('feature-message-fails')) process.exit(1);
   done({ subject: 'Background Assets: answer fix', lines: ['Answer: fixed'] });
+} else if (step === 'research' && /^FOREMAN_RESEARCH_(SPLIT|PART):/m.test(prompt)) {
+  if (claude && args[args.indexOf('--tools') + 1] !== 'Read,Glob,Grep') throw new Error('A team turn must have read-only file tools.');
+  if (!claude && (!args.includes('shell_tool') || !args.includes('web_search="disabled"'))) throw new Error('A team turn must have no shell or web.');
+  if (prompt.includes('FOREMAN_RESEARCH_SPLIT:')) done({ parts: prompt.includes('team-scenario') ? [
+    { question: 'What is exported?', areas: ['answer.js'], reason: 'The module defines the current answer.' },
+    { question: 'What does the test expect?', areas: ['answer.test.js'], reason: 'The test states its own expectation.' },
+  ] : [] });
+  else done({ short_answer: 'Read the assigned file.', findings: ['The assigned file records the value.'] });
 } else if (step === 'research') {
   if (prompt.includes('inspect-landed-file') && readFileSync('landed.txt', 'utf8') !== 'landed') throw new Error('Missing landed code');
   const web = !prompt.includes('You have no web access');
@@ -135,7 +143,7 @@ if (prompt.startsWith('Probe background sleep')) {
     { item: 'Current answer | answer.js', verdict: 'Confirmed', reason: 'The export is zero.' },
     { item: 'Fix answer', verdict: 'Unproven', reason: 'The expected value needs checking.' },
   ] : undefined;
-  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', confidence: { level: 'High', basis: 'The export is explicit.' }, method: 'Read the answer module.', looked_at: ['answer.js, line 1'], findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [], verdicts });
+  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', confidence: { level: !secondOpinion && prompt.includes('team-scenario') ? 'Low' : 'High', basis: 'The export is explicit.' }, method: 'Read the answer module.', looked_at: ['answer.js, line 1'], findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [], verdicts });
 } else if (step === 'map') {
   const folders = JSON.parse(prompt.match(/Describe only these folders: (\[[^\n]*\])\. Return an areas object/)?.[1] ?? '[]');
   done({ summary: 'Fixture map description.', proposals: [], areas: Object.fromEntries(folders.map(folder => [folder, 'Fixture area description for ' + folder + '.'])) });

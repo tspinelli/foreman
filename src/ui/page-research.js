@@ -2,7 +2,10 @@ import { actionArea, ownerTurn, turnCopy } from "./action-area.js";
 import { taskFeatureControls, taskFeatureName, taskFeatureStatus } from "./features.js";
 import { runningActionRow, stageRail, stopDetails, taskHeading } from "./stage-rail.js";
 import { suggestionList } from "./suggested-tasks.js";
+import { researchTeamCard, waitingTeamField } from "./team.js";
 import { deepReviewLabel } from "./view-helpers.js";
+
+export { wireTeamChoice } from "./team.js";
 
 export function researchPage(page, {
   esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
@@ -23,8 +26,9 @@ export function researchPage(page, {
   const extra = (t.jira_key ? `<span>${esc(t.jira_key)}</span>` : "") + (t.deep_review ? `<span>${esc(deepReviewLabel(t))}</span>` : "");
   return `${taskHeading(t, trail([`/p/${t.project}`, projectName(t.project)]), { esc, projectName, featureName, stateWord, stateClass }, extra)}
     ${turn ? progress + actionArea({ ...turnCopy(t, { stop, reason }), turn, body: agentNote(t) + stopDetails(t, stop, esc) + areaNotes.join(""), actions, more: backlogControls(t) + sideActions }) + howTo : ""}
-    ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}
     ${report ? reportAnswer(report, esc) : ""}
+    ${researchTeamCard(t)}${waitingTeamField(t)}
+    ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}
     ${turn ? "" : progress || `<div class="card stack"><p>${esc(reason)}</p>${agentNote(t)}${actionsHtml(t, { move: page.featureMove })}${backlogControls(t)}</div>`}
     ${turn ? "" : howTo}
     ${report ? reportDetails(t, report, { esc, md }) : ""}

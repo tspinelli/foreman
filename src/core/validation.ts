@@ -15,8 +15,10 @@ export function string(value: unknown, label: string): asserts value is string {
 export function taskCreationInput(input: Record<string, any>, title: string): TaskInput {
   const { request, attachments, lane, jira_key, kind, deep_review, second_opinion, backlog, links, after, from_branch, feature } = input;
   if (deep_review !== undefined && typeof deep_review !== 'boolean') throw new ForemanError('Choose whether to use Deep review.');
-  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, second_opinion, backlog: backlog === true, links, after, from_branch, feature, also_read: input.also_read };
+  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, second_opinion, backlog: backlog === true, links, after, from_branch, feature, also_read: input.also_read, team_choice: input.team_choice };
 }
+export const teamChoice = (value: unknown): value is Task['team_choice'] => value === 'auto' || value === 'one' || value === 'team';
+const validTeamChoice = (value: unknown, kind: unknown) => value === undefined || kind === 'research' && teamChoice(value);
 export const alsoReadError = 'Choose projects from the list for Also read.';
 export function taskCreationKind(input: TaskInput, prepared: boolean): void {
   if (input.also_read !== undefined && (!strings(input.also_read) || input.also_read.length > 10)) throw new ForemanError(alsoReadError);
@@ -24,6 +26,7 @@ export function taskCreationKind(input: TaskInput, prepared: boolean): void {
   if (input.deep_review && input.kind !== 'research') throw new ForemanError('Deep review is only for research tasks.');
   if (input.second_opinion !== undefined && typeof input.second_opinion !== 'boolean') throw new ForemanError('Choose whether to use Second opinion.');
   if (input.second_opinion && !input.deep_review) throw new ForemanError('Turn on Deep review to use Second opinion.');
+  if (!validTeamChoice(input.team_choice, input.kind)) throw new ForemanError('Choose an Agents option for a research task.');
 }
 function validFile(valid: boolean, name: string): void {
   if (!valid) throw new ForemanError(`The ${name} file has missing or invalid fields.`, 500, 'INVALID_FILE');
@@ -150,6 +153,7 @@ export const screenProofDeviceRequired = 'The command must name the simulator wi
 const screenProofPolicy = (value: unknown) => object(value) && typeof value.enabled === 'boolean' && typeof value.command === 'string';
 
 export function validateProjectInput(candidate: Project) {
+  if (candidate.research_team !== undefined && typeof candidate.research_team !== 'boolean') throw new ForemanError('Choose whether Foreman may use research teams.');
   if (candidate.xcode_cache !== undefined && typeof candidate.xcode_cache !== 'boolean') throw new ForemanError('Choose whether to use the Xcode compilation cache.');
   const proof = candidate.screen_proof;
   if (proof !== undefined) {
@@ -186,6 +190,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');
   validFile(value.plan_critic === undefined || typeof value.plan_critic === 'boolean', 'plan check setting');
   validFile(value.research_web === undefined || typeof value.research_web === 'boolean', 'research web setting');
+  validFile(value.research_team === undefined || typeof value.research_team === 'boolean', 'research team setting');
   validFile(value.research_budget === undefined || budget(value.research_budget) && value.research_budget.minutes > 0 && value.research_budget.tokens > 0, 'research budget');
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
@@ -324,7 +329,10 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.kind === undefined || value.kind === 'research' || value.kind === 'batch' && object(value.batch) && strings(value.batch.items), 'task kind');
   validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
   validFile(value.deep_review === undefined || value.kind === 'research' && modelRule(value.deep_review), 'task deep review');
-  validFile(value.second_opinion === undefined || value.deep_review && modelRule(value.second_opinion) && value.second_opinion.agent !== value.deep_review.agent, 'task second opinion');
+  validFile(value.second_opinion === undefined || value.deep_review && modelRule(value.second_opinion) &&
+    (value.team?.automatic_second_opinion || value.second_opinion.agent !== value.deep_review.agent), 'task second opinion');
+  validFile(validTeamChoice(value.team_choice, value.kind), 'task Agents choice');
+  validFile(value.team === undefined || value.kind === 'research' && researchTeamFile(value.team), 'task research team');
   validFile(value.mismatch === undefined || object(value.mismatch) && ['project', 'reason'].every(key => typeof value.mismatch[key] === 'string' && value.mismatch[key].trim()) && (value.mismatch.handoff === undefined || typeof value.mismatch.handoff === 'string'), 'task mismatch');
   validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');
   if (value.research?.report !== undefined) researchReport(value.research.report);
@@ -386,6 +394,21 @@ export function mergeModelRules(previous: any, input: any, catalog: ModelCatalog
 }
 
 export class InvalidResearchReport extends ForemanError {}
+
+function researchTeamFile(value: unknown) {
+  const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+  return object(value) && ['deep', 'research'].includes(value.kind) && typeof value.reason === 'string' &&
+    ['split', 'parts', 'report', 'finished'].includes(value.phase) &&
+    ['cap', 'started', 'after_run', 'spent_before', 'tokens_total', 'tokens_overhead', 'agent_ms', 'elapsed_ms'].every(key => count(value[key])) &&
+    (value.split_run === undefined || count(value.split_run)) &&
+    ['reconcile', 'automatic_second_opinion'].every(key => value[key] === undefined || typeof value[key] === 'boolean') &&
+    Array.isArray(value.parts) && value.parts.length <= value.cap && value.parts.every(part => object(part) &&
+      typeof part.question === 'string' && typeof part.reason === 'string' && strings(part.areas) &&
+      ['starting', 'running', 'done', 'failed', 'withdrawn', 'skipped'].includes(part.state) &&
+      ['run', 'tokens', 'agent_ms'].every(key => part[key] === undefined || count(part[key])) &&
+      ['model', 'answer'].every(key => part[key] === undefined || typeof part[key] === 'string') &&
+      (part.findings === undefined || strings(part.findings)));
+}
 
 /** Reject malformed reports; preserve source gaps as visible warnings. Finding references are one-based. */
 export function researchReport(value: any): import('./types.ts').ResearchReport {

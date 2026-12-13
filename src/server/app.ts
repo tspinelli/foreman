@@ -23,6 +23,7 @@ import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kin
 import { fileAccess } from '../core/shared.ts';
 import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
+import { createWithTeamChoice, saveTaskTeam } from './team.ts';
 import { checkProvider, providerLines, providerNotices, providerView, researchOptions } from './providers.ts';
 import { providerState } from '../worker/providers.ts';
 import { useLearnedRules } from '../worker/learned-rules.ts';
@@ -667,7 +668,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
       const projectId = match[1];
       const taskInput = taskCreationInput(input, infer ? fallbackTitle(input.request) : input.title);
-      const create = () => store.createTask(projectId, taskInput);
+      const create = () => createWithTeamChoice(store, projectId, taskInput);
       const task = input.plan_follow_up === true && input.backlog === true && Array.isArray(input.links) && input.links.length === 1
         ? await withLock('plan-follow-up:' + projectId, async () => {
           const matches = await store.listTaskSummaries(projectId, t =>
@@ -772,6 +773,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         return task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task;
       }) });
     }
+    if (method === 'PUT' && (match = path.match(/^\/api\/tasks\/([^/]+)\/team$/))) return send(res, { task: await saveTaskTeam(store, match[1], await body(req)) });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/research-tasks$/)) && method === 'POST') {
       return send(res, await suggestedTasks(store, 'task', match[1], 'research', '', await body(req)));
     }

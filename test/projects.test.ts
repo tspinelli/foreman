@@ -37,8 +37,9 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   await writeFile(join(repo, 'app', 'package.json'), JSON.stringify({ eslintConfig: {}, devDependencies: { jest: '1' } }));
   assert.deepEqual((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates, { types: 'npx tsc --noEmit', lint: 'npx eslint {files}', tests: 'npx jest --findRelatedTests {files} --passWithNoTests', tests_full: 'npx jest' });
   const input = { name: 'My App', repo, base: 'main', subdir: 'app', jira: { project: 'HELP' } };
-  const created = await json('/api/projects', 'POST', input);
+  const created = await json('/api/projects', 'POST', { ...input, research_team: false });
   assert.equal(created.status, 201); assert.equal(created.data.project.id, 'my-app');
+  assert.equal((await store.getProject('my-app')).research_team, false);
   assert.equal((await json('/api/projects', 'POST', input)).data.project.id, 'my-app-2');
   const cleared = await json('/api/projects/my-app-2', 'PUT', { jira: null });
   assert.equal(cleared.status, 200);
@@ -51,7 +52,8 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   assert.deepEqual((await json('/api/overview')).data.folders, [{ name: 'Clients', projects: [] }]);
   assert.equal((await json('/api/settings', 'PUT', { folders: [{ name: 'Clients', projects: [] }, { name: 'clients', projects: [] }] })).status, 400);
 
-  const updated = await json('/api/projects/my-app', 'PUT', { checks: ['npm test'], gates: suggested });
+  const updated = await json('/api/projects/my-app', 'PUT', { checks: ['npm test'], gates: suggested, research_team: true });
+  assert.equal((await store.getProject('my-app')).research_team, true);
   assert.deepEqual(updated.data.project.gates, suggested);
   assert.deepEqual(updated.data.project.checks, ['npm test']); assert.equal(updated.data.project.name, 'My App');
   assert.equal((await json('/api/projects/my-app', 'PUT', { base: 'absent' })).status, 400);

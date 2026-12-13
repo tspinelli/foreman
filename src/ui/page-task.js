@@ -320,6 +320,7 @@ export const task = {
         else document.getElementById("conversation").hidden = true;
         document.getElementById("diff-host").hidden = true;
         wireTaskEditor(t, () => this.refresh());
+        researchModule.wireTeamChoice(root, t, () => this.refresh());
         return;
       }
       const latestRetry = events.findLast(e => e.type === "escalated");

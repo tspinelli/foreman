@@ -1,3 +1,4 @@
+import { projectTeamField } from "./team.js";
 import { esc, store, pcOf, PROJECT_COLORS, jiraKeys, modelRuleFields, testFileLimits } from "./app.js";
 import { retentionField } from "./setup.js";
 
@@ -35,6 +36,7 @@ export function projectFieldGroups(pr, branches) {
     </div></details>` : ""}`,
     critic: `<div><label><input type="checkbox" id="pf-plan-critic" role="switch" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>`,
     research: `<label><input type="checkbox" id="pf-research-web" role="switch" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label><p class="hint">Allow research agents to consult online sources.</p>
+    ${projectTeamField(pr)}
     ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}
     <div class="two"><div><label for="pf-research-minutes">Research time limit (minutes)</label><input type="number" min="1" id="pf-research-minutes" value="${pr.research_budget?.minutes ?? 45}"><p class="hint">Limit the time available for a research run.</p></div><div><label for="pf-research-tokens">Research token limit</label><input type="number" min="1" id="pf-research-tokens" value="${pr.research_budget?.tokens ?? 2000000}"><p class="hint">Limit token use in a research run.</p></div></div>
     <p class="hint">Deep review has its own limit for all projects. Change it in <a href="/settings?section=agents">Settings under Agents and models</a>.</p>`,

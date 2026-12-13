@@ -518,7 +518,7 @@ async function executeAgent(options: {
     '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []),
-      ...(research && options.readonly && web ? ['-c', 'web_search="live"'] : probes ? ['-c', 'web_search="disabled"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(!shell ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+      ...(research && options.readonly && web ? ['-c', 'web_search="live"'] : probes || options.research && options.web === false ? ['-c', 'web_search="disabled"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(!shell ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && !probes && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
   if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',

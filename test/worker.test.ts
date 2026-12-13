@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate, ResearchReport } from '../src/core/types.ts';
+import type { Gate, ResearchReport, ResearchTeam } from '../src/core/types.ts';
 import { renderResearch } from '../src/core/research.ts';
 import { existsSync } from 'node:fs';
 import { createServer } from '../src/server/app.ts';
@@ -141,8 +141,10 @@ test('a deep review uses its stored model and skips the project model trial', as
     effort_trial: { step: 'plan', arms: [trialRule, projectRule], started: f.task.created } });
   await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], deep_review: deepReview }));
   await f.start();
-  assert.equal((await f.state('ready')).trial_arm, undefined);
-  const run = (await f.store.readRuns(f.task.id)).find(run => run.step === 'research');
+  const ready = await f.state('ready');
+  assert.equal(ready.trial_arm, undefined);
+  assert.match(ready.team!.reason, /fewer than two independent areas/);
+  const run = (await f.store.readRuns(f.task.id)).find(run => run.step === 'research' && run.run !== ready.team?.split_run);
   assert.equal(run?.agent, deepReview.agent);
   assert.equal(run?.model, deepReview.model);
 });
@@ -174,7 +176,7 @@ test('scenario: a deep review runs one second opinion, including when the first 
     }
     await f.start();
     const ready = await f.state('ready');
-    const runs = (await f.store.readRuns(ready.id)).filter(run => run.step === 'research');
+    const runs = (await f.store.readRuns(ready.id)).filter(run => run.step === 'research' && run.run !== ready.team?.split_run);
     assert.deepEqual(runs.map(({ agent, model }) => ({ agent, model })), resumed ? [secondOpinion] : [deepReview, secondOpinion]);
     assert.equal(ready.research.follow_up, undefined);
     assert.deepEqual(ready.budget, combined);
@@ -189,6 +191,33 @@ test('scenario: a deep review runs one second opinion, including when the first 
     await until(readyEvents);
     assert.equal(await readyEvents(), 1);
   });
+});
+
+test('scenario: independent Deep review parts reconcile before an automatic second opinion', async t => {
+  const f = await fixture(t, 'team-scenario. What does the module export? What does the test expect?');
+  const deep = { agent: 'claude', model: 'fable' } as const;
+  const other = { agent: 'codex', model: 'gpt-6-astra' } as const;
+  await writeFile(await f.store.path('models.json'), JSON.stringify({ agents: { claude: [{ id: deep.model }], codex: [{ id: other.model }] } }));
+  await f.store.writeProject({ ...await f.store.getProject('trial'), research_web: false });
+  await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], deep_review: deep }));
+  await f.start();
+  const ready = await f.state('ready');
+  const team: ResearchTeam = ready.team!;
+  const runs = await f.store.readRuns(f.task.id);
+  assert.deepEqual(runs.map(run => run.run), [1, 2, 3, 4, 5]);
+  assert.deepEqual(team.parts.map(part => part.state), ['done', 'done']);
+  assert.deepEqual(team.parts.map(part => part.run).sort(), [2, 3]);
+  assert.equal(team.phase, 'finished');
+  assert.equal(team.split_run, 1);
+  const tokens = runs.map(run => run.tokens.input + run.tokens.output);
+  assert.equal(team.tokens_total, tokens.reduce((sum, count) => sum + count, 0));
+  assert.equal(team.tokens_overhead, tokens[0] + tokens[3]);
+  assert.equal((await f.store.readUsage()).filter(run => run.task === f.task.id).length, 5);
+  assert.match((await f.store.readRunFiles(f.task.id, 4)).prompt, /FOREMAN_RESEARCH_RECONCILE/);
+  assert.equal(team.automatic_second_opinion, true);
+  assert.deepEqual(ready.second_opinion, other);
+  assert.deepEqual(ready.budget, f.task.budget);
+  assert.equal(ready.research.report.verdicts.length, 2);
 });
 
 test('scenario: a review the provider rejects as too long stops with the too-large reason', async t => {
