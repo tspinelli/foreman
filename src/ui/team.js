@@ -49,7 +49,7 @@ const stateText = {
   done: "Finished",
   failed: "Could not finish",
   withdrawn: "Not run: no free slot",
-  skipped: "Covered in report",
+  skipped: "Left for the report agent",
 };
 const duration = ms => ms >= 60_000 ? `${Math.round(ms / 6_000) / 10} min` : `${Math.round(ms / 1000)} sec`;
 
@@ -60,7 +60,8 @@ export function researchTeamCard(task) {
   if (!team.parts.length && team.phase !== "split") return `<p class="hint">${esc(team.reason + opinion)}</p>`;
   const parts = team.parts.map((part, index) => {
     const interrupted = task.state !== "running" && ["starting", "running"].includes(part.state);
-    return `<li><strong class="prose">${esc(part.question)}</strong><span class="meta">${interrupted ? "Interrupted" : stateText[part.state]}</span>
+    const covered = part.state === "skipped" && team.phase === "finished" && task.research?.report;
+    return `<li><strong class="prose">${esc(part.question)}</strong><span class="meta">${interrupted ? "Interrupted" : covered ? "Covered in report" : stateText[part.state]}</span>
       <div class="sub prose">
         <p>${part.areas.map(area => `<code>${esc(area)}</code>`).join(", ")}${part.model ? ` (${esc(part.model)})` : ""}</p>
         ${part.answer ? `<p>${esc(part.answer)}</p>` : ""}

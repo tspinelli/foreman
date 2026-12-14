@@ -313,6 +313,7 @@ export interface RunReceipt {
   effort_requested?: Effort | null; effort_reported?: string | null;
   effort_source?: 'auto' | 'owner' | 'default' | 'trial' | 'escalation'; effort_reason?: string;
   process_pid?: number; process_identity?: string; process_started?: string;
+  first_process_started?: string;
   budget_epoch?: string; chat_step?: Step;
   exploration?: { reads: number; searches: number; edited?: boolean };
   notes_opened?: string[]; notes_index_chars?: number;

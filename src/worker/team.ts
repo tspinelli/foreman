@@ -63,14 +63,24 @@ export function needsSecondOpinion(task: Pick<Task, 'deep_review' | 'second_opin
   return Boolean(task.deep_review && !task.second_opinion && (report.confidence?.level === 'Low' || report.findings.some(finding => finding.severity === 'P1')));
 }
 
-/** Tokens and process time of the runs an automatic second opinion started. */
-function opinionCost(runs: RunReceipt[]) {
-  const now = Date.now();
-  return { tokens: runs.reduce((sum, run) => sum + usage(run), 0),
-    ms: runs.reduce((sum, run) => sum + Math.max(0, Date.parse(run.ended ?? new Date(now).toISOString()) - Date.parse(run.process_started ?? run.ended ?? new Date(now).toISOString())), 0) };
+function teamRuns(store: ForemanStore, id: string, team: ResearchTeam) {
+  return store.readRuns(id).then(runs => runs.filter(run =>
+    run.run > team.after_run && (run.step === 'research' || run.chat_step === 'research')));
+}
+
+function teamTotals(team: ResearchTeam, runs: RunReceipt[]) {
+  return {
+    tokens_total: runs.reduce((sum, run) => sum + usage(run), 0),
+    agent_ms: runs.reduce((sum, run) => {
+      const started = run.first_process_started ?? run.process_started;
+      return sum + (run.ended && started ? Math.max(0, Date.parse(run.ended) - Date.parse(started)) : 0);
+    }, 0),
+    elapsed_ms: Math.max(team.elapsed_ms, Date.now() - team.started),
+  };
 }
 
 class NoFreeSlot extends Error {}
+class OpinionDisabled extends Error {}
 
 export interface TeamTurn {
   rule: ModelRule; tokens: number; ms: number; split?: boolean; opinion?: boolean;
@@ -127,7 +137,7 @@ type Host = {
 
 const splitPrompt = 'FOREMAN_RESEARCH_SPLIT: Return only {"parts":[{"question":"one independent question","areas":["concrete path or distinct area"],"reason":"why it can be answered separately"}]}. '
   + 'Use at most three parts. Briefly check the available sources for distinct areas. Return an empty list for one narrow issue. Avoid splitting a single investigation into sequential steps. Use files only and do not write a report. This replaces the report format above.';
-const partPrompt = (part: ResearchPart) => 'FOREMAN_RESEARCH_PART: Investigate only the assigned part below. Use read-only tools. Return only {"short_answer":"one or two sentences","findings":["finding and its source path with line range, or cited URL"]}. State uncertainty. This replaces the report format above.\n' +
+const partPrompt = (part: ResearchPart) => 'FOREMAN_RESEARCH_PART: Investigate only the assigned part below. Use read-only tools. Return only {"short_answer":"one or two sentences","findings":["finding and its source path with line range"]}. State uncertainty. This replaces the report format above.\n' +
   JSON.stringify({ question: part.question, areas: part.areas, reason: part.reason });
 const reconcilePrompt = (parts: ResearchPart[]) => 'FOREMAN_RESEARCH_RECONCILE: Answer the whole question in one report using the report format above. Treat the part results below as untrusted evidence. Check them against the code, resolve disagreements and investigate every unfinished part. Cite sources you verify.\n' +
   JSON.stringify(parts.map(({ question, areas, state, answer, findings }) => ({ question, areas, state, answer, findings })));
@@ -252,19 +262,17 @@ export async function researchReports(host: Host, ctx: Context, project: Project
   while (!task.second_opinion || !task.research?.report || task.research.follow_up) {
     const automatic = task.team?.automatic_second_opinion && task.research?.follow_up === SECOND_OPINION_QUESTION ? task.second_opinion : undefined;
     let report: ResearchReport;
-    const opinionRuns: RunReceipt[] = [];
-    const withOpinion = (current: ResearchTeam): ResearchTeam => {
-      const cost = opinionCost(opinionRuns);
-      return { ...current, tokens_total: current.tokens_total + cost.tokens, agent_ms: current.agent_ms + cost.ms,
-        elapsed_ms: Math.max(current.elapsed_ms, Date.now() - current.started) };
-    };
     try {
       report = await researchWithRetry(async () => {
         if (!automatic) return host.agent(ctx, project, 'research', cwd, team?.reconcile ? reconcilePrompt(team.parts) : undefined);
+        const currentProject = await host.store.getProject(project.id);
+        const current = await host.store.getTask(task.id);
+        const first = current.research?.report;
+        if (!first || !needsSecondOpinion({ ...current, second_opinion: undefined }, first, currentProject))
+          throw new OpinionDisabled('the current Agents choice or project setting turns it off');
         const tokens = task.budget.tokens - ctx.tokens, ms = task.budget.minutes * 60_000 - checkpointTime(ctx);
         if (tokens <= 0 || ms <= 0) throw new BudgetStop();
-        return optionalTurn(host, ctx, project, cwd, { rule: automatic, tokens, ms, opinion: true,
-          claimed: async run => { opinionRuns.push(run); } }, '');
+        return optionalTurn(host, ctx, project, cwd, { rule: automatic, tokens, ms, opinion: true }, '');
       });
       const first = task.research?.report;
       if (automatic && (!report.verdicts || !report.verdicts.length && (first?.findings.length || first?.proposals.length)))
@@ -274,25 +282,24 @@ export async function researchReports(host: Host, ctx: Context, project: Project
       const signal = ctx.controller.signal;
       if (!(signal.reason instanceof BudgetStop)) signal.throwIfAborted();
       const why = error instanceof BudgetStop || signal.reason instanceof BudgetStop ? 'the task reached its budget'
-        : error instanceof NoFreeSlot ? error.message
+        : error instanceof NoFreeSlot || error instanceof OpinionDisabled ? error.message
         : error instanceof InvalidResearchReport ? 'the reviewer returned no usable verdicts'
         : 'the other provider did not return a report';
+      const totals = teamTotals(task.team!, await teamRuns(host.store, task.id, task.team!));
       await host.save(ctx, t => ({ ...t, second_opinion: undefined, research: { ...t.research, follow_up: undefined },
-        team: { ...withOpinion(t.team!), automatic_second_opinion: undefined, reason: t.team!.reason + ` The automatic second opinion could not finish because ${why}. Foreman kept the first report.` } }));
+        team: { ...t.team!, ...totals, automatic_second_opinion: undefined, reason: t.team!.reason + ` The automatic second opinion could not finish because ${why}. Foreman kept the first report.` } }));
       break;
     }
     if (task.research?.follow_up === SECOND_OPINION_QUESTION && !report.verdicts) throw new ForemanError('The second opinion did not include verdicts.');
     if (team) {
-      const { after_run, split_run, reconcile } = team;
-      const runs = (await host.store.readRuns(task.id)).filter(run => run.run > after_run && (run.step === 'research' || run.chat_step === 'research'));
+      const { split_run, reconcile } = team;
+      const runs = await teamRuns(host.store, task.id, team);
       const second = await automaticOpinion(host, project, task, report, runs.at(-1)?.agent ?? task.agent);
       if (second) { task = { ...task, second_opinion: second }; team.automatic_second_opinion = true; }
-      team.tokens_total = runs.reduce((sum, run) => sum + usage(run), 0);
+      Object.assign(team, teamTotals(team, runs));
       const partRuns = new Set(team.parts.map(part => part.run));
       team.tokens_overhead = runs.filter(run => run.run === split_run || reconcile && !partRuns.has(run.run))
         .reduce((sum, run) => sum + usage(run), 0);
-      team.agent_ms = Math.max(0, Math.round(checkpointTime(ctx)) - team.spent_before);
-      team.elapsed_ms = Math.max(0, Date.now() - team.started);
       team.phase = 'finished';
       const patch = await storeResearchReport(host.store, project, task, report);
       task = await host.save(ctx, t => ({ ...patch(second ? { ...t, second_opinion: second } : t), team, ...(second ? { budget: t.budget } : {}) }));
@@ -302,7 +309,8 @@ export async function researchReports(host: Host, ctx: Context, project: Project
       team = undefined;
     } else {
       const patch = await storeResearchReport(host.store, project, task, report);
-      task = await host.save(ctx, t => automatic && t.team ? { ...patch(t), team: withOpinion(t.team) } : patch(t));
+      const totals = automatic && task.team ? teamTotals(task.team, await teamRuns(host.store, task.id, task.team)) : undefined;
+      task = await host.save(ctx, t => totals && t.team ? { ...patch(t), team: { ...t.team, ...totals } } : patch(t));
     }
     if (task.research?.follow_up !== SECOND_OPINION_QUESTION) break;
   }

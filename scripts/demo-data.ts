@@ -334,6 +334,16 @@ async function writeDemo(destination: string) {
         } } : {}),
       }));
     }
+    const interruptedTeam = await store.createTask('field-guide', { title: 'Review how saved maps open offline', kind: 'research',
+      request: 'Check how saved maps are opened and which tests cover offline reading.' }, task => ({ ...task,
+      team: {
+        kind: 'research', cap: 3, phase: 'report', reason: 'The research stopped before the report was saved.',
+        started: Date.now(), after_run: 0, spent_before: 0, tokens_total: 0, tokens_overhead: 0, agent_ms: 0, elapsed_ms: 0,
+        parts: [{ question: 'Which tests cover opening saved maps?', areas: ['tests'], reason: 'The test coverage can be checked separately.', state: 'skipped' }],
+      },
+    }));
+    const interrupted = await store.transition(interruptedTeam.id, 'stuck', 'The research stopped before the report was saved.');
+    if (!interrupted.ok) throw new Error(interrupted.error.message);
     for (const [variant, title, status, detail] of [
       ['installed', 'Check the installed photo labels at launch', 'passed', 'The app stayed open for 20 seconds.'],
       ['choose', 'Choose a release build for the photo labels', 'skipped', 'Not set up: Set a release simulator build command in Project settings.'],
