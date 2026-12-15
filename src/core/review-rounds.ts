@@ -131,7 +131,7 @@ export function reviewDecisionChoices(round: Round): NonNullable<Task['decision'
     return [{
       label: 'Waive this finding: ' + scan[0],
       effect: 'The test change stays as it is and no longer blocks this task. No follow-up task is filed.' +
-        (sharedKey ? ' Applies to ' + finding.text.slice(scan[0].length + 2) : ''),
+        (scan[0].endsWith(' Fewer assertions') ? ' ' + finding.text : sharedKey ? ' Applies to ' + finding.text.slice(scan[0].length + 2) : ''),
       waive: [finding.id],
     }];
   });
@@ -139,7 +139,8 @@ export function reviewDecisionChoices(round: Round): NonNullable<Task['decision'
   const standard = reviewChoices.filter(choice => !choice.block_only || canNarrow);
   if (waivers.length + standard.length > 6) return [{
     label: 'Waive these ' + waivers.length + ' test-scan findings',
-    effect: 'Allow these test changes: ' + waivers.map(choice => choice.label.match(/W-[0-9a-f]{6}/)![0]).join(', ') + '.',
+    effect: 'Allow these test changes: ' + waivers.map(choice => choice.label.endsWith(' Fewer assertions')
+      ? round.findings.find(f => f.id === choice.waive[0])!.text : choice.label.match(/W-[0-9a-f]{6}/)![0]).join(', ') + '.',
     waive: waivers.flatMap(choice => choice.waive),
   }, ...standard];
   return [...waivers, ...standard];

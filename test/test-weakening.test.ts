@@ -2,9 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { reviewDecisionChoices, reviewRounds } from '../src/core/review-rounds.ts';
+import type { RunReceipt, Task, TaskEvent } from '../src/core/types.ts';
+import type { Context } from '../src/worker/index.ts';
+import { fittedDiff, runReview } from '../src/worker/reviews.ts';
+import { assertionFixInstructions, describeAssertionLoss } from '../src/worker/test-scan-detail.ts';
 import { fixture } from './worker-fixture.ts';
 import { testRisks } from '../src/worker/test-risk.ts';
-import { blocks, reviewFinding, weakenedTests } from '../src/worker/test-weakening.ts';
+import { blocks, legacyFindingText, reviewFinding, waivedRisk, weakenedTests } from '../src/worker/test-weakening.ts';
 
 const patch = (body: string, file = 'answer.test.ts') =>
   `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n${body}`;
@@ -57,6 +62,96 @@ test('a weakened test moved across files has no revert line evidence', () => {
   assert.equal(findings[0].kind, 'Weaker assertion');
   assert.equal(findings[0].file, 'new.test.ts');
   assert.equal(findings[0].removedLines, undefined);
+});
+
+const assertionLoss = () => {
+  const [f] = weakenedTests(patch(" test('loads the backup', () => {\n-  assert.equal(saved, true);", 'server/backup.test.js'));
+  f.assertionChange = { before: 7, after: 4, dropped: [f.line] };
+  f.description = describeAssertionLoss(f);
+  return { ...f, blocking: true };
+};
+
+test('the fix round gives assertion counts and both ways to clear the finding', () => {
+  const f = assertionLoss();
+  for (const original of [reviewFinding(f).text, legacyFindingText(f)]) {
+    const repair = assertionFixInstructions([f], original);
+    assert.match(repair, /server\/backup\.test\.js, the test “loads the backup” had 7 assert calls and now has 4/);
+    assert.match(repair, /at least 7 assert calls with meaningful checks/);
+    assert.match(repair, /move the dropped checks into a named test in the same file, keep the file's total assert count at least as high as before, and say which test/);
+  }
+  assert.equal(assertionFixInstructions([f], 'Other blocker'), '');
+});
+
+test('review confirms coverage only at a steady file total and a later file edit cancels it', async t => {
+  const { repo, git, store, task: created } = await fixture(t);
+  const project = { ...await store.getProject('trial'), base: 'main' };
+  const file = 'backup.test.js';
+  const original = "test('saves the backup', () => {\n  assert(saved);\n  assert(renamed);\n  assert(valid);\n});\n";
+  const supporting = "test('restores the backup', () => {\n  assert(restored);\n});\n";
+  const deleted = "test('rejects a broken backup', () => {\n  assert(rejected);\n});\n";
+  const write = async (source: string) => {
+    await writeFile(join(repo, file), source);
+    git('add', file); git('commit', '-qm', 'Update backup tests');
+  };
+  await write(original + supporting + deleted);
+  let task: Task = { ...created, base: git('rev-parse', 'HEAD'), worktree: repo };
+  git('switch', '-qc', 'task-copy');
+  const rewritten = original.replace('  assert(renamed);\n  assert(valid);\n', '');
+  const restored = supporting.replace('  assert(restored);', '  assert(restored);\n  assert(renamed);\n  assert(valid);\n  assert(reloaded);');
+  const ctx = { id: task.id, controller: new AbortController() } as Context;
+  const runs: RunReceipt[] = [];
+  t.mock.method(store, 'readRuns', async () => runs);
+  let notes: string[] = [], prompt = '';
+  const host: Parameters<typeof runReview>[0] = {
+    store, save: async (_ctx, update) => (task = update(task)), task: async () => task,
+    troubleshootDirectories: async () => [], event: async () => {}, saveRemainingChanges: async () => {},
+    agent: async (_ctx, _project, _step, _cwd, extra) => {
+      prompt = extra;
+      runs.push({ step: 'review', agent: 'claude', model: '', exit: 0 } as RunReceipt);
+      return { blocking: [], notes };
+    },
+  };
+  const refresh = async () => { task = { ...task, test_weakening: await testRisks(task, project, ctx.controller.signal) }; };
+  const risk = () => task.test_weakening?.find(f => f.kind === 'Fewer assertions');
+  const review = () => runReview(host, ctx, project, task, repo, 'review', runs.length);
+  await write(rewritten + restored);
+  await refresh();
+  const key = risk()!.key;
+  assert.match(await fittedDiff(host, ctx, project, task, 'review', []), /coverage restored: <exact test name>/);
+  assert.match(risk()?.description ?? '', /had 3 assert calls and now has 1/);
+  assert.equal((await review())?.findings.length, 2);
+  assert.ok(prompt.includes('coverage restored: <exact test name>') && prompt.includes('Dropped assertion lines:\nassert(renamed);\nassert(valid);'));
+  assert.equal(risk()?.blocking, true);
+
+  await write(rewritten + restored + '// Keep the restored coverage.\n');
+  notes = [`${key} coverage restored: restores the backup`];
+  await refresh();
+  const confirmed = await review();
+  assert.equal(risk()?.blocking, false);
+  assert.match(risk()?.coverageRestored ?? '', /restores the backup/);
+  assert.deepEqual(confirmed?.findings.map(f => f.text.includes('Test removed')), [true]);
+  assert.ok(confirmed?.notes.some(note => note.includes(risk()!.coverageRestored!)));
+  await refresh();
+  assert.equal((await review())?.reused_from, confirmed?.id);
+
+  await write(rewritten + restored + '// Later edit.\n');
+  await refresh();
+  assert.equal(risk()?.blocking, true);
+  assert.equal(risk()?.coverageRestored, undefined);
+  await write(rewritten + supporting);
+  await refresh();
+  assert.equal((await review())?.findings.length, 2);
+  assert.equal(risk()?.blocking, true);
+});
+
+test('a waiver keeps its original ID and shows the same assertion finding text', () => {
+  const f = assertionLoss(), finding = reviewFinding(f);
+  const waiver = 'server/backup.test.js ' + legacyFindingText(f).toLowerCase();
+  assert.equal(finding.id, waiver);
+  assert.ok(waivedRisk(f, [waiver]));
+  assert.match(finding.text, /the test “loads the backup” had 7 assert calls and now has 4\. Removed checks include assert\.equal\(saved, true\)/);
+  const event: TaskEvent = { t: '2026-12-14T00:00:00Z', type: 'gate-finished', text: '', data: { gate: 'review', findings: [finding] } };
+  assert.ok(reviewDecisionChoices(reviewRounds([event], 'review')[0])[0].effect.includes(finding.text));
 });
 
 test('new tests outside configured checks are noted in the changes and result', async t => {

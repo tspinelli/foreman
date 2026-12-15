@@ -18,6 +18,8 @@ import { acceptRuling, applyRulings, arbitrate, findingPaths, noteTrimOnStart, t
 import { fitPromptDiff } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
 import { testRisks } from './test-risk.ts';
+import { assertionFixInstructions } from './test-scan-detail.ts';
+import { legacyFindingText } from './test-weakening.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
@@ -39,7 +41,7 @@ interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildComm
 }
 
 export async function fixGate(host: VerifyHost, ctx: Context, project: Project, cwd: string): Promise<void> {
-    const task = await host.task(ctx);
+    let task = await host.task(ctx);
     let pending = task.worker!.pending_fix!;
     if (!pending.before_commit) {
       await host.saveRemainingChanges(ctx, task);
@@ -65,6 +67,10 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
           return current;
         });
         return;
+      }
+      if (pending.gate === 'review' && extra.includes('Fewer assertions:')) {
+        if (!task.test_weakening?.some(f => f.assertionChange)) task = await recordWeakening(host, ctx, project, task, 'fix', pending);
+        extra += assertionFixInstructions(task.test_weakening ?? [], extra);
       }
       const { signal } = ctx.controller;
       const reviewHost = host.reviewHost();
@@ -284,7 +290,10 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         if (!failure) continue;
         if (rounds) {
           const latest = rounds.at(-1)!;
-          if (stalled(rounds) || repeatedThrice(rounds)) {
+          const previous = rounds.at(-2)?.findings ?? [];
+          const newRepairInstructions = task.test_weakening?.some(f => f.description &&
+            latest.findings.some(item => item.text === f.description && previous.some(old => old.id === item.id && old.text === legacyFindingText(f))));
+          if (!newRepairInstructions && (stalled(rounds) || repeatedThrice(rounds))) {
             const headline = gate.name + ' is not converging: ' + latest.findings.length + ' blocking findings after ' + rounds.length + ' rounds';
             const groups = ['P1', 'P2', 'P3'].map(priority => {
               const findings = latest.findings.filter(f => f.priority === priority);

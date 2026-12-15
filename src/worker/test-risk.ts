@@ -6,6 +6,7 @@ import type { Project, Task } from '../core/types.ts';
 import { diff, forkPoint, git } from './git.ts';
 import { scanModule } from './related-tests.ts';
 import { attributeToRevert } from './revert-attribution.ts';
+import { describeAssertionLoss, detailAssertionLoss, testSource } from './test-scan-detail.ts';
 import { testTexts } from './test-updates.ts';
 import { blocks, waivedRisk, fixedPrefix, fixtureFile, scanFinding, testFile, weakenedTests } from './test-weakening.ts';
 import { unrunAdvice, unrunKind, unrunTests } from './unrun-tests.ts';
@@ -81,20 +82,32 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       return Boolean(name && (named(action, name) || prefix && named(action, prefix, true))) || wholeFile && !location && named(action, file);
     });
     for (const f of remaining) if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
-    if (remaining.every(f => f.excused) || !readable(file)) continue;
+    const losses = remaining.filter(f => f.kind === 'Fewer assertions');
+    if (!readable(file) || (!losses.length && remaining.every(f => f.excused))) continue;
     if (!known) {
       fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
       known = new Set((await run(['ls-tree', '-r', '-z', '--name-only', fork])).split('\0'));
     }
     if (!known.has(file)) continue;
     const source = await run(['show', '-z', fork + ':' + file]);
-    for (const f of remaining.filter(f => !f.test && f.kind === 'Fewer assertions')) {
-      const cases = [...testTexts(source)].filter(([, body]) => body.split('\n').some(line => line.trim() === f.line));
-      if (cases.length === 1) {
-        f.test = cases[0][0];
-        if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
+    if (losses.length) {
+      const oldTests = testTexts(source);
+      const sources = new Map<string, Promise<string | undefined>>();
+      for (const f of losses) {
+        if (!f.test) {
+          const cases = [...oldTests].filter(([, body]) => body.split('\n').some(line => line.trim() === f.line));
+          if (cases.length === 1) {
+            f.test = cases[0][0];
+            if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
+          }
+        }
+        const target = f.assertionTarget?.file ?? file;
+        if (!readable(target)) continue;
+        if (!sources.has(target)) sources.set(target, testSource(task.worktree!, target));
+        detailAssertionLoss(f, source, oldTests, await sources.get(target));
       }
     }
+    if (remaining.every(f => f.excused)) continue;
     const bindings = new Map<string, boolean>();
     const imports = /(?:^|(?<=;))\s*import\s+([^'";()]+?)\s+from\s*(['"])(\.[^'"]+)\2/gm;
     for (const match of source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, '').matchAll(imports)) {
@@ -124,8 +137,14 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
     fork ||= await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
     await attributeToRevert(task, project.subdir, fork, findings, readable, signal);
   }
-  return findings.map(({ removed, removedLines, ...finding }) => {
+  return findings.map(({ removed, removedLines, assertionTarget, ...finding }) => {
+    if (finding.assertionChange && !readable(finding.file)) delete finding.assertionChange;
     const waived = waivedRisk(finding, task.review_scope?.review?.waived);
+    if (finding.assertionChange) finding.description = describeAssertionLoss(finding);
+    const version = finding.assertionChange?.fileVersion;
+    const prior = version && !waived && !finding.excused && task.test_weakening?.find(f =>
+      f.key === finding.key && f.file === finding.file && f.test === finding.test && f.assertionChange?.fileVersion === version && f.coverageRestored);
+    if (prior && prior.coverageRestored) finding.coverageRestored = prior.coverageRestored;
     return { ...finding, blocking: blocks(finding) && !waived, ...(waived ? { waived: true } : {}) };
   });
 }

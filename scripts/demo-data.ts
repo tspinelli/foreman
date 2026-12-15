@@ -10,6 +10,7 @@ import { suggestionHistory, suggestionImpact, type EvidenceTask } from '../src/c
 import { renderResearch } from '../src/core/research.ts';
 import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
+import { describeAssertionLoss } from '../src/worker/test-scan-detail.ts';
 import { scanFinding } from '../src/worker/test-weakening.ts';
 import { unrunAdvice, unrunKind, unrunNote } from '../src/worker/unrun-tests.ts';
 import { readyReason } from '../src/core/transitions.ts';
@@ -36,7 +37,7 @@ async function demoChanges(root: string, taskId: string) {
   const branch = 'foreman/' + taskId;
   git('update-ref', 'refs/heads/' + branch, head);
   git('symbolic-ref', 'HEAD', 'refs/heads/' + branch);
-  const test_weakening = [
+  const test_weakening: NonNullable<Task['test_weakening']> = [
     { ...scanFinding('photo-label.test.js', 'Test file added', "assert.equal(photoLabel({ bird: 'Heron', angle: 'side view' }), 'Heron, side view');"), blocking: false },
     { ...scanFinding(plainLabelTest, unrunKind, "assert.equal(photoLabel({ bird: 'Heron' }), 'Heron');"), blocking: false, excused: unrunAdvice },
   ];
@@ -366,7 +367,14 @@ async function writeDemo(destination: string) {
     }
     const stuck = await store.createTask('ibird-react', { title: 'Keep photo labels after the gallery reloads',
       request: 'Keep the bird name and view angle available after reloading the gallery.' });
-    const changes = await demoChanges(store.root, stuck.id);
+    const changes = await demoChanges(await store.path('cache'), stuck.id);
+    for (const [test, before, after, line, waived] of [
+      ['restores the gallery label after reload', 7, 4, "assert.equal(labelAfterReload, 'Heron, side view');", false],
+      ['shows labels when the view angle is missing', 3, 2, "assert.equal(labelWithoutAngle, 'Heron');", true],
+    ] as const) {
+      const finding = { ...scanFinding('photo-label.test.js', 'Fewer assertions', line), test, assertionChange: { before, after, dropped: [line] }, blocking: !waived };
+      changes.test_weakening.push({ ...finding, description: describeAssertionLoss(finding), ...(waived ? { waived } : {}) });
+    }
     const detail = 'The photo label loses the view angle after a reload.';
     await store.updateTask(stuck.id, current => ({ ...current, ...changes, launch_check: { files: ['photo-label.js'] },
       gates: [{ key: 'tests', name: 'Tests', why: 'Check the gallery labels', status: 'failed', rounds: 2, detail }] }));

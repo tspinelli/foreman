@@ -1,16 +1,28 @@
 import { createHash } from 'node:crypto';
 import { normalizeReview } from '../core/review-rounds.ts';
 
-export type Finding = { key: string; file: string; kind: string; line: string; lineNumber?: number; test?: string; removed?: string[]; removedLines?: number[]; excused?: string; blocking?: boolean; waived?: boolean };
+export type Finding = {
+  key: string; file: string; kind: string; line: string; lineNumber?: number; test?: string;
+  removed?: string[]; removedLines?: number[]; excused?: string; blocking?: boolean; waived?: boolean;
+  assertionChange?: { before: number; after: number; dropped: string[]; changedLines?: true; fileVersion?: string };
+  assertionTarget?: { file: string; test: string };
+  description?: string;
+  coverageRestored?: string;
+};
 type Row = { file: string; line: string; lineNumber: number; block: string; hunk: number; added: boolean; fromHeader: boolean };
 export const testFile = /(?:^|\/)(?:tests?|__tests__|\w*Tests)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.swift$/i;
 export const fixtureFile = /(?:^|\/)(?:__fixtures__|fixtures?)\/|(?:-fixture|\.fixture)\.[^/]+$/i;
 export const blockingKinds = new Set(['Test removed', 'Test file renamed out of test paths', 'Test skipped or restricted', 'Fewer assertions', 'Weaker assertion', 'Limit widened', 'Check script removed', 'Check script weakened', 'Check command removed', 'Configuration rule disabled']);
-export const blocks = (finding: Finding) => blockingKinds.has(finding.kind) && !finding.excused;
-export function reviewFinding(f: Finding) {
+export const blocks = (finding: Finding) => blockingKinds.has(finding.kind) && !finding.excused
+  && !(finding.kind === 'Fewer assertions' && finding.coverageRestored);
+export function legacyFindingText(f: Finding) {
   const test = f.kind === 'Fewer assertions' && f.test ? ' (' + f.test + ')' : '';
-  const text = f.key + ' ' + f.kind + ': ' + f.file + test + ' — ' + f.line;
-  return normalizeReview({ blocking: [{ file: f.file, text }], notes: [] }).blocking[0];
+  return f.key + ' ' + f.kind + ': ' + f.file + test + ' — ' + f.line;
+}
+export function reviewFinding(f: Finding) {
+  const text = legacyFindingText(f);
+  const item = normalizeReview({ blocking: [{ file: f.file, text }], notes: [] }).blocking[0];
+  return f.description ? { ...item, text: f.description } : item;
 }
 export function waivedRisk(f: Finding, waived: string[] = []) {
   const legacy = (f.file + ' ' + f.key + ' weakens a test without a reason: ').toLowerCase().replace(/\s+/g, ' ');
@@ -203,9 +215,17 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
       if (!added.length) continue;
     }
     const count = (items: Row[]) => items.reduce((n, r) => n + (r.line.match(assertions)?.length ?? 0), 0);
-    if (count(removed) > count(added)) {
+    const before = count(removed), after = count(added);
+    if (before > after) {
       const row = removed.find(r => r.line.match(assertions))!;
-      flag(row, 'Fewer assertions', { test: row.block.startsWith('#') ? undefined : row.block, ...evidence(row, removed) });
+      const key = blockKey(row);
+      const [file, test] = (aliases.get(key) ?? key).split('\n');
+      const target = test.startsWith('#') || file === row.file && test === row.block ? undefined : { file, test };
+      flag(row, 'Fewer assertions', {
+        test: row.block.startsWith('#') ? undefined : row.block, ...evidence(row, removed),
+        assertionChange: { before, after, changedLines: true, dropped: removed.filter(r => r.line.match(assertions)).map(r => r.line) },
+        ...(target ? { assertionTarget: target } : {}),
+      });
     }
     const prior = removed.map(r => expected(r.line)).filter(match => match !== undefined);
     for (const row of added) {

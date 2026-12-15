@@ -18,6 +18,7 @@ import { gitPodChanges, podReport } from './pods.ts';
 import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparation } from './preparation.ts';
 import { fitPromptDiff, fitReviewPrompt, fixRounds } from './prompt-budget.ts';
 import { promptFor } from './prompts.ts';
+import { assertionReviewInstructions, confirmAssertionCoverage, coverageNote } from './test-scan-detail.ts';
 import { currentTestUpdates, missingTestReason } from './test-updates.ts';
 import { blocks, reviewFinding, waivedRisk, fixtureFile, testFile } from './test-weakening.ts';
 import { revertExcuse } from './revert-attribution.ts';
@@ -98,7 +99,8 @@ export async function fittedDiff(host: ReviewHost, ctx: Context, project: Projec
   const signal = ctx.controller.signal;
   const diff = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, task.base!, signal);
   if (step !== 'review' && step !== 'security') return diff;
-  const extra = await arbiterScope(host, task, step) + (step === 'review' && !task.decision ? reviewUpdates(task) : '');
+  const extra = await arbiterScope(host, task, step) + (step === 'review' && !task.decision
+    ? reviewUpdates(task) + assertionReviewInstructions(task.test_weakening ?? [], task.review_scope?.review?.waived) : '');
   const prompt = await promptFor(host.store, project, task, step, extra, extraRead, undefined, 'fresh-session', signal);
   const previous = (await host.store.readReviews(task.id)).findLast(record => record.gate === step && !record.reused_from);
   const keep = [...findingPaths(task, project, previous), ...(task.files ?? []).flatMap(file => [join(file), join(project.subdir, file)])];
@@ -283,10 +285,14 @@ export async function reviewMaterial(host: ReviewHost, ctx: Context, project: Pr
     const podReview = pods && '\n\nKeep unexplained pod moves visible for the owner. A missing explanation alone does not make a generated lockfile change out of scope.';
     const evidence = step === 'review' ? reviewUpdates(task) : '';
     const arbitrationScope = await arbiterScope(host, task, step);
-    const extra = scope + arbitrationScope + evidence + generated + pods + podReview + '\n' + (task.managed_write ?? '');
+    const risks = step === 'review' ? task.test_weakening : undefined;
+    const scan = risks ? assertionReviewInstructions(risks, task.review_scope?.review?.waived) : '';
+    const extra = scope + arbitrationScope + evidence + generated + pods + podReview + scan + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(host.store, project, { ...task, base: fork }, step, extra, await host.troubleshootDirectories(project));
     const context = await reviewContextHash(host, task, prompt);
-    const hash = step === 'review' ? digest(JSON.stringify([context, task.test_weakening, task.test_updates])) : context;
+    // A review's own confirmation changes the outcome, without changing the evidence it reviewed.
+    const scanInput = risks?.map(f => f.coverageRestored ? { ...f, coverageRestored: undefined, blocking: true } : f);
+    const hash = step === 'review' ? digest(JSON.stringify([context, scanInput, task.test_updates])) : context;
     const scopeChoice = task.review_scope?.[step];
     // Old task-wide choices have no recorded gate. Recheck any verdict made under those choices.
     const legacyScope = 'review_waived' in task || 'review_block_only' in task;
@@ -362,6 +368,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
     const scanId = /^W-[0-9a-f]{6} /;
     const currentRisks = gate === 'review' ? task.test_weakening ?? [] : [];
+    let reviewedRisks = currentRisks;
     const legacy = (text: string) => missingTestReason(text) || missingTestVerdict(text);
     const onTestFile = (f: ReviewFinding) => {
       if (gate !== 'review') return false;
@@ -432,6 +439,10 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (gate !== 'report' && !review?.plan_wrong) {
       const raw = normalizeReview(review);
+      if (gate === 'review') {
+        if (!reused) reviewedRisks = await confirmAssertionCoverage(currentRisks, raw.notes.map(note => note.text), task.worktree!, task.review_scope?.review?.waived);
+        raw.notes = raw.notes.filter(note => !coverageNote.test(note.text));
+      }
       raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text) && !legacy(f.text) && !scanId.test(f.text)
         && !legacy(open[(f.previous ?? 0) - 1]?.text ?? '') && !scanId.test(open[(f.previous ?? 0) - 1]?.text ?? ''));
       const remarks = raw.blocking.filter(f => onTestFile(f) && !currentRisks.some(r => blocks(r) && f.text.includes(r.key)));
@@ -489,11 +500,11 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           const sha = reverted[0].excused!.slice(revertExcuse.length, -1);
           notes.push(reverted.length + ' test changes were added by the reverted change ' + sha + ' and removed with it: ' + reverted.map(f => f.key).join(', '));
         }
-        for (const f of currentRisks) {
+        for (const f of reviewedRisks) {
           if (reverted.includes(f)) continue;
           const item = reviewFinding(f);
           if (blocks(f) && !waivedRisk(f, scope?.waived)) classified.blocking.push(item);
-          else notes.push(f.excused ? item.text + ' — ' + f.excused : item.text);
+          else notes.push(f.coverageRestored || f.excused ? item.text + ' — ' + (f.coverageRestored ?? f.excused) : item.text);
         }
         classified.notes.push(...normalizeReview({ blocking: [], notes: notes.filter(text => !classified.notes.some(n => n.text === text)) }).notes);
       }
@@ -534,6 +545,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const latest = await host.task(ctx);
     if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
         (await materialFor(latest, after.fork)).hash !== material.hash) return;
+    if (reviewedRisks !== currentRisks) await host.save(ctx, current => ({ ...current, test_weakening: reviewedRisks }));
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
       : [...ownerChecks].map(text => 'Needs a device check: ' + text);
