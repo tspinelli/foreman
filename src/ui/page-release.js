@@ -3,8 +3,14 @@ import {
   recentRows, section, setupModule, tnum, trail, view, when,
 } from "./app.js";
 import { releaseStepper } from "./release-stepper.js";
+import { notesEntry, notesProblems } from "./release-notes-file.js";
 
 const duration = ms => `${Math.max(1, Math.round(ms / 60000))} min`;
+
+function repoNotesWarning(entry) {
+  const problems = notesProblems(entry.notes);
+  return problems.length ? `Reword these before Cut. They look like file or code names. ${problems.join(" ")}` : "";
+}
 
 export const release = {
   releaseClick,
@@ -106,7 +112,7 @@ export const release = {
   paint() {
     const el = document.getElementById("rel"); if (!el) return;
     if (!this.data) return patch(el, this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : `<p class="empty">Loading…</p>`);
-    const { command, next_build: n, waiting, state: s } = this.data;
+    const { command, next_build: n, notes_file: notesFile, notes_time_zone: notesTimeZone, waiting, state: s } = this.data;
     const leadEl = document.getElementById("rel-lead");
     leadEl.hidden = !command || !this.lead;
     const pending = this.data.jira_pending || [];
@@ -129,9 +135,16 @@ export const release = {
     const cut = featuresModule.baseCutButton(this, warned, this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed || feature?.running, esc);
     const shipped = s?.carried?.length ?? ((s?.tasks?.length || 0) - (s?.skipped?.length || 0));
     const stop = baseLive ? `<button type="button" class="quiet" data-release-stop ${this.releaseAction ? "disabled" : ""}>Stop release</button>` : "";
+    const notesText = this.notes ?? waiting.map(t => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n");
+    const entry = notesFile && !baseLive ? notesEntry(n, notesText, new Date(), notesTimeZone) : null;
+    const warning = entry ? repoNotesWarning(entry) : "";
     const notes = baseLive ? `<div><h3>Notes for testers</h3>
       ${s.notes ? `<p class="source-text">${esc(s.notes)}</p>` : `<p class="empty">${s.notes === "" ? "No tester notes were included." : "Tester notes are unavailable for this build."}</p>`}</div>` : `<div class="form" id="release-notes">
-      <div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+      <div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(notesText)}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+        ${entry ? `<div><details class="adv" id="rel-notes-file" data-live open><summary>Saved to ${esc(notesFile)}${n ? ` for build ${esc(n)}` : ""}</summary>
+          ${n ? `<pre class="log source-text"><code>${esc(JSON.stringify(entry, null, 2))}</code></pre>` : '<p class="hint">Foreman needs a build number before it can preview the entry.</p>'}
+          <p class="hint">Foreman adds this at the top of the file in the version commit. Headings, list marks, Jira keys and task ids are left out. Edit the notes above to change it.</p></details>
+          <p id="rel-notes-file-warning" class="hint" role="alert" ${warning ? "" : "hidden"}>${esc(warning)}</p></div>` : ""}
         ${waiting.length ? `<div><button class="quiet" data-rewrite-notes ${this.drafting ? "disabled" : ""}>Rewrite the notes</button><p class="hint">An agent writes one plain line per change testers will notice, grouped as New, Improved and Fixed. Rewrite replaces what is in the box, including your edits.</p>
         ${this.drafting ? '<p class="hint" role="status">Writing notes for testers… You can edit the notes meanwhile. Your edits are kept.</p>' : ""}
         ${this.draftError ? `<p class="hint" role="alert">Couldn't write tester notes: ${esc(this.draftError)} ${this.edits.has(this.p) ? "Your edits are kept." : "The box shows the task titles instead."} Edit the notes or press Rewrite to try again.</p>` : ""}</div>` : ""}
@@ -223,9 +236,18 @@ export const release = {
       try { const { project } = await api(`/api/projects/${encodeURIComponent(p)}`); await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { share: [...new Set([...(project.share || []), path])] } }); await this.checkPreflight(true); }
       catch (e) { this.error = e.message; } finally { this.sharing = false; if (current === this && this.p === p) this.paint(); }
     }));
-    const ta = document.getElementById("rel-notes"); if (ta) ta.oninput = () => {
+    const ta = document.getElementById("rel-notes");
+    if (ta) ta.oninput = () => {
       this.notes = ta.value;
       this.edits.set(this.p, { text: ta.value, released: this.data.state?.ok ? this.data.state.finished : undefined });
+      const alert = el.querySelector("#rel-notes-file-warning");
+      if (alert) {
+        const edited = notesEntry(n, ta.value, new Date(), notesTimeZone);
+        const code = el.querySelector("#rel-notes-file code");
+        if (code) code.textContent = JSON.stringify(edited, null, 2);
+        alert.textContent = repoNotesWarning(edited);
+        alert.hidden = !alert.textContent;
+      }
     };
     bind(el.querySelector("[data-rewrite-notes]"), "click", () => this.writeNotes(true));
   },

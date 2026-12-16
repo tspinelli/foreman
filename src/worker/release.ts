@@ -23,6 +23,8 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { jobScope, trackJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
+import { noteLines, notesEntry, notesProblems } from '../ui/release-notes-file.js';
+import { commitNotesFile, readNotesFile, writeNotesFile } from './release-notes-file.ts';
 
 interface EarlierBuild { build: string; at: string; tasks: string[] }
 export interface ReleaseState {
@@ -45,6 +47,7 @@ export interface ReleaseState {
   build_note?: string;
   pods_retry?: string;
   notes?: string;
+  notes_file?: string;
   tasks: string[];
   carried?: string[];
   skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[];
@@ -266,7 +269,9 @@ export class ReleaseManager {
       }));
     return { progress: releaseProgress(appStore, state),
       feature_progress: feature_state ? releaseProgress(appStore, feature_state) : undefined,
-      earlier_builds, exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), feature_state, features, waiting: waitingForBase(tasks), jira_pending: tasks.filter(task => task.jira_pending), state };
+      earlier_builds, exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()),
+      ...(project.release_notes_file && { notes_file: project.release_notes_file, notes_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      next_build: await this.nextBuild(id), feature_state, features, waiting: waitingForBase(tasks), jira_pending: tasks.filter(task => task.jira_pending), state };
   }
   async start(id: string, notes = '', branch?: string): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);
@@ -283,6 +288,9 @@ export class ReleaseManager {
         featureFinish(await this.store.listTasks(id), branch)?.state === 'done')) {
       throw new ForemanError('Choose an unfinished feature branch.', 409);
     }
+    const notesPath = feature ? undefined : project.release_notes_file;
+    const problem = notesPath && notesProblems(noteLines(notes))[0];
+    if (problem) throw new ForemanError(`This note looks like it names a file or code, which users should not see: “${problem}”. Reword it in the notes box, then Cut again.`, 409);
     const last = (feature ? this.#feature : this.#state).get(id);
     if (last?.ok && last.unpushed) throw new ForemanError(`Build ${last.build}'s version commit is not on ${feature ? last.branch : project.base} yet. Push it first (Push it now on the Release page).`, 409);
     const previous = feature && !(last?.branch === branch && last?.ok === false) ? undefined : last;
@@ -295,6 +303,7 @@ export class ReleaseManager {
       else if (task.branch) try { commits[taskId] = await git(project.repo, ['rev-parse', '--verify', `refs/heads/${task.branch}^{commit}`], signal()); } catch {}
     }
     const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '', notes: notes.trim(),
+      ...(notesPath && { notes_file: notesPath }),
       branch: feature?.branch ?? project.base, ...(feature ? { feature: feature.name } : {}),
       sent_build: this.#sentBuild(last)?.toString(),
       ...(!feature && { earlier_builds: releasedBuilds(previous) }), tasks, commits, output: 'Getting a clean copy of ' + (feature?.branch ?? project.base) + '…' };
@@ -317,6 +326,7 @@ export class ReleaseManager {
   async #run(id: string, state: ReleaseState, notes: string, slot: BuildRelease, previous?: ReleaseState) {
     const project = await this.store.getProject(id), base = state.branch ?? project.base!;
     const copy = await this.#copy(id, state.feature);
+    const notesPath = state.notes_file;
     const tip = state.feature ? await featureHead(project.repo, base, this.#signal()) : `refs/remotes/origin/${base}`;
     await ensureWorktree(project, { worktree: copy, branch: `foreman/${state.feature ? 'feature-' : ''}release-${id}`, base: tip } as Task, this.#signal(), this.store);
     // Use an immutable SHA for feature builds; FETCH_HEAD is shared by linked worktrees.
@@ -332,6 +342,8 @@ export class ReleaseManager {
     const resuming = previous?.ok === false && (!state.feature || previous.tip === source && previous.build === build) &&
       (await git(copy, ['rev-list', '--count', source + '..HEAD'], this.#signal())) !== '0';
     if (!resuming) await git(copy, ['reset', '--hard', source], this.#signal());
+    const entries = notesPath ? await readNotesFile(copy, source, notesPath, this.#signal()) : [];
+    if (notesPath && !build) throw new Error("Foreman could not read this project's build number, so it cannot label the release notes. Nothing was released.");
     if (state.feature) {
       state.build = build;
       state.tip = source;
@@ -359,6 +371,7 @@ export class ReleaseManager {
     state.output = '';
     this.#checkStopped();
     const cwd = await workdir(copy, project.subdir); this.#checkStopped();
+    const commandNotesPath = notesPath ? relative(cwd, join(await realpath(copy), notesPath)) : undefined;
     const available = () => statfs(cwd).then(s => s.bavail * s.bsize).catch(() => undefined);
     const startBytes = await available();
     let buffer = '';
@@ -378,10 +391,15 @@ export class ReleaseManager {
     };
     const errorLine = () => state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.';
     let code: number | null = null, firstFailure: string | undefined;
+    let notesContent = '';
+    const entry = (number: string) => notesEntry(number, notes, new Date(state.since));
     for (let attempt = 0; attempt < 2; attempt++) {
       this.#checkStopped();
+      if (notesPath) notesContent = await writeNotesFile(copy, notesPath, entries, entry(state.build), this.#signal());
       const references = await startReferenceGuard(project);
-      const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
+      const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile,
+        FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '',
+        FOREMAN_RELEASE_NOTES_FILE: commandNotesPath });
       trackJob(child, { store: this.store, project: id, kind: 'release' });
       this.#pid = child.pid;
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
@@ -419,6 +437,17 @@ export class ReleaseManager {
       state.build = String(built);
     }
     const hasVersionCommit = (await git(copy, ['rev-list', '--count', source + '..HEAD'], signal())) !== '0';
+    if (notesPath) {
+      if (!hasVersionCommit || built === onBranch) throw new Error('The release command made no version commit, so Foreman could not add the release notes to it. Nothing was pushed. Make the release command commit the build number, then Cut again.');
+      try {
+        if (built === undefined) throw new Error('The version commit has no readable build number.');
+        if (state.build !== build) notesContent = await writeNotesFile(copy, notesPath, entries, entry(state.build), this.#signal());
+        await commitNotesFile(copy, notesPath, notesContent, this.#signal());
+        state.commit = await git(copy, ['rev-parse', 'HEAD'], this.#signal());
+      } catch (error) {
+        throw new Error(`Build ${state.build} went out, but its release notes could not be added to the version commit: ${(error as Error).message} Nothing was pushed. Cut again to retry. Foreman keeps this build's version commit and the release command runs again to finish it.`);
+      }
+    }
     if (hasVersionCommit) {
       try {
         state.commit = await this.#push(project, copy, base);

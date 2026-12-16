@@ -1480,6 +1480,7 @@ function readProjectFields(prepare) {
     release: v("pf-release"),
     release_checks: v("pf-release-checks").split("\n").map(line => line.trim()).filter(Boolean),
     release_style: v("pf-release-style"),
+    release_notes_file: document.getElementById("pf-release-notes-on").checked ? v("pf-release-notes-file").trim() : "",
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
     exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),
     ...readTryFields(v),

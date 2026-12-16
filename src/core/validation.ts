@@ -148,6 +148,7 @@ export const fastLanePolicy = (v: unknown) => object(v) && Object.keys(v).every(
   && ['lines', 'files'].every(key => v[key] === undefined || Number.isSafeInteger(v[key]) && v[key] > 0);
 
 const taskPrefix = (value: unknown) => typeof value === 'string' && /^[a-z0-9]+$/.test(value);
+const releaseNotesPath = (value: unknown) => typeof value === 'string' && fileList([value]) && !value.includes('..') && !/[:\x7f]|(?:^|\/)\.git(?:\/|$)/i.test(value);
 
 export const screenProofDeviceRequired = 'The command must name the simulator with {device} so Maestro never picks a real device.';
 const screenProofPolicy = (value: unknown) => object(value) && typeof value.enabled === 'boolean' && typeof value.command === 'string';
@@ -168,6 +169,10 @@ export function validateProjectInput(candidate: Project) {
   required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
   for (const key of ['subdir', 'setup', 'rules'] as const) string(candidate[key], key);
   if (!strings(candidate.checks)) throw new ForemanError('Checks must be a list of commands.');
+  if (typeof candidate.release_notes_file === 'string') candidate.release_notes_file = candidate.release_notes_file.trim();
+  if (candidate.release_notes_file === '') delete candidate.release_notes_file;
+  if (candidate.release_notes_file !== undefined && !releaseNotesPath(candidate.release_notes_file))
+    throw new ForemanError('Enter the release notes file as a path inside the project, for example release-notes/builds.json.');
   if (candidate.release_target === '') delete candidate.release_target;
   if (candidate.release_target !== undefined && (!tryTargets(candidate.try) || !candidate.try?.some(target => target.name === candidate.release_target)))
     throw new ForemanError('Choose a release build target from the Try it list.');
@@ -195,6 +200,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.release_target === undefined || typeof value.release_target === 'string', 'release build target');
+  validFile(value.release_notes_file === undefined || value.release_notes_file === '' || releaseNotesPath(value.release_notes_file), 'repo release notes path');
   validFile(value.release_launch_check === undefined || typeof value.release_launch_check === 'boolean', 'release build launch check');
   validFile(value.release_launch_command === undefined || typeof value.release_launch_command === 'string', 'release simulator build command');
   validFile(value.reference === undefined || strings(value.reference), 'reference paths');

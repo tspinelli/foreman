@@ -50,12 +50,12 @@ test('release stages follow App Store output and fall back to labelled elapsed e
   assert.equal(failure.stages[3].duration_ms, null);
 });
 
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, buildFile = 'app.pbxproj') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-release-'))), repo = join(root, 'repo'), remote = join(root, 'remote');
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@example.invalid');
-  await writeFile(join(repo, 'app.pbxproj'), 'CURRENT_PROJECT_VERSION = 1;\n');
+  await writeFile(join(repo, buildFile), buildFile === 'BUILD' ? '1\n' : 'CURRENT_PROJECT_VERSION = 1;\n');
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base');
   execFileSync('git', ['init', '--bare', '-q', remote]);
   git(repo, 'remote', 'add', 'origin', remote); git(repo, 'push', '-qu', 'origin', 'main');
@@ -72,6 +72,125 @@ async function fixture(t: test.TestContext) {
   };
   return { root, repo, store, releases, git, wait, copy: join(root, 'worktrees', 'trial', '_release') };
 }
+
+const repoNotesPath = 'release-notes/builds.json';
+const bumpBuild = `printf '%s\\n' "$FOREMAN_BUILD" > BUILD; git commit -qm "Build $FOREMAN_BUILD" -- BUILD`;
+
+async function repoNotesFixture(t: test.TestContext, release = bumpBuild) {
+  const f = await fixture(t, 'BUILD');
+  await f.store.saveProject({ release, release_notes_file: repoNotesPath }, 'trial');
+  return f;
+}
+
+test('repo release notes are off by default and only accept a path inside the repo', async t => {
+  const f = await fixture(t, 'BUILD');
+  await f.store.saveProject({ release: `test -z "\${FOREMAN_RELEASE_NOTES_FILE+x}" && ${bumpBuild}` }, 'trial');
+  for (const path of ['../x', '/tmp/x', 'C:/x']) {
+    await assert.rejects(f.store.saveProject({ release_notes_file: path }, 'trial'), /Enter the release notes file as a path inside the project/);
+  }
+  assert.equal((await f.releases.view('trial')).notes_file, undefined);
+  await f.releases.start('trial', '- An internal src/app.js change');
+  const state = await f.wait();
+  assert.equal(state.ok, true, state.result ?? 'Release failed');
+  await assert.rejects(stat(join(f.copy, repoNotesPath)), { code: 'ENOENT' });
+  await f.store.saveProject({ release_notes_file: repoNotesPath }, 'trial');
+  assert.equal((await f.store.saveProject({ release_notes_file: '' }, 'trial')).release_notes_file, undefined);
+});
+
+test('repo release notes are staged before the command and added to its version commit when missing', async t => {
+  const f = await repoNotesFixture(t, `set -e
+test "$FOREMAN_RELEASE_NOTES_FILE" = '${repoNotesPath}'
+git diff --cached --name-only -- "$FOREMAN_RELEASE_NOTES_FILE" | grep -Fx "$FOREMAN_RELEASE_NOTES_FILE"
+${bumpBuild}`);
+  await f.store.saveProject({ keep_local_base: true }, 'trial');
+  const base = f.git(f.repo, 'rev-parse', 'main');
+  const started = await f.releases.start('trial', '- Find recent changes in Settings');
+  const state = await f.wait();
+  assert.equal(state.ok, true, state.result ?? 'Release failed');
+  const date = new Date(started.since).toLocaleDateString('en-CA');
+  const remote = 'origin/main';
+  assert.equal(f.git(f.repo, 'rev-list', '--count', `${base}..${remote}`), '1');
+  assert.equal(f.git(f.repo, 'show', `${remote}:BUILD`), '2');
+  assert.deepEqual(JSON.parse(f.git(f.repo, 'show', `${remote}:${repoNotesPath}`)),
+    [{ build: '2', date, notes: ['Find recent changes in Settings.'] }]);
+  assert.equal(f.git(f.repo, 'rev-parse', 'main'), f.git(f.repo, 'rev-parse', remote));
+  assert.equal(await readFile(join(f.repo, 'BUILD'), 'utf8'), '2\n');
+  assert.deepEqual(JSON.parse(await readFile(join(f.repo, repoNotesPath), 'utf8')),
+    [{ build: '2', date, notes: ['Find recent changes in Settings.'] }]);
+});
+
+test('repo release notes replace the same build and keep a version commit that already has the entry', async t => {
+  const f = await repoNotesFixture(t, `set -e
+printf '%s\\n' "$FOREMAN_BUILD" > BUILD
+git commit -qm "Build $FOREMAN_BUILD" -- BUILD "$FOREMAN_RELEASE_NOTES_FILE"
+git rev-parse HEAD > version-commit`);
+  const older = { build: '1', date: '2026-01-01', notes: ['First release.'] };
+  await mkdir(dirname(join(f.repo, repoNotesPath)), { recursive: true });
+  await writeFile(join(f.repo, repoNotesPath), JSON.stringify([{ ...older, build: '2', notes: ['Replace me.'] }, older]));
+  f.git(f.repo, 'add', repoNotesPath); f.git(f.repo, 'commit', '-qm', 'Existing notes'); f.git(f.repo, 'push', '-q', 'origin', 'main');
+  await f.releases.start('trial', `Changes in this build:
+- [HELP-12] Find recent changes
+  in Settings (HELP-13). Reports open faster db-0067.
+Improved
+1. Search keeps your filters HELP-14
+
+The welcome screen is easier to read`);
+  const state = await f.wait();
+  assert.equal(state.ok, true, state.result ?? 'Release failed');
+  const [entry, ...rest] = JSON.parse(f.git(f.repo, 'show', `origin/main:${repoNotesPath}`));
+  assert.equal(entry.build, '2');
+  assert.deepEqual(entry.notes, ['Find recent changes in Settings.', 'Reports open faster.', 'Search keeps your filters.', 'The welcome screen is easier to read.']);
+  assert.deepEqual(rest, [older]);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), (await readFile(join(f.copy, 'version-commit'), 'utf8')).trim());
+});
+
+test('repo release notes stop before the command for malformed notes files or an unknown build', async t => {
+  const f = await repoNotesFixture(t, `touch command-ran; ${bumpBuild}`);
+  const file = join(f.repo, repoNotesPath);
+  await mkdir(dirname(file), { recursive: true });
+  for (const content of ['not JSON\n', '{"build":"1","date":"2026-01-01","notes":[]}\n', '[]\n']) {
+    await writeFile(file, content);
+    if (content === '[]\n') f.git(f.repo, 'rm', 'BUILD');
+    f.git(f.repo, 'add', repoNotesPath); f.git(f.repo, 'commit', '-qm', 'Change the release inputs'); f.git(f.repo, 'push', '-q', 'origin', 'main');
+    await f.releases.start('trial', '- A clear note');
+    const state = await f.wait();
+    assert.equal(state.ok, false);
+    assert.match(state.result!, content === '[]\n' ? /could not read this project's build number/ : /release-notes\/builds\.json in the project is not a list/);
+    await assert.rejects(stat(join(f.copy, 'command-ran')), { code: 'ENOENT' });
+    assert.equal(await readFile(join(f.copy, repoNotesPath), 'utf8'), content);
+    assert.equal(f.git(f.copy, 'rev-parse', 'HEAD'), f.git(f.repo, 'rev-parse', 'origin/main'));
+    assert.equal(f.git(f.repo, 'rev-parse', 'main'), f.git(f.repo, 'rev-parse', 'origin/main'));
+  }
+});
+
+test('repo release notes never create a separate commit when the command makes no version commit', async t => {
+  const f = await repoNotesFixture(t, 'true');
+  await f.releases.start('trial', '- Find recent changes in Settings');
+  const state = await f.wait();
+  assert.equal(state.ok, false);
+  assert.match(state.result!, /made no version commit.*Nothing was pushed/);
+  assert.equal(f.git(f.copy, 'rev-parse', 'HEAD'), f.git(f.repo, 'rev-parse', 'main'));
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), f.git(f.repo, 'rev-parse', 'main'));
+});
+
+test('repo release notes refuse code names at Cut but leave feature builds alone', async t => {
+  const f = await repoNotesFixture(t, `test -z "\${FOREMAN_RELEASE_NOTES_FILE+x}" && ${bumpBuild}`);
+  const note = 'Updated src/app.js.';
+  const productNotes = 'Photos load faster on iPhone, iPad, iOS, macOS and iCloud. Reports for eBird and iBird open faster.';
+  for (const internalNote of [note, 'Updated releaseNotes.', 'Updated build_number.']) {
+    await assert.rejects(f.releases.start('trial', `${productNotes}\n- ${internalNote}`), {
+      status: 409,
+      message: `This note looks like it names a file or code, which users should not see: “${internalNote}”. Reword it in the notes box, then Cut again.`,
+    });
+  }
+  assert.equal(f.releases.alive, false);
+  const { branch } = await createFeature(f.store, await f.store.getProject('trial'), 'Feature without repo notes');
+  await f.releases.start('trial', note, branch);
+  await f.wait();
+  const state = (await f.releases.view('trial')).feature_state!;
+  assert.equal(state.ok, true, state.result ?? 'Release failed');
+  await assert.rejects(stat(join(dirname(f.copy), '_feature-release', repoNotesPath)), { code: 'ENOENT' });
+});
 
 test('release refuses a copy pointing at the owner checkout before resetting it', async t => {
   const f = await fixture(t);
@@ -306,7 +425,7 @@ test('a legacy sent build survives failed cuts and restart as the build number f
 test('a sent build with a rejected push blocks cutting, reserves its number and can be pushed later', async t => {
   const f = await fixture(t), hook = join(f.root, 'remote', 'hooks', 'pre-receive');
   await writeFile(hook, '#!/bin/sh\necho "remote refuses version commit" >&2\nexit 1\n', { mode: 0o755 });
-  await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump + ' && touch waiting.ipa' });
+  await f.store.saveProject({ release: bump + ' && touch waiting.ipa', release_notes_file: repoNotesPath, keep_local_base: true }, 'trial');
   await f.releases.start('trial'); const state = await f.wait();
   assert.equal(state.ok, true);
   assert.equal(state.build, '2');
@@ -316,6 +435,7 @@ test('a sent build with a rejected push blocks cutting, reserves its number and 
   assert.equal((await f.releases.view('trial')).next_build, '3');
   await assert.rejects(f.releases.pushNow('trial'), /remote refuses version commit/);
   await stat(join(f.copy, 'waiting.ipa'));
+  await assert.rejects(stat(join(f.repo, repoNotesPath)), { code: 'ENOENT' });
   await rm(hook);
   const recovered = new ReleaseManager(f.store, {} as Jira); t.after(() => recovered.close());
   assert.equal(await recovered.nextBuild('trial'), '3');
@@ -323,6 +443,7 @@ test('a sent build with a rejected push blocks cutting, reserves its number and 
   assert.equal(pushed.unpushed, undefined);
   await assert.rejects(stat(join(f.copy, 'waiting.ipa')), { code: 'ENOENT' });
   assert.equal(f.git(f.repo, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0], pushed.commit);
+  assert.equal(f.git(f.repo, 'rev-parse', 'main'), pushed.commit);
   assert.match(f.git(f.repo, 'show', 'origin/main:app.pbxproj'), /VERSION = 2/);
 });
 

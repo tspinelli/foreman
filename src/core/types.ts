@@ -107,6 +107,7 @@ export interface Project {
   exports?: { name: string; command: string; file: string }[]; // things to make from the released code, e.g. a simulator build to send to someone
   color?: string; // one of PROJECT_COLORS; chosen automatically until the owner picks
   release_checks?: string[];
+  release_notes_file?: string;
   release_style?: string;
   release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
