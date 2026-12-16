@@ -15,16 +15,16 @@ export function isNewBuild(task: Readonly<Task>) {
 }
 
 const waitPrefix = 'Waiting: ';
-const waitEnd = 'on their way to landing';
-const waitLine = (count: number) => `${waitPrefix}${count} ${count === 1 ? 'task is' : 'tasks are'} already ${waitEnd}`;
-export const isLandingLimitWait = (reason?: string) => reason?.startsWith(waitPrefix) && reason.endsWith(waitEnd);
+const waitEnd = 'Accept or send back a task at Ready to free a slot.';
+const waitLine = (count: number, limit: number) => `${waitPrefix}${count} ${count === 1 ? 'task is' : 'tasks are'} built and not yet landed, and the limit is ${limit}. ${waitEnd}`;
+export const isLandingLimitWait = (reason?: string) => reason?.startsWith(waitPrefix) && (reason.endsWith(waitEnd) || reason.endsWith('on their way to landing'));
 
 async function projectWait(store: Pick<ForemanStore, 'getProject' | 'listTaskSummaries'>, project: string) {
   const limit = (await store.getProject(project)).gates?.landing_limit ?? 4;
   if (limit === 0) return;
   const tasks = await store.listTaskSummaries(project, ({ state, kind, backlog }) => ({ state, kind, backlog }));
   const count = onTheWayCount(tasks);
-  if (count >= limit) return waitLine(count);
+  if (count >= limit) return waitLine(count, limit);
 }
 
 export async function landingLimitHolds(store: Pick<ForemanStore, 'getProject' | 'listTaskSummaries'>, candidates: readonly Task[]) {

@@ -343,7 +343,7 @@ export const project = {
       const reports = by(t => t.kind === "research" && ["ready", "done"].includes(t.state));
       const limit = project.gates?.landing_limit ?? 4;
       const onTheWay = tasks.filter(t => !t.backlog && !t.kind && ["checking", "ready", "landing"].includes(t.state)).length;
-      const landingHint = limit ? `<p class="hint">${onTheWay} of ${limit} tasks on their way to landing${onTheWay >= limit ? ". Approved tasks wait to start." : ""}</p>` : "";
+      const landingHint = limit ? `<p class="hint">${onTheWay} ${onTheWay === 1 ? "task" : "tasks"} built and not yet landed (limit ${limit}). At the limit, other tasks wait their turn.</p>` : "";
       const queueLine = t => t.stages?.find(stage => stage.waiting_reason?.startsWith("Waiting: "))?.waiting_reason;
       const finishedRows = (items) => `<ul class="rows">${items.map(t => finishedRow(t, { where: false })).join("")}</ul>`;
       patch(body, `

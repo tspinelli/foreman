@@ -843,7 +843,7 @@ test('scenario: a full landing queue holds new builds while planning continues',
   const worker = await start();
   await until(async () => (await store.readRuns(plan.id)).some(run => run.step === 'plan'), 15000);
   const stages = new TaskStages(store, id => worker.live().active.includes(id));
-  const line = 'Waiting: 2 tasks are already on their way to landing';
+  const line = 'Waiting: 2 tasks are built and not yet landed, and the limit is 2. Accept or send back a task at Ready to free a slot.';
   const records = await store.listTasks(project.id);
   const board = await stages.board({ needs_you: ready, recent: [] }, task => ({ id: task.id }), records, 0);
   for (const task of [build, fast]) {
