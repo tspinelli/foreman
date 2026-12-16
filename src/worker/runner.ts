@@ -3,6 +3,7 @@ import type { ForemanStore } from '../core/index.ts';
 import { providerLevels, providerQueued, providerWaitReason } from './provider-levels.ts';
 import { allowanceHold } from './allowance-wait.ts';
 import { randomUUID } from 'node:crypto';
+import { commandCleanup, type CleanupOptions } from './process-cleanup.ts';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
@@ -11,7 +12,7 @@ import type { Project } from '../core/types.ts';
 import { looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
 import { trackJob, type Job } from './job-needs.ts';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWriteStream, existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -202,21 +203,35 @@ export const commandsActive = () => activeCommands > 0;
 
 /** One process group per command, so cancellation and budgets terminate spawned tools as well. */
 export async function runProcess(command: string, args: string[], options: {
-  cwd: string; signal: AbortSignal; job?: Job; background?: boolean; slot?: BuildRelease; sweepGroup?: boolean; input?: string; env?: NodeJS.ProcessEnv;
+  cwd: string; signal: AbortSignal; job?: Job; background?: boolean; slot?: BuildRelease; sweepGroup?: boolean; cleanup?: CleanupOptions; input?: string; env?: NodeJS.ProcessEnv;
   stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
+  onExit?: (at: number) => void;
 }): Promise<{ exit: number; output: string }> {
   if (options.signal.aborted) throw options.signal.reason;
+  let cleanupOutput = '';
+  const cleanup = options.cleanup && await commandCleanup({ ...options.cleanup, log: async line => {
+    const text = '\n' + line + '\n';
+    cleanupOutput += text;
+    options.stderr?.(text);
+    await options.cleanup?.log?.(line);
+  } });
   const git = command === 'git' ? trackLight('git', 'Git in ' + basename(options.cwd)) : undefined;
-  const marker = options.slot ? randomUUID() : undefined;
+  const marker = cleanup?.marker ?? (options.slot ? randomUUID() : undefined);
   const invocation = marker
     ? commandPriority('/bin/sh', ['-c', 'read -r foreman_start || exit 1; "$@"; code=$?; exit "$code"', 'foreman-cmd-' + marker, command, ...args], options.background)
     : commandPriority(command, args, options.background);
   const input = marker ? 'start\n' + (options.input ?? '') : options.input;
   activeCommands++;
   return new Promise<{ exit: number; output: string }>((resolve, reject) => {
-    const child = spawn(invocation.command, invocation.args, { cwd: options.cwd, env: marker ? { ...(options.env ?? subscriptionEnvironment()), FOREMAN_COMMAND_ID: marker } : options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = options.env ?? subscriptionEnvironment();
+    const child = spawn(invocation.command, invocation.args, {
+      cwd: options.cwd, detached: true,
+      env: cleanup ? cleanup.environment(env) : marker ? { ...env, FOREMAN_COMMAND_ID: marker } : env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }) as ChildProcessWithoutNullStreams;
+    const owned = cleanup?.attach(child);
     const measured = trackJob(child, options.job);
     let output = ''; let spawnError: Error | undefined;
     let metadata = Promise.resolve();
@@ -225,11 +240,19 @@ export async function runProcess(command: string, args: string[], options: {
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let killed: Promise<void> | undefined;
     const stop = () => {
+      if (owned) {
+        killed ??= owned.stop().catch(error => { spawnError ??= error; });
+        return;
+      }
       if (!child.pid) return;
       const kill = (signal: NodeJS.Signals) => { try { process.kill(-child.pid!, signal); } catch { /* Already exited. */ } };
       kill('SIGTERM');
       killed ??= new Promise(resolve => { killTimer = setTimeout(() => { kill('SIGKILL'); resolve(); }, 1000); });
     };
+    // A process outside the command's cleanup scope can still hold its streams.
+    const drain = () => { child.stdout.destroy(); child.stderr.destroy(); };
+    child.once('exit', () => options.onExit?.(Date.now()));
+    if (owned) child.once('exit', () => { void owned.finish().catch(error => { spawnError ??= error; }).finally(() => setImmediate(drain)); });
     // Descendants can keep stdio open after the agent exits, delaying the close event.
     if (options.sweepGroup) child.once('exit', () => { if (child.pid && processGroupAlive(child.pid)) stop(); });
     options.signal.addEventListener('abort', stop, { once: true });
@@ -237,10 +260,11 @@ export async function runProcess(command: string, args: string[], options: {
     child.once('spawn', () => {
       if (!options.slot) finishRunning = options.onRunning?.();
       metadata = (async () => {
+        await owned?.ready;
         if (options.slot) await markBuildPid(child.pid!, marker, options.slot);
         await options.onSpawn?.(child.pid!);
         if (options.slot && !closed && !options.signal.aborted) finishRunning = options.onRunning?.();
-        if (options.slot || options.onSpawn) child.stdin.end(input);
+        if ((marker || options.onSpawn) && (!owned || !options.signal.aborted)) child.stdin.end(input);
       })();
       metadata.catch(error => { spawnError = error; child.stdin.destroy(); stop(); });
     });
@@ -248,15 +272,18 @@ export async function runProcess(command: string, args: string[], options: {
     child.stdout.on('data', chunk => { output = (output + chunk).slice(-65536); options.stdout?.(chunk); });
     child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
     child.on('error', error => { spawnError = error; });
-    child.stdin.on('error', () => {}); if (!options.onSpawn && !options.slot) child.stdin.end(input);
+    child.stdin.on('error', () => {}); if (!options.onSpawn && !marker) child.stdin.end(input);
     child.on('close', code => {
       closed = true; finishRunning?.();
       void metadata.catch(() => {}).then(async () => {
         options.signal.removeEventListener('abort', stop);
-        if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer);
+        if (owned) {
+          await killed;
+          await owned.finish().catch(error => { spawnError ??= error; });
+        } else if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer);
         else if (options.sweepGroup) await killed;
         await measured;
-        if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output });
+        if (spawnError) reject(spawnError); else resolve({ exit: options.cleanup && options.signal.aborted ? 1 : code ?? 1, output: output + cleanupOutput });
       });
     });
   }).finally(() => { activeCommands--; git?.untrack(); });

@@ -362,7 +362,7 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
   if (last) void prunePrepared(host.store, project.id).catch(error => host.store.changes.emit('warning', firstLine(error)));
 }
 
-export interface Check { gate: string; sorted?: string; headline?: string; command: string; exit: number; output: string }
+export interface Check { gate: string; sorted?: string; headline?: string; command: string; exit: number; output: string; environment?: string }
 
 interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> {
   checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;

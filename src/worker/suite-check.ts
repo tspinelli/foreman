@@ -1,3 +1,4 @@
+import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from './busy-port.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, textFile } from '../core/files.ts';
 import { guardReferences } from './references.ts';
@@ -46,12 +47,22 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
     const cwd = await workdir(copy, project.subdir);
     const full = await planTests(store, { ...project, gates: { ...project.gates, tests_full_at_landing: true } }, cwd, [], signal, true);
     const failures: string[] = [];
-    const stdout = captureTapFailures(failures), stderr = captureTapFailures(failures);
+    const startup = new ServerFailureOutput();
+    const capture = () => {
+      const tap = captureTapFailures(failures), detect = startup.stream();
+      return (chunk: string) => { tap(chunk); detect(chunk); };
+    };
+    const stdout = capture(), stderr = capture();
     const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, stdout, stderr,
+      cleanup: { store, root: copy, log: line => store.changes.emit('warning', line) },
       job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
       env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } }));
     if (result.exit) {
       stdout('\n'); stderr('\n');
+      if (startup.failure) {
+        const { message } = await checkEnvironment(store, startup.failure);
+        throw new Error(environmentReport(message, namedFailures(result.output + '\n' + failures.join('\n'), [copy, cwd])));
+      }
       const problems = problemLines(result.output, [copy, cwd]).slice(0, 15);
       const locations = [...result.output.matchAll(/^\s*(?:test at |location: ['"]?)(?:file:\/\/)?(.+?):\d+(?::\d+)?['"]?\s*$/gm)]
         .map(match => match[1].replace(cwd + '/', ''));

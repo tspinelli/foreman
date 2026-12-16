@@ -295,14 +295,14 @@ test('Try recovery preserves a pid-less demo run and fails an ordinary run witho
 });
 
 test('Try recovery adopts its live group and Stop terminates it', async t => {
-  const f = await repoFixture(t), { store } = await fixture(t);
+  const f = await repoFixture(t), { store, beforeClose } = await fixture(t);
   const { TryManager } = await import('../src/worker/try.ts');
   const { processGroupAlive } = await import('../src/worker/runner.ts');
   await store.writeProject({ ...f.project, try: [{ name: 'phone', full: 'exec sleep 60' }] });
   const task = await store.createTask('trial', { title: 'Recovered Try', request: '' });
   await store.updateTask(task.id, t => ({ ...t, state: 'ready', worktree: f.tree }));
   const first = new TryManager(store), recovered = new TryManager(store);
-  t.after(async () => { await recovered.close(); await first.close(); });
+  beforeClose(async () => { await recovered.close(); await first.close(); });
   const started = await first.start(task.id, { target: 'phone' });
   await recovered.recover();
   assert.equal((await store.getTask(task.id)).trying!.running, true);

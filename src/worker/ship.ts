@@ -94,7 +94,11 @@ export async function prepareRevert(host: ShipHost, ctx: Context, project: Proje
     }
     if (!await run(['remote'])) {
       const checks = await host.checks(ctx, project, await workdir(worktree, project.subdir), base, 'landing-check');
-      if (checks.some(check => check.exit)) { await host.move(ctx, 'stuck', 'The undo failed its landing checks. Review the checks before retrying.'); return; }
+      const failed = checks.find(check => check.exit);
+      if (failed) {
+        await host.move(ctx, 'stuck', failed.output.startsWith("The check itself couldn't run:") ? failed.output : 'The undo failed its landing checks. Review the checks before retrying.');
+        return;
+      }
     }
     return host.save(ctx, current => ({ ...current, revert_applied: true }));
 }
@@ -413,7 +417,9 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
           }
         }
       } catch (error) { why = firstLine(error); break; }
-      if (failed.length && attempt < 2 && files.length) {
+      // An agent cannot fix a busy port or a web server that could not start.
+      const environment = failures.find(check => check.environment)?.environment;
+      if (failed.length && attempt < 2 && files.length && !environment) {
         const diagnostics = failed.map(({ name, output }, i) => `${name} (${failures[i].command})\n${output}`).join('\n\n');
         retry = `\nThe prepared merge failed its checks:\n${diagnostics}\n\nFiles you may edit\n${[...files, ...touched].join('\n')}\nFix these check failures by editing only the files in that list. Keep both changes' behaviour.`;
         continue;
@@ -422,7 +428,7 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       const checks = { passed, ...(failed.length ? { failed } : {}) };
       await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: undefined, lock_merge_pending: undefined },
         merge_review: { head, incoming, index, files: editable, hashes, with: collision, checks } }));
-      const status = failed.length ? ` The prepared resolution still fails ${failed.map(check => check.name).join(', ')}.` : '';
+      const status = failed.length ? ` The prepared resolution still fails ${failed.map(check => check.name).join(', ')}.${environment ? ' ' + environment : ''}` : '';
       const missingFixes = [...touched].filter(file => !editable.includes(file) && failures.some(check => namedIn(file, check.output)));
       const extra = editable.slice(files.length + lockReview.size);
       const extraStatus = extra.length ? ` It also changed ${extra.join(', ')}, which git merged without conflicts.` : '';

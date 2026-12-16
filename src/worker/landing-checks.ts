@@ -1,3 +1,4 @@
+import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
@@ -56,14 +57,23 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     const tree = tests && await cleanTree(cwd, signal);
     const logPath = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log);
     const result = gate.key === 'build'
-      ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', load_related: undefined }
+      ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', environment: undefined, load_related: undefined }
       : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work, undefined, gate.key === 'tests');
     command = tests?.command ?? command;
     if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(host.store, project, tree, true, task.id);
     // Regular landings compare failures with the newer base. Feature checks use an empty baseline.
     let sorted: string | undefined, failureOutput: string | undefined, headline: string | undefined;
-    let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '';
-    if (exit && (tests?.node || !task.feature_work && result.load_related?.retried !== false) && !cannotRun(output)) {
+    let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '', stopped: string | undefined;
+    const startup = exit && serverFailure(output);
+    const environment = result.environment ?? (startup ? (await checkEnvironment(host.store, startup)).message : undefined);
+    if (environment) {
+      const problems = namedFailures(output, [cwd, task.worktree!]);
+      const before = problems.length && !task.feature_work
+        ? await host.baselineProblems(ctx, project, task, gate, files, log, origin, testBase ?? task.base!, tests, failedTestFiles(tests, output, cwd))
+        : undefined;
+      output = environmentReport(environment, problems, before || undefined);
+      headline = stopped = environment;
+    } else if (exit && (tests?.node || !task.feature_work && result.load_related?.retried !== false) && !cannotRun(output)) {
       const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
       const problems = problemLines(output, roots);
       let newBase = task.base!;
@@ -76,7 +86,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       const baseline = before.unusable ? [] : before.problems;
       const added = problems.filter(line => !baseline.includes(line));
       known = problems.length - added.length;
-      const confirm = before.unusable ? tests?.node : added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length;
+      const confirm = before.unusable ? !before.unusable.startsWith("The check itself couldn't run:") && tests?.node : added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length;
       if (confirm) {
         const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy, gate.key === 'tests');
         output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
@@ -91,8 +101,9 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
         }
         if (rerun.busy) retryNote += busyTestDetail;
         if (rerun.learned?.length) retryNote += ' Will run alone: ' + rerun.learned.join(', ') + '.';
-        if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
-        if (!rerun.confirmed.length) exit = 0;
+        if (rerun.cannotRun) output = rerun.environment ?? ("The check itself couldn't run: " + output);
+        if (rerun.environment) headline = stopped = firstLine(rerun.environment);
+        if (!rerun.confirmed.length && !rerun.cannotRun) exit = 0;
         else if (before.environment && !rerun.cannotRun) {
           headline = before.environment;
           output = `${headline}\n${rerun.confirmed.length} more failed only with this change: ${output}`;
@@ -106,9 +117,14 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       }
       if (!exit && before.environment) retryNote += ' ' + before.environment;
       if (exit && before.unusable) {
-        failureOutput = result.output;
-        output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
-        sorted = sortedFix(result.output, output, [], true);
+        if (before.unusable.startsWith("The check itself couldn't run:")) {
+          output = environmentReport(before.unusable, namedFailures(result.output, roots), before);
+          headline = stopped = firstLine(before.unusable);
+        } else {
+          failureOutput = result.output;
+          output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
+          sorted = sortedFix(result.output, output, [], true);
+        }
       }
     } else if (exit) {
       const unavailable = cannotRun(output);
@@ -116,7 +132,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
       if (unavailable) output = "The check itself couldn't run: " + output;
     }
-    results.push({ gate: gate.key, sorted, headline: headline ?? (failureOutput ? failureHeadline(failureOutput) : undefined), command, ...result, exit, output });
+    results.push({ gate: gate.key, sorted, headline: headline ?? (failureOutput ? failureHeadline(failureOutput) : undefined), command, ...result, exit, output, environment: stopped });
     const status = exit ? 'failed' : 'passed';
     const outcome = exit ? headline ? output : firstLine(output) : gate.key === 'types' && project.gates?.types_strict ? 'Type check passed.' : knownTests || `No new problems (${known} were already there before this change).`;
     const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + outcome + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;

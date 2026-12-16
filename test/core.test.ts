@@ -177,6 +177,23 @@ test('a warm watched scan skips task and chat I/O and refreshes changed paths', 
   await assert.rejects(store.listTasks(project), /Symbolic links are not allowed/);
 });
 
+test('a feature update poll skips a task until its first task.md is written', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-create-'));
+  const store = await ForemanStore.open(dir, { watch: false });
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  await addSampleProject(store, dir);
+  const path = store.path.bind(store);
+  let during: Task[] | undefined;
+  t.mock.method(store, 'path', async (...parts: string[]) => {
+    // The created event has made the task directory visible to a concurrent poll.
+    if (parts.at(-1) === 'task.md') during = await store.listTasks('ibird-react');
+    return path(...parts);
+  });
+  const task = await store.createTask('ibird-react', { title: 'Update Background Assets', request: '' });
+  assert.deepEqual(during, []);
+  assert.deepEqual(await store.listTasks('ibird-react'), [task]);
+});
+
 // Catches partial reads, lost updates/events, duplicate counters, and markdown section corruption.
 test('atomic writes and task locks preserve concurrent file updates', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-core-'));

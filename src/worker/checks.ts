@@ -42,6 +42,7 @@ export function problemLines(output: string, roots: string[]): string[] {
     if (title.trim() === 'Console') return '';
     return 'FAIL ' + [suite, title].filter(Boolean).join(' › ');
   });
+  clean = clean.replace(/^[ \t]*Foreman (?:stopped|force-killed) .+ \(process \d+\)\.[ \t]*\r?$/gm, '');
   const lines = clean.split(/\r?\n/).map(line => line.trim()
     .replace(/^\s*\d+:\d+\s*/, '')
     .replace(/^(?:>\s*)?\d+\s*[|│]\s*/, '')

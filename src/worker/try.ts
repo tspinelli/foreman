@@ -20,6 +20,7 @@ import { workdir, git, featureHead, ensureWorktree } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { jobScope, trackJob, tryJob } from './job-needs.ts';
+import { commandCleanup, recoverCleanup } from './process-cleanup.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
@@ -30,6 +31,7 @@ export { nativeDefaults } from './build-copy.ts';
 type ReportPhase = (step: string, line: string) => Promise<void>;
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
+  stop?: () => Promise<void>;
   controller: AbortController; own?: boolean;
   releaseCache?: () => void;
   dispose?: () => Promise<void>;
@@ -82,9 +84,15 @@ export class TryManager {
         await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the run started.', running: false, queued: false, waiting_for: undefined, reason: 'The waiting command was cancelled when Foreman restarted. Press Try again.' } }));
         continue;
       }
-      const owned = await ownsCommand(value.pid, value.identity);
+      const log = async (line: string) => {
+        value.output += '\n' + line;
+        if (value.log) await appendFile(value.log, line + '\n');
+        await this.#event(task.id, line);
+      };
+      const recovered = await recoverCleanup({ store: this.store, log }, value.identity, value.pid);
+      const owned = recovered ? await recovered.running() : await ownsCommand(value.pid, value.identity);
       if (owned) {
-        const ctx: Trying = { id: task.id, pid: value.pid, value, buffer: value.output, controller: new AbortController(), stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
+        const ctx: Trying = { id: task.id, pid: value.pid, stop: recovered?.stop, value, buffer: value.output, controller: new AbortController(), stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
         if (value.mode === 'full') {
           const project = await this.store.getProject(task.project);
           if (value.clean !== undefined && task.worktree) ctx.build = { project, tree: task.worktree, commit: value.commit };
@@ -99,7 +107,9 @@ export class TryManager {
         await this.#save(ctx);
         ctx.done = (async () => {
           try {
-            while (ctx.pid && processGroupAlive(ctx.pid)) await new Promise(r => setTimeout(r, 100));
+            while (!ctx.stopping && (recovered ? await recovered.running() : ctx.pid && processGroupAlive(ctx.pid))) await new Promise(r => setTimeout(r, 500));
+            await recovered?.stop();
+            ctx.buffer = value.output;
             ctx.value.running = false;
             ctx.value.step = 'Failed: Foreman restarted before the result could be confirmed.';
             finishDevices(ctx.value.devices, 'Foreman restarted. Check the device and try again if needed.');
@@ -110,9 +120,10 @@ export class TryManager {
       } else if (owned === undefined) {
         throw new ForemanError('Foreman could not verify the Try-it command. It may still be running.', 409);
       } else {
+        await recovered?.stop();
         finishDevices(value.devices, 'Foreman restarted. Check the device and try again if needed.');
         await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the result could be confirmed.',
-          running: false, verification: value.verification === 'waiting' ? 'failed' : value.verification, output: t.trying!.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
+          running: false, verification: value.verification === 'waiting' ? 'failed' : value.verification, output: value.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
       }
     }
   }
@@ -430,12 +441,19 @@ export class TryManager {
       const launchTree = snapshot && needsLaunchInstall(task, ctx.value.target) ? snapshot.tree : undefined;
       const previousInstall = launchTree && target ? await simulatorTarget(target, cwd) : undefined;
       signal.throwIfAborted();
+      const cleanup = await commandCleanup({ store: this.store, root: copy, log: async line => {
+        ctx.buffer += '\n' + line + '\n';
+        await appendFile(ctx.value.log!, '\n' + line + '\n');
+        await this.#event(ctx.id, line);
+      } });
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
-      const started = Date.now();
+      let started = Date.now(), ended: number | undefined;
       const child = heldCommand(cache.command, cwd, { ...cache.env, FOREMAN_DEMO_SIZE: 'large', FOREMAN_BUILD_DIR: folder,
         ...(verification ? { FOREMAN_TRY_PORT: String(verification.port) } : {}),
-        GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
+        GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, false, cleanup);
+      ctx.stop = child.owned!.stop;
+      child.once('exit', () => { ended = Date.now(); });
       const measured = trackJob(child, tryJob(this.store, project.id, ctx.value, owner));
       ctx.pid = child.pid;
       // A custom fast command owns the simulator launch and serves Metro on the assigned port.
@@ -473,9 +491,15 @@ export class TryManager {
         const exit = code ?? 1;
         ctx.value.running = false; ctx.value.exit = exit;
         finishDevices(ctx.value.devices, ctx.stopping ? 'The run was stopped.' : 'Open Watch the build for details.');
-        ctx.value.duration_ms = Date.now() - (tracker?.retriedAt ?? started);
+        ctx.value.duration_ms = Math.max(0, (ended ?? Date.now()) - (tracker?.retriedAt ?? started));
         if (ctx.value.verification === 'waiting') ctx.value.verification = ctx.stopping ? undefined : 'failed';
         void written.then(async () => {
+          await child.owned!.finish().catch(async error => {
+            ctx.value.exit = 1;
+            const line = 'Foreman could not finish cleaning up the command: ' + String(error);
+            ctx.buffer += '\n' + line;
+            await appendFile(ctx.value.log!, '\n' + line + '\n');
+          });
           await tracker?.finish(exit);
           const failure = await referenceFailure(references);
           if (failure) { ctx.value.exit = 1; ctx.buffer += '\n' + failure + '\n'; await this.#event(ctx.id, failure); }
@@ -504,14 +528,15 @@ export class TryManager {
         }).finally(async () => {
           await measured;
           await this.#finish(ctx);
-          resolve();
-        }).catch(() => {});
+        }).catch(() => {}).finally(resolve);
       }));
       ctx.value.pid = child.pid; ctx.value.identity = child.identity;
       try {
+        await child.owned!.ready;
         if (ctx.release && child.pid) await markBuildPid(child.pid, child.identity, ctx.release);
         await this.#save(ctx);
         signal.throwIfAborted();
+        started = Date.now();
         child.stdin.end('start\n');
         releaseStart?.();
         const saveConfirmation = async (confirmed?: string) => {
@@ -530,7 +555,7 @@ export class TryManager {
           const timer = setTimeout(() => { void saveConfirmation().catch(() => {}); }, bundleWaitMs).unref();
           signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
         }
-      } catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await ctx.done; throw error; }
+      } catch (error) { child.stdin.destroy(); await child.owned!.stop(); await ctx.done; throw error; }
     } catch (error) {
       acceptingWait = false;
       try {
@@ -554,7 +579,8 @@ export class TryManager {
     ctx.controller.abort();
     if (ctx.value.verification === 'waiting') delete ctx.value.verification;
     await ctx.launching;
-    if (ctx.pid && processGroupAlive(ctx.pid)) await stopCommand(ctx.pid);
+    if (ctx.stop) await ctx.stop();
+    else if (ctx.pid && processGroupAlive(ctx.pid)) await stopCommand(ctx.pid);
     await ctx.done;
     ctx.value.running = false; ctx.value.queued = false; delete ctx.value.waiting_for;
     ctx.value.reason = text; ctx.value.step = text;

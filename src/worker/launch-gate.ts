@@ -7,6 +7,7 @@ import { atomicWrite, missing, textFile } from '../core/files.ts';
 import type { ForemanStore, Gate, Project, Task } from '../core/index.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { buildProblems } from './build-errors.ts';
+import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { cannotRun } from './checks.ts';
 import { derivedDataRoot } from './cleanup.ts';
 import type { Context } from './index.ts';
@@ -213,6 +214,12 @@ export async function runLaunchGate(host: LaunchHost, ctx: Context, project: Pro
       });
       if (result.setupFailure) return skipped(unavailable(result.setupFailure));
       if (result.exit) {
+        const startup = serverFailure(result.output);
+        if (startup) {
+          const { message } = await checkEnvironment(store, startup);
+          const detail = environmentReport(message, namedFailures(result.output, [cwd]));
+          return { status: 'failed', detail, failure: detail };
+        }
         const { errors, diagnoses } = buildProblems(result.output, command);
         const machine = diagnoses.find(cause => !['unknown', 'signing'].includes(cause.id));
         const detail = errors[0] || `The release simulator build exited with status ${result.exit}.`;

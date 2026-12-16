@@ -1,3 +1,4 @@
+import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from '../worker/busy-port.ts';
 import { withHeavy } from '../worker/machine.ts';
 import { homedir } from 'node:os';
 import { checkRemote, classifyGitError, errorDetail, freeGB } from './health.ts';
@@ -220,10 +221,21 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
     const item = { id: 'extra-' + i, title: 'Project check ' + (i + 1) };
     try {
       let commandSignal: AbortSignal;
+      const startup = new ServerFailureOutput(), stdout = startup.stream(), stderr = startup.stream();
       const result = await withHeavy(store, cutting ? 'release' : 'task-check', 'release check for ' + project.name, new AbortController().signal, slot => {
         commandSignal = AbortSignal.timeout(20000);
-        return runProcess('/bin/sh', ['-c', cmd], { cwd, slot, signal: commandSignal, job: checkJob(store, project.id, cmd, { landing: cutting }), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' } });
+        return runProcess('/bin/sh', ['-c', cmd], {
+          cwd, slot, signal: commandSignal, stdout, stderr, job: checkJob(store, project.id, cmd, { landing: cutting }),
+          // Extra checks run in the owner's checkout. Only sweep their own group there.
+          cleanup: { store, root: cwd, groupOnly: true, log: line => store.changes.emit('warning', line) },
+          env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' },
+        });
       });
+      stdout('\n'); stderr('\n');
+      if (result.exit && startup.failure) {
+        const { message } = await checkEnvironment(store, startup.failure);
+        return { ...item, status: 'fail', detail: environmentReport(message, namedFailures(result.output, [cwd])) };
+      }
       if (!commandSignal!.aborted && !result.exit) return { ...item, status: 'pass', detail: 'The command passed.' };
       return { ...item, status: 'fail', detail: commandSignal!.aborted ? 'The check exceeded 20 seconds.' : 'The command failed.', output: errorDetail(result.output.trim().split('\n').at(-1) || ''), fix: 'Review this extra check in Project settings and try again.' };
     } catch { return { ...item, status: 'fail', detail: 'The extra check could not run.', fix: 'Check the project folder and the command in Project settings.' }; }

@@ -1,3 +1,4 @@
+import { commandCleanup } from './process-cleanup.ts';
 import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { pageLayoutStop } from '../core/stuck-reasons.ts';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, rmdir, stat } from 'node:fs/promises';
@@ -13,7 +14,7 @@ import type { ForemanStore } from '../core/store.ts';
 import type { Gate, Project, Task } from '../core/types.ts';
 import { fileList } from '../core/validation.ts';
 import { trackJob } from './job-needs.ts';
-import { heldCommand, stopCommand } from './command.ts';
+import { heldCommand } from './command.ts';
 import { testPath } from './config.ts';
 import { changedFilesFrom, git, workdir } from './git.ts';
 import { prepareCopy } from './preparation.ts';
@@ -76,7 +77,7 @@ async function needsOwnScreen(task: Task, files: string[], table: RouteTable | u
     await touches(files.filter(uiFile), '<canvas|<svg|getContext[[:space:]]*[(]|requestAnimationFrame|ResizeObserver');
 }
 
-async function startServer(store: ForemanStore, project: Project, tree: string, command: string, temp: string, signal: AbortSignal, fixedNow: number) {
+async function startServer(store: ForemanStore, project: Project, task: Task, tree: string, command: string, temp: string, signal: AbortSignal, fixedNow: number) {
   const port = await tryPort();
   if (port === 4317) throw new Error('The demo needs a spare port.');
   const origin = 'http://127.0.0.1:' + port;
@@ -86,16 +87,24 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: temp, FOREMAN_PORT: String(port),
     FOREMAN_WORKER: 'off', FOREMAN_DATA: data, FOREMAN_CACHE: join(data, 'cache'), FOREMAN_DEMO_SIZE: 'large' };
   signal.throwIfAborted();
+  const cleanup = await commandCleanup({ store, root: tree, log: async line => {
+    store.changes.emit('warning', line);
+    await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'process-cleanup', text: line, data: {} });
+  } });
   const child = heldCommand(command.replaceAll('{port}', String(port)), cwd, {
     ...env, FOREMAN_FIXED_NOW: String(fixedNow), TZ: 'UTC', NODE_OPTIONS: '--import=' + new URL('./page-clock.ts', import.meta.url).href,
-  }, true);
+  }, true, cleanup);
   trackJob(child, { store, project: project.id, kind: 'background' });
   let exited = false;
   child.once('error', () => { exited = true; });
   child.once('exit', () => { exited = true; });
   child.stdout.resume(); child.stderr.resume();
-  child.stdin.end('start\n');
-  const stop = async () => { if (child.pid) await stopCommand(child.pid, 1000); };
+  const stop = () => child.owned!.stop();
+  try {
+    await child.owned!.ready;
+    signal.throwIfAborted();
+    child.stdin.end('start\n');
+  } catch (error) { await stop(); throw error; }
   const ready = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
   try {
     while (!exited && !ready.aborted) {
@@ -126,7 +135,7 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
     const browser = (await Promise.all(browsers.map(async path => await access(path, constants.X_OK).then(() => path, () => undefined)))).find(Boolean);
     if (!browser) throw new Error('Google Chrome or Chromium is needed to take screenshots.');
     await guardReferences(project, async () => {
-      const server = await startServer(store, project, tree, command, temp, signal, fixedNow);
+      const server = await startServer(store, project, task, tree, command, temp, signal, fixedNow);
       try {
         const profile = await mkdtemp(join(temp, 'browser-'));
         const session = await openBrowser(browser, server.origin, profile,

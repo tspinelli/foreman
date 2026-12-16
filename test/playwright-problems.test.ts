@@ -32,6 +32,14 @@ test('a Playwright failure that passed on the base is new', () => {
   assert.deepEqual(keys(withRegression).filter(key => !keys(base).includes(key)), ['FAIL ' + regression]);
 });
 
+test('process cleanup messages leave non-test diagnostics unchanged', () => {
+  const diagnostic = 'example.js:7:2 error Missing return type';
+  const task = keys(diagnostic + '\nForeman force-killed /opt/bin/node (process 12345).');
+  const base = keys('Foreman stopped node (process 67890).\n' + diagnostic);
+  assert.deepEqual(task, ['example.js error Missing return type']);
+  assert.deepEqual(task, base);
+});
+
 test('a failed Playwright summary also compares interruptions and errors outside tests', () => {
   const known = new Set(keys(base));
   const extra = [

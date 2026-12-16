@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { safePath } from '../core/files.ts';
 import type { Action, ForemanStore, Task, Gate } from '../core/index.ts';
 import type { shell } from './check-runner.ts';
+import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { problemLines } from './checks.ts';
 import { commandDir } from './config.ts';
 import { git, workdir } from './git.ts';
@@ -44,7 +45,7 @@ export async function refreshScreenshotEvidence(host: ScreenshotHost, ctx: Conte
     return host.save(ctx, current => ({ ...current, snapshot_update: { ...update, compared_at: head } }));
 }
 export async function stopScreenshots(host: ScreenshotHost, ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> {
-    const detail = 'Screenshot update stopped: ' + reason;
+    const detail = reason.startsWith("The check itself couldn't run:") ? reason : 'Screenshot update stopped: ' + reason;
     await host.save(ctx, task => {
       task.snapshot_update!.state = 'stopped';
       if (inspect) task.snapshot_update!.inspect = true;
@@ -65,6 +66,11 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
     const run = async (step: string, cmd: string, message: string) => {
       activeLog = stepLog(step);
       const result = await host.shell(ctx, cmd, cwd, join(runs, activeLog), 'task-check', undefined, false, tests, false, gate.key === 'tests');
+      const startup = result.exit && serverFailure(result.output);
+      if (startup) {
+        const { message } = await checkEnvironment(host.store, startup);
+        throw new Error(environmentReport(message, namedFailures(result.output, [root, cwd])));
+      }
       if (result.exit || /^\s*No tests found\b/im.test(result.output)) throw new Error(message + ': ' + firstLine(problemLines(result.output, [root, cwd]).join('\n') || result.output));
       return result.output;
     };
@@ -146,7 +152,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       return { detail, output };
     } catch (error) {
       signal.throwIfAborted();
-      let reason = firstLine(error);
+      let reason = error instanceof Error && error.message.startsWith("The check itself couldn't run:") ? error.message : firstLine(error);
       let inspect = false;
       if (restore) try {
         // The copy was clean at entry. Restore tracked paths and remove newly generated files only.

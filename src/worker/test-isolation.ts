@@ -1,3 +1,4 @@
+import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import type { IsolationEvidence } from '../core/test-isolation.ts';
 import type { Project } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -11,6 +12,7 @@ export interface Confirmation {
   learned?: string[];
   busy?: boolean;
   cannotRun?: boolean;
+  environment?: string;
   output?: string;
 }
 
@@ -46,6 +48,8 @@ export async function confirmNodeFailures(
   let busy = false;
   for (const [index, file] of files.entries()) {
     const retry = await run(node.retryFile?.(file) ?? nodeCommand(node, [file], true), index);
+    const environment = await rerunEnvironment(store, retry, roots, baseline);
+    if (environment) return environment;
     if (retry.exit && cannotRun(retry.output)) return { confirmed: [retry.output.trim().split('\n')[0]], flaky: [], cannotRun: true };
     if (retry.exit) {
       const problems = problemLines(retry.output, roots);
@@ -64,4 +68,12 @@ export async function confirmNodeFailures(
   }
   const inEffect = learned.length > 0 && await learnedRuleInEffect(store, runAloneRule);
   return { confirmed, flaky: passed, learned: inEffect ? learned : [], busy };
+}
+
+export async function rerunEnvironment(store: ForemanStore, result: { exit: number; output: string }, roots: string[], baseline: string[]): Promise<Confirmation | undefined> {
+  const startup = result.exit && serverFailure(result.output);
+  if (!startup) return;
+  const { message } = await checkEnvironment(store, startup);
+  const failures = namedFailures(result.output, roots);
+  return { environment: environmentReport(message, failures, { problems: baseline }), cannotRun: true, confirmed: failures, flaky: [] };
 }

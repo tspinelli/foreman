@@ -18,6 +18,7 @@ import { isFixAgain } from './fix-again.ts';
 import { git, workdir } from './git.ts';
 import { buildDirectory, prepareCopy } from './preparation.ts';
 import { guardReferences } from './references.ts';
+import type { CleanupOptions } from './process-cleanup.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 import { bundleWaitMs, confirmTaskBundle, expoCommand, simulatorInUse, simulatorTarget, withSimulatorProof } from './try-simulator.ts';
 
@@ -114,7 +115,7 @@ async function withBaseCopy<T>(store: ForemanStore, project: Project, task: Task
 }
 
 async function withMetro<T>(target: { device: Simulator['device']; scheme: string }, fast: string, cwd: string, signal: AbortSignal,
-  slot: BuildRelease, log: (text: string) => void, visit: (signal: AbortSignal) => Promise<T>) {
+  slot: BuildRelease, log: (text: string) => void, visit: (signal: AbortSignal) => Promise<T>, cleanup: CleanupOptions) {
   const port = await tryPort();
   if (port === 4317) throw new Error('Metro needs a spare port.');
   const stop = new AbortController();
@@ -122,6 +123,7 @@ async function withMetro<T>(target: { device: Simulator['device']; scheme: strin
   let output = '';
   const capture = (chunk: string) => { output = (output + chunk).slice(-65536); log(chunk); };
   const metro = runProcess('/bin/sh', ['-c', fast + ' --port ' + port], {
+    cleanup,
     cwd, slot, signal: metroSignal, env: { ...subscriptionEnvironment(), CI: '1' }, stdout: capture, stderr: capture,
   }).then(() => stop.abort(new Error('Metro stopped before the screenshot was taken.')), error => stop.abort(error));
   const ready = AbortSignal.any([metroSignal, AbortSignal.timeout(bundleWaitMs)]);
@@ -210,6 +212,8 @@ export async function runScreenProof(store: ForemanStore, project: Project, task
             const name = side === 'before' ? 'the original code' : 'the task copy';
             let log = '';
             const add = (chunk: string) => { log = (log + chunk).slice(-262144); };
+            const cleanup = { store, root: projectDir, log: (line: string) =>
+              store.appendEvent(task.id, { t: new Date().toISOString(), type: 'process-cleanup', text: line, data: {} }) };
             try {
               signal.throwIfAborted();
               if (path && await readFlow(projectDir) !== yaml) throw new Error('The saved flow differs between copies. Include the same steps as YAML instead.');
@@ -223,7 +227,7 @@ export async function runScreenProof(store: ForemanStore, project: Project, task
                   const substitutions = { '{device}': device.udid, '{flow}': file, '{out}': out };
                   const args = command.args.map(word => word.replace(/\{(?:device|flow|out)\}/g, match => substitutions[match as keyof typeof substitutions]));
                   const runSignal = AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]);
-                  const result = await services.run(command.executable, args, { cwd: out, signal: runSignal, stdout: add, stderr: add });
+                  const result = await services.run(command.executable, args, { cwd: out, signal: runSignal, stdout: add, stderr: add, cleanup: { ...cleanup, root: out } });
                   signal.throwIfAborted();
                   if (runSignal.aborted) throw new Error('The Maestro flow exceeded 10 minutes.');
                   if (result.exit) {
@@ -231,7 +235,7 @@ export async function runScreenProof(store: ForemanStore, project: Project, task
                     throw new Error('The Maestro flow failed: ' + (firstLine(error) || `exit ${result.exit}`));
                   }
                   return screenshot(out);
-                })));
+                }, cleanup)));
             } catch (error) {
               add('\n' + firstLine(error) + '\n');
               throw new Error(`Could not capture ${name}: ${firstLine(error)}`);

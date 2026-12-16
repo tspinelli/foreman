@@ -1,3 +1,4 @@
+import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,7 +28,7 @@ type VerifyHost = {
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
   runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
   shell: LaunchShell;
-  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
+  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; environment?: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
   baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string }>;
   confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
@@ -81,7 +82,10 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     const output = `${Math.max(0, ...runs.map(run => run.run))}/gate-launch-${gate.rounds}.log`;
     const result = await runLaunchGate(host, ctx, project, task, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', output), launch);
     detail = result.detail;
-    if (result.status === 'failed') { failure = result.failure; log = output; }
+    if (result.status === 'failed') {
+      failure = result.failure; log = output;
+      projectProblem = failure.startsWith("The check itself couldn't run:");
+    }
     if (result.status === 'skipped') command = undefined;
   }
   else if (gate.key === 'build') {
@@ -105,12 +109,18 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     if (result.exit) {
       await fail();
       ctx.controller.signal.throwIfAborted();
-      const { errors, diagnoses } = buildProblems(result.output, command);
-      const cause = diagnoses.find(d => ['pods', 'podfile-lock', 'pod-pinned', 'pods-not-installed', 'dependencies', 'leftover', 'disk', 'simulator', 'offline', 'locale', 'path'].includes(d.id));
-      failure = errors.join('\n') || `Build exited with status ${result.exit}.`;
-      projectProblem = Boolean(cause) || cannotRun(result.output);
-      const next = cause?.id === 'simulator' ? ' Press Restart the simulator service, then Run check again.' : ' Use the repair shown on this task or press Run check again.';
-      detail = projectProblem ? `Foreman's check failed at Build: ${cause?.meaning ?? firstLine(failure)}${next}` : firstLine(failure);
+      const startup = serverFailure(result.output);
+      if (startup) {
+        projectProblem = true;
+        detail = failure = environmentReport((await checkEnvironment(host.store, startup)).message, namedFailures(result.output, [cwd]));
+      } else {
+        const { errors, diagnoses } = buildProblems(result.output, command);
+        const cause = diagnoses.find(d => ['pods', 'podfile-lock', 'pod-pinned', 'pods-not-installed', 'dependencies', 'leftover', 'disk', 'simulator', 'offline', 'locale', 'path'].includes(d.id));
+        failure = errors.join('\n') || `Build exited with status ${result.exit}.`;
+        projectProblem = Boolean(cause) || cannotRun(result.output);
+        const next = cause?.id === 'simulator' ? ' Press Restart the simulator service, then Run check again.' : ' Use the repair shown on this task or press Run check again.';
+        detail = projectProblem ? `Foreman's check failed at Build: ${cause?.meaning ?? firstLine(failure)}${next}` : firstLine(failure);
+      }
     } else {
       const seconds = Math.round(result.ms! / 1000);
       detail = `Built in ${Math.floor(seconds / 60)}m ${seconds % 60}s.`;
@@ -125,10 +135,16 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     ctx.controller.signal.throwIfAborted();
     command = tests?.command ?? command;
     loadRelated = output.load_related;
-    if (output.exit && task.snapshot_update?.gate === gate.key && task.snapshot_update.state === 'stopped') {
+    if (output.exit && !output.environment && task.snapshot_update?.gate === gate.key && task.snapshot_update.state === 'stopped') {
       await host.stopScreenshots(ctx, gate.key, 'the check still fails after the previous attempt: ' + firstLine(problemLines(output.output, [cwd]).join('\n') || output.output), log);
     }
-    if (loadRelated?.retried === false) {
+    if (output.environment) {
+      const problems = namedFailures(output.output, [cwd, task.worktree!]);
+      const baseline = problems.length ? await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check',
+        landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined) : undefined;
+      projectProblem = true;
+      detail = failure = environmentReport(output.environment, problems, baseline);
+    } else if (loadRelated?.retried === false) {
       failure = firstLine(output.output) || output.detail;
       detail = failure;
       projectProblem = cannotRun(output.output);
@@ -144,10 +160,15 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
         const added = problems.filter(line => !baseline.problems.includes(line));
         unrelated ||= problems.length > added.length;
         if (baseline.unusable) {
-          detail = unknownBaseline(problems.length, baseline.unusable);
-          failure = detail + '\n' + problems.join('\n');
-          sorted = sortedFix(output.output, failure, []);
-          headline = failureHeadline(output.output);
+          detail = baseline.unusable.startsWith("The check itself couldn't run:")
+            ? environmentReport(baseline.unusable, namedFailures(output.output, roots), baseline)
+            : unknownBaseline(problems.length, baseline.unusable);
+          projectProblem = baseline.unusable.startsWith("The check itself couldn't run:");
+          failure = projectProblem ? detail : detail + '\n' + problems.join('\n');
+          if (!projectProblem) {
+            sorted = sortedFix(output.output, failure, []);
+            headline = failureHeadline(output.output);
+          }
         } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
           const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests');
           projectProblem = Boolean(rerun.cannotRun);
@@ -157,7 +178,8 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           if (rerun.flaky.length) detail += ` ${rerun.flaky.length} flaky, passed on re-run: ${firstLine(rerun.flaky[0])}.`;
           if (rerun.busy) detail += busyTestDetail;
           if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
-          if (projectProblem) detail = "The check itself couldn't run: " + failure;
+          if (rerun.environment) detail = failure = rerun.environment;
+          else if (projectProblem) detail = "The check itself couldn't run: " + failure;
           if (failure && !projectProblem && baseline.environment) {
             projectProblem = true;
             headline = baseline.environment;
@@ -187,7 +209,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       }
     } else detail = gate.key === 'types' && project.gates?.types_strict ? 'Type check passed.' : 'No new problems (0 were already there before this change).';
     if (loadRelated?.retried) log = log.replace('.log', '-rerun.log');
-    if (output.detail) detail = output.detail + ' ' + detail;
+    if (output.detail && !detail.startsWith("The check itself couldn't run:")) detail = output.detail + ' ' + detail;
     if (tests) {
       const { detail: summary, ...fields } = testDetails(tests, output.output);
       testFields = projectProblem ? { tests_ran: [], tests_skipped: undefined, tests_reason: tests.reason } : fields;

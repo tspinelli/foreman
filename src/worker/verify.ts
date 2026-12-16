@@ -313,7 +313,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           const result = (await host.task(ctx)).worker!.result!;
           const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
           await host.save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
-          await host.move(ctx, 'stuck', headline?.startsWith(checkSetupStop) ? headline : landingFix
+          await host.move(ctx, 'stuck', headline?.startsWith(checkSetupStop) ? headline : detail.startsWith("The check itself couldn't run:") ? detail : landingFix
             ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${(headline ?? firstLine(detail)).replace(/[.!]+$/, '')}.${batchFailureContext(landingFix.batch_with)}`
             : projectProblem ? detail : `${gate.name} still fails after ${gate.key === 'launch' ? 'one fix attempt' : 'two fix attempts'}: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
           throw new Interrupted('A required gate still fails.');

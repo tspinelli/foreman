@@ -53,6 +53,8 @@ export function usagePeriod(filters: { from?: string; to?: string }) {
 }
 
 const watchedTrees = ['projects', 'features'];
+// Attachments and the created event expose a folder before its first task.md exists.
+const creatingTasks = new Set<string>();
 const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
   'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
@@ -500,7 +502,7 @@ export class ForemanStore {
   });
   async #listTaskRecords(projects: Project[], read: (dir: string) => Promise<Task>): Promise<Task[]> {
     const groups = await Promise.all(projects.map(project => this.#taskDirs(project.id)));
-    const dirs = groups.flatMap(group => [...group.paths]), tasks: Task[] = [];
+    const dirs = groups.flatMap(group => [...group.paths]).filter(dir => !creatingTasks.has(dir)), tasks: Task[] = [];
     // Bound concurrent opens when a large data folder is still cold.
     for (let i = 0; i < dirs.length; i += 32) tasks.push(...await Promise.all(dirs.slice(i, i + 32).map(read)));
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
@@ -589,13 +591,14 @@ export class ForemanStore {
         if (Object.keys(assignment).length) task.context_trial = assignment;
       }
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
+      creatingTasks.add(dir);
       return withLock(join(this.root, id), async () => {
         for (const attachment of attachments) await this.#write(await this.path(relative(this.root, dir), 'attachments', attachment.name), attachment.bytes);
         const event: TaskEvent = { t: now, type: 'created', text: 'Created the task.', data: {} };
         await this.#write(await this.path(relative(this.root, dir), 'events.jsonl'), JSON.stringify(event) + '\n', { event });
         await this.#saveTask(await this.path(relative(this.root, dir), 'task.md'), task);
         return structuredClone(await this.#readTask(dir));
-      });
+      }).finally(() => creatingTasks.delete(dir));
     });
     return input.feature === undefined ? create() : withLock(await this.path('features', project + '.json'), create);
   }

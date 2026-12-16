@@ -1601,3 +1601,16 @@ test('scenario: an ordered suggestion waits for landing and asks for approval ev
   assert.equal(planned.after, undefined);
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan']);
 });
+
+test('scenario: a busy test server port stops at Try again without a fix round', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.saveProject({ checks: [], gates: { tests: "printf '%s\\n' 'ok 1 - saved an answer' '[help-demo] Port 4390 is in use' '  at startup (help.js:10)'; exit 1" } }, 'trial');
+  await f.start();
+  const stopped = await f.state('stuck');
+  const gate = stopped.gates.find((gate: Gate) => gate.key === 'tests');
+  assert.match(stopped.needs_you_reason, /^The check itself couldn't run: port 4390 is already in use/);
+  assert.equal(gate.status, 'failed');
+  assert.equal(gate.rounds, 0);
+  assert.doesNotMatch(gate.detail, /new problems|at startup/);
+  assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
+});

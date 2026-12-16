@@ -1,15 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { commandCleanup } from './process-cleanup.ts';
 import { commandPriority, processGroupAlive } from './runner.ts';
 
 /** Keep the group leader stable, and hold the command until its ownership is on disk. */
-export function heldCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, background = false) {
-  const identity = randomUUID();
+export function heldCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, background = false, cleanup?: Awaited<ReturnType<typeof commandCleanup>>) {
+  const identity = cleanup?.marker ?? randomUUID();
   const invocation = commandPriority('/bin/sh', ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identity, command], background);
-  const child = spawn(invocation.command, invocation.args, { cwd, env: { ...env, FOREMAN_COMMAND_ID: identity }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(invocation.command, invocation.args, {
+    cwd, detached: true, env: cleanup ? cleanup.environment(env) : { ...env, FOREMAN_COMMAND_ID: identity },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }) as ChildProcessWithoutNullStreams;
+  const owned = cleanup?.attach(child);
+  if (owned) child.once('exit', () => {
+    void owned.finish().catch(() => {}).finally(() => setImmediate(() => { child.stdout.destroy(); child.stderr.destroy(); }));
+  });
   child.stdin.on('error', () => {});
-  return Object.assign(child, { identity });
+  return Object.assign(child, { identity, owned });
 }
 /** One place that lists processes, so tests can stand in for ps without patching Node's child_process. */
 export const ps = { run: (args: string[], options: { timeout: number; maxBuffer?: number }) => promisify(execFile)('/bin/ps', args, options) };
