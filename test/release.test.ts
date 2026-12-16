@@ -507,18 +507,24 @@ test('tester notes use result, check steps and project style, account for tasks 
   const result = 'Search remembers the selected filter.', check = 'Reopen Search and check the filter.';
   await store.updateTask(visible.id, task => ({ ...task, state: 'done', result, check_steps: [check] }));
   await store.updateTask(internal.id, task => ({ ...task, state: 'done' }));
-  const answer = { new: [], improved: [], fixed: [{ text: 'Search keeps your filter.', tasks: [visible.id] }], left_out: [{ task: internal.id, why: 'Only the build tools changed.' }] };
+  const answer = { lines: [{ text: 'Search keeps your filter.', tasks: [visible.id] }], left_out: [{ task: internal.id, why: 'Only the build tools changed.' }] };
   await writeFile(fake, `let prompt = ''; for await (const c of process.stdin) prompt += c;
     if (!process.argv.includes('model_reasoning_effort="low"')) process.exit(2);
-    if (!${JSON.stringify([style, result, check])}.every(s => prompt.includes(s))) process.exit(2);
+    if (!${JSON.stringify([style, result, check, "changes users can see or feel", "Leave out tests, refactors", "all Foreman work", "one short sentence per item", "Never include task IDs, ticket keys, file names", "most noticeable changes first", "maximum of six", "return an empty lines array"])}.every(s => prompt.includes(s))) process.exit(2);
     console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:${JSON.stringify(JSON.stringify(answer))}}}));`);
   await store.writeSettings({ ...await store.readSettings(), worker: { executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
   const path = `/api/projects/${id}/release/notes`, draft = await json(path, 'POST', {});
   assert.equal(draft.status, 200);
-  assert.equal(draft.data.notes, 'Fixed\n- Search keeps your filter. [TEST-1]');
+  assert.equal(draft.data.notes, '- Search keeps your filter.');
   assert.deepEqual(draft.data.left_out, [{ id: internal.id, title: internal.title, why: answer.left_out[0].why }]);
+  assert.deepEqual((await json(path, 'POST', { fresh: true })).data, draft.data);
+  await writeFile(fake, `for await (const c of process.stdin) {}
+    console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:'{"lines":[],"left_out":[]}'}}));`);
+  const genericDraft = await json(path, 'POST', { fresh: true });
+  assert.equal(genericDraft.status, 200);
+  assert.equal(genericDraft.data.notes, 'Small fixes and improvements.');
   await writeFile(fake, `for await (const c of process.stdin) {} console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:'invalid'}}));`);
-  assert.deepEqual((await json(path, 'POST', {})).data, draft.data);
+  assert.deepEqual((await json(path, 'POST', {})).data, genericDraft.data);
   assert.equal((await json(path, 'POST', { fresh: true })).status, 502);
 });
 
@@ -541,19 +547,19 @@ test('feature tester notes cover new visible stories since the last build of tha
   const visible = await story('Remember search filters', { jira_key: 'TEST-1' }), internal = await story('Update build tools');
   await story('Research search filters', { kind: 'research' });
   await story('Cancelled story', { state: 'cancelled' });
-  const line = 'Reopen Search and check that your filter is still selected.';
-  const answer = { areas: [{ area: 'Search', lines: [{ text: `[${visible.id}] ${line} [TEST-1]`, tasks: [visible.id] }] }],
+  const line = 'Search remembers your filter when you reopen it.';
+  const answer = { lines: [{ text: `[${visible.id}] ${line} [TEST-1]`, tasks: [visible.id] }],
     left_out: [{ task: internal.id, why: 'Only build tools changed.' }] };
   await writeFile(fake, `let prompt = ''; for await (const c of process.stdin) prompt += c;
     const evidence = JSON.parse(prompt.split('Tasks: ').at(-1));
-    if (!prompt.includes('app-area headings') || !prompt.includes('Never include task IDs, ticket keys') || prompt.includes('jira_key')) process.exit(2);
+    if (!prompt.includes('Never include task IDs, ticket keys') || prompt.includes('jira_key')) process.exit(2);
     if (JSON.stringify(evidence.map(t => t.id).sort()) !== '${JSON.stringify([visible.id, internal.id].sort())}') process.exit(2);
     console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:${JSON.stringify(JSON.stringify(answer))}}}));`);
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
   const draft = await json('/api/projects/trial/release/notes', 'POST', { feature: branch });
   assert.equal(draft.status, 200, JSON.stringify(draft.data));
-  assert.equal(draft.data.notes, `Search\n- ${line}\n\nStill in this build from earlier feature builds\n\nAlso includes internal fixes with nothing to test`);
+  assert.equal(draft.data.notes, `- ${line}`);
   assert.deepEqual(draft.data.left_out, [{ id: internal.id, title: internal.title, why: answer.left_out[0].why }]);
 });
 
