@@ -58,7 +58,9 @@ function playwright(text: string): Failures {
   if (summaries.length !== 1 || Number(summary?.[1]) !== headers.length) {
     real += Math.max(1, Number(summary?.[1] ?? 0) - headers.length);
   }
-  const outside = text.slice(0, headers[0]?.index) + '\n' + (summary ? text.slice(summary.index) : '');
+  // Ignore only the final just exit after the summary. Earlier recipes may have failed independently.
+  const tail = summary ? text.slice(summary.index).replace(/\nerror: Recipe `[^`\n]+` failed (?:on line \d+ )?with exit code \d+\s*$/, '') : '';
+  const outside = text.slice(0, headers[0]?.index) + '\n' + tail;
   if (errorHeader.test(outside) || otherFailure.test(outside) || failedCheck.test(text)) real++;
   return { runner: 'playwright', snapshots, real, total: snapshots.length + real };
 }
@@ -96,13 +98,18 @@ export function sortFailures(output: string): Failures {
 const safeRelative = (path: string) => path.split('/').every(part => /^[a-zA-Z0-9_][\w. -]*$/.test(part));
 const regexLiteral = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function updateCommands(command: string, failures: Failures, directory = process.cwd()) {
-  if (failures.runner !== 'playwright' || failures.real || !failures.total || failures.total !== failures.snapshots.length) return;
+export function picturesOnly(failures: Failures) {
+  return failures.runner === 'playwright' && !failures.real && failures.total > 0 &&
+    failures.total === failures.snapshots.length && failures.snapshots.every(test => !test.nonImage);
+}
+
+export function updateCommands(command: string, failures: Failures, directory = process.cwd(), configured?: string) {
+  if (!picturesOnly(failures)) return;
+  if (configured?.trim()) return { update: configured.trim(), confirm: '' };
   const shape = /^(?:cd ([\w./-]+) && )?(?:(?:npx )?playwright test|(npm|pnpm|yarn) run [a-zA-Z0-9][\w:-]*)$/.exec(command);
   if (!shape || shape[0] !== command || shape[1] && !safeRelative(shape[1]) || !isAbsolute(directory)) return;
   const projects = new Map<string | undefined, { locations: Set<string>; titles: Set<string> }>();
-  for (const { file, reportedFile = file, line, project, title, nonImage } of failures.snapshots) {
-    if (nonImage) return;
+  for (const { file, reportedFile = file, line, project, title } of failures.snapshots) {
     if (!safeRelative(file) || !Number.isSafeInteger(line) || line < 1) return;
     if (project !== undefined && !/^[\w][\w. -]*$/.test(project)) return;
     if (!projects.has(project)) projects.set(project, { locations: new Set(), titles: new Set() });

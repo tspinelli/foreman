@@ -2,6 +2,7 @@ import { learnedIsolation, recentIsolation, type IsolationEvidence } from './tes
 import { featuresFor, featureFinish, featureMoveProblem, featureWaiters, checkFeatureMove, checkFeatureWaiters, moveToFeature, withWaiterLocks, saveFeatureMove } from './features.ts';
 import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
+import { picturesOnly, sortFailures } from '../worker/snapshots.ts';
 import { baseHead } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { deepReviewConfig } from '../worker/config.ts';
@@ -838,6 +839,15 @@ export class ForemanStore {
       }
       let result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
       if (!result.ok) return result;
+      // Older picture failures exhausted fix rounds before Foreman could update them.
+      if (action === 'retry' && result.task.state === 'queued' && !result.task.worker && task.worker?.result) {
+        const failed = task.gates?.filter(g => g.status === 'failed') ?? [];
+        const pictures = await Promise.all(failed.map(async g =>
+          !!g.log && picturesOnly(sortFailures(await this.readRunLog(id, g.log).catch(() => '')))));
+        if (pictures.length && pictures.every(Boolean)) {
+          result.task.worker = { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result };
+        }
+      }
       if (action === 'stuck') {
         result = taskStop(task, result, guard?.epoch && task.worker && !input.remove_after ? await this.readEvents(id) : undefined);
         if (result.event.data.hiccup) input = { auto: true };

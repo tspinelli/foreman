@@ -16,7 +16,7 @@ import { firstLine } from './landing.ts';
 import { releaseBlocksNewWork } from './task-shadow.ts';
 import { releaseTaskSlotWait } from './task-budget.ts';
 import { taskForkPoint } from './feature-updates.ts';
-import { sortFailures, updateCommands, uiFile } from './snapshots.ts';
+import { picturesOnly, sortFailures, updateCommands, uiFile } from './snapshots.ts';
 import { launchCommand, runLaunchGate, type LaunchShell } from './launch-gate.ts';
 import type { SimulatorRunner } from './launch-simulator.ts';
 
@@ -33,7 +33,7 @@ type VerifyHost = {
   baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string }>;
   confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
   buildCommand(command: string, project: Project): unknown;
-  updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun): Promise<{ detail: string; output: string }>;
+  updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun, configured?: string): Promise<{ detail: string; output: string }>;
 };
 
 export async function evaluateGate(host: VerifyHost, ctx: Context, project: Project, task: Task, cwd: string, files: string[], gate: Gate,
@@ -189,12 +189,22 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
             const confirmed = rerun.output ?? output.output;
             sorted = sortedFix(confirmed, failure, [...problems.filter(line => baseline.problems.includes(line)), ...rerun.flaky]);
             headline = failureHeadline(confirmed);
-            if (!task.snapshot_update && files.some(uiFile) && !host.buildCommand(command, project) && rerun.output && !baseline.problems.length) {
+            if (!task.snapshot_update && !host.buildCommand(command, project) && rerun.output && !baseline.problems.length) {
               const initial = sortFailures(output.output);
               const matches = sortFailures(confirmed);
-              if (updateCommands(command, initial, cwd) && updateCommands(command, matches, cwd) &&
-                  matches.snapshots.every(f => initial.snapshots.some(i => i.file === f.file && i.line === f.line && i.project === f.project && i.title === f.title))) {
-                const updated = await host.updateScreenshots(ctx, task, gate, cwd, command, log, matches, tests);
+              if (picturesOnly(matches)) {
+                const configured = project.gates?.picture_update;
+                const names = matches.snapshots.flatMap(test => test.images ?? [test.title]).join(', ');
+                if (!files.some(uiFile)) {
+                  await host.stopScreenshots(ctx, gate.key, names + ' differ, but no UI files changed. Check the differences before updating the pictures manually and trying again.', log);
+                }
+                if (!matches.snapshots.every(f => initial.snapshots.some(i => i.file === f.file && i.line === f.line && i.project === f.project && i.title === f.title))) {
+                  await host.stopScreenshots(ctx, gate.key, 'different tests failed on the second run. Check ' + names + ' and try again.', log);
+                }
+                if (!updateCommands(command, matches, cwd, configured)) {
+                  await host.stopScreenshots(ctx, gate.key, names + ' differ. This is expected when you change a screen on purpose. In Project settings under Checks, set Picture update command to the command that regenerates these pictures, then choose Try again.', log);
+                }
+                const updated = await host.updateScreenshots(ctx, task, gate, cwd, command, log, matches, tests, configured);
                 detail = updated.detail;
                 output = { ...output, exit: 0, output: updated.output, detail: '', load_related: undefined };
                 loadRelated = undefined;

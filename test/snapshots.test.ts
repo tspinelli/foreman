@@ -79,6 +79,15 @@ test('Jest recognizes snapshot diffs, while its update mode stays unavailable', 
   assert.equal(sortFailures('Error: screenshot runner crashed').runner, 'unknown');
 });
 
+test('a just recipe exit confirms the picture failure without hiding other errors', () => {
+  const log = only + '\nerror: Recipe `test` failed on line 42 with exit code 1';
+  const commands = (output: string) => updateCommands('just test', sortFailures(output), '/work', 'just help-screenshots');
+  assert.deepEqual(commands(log), { update: 'just help-screenshots', confirm: '' });
+  assert.equal(commands('error: Recipe `lint` failed with exit code 1\n' + log), undefined);
+  assert.equal(commands(log + '\nError: teardown failed'), undefined);
+  assert.equal(updateCommands('just test', sortFailures(log)), undefined);
+});
+
 test('Playwright filters are exact file regexes with the failing line and project on both commands', () => {
   const failures = sortFailures(only);
   const command = updateCommands('cd client && npm run test:ui', failures, '/work/demo.v1')!;
