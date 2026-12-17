@@ -780,10 +780,13 @@ export class ForemanStore {
     const path = await this.#insideTask(id, 'attachments', component(name, 'attachment name'));
     try { return await readFile(path); } catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404, 'NOT_FOUND'); throw error; }
   }
-  /** The saved output of one check run, e.g. "3/gate-tests-0.log"; the last 400 lines. */
-  async readRunLog(id: string, file: string): Promise<string> {
+  /** The saved output of one check run, e.g. "3/gate-tests-0.log"; last 400 lines by default. */
+  async readRunLog(id: string, file: string, full = false): Promise<string> {
     if (!/^\d+\/[A-Za-z0-9._-]+\.log$/.test(file)) throw new ForemanError('That output could not be found.', 404, 'NOT_FOUND');
-    try { return stripVTControlCharacters(await readFile(await this.#insideTask(id, 'runs', ...file.split('/')), 'utf8')).replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(-400).join('\n'); }
+    try {
+      const text = stripVTControlCharacters(await readFile(await this.#insideTask(id, 'runs', ...file.split('/')), 'utf8')).replace(/\r\n?/g, '\n').trimEnd();
+      return full ? text : text.split('\n').slice(-400).join('\n');
+    }
     catch (error) { if (missing(error)) throw new ForemanError('That output is no longer on disk.', 404, 'NOT_FOUND'); throw error; }
   }
   async readRunImage(id: string, file: string): Promise<Buffer> {
@@ -843,7 +846,7 @@ export class ForemanStore {
       if (action === 'retry' && result.task.state === 'queued' && !result.task.worker && task.worker?.result) {
         const failed = task.gates?.filter(g => g.status === 'failed') ?? [];
         const pictures = await Promise.all(failed.map(async g =>
-          !!g.log && picturesOnly(sortFailures(await this.readRunLog(id, g.log).catch(() => '')))));
+          !!g.log && picturesOnly(sortFailures(await this.readRunLog(id, g.log, true).catch(() => '')))));
         if (pictures.length && pictures.every(Boolean)) {
           result.task.worker = { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result };
         }

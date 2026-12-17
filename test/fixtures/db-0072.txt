@@ -1,0 +1,21 @@
+  stack: 'Error: boom\n' +
+ℹ fail 0
+  ● Console
+      Jump menu: error fetching regions Error: Jump menu regions: unexpected response shape
+Tests:       352 passed, 352 total
+Running 1 test using 1 worker
+  1) help-screenshots/help-screenshots.spec.js:6:1 › published Help pictures match the seeded demo ─
+
+    Error: expect(locator).toHaveScreenshot(expected) failed
+
+    Locator: locator('.birds-workspace .main-content')
+      38006 pixels (ratio 0.07 of all image pixels) are different.
+
+      Snapshot: species-detail.png
+
+    attachment #1: species-detail (image/png) ──
+    Expected: public/help-images/species-detail.png
+
+  1 failed
+    help-screenshots/help-screenshots.spec.js:6:1 › published Help pictures match the seeded demo ──
+error: recipe `test` failed with exit code 1

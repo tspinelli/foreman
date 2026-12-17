@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { expectedByPlan, sortFailures, uiFile, updateCommands } from '../src/worker/snapshots.ts';
+import { expectedByPlan, picturesOnly, sortFailures, uiFile, updateCommands } from '../src/worker/snapshots.ts';
 
 const header = '  1) [chromium] › tests/home.spec.ts:12:5 › Dashboard › Home screen ────────';
 const mismatch = '    Error: expect(page).toHaveScreenshot(expected) failed\n\n      92 pixels (ratio 0.01 of all image pixels) are different.';
@@ -77,6 +78,17 @@ test('Jest recognizes snapshot diffs, while its update mode stays unavailable', 
   assert.equal(updateCommands('npm run test:ui', failures), undefined);
   assert.equal(sortFailures(snapshot.replace('toMatchSnapshot', 'toEqual')).real, 1);
   assert.equal(sortFailures('Error: screenshot runner crashed').runner, 'unknown');
+});
+
+test('db-0072 just test isolates the Help picture only when earlier groups passed', () => {
+  const log = readFileSync(new URL('./fixtures/db-0072.txt', import.meta.url), 'utf8');
+  const failures = sortFailures(log);
+  assert.ok(picturesOnly(failures));
+  assert.deepEqual(failures.snapshots[0].images, ['species-detail.png', 'public/help-images/species-detail.png']);
+  assert.deepEqual(updateCommands('just test', failures, '/work', 'just help-screenshots'), { update: 'just help-screenshots', confirm: '' });
+  for (const failure of ['Tests: 1 failed, 351 passed', 'not ok 1', '# fail 1', 'ℹ fail 1', 'error: Recipe `lint` failed']) {
+    assert.equal(picturesOnly(sortFailures(log.replace(/^Tests:.*$/m, failure))), false, failure);
+  }
 });
 
 test('a just recipe exit confirms the picture failure without hiding other errors', () => {

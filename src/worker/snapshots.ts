@@ -6,7 +6,7 @@ type Snapshot = { file: string; line: number; title: string; project?: string; r
 type Failures = { runner: 'playwright' | 'jest' | 'unknown'; snapshots: Snapshot[]; real: number; total: number };
 const errorHeader = /^[ \t]*(?:[\w.]*Error|Exception|Fatal):/im;
 const otherFailure = /^[ \t]*(?:● |FAIL\s|Test timeout of |Test was interrupted|Tearing down .+ exceeded|Timeout of \d+ms exceeded|\d+ (?:errors?\b|interrupted\b|flaky\b)|UnhandledPromiseRejection|A worker process has failed)/im;
-const failedCheck = /^[ \t]*(?:not ok\b|(?:Tests|Test Suites):[^\n]*\b[1-9]\d* failed\b|(?:[^\n]+?(?:\(\d+,\s*\d+\):|:\d+:\d+\s*[-:])\s*)?error TS\d+\b)/im;
+const failedCheck = /^[ \t]*(?:not ok\b|[#ℹ][ \t]+fail[ \t]+[1-9]\d*\b|(?:Tests|Test Suites):[^\n]*\b[1-9]\d* failed\b|(?:[^\n]+?(?:\(\d+,\s*\d+\):|:\d+:\d+\s*[-:])\s*)?error TS\d+\b)/im;
 
 function playwrightMismatch(body: string): Pick<Snapshot, 'images' | 'nonImage'> | undefined {
   if (otherFailure.test(body)) return;
@@ -32,11 +32,17 @@ function playwrightMismatch(body: string): Pick<Snapshot, 'images' | 'nonImage'>
     if (textDiff) nonImage = true;
     for (const field of message.matchAll(/^[ \t]*(?:(?:Snapshot|Screenshot)(?: name)?|Expected):[ \t]+(["']?)([^\r\n]+?\.png)\1[ \t]*$/gmi)) images.add(field[2]);
     for (const attachment of diagnostic.matchAll(/^[ \t]*attachment #\d+: [^\n]+-expected\.png \(image\/png\)[^\n]*\n[ \t]+([^\r\n]+?\.png)[ \t]*$/gmi)) images.add(attachment[1]);
+    if (/^[^\n]*\.toHaveScreenshot\(/.test(diagnostic)) {
+      for (const attachment of diagnostic.matchAll(/^[ \t]*attachment #\d+: [^\n]+ \(image\/png\)[^\n]*\n[ \t]+Expected:[ \t]+([^\r\n]+?\.png)[ \t]*$/gmi)) images.add(attachment[1]);
+    }
   }
   return { ...(images.size ? { images: [...images] } : {}), ...(nonImage && { nonImage }) };
 }
 
-function playwright(text: string): Failures {
+function playwright(output: string): Failures {
+  const start = /^[ \t]*Running \d+ tests? using \d+ workers?\s*$/m.exec(output)?.index ?? 0;
+  const earlier = output.slice(0, start);
+  const text = output.slice(start);
   const headers = [...text.matchAll(/^[ \t]*(\d+)\)[ \t]+(.+)$/gm)];
   const summaries = [...text.matchAll(/^[ \t]*(\d+) failed[ \t]*$/gm)];
   const summary = summaries.at(-1);
@@ -59,9 +65,10 @@ function playwright(text: string): Failures {
     real += Math.max(1, Number(summary?.[1] ?? 0) - headers.length);
   }
   // Ignore only the final just exit after the summary. Earlier recipes may have failed independently.
-  const tail = summary ? text.slice(summary.index).replace(/\nerror: Recipe `[^`\n]+` failed (?:on line \d+ )?with exit code \d+\s*$/, '') : '';
+  const tail = summary ? text.slice(summary.index).replace(/\n[ \t]*error:[ \t]+recipe\b[^\n]*\b(?:failed|exited|exit code)\b[^\n]*\s*$/i, '') : '';
   const outside = text.slice(0, headers[0]?.index) + '\n' + tail;
-  if (errorHeader.test(outside) || otherFailure.test(outside) || failedCheck.test(text)) real++;
+  if (errorHeader.test(outside) || otherFailure.test(outside) || failedCheck.test(output)
+    || /^[ \t]*(?:error:[ \t]+recipe\b|FAIL\s|\d+ failed[ \t]*$)/im.test(earlier)) real++;
   return { runner: 'playwright', snapshots, real, total: snapshots.length + real };
 }
 

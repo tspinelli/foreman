@@ -37,6 +37,7 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
       process.exit(1);
     } else if (readFileSync('screen.css', 'utf8').includes('grid') && (${confirmFails} || images.some(image => !readFileSync(image).equals(updated)))) {
       const titles = ${JSON.stringify(titles)};
+      if (${wrapper}) console.log('  ● Console\\nTests: 352 passed\\nRunning 2 tests using 1 worker');
       for (const [index, title] of titles.entries()) {
         console.log('  ' + (index + 1) + ') [chromium] › layout.spec.ts:' + (index + 8) + ':1 › ' + title);
         console.log('    Error: expect(page).toHaveScreenshot(expected) failed');
@@ -45,6 +46,7 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
         if (index) console.log('    Expected: ' + (${wrapper} ? images[2] : 'overview-viewport-dark.png'));
       }
       console.log('  ' + titles.length + ' failed');
+      if (${wrapper}) console.log('error: recipe test failed with exit code 1');
       process.exit(1);
     }
   `);
