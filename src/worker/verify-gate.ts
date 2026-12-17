@@ -135,9 +135,6 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     ctx.controller.signal.throwIfAborted();
     command = tests?.command ?? command;
     loadRelated = output.load_related;
-    if (output.exit && !output.environment && task.snapshot_update?.gate === gate.key && task.snapshot_update.state === 'stopped') {
-      await host.stopScreenshots(ctx, gate.key, 'the check still fails after the previous attempt: ' + firstLine(problemLines(output.output, [cwd]).join('\n') || output.output), log);
-    }
     if (output.environment) {
       const problems = namedFailures(output.output, [cwd, task.worktree!]);
       const baseline = problems.length ? await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check',
@@ -189,7 +186,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
             const confirmed = rerun.output ?? output.output;
             sorted = sortedFix(confirmed, failure, [...problems.filter(line => baseline.problems.includes(line)), ...rerun.flaky]);
             headline = failureHeadline(confirmed);
-            if (!task.snapshot_update && !host.buildCommand(command, project) && rerun.output && !baseline.problems.length) {
+            if (!host.buildCommand(command, project) && rerun.output && !baseline.problems.length) {
               const initial = sortFailures(output.output);
               const matches = sortFailures(confirmed);
               if (picturesOnly(matches)) {

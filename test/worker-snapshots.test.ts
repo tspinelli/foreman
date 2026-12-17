@@ -29,7 +29,7 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
     const args = process.argv.slice(2);
     appendFileSync('.fake-invocations', JSON.stringify(args) + '\\n');
     const images = ${JSON.stringify(images)};
-    const updated = Buffer.from(${JSON.stringify(newPng)}, 'base64');
+    const updated = Buffer.from(readFileSync('screen.css', 'utf8').includes('gap: 2px') ? ${JSON.stringify(oldPng)} : ${JSON.stringify(newPng)}, 'base64');
     if (args.includes('--update-snapshots')) {
       for (const image of images) writeFileSync(image, updated);
       if (${outcome === 'wrapper extra file'}) writeFileSync('other.txt', 'unexpected');
@@ -82,7 +82,20 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
       assert.match(task.needs_you_reason, /outside the reported pictures.*other.txt/);
       assert.ok(!existsSync(join(task.worktree, 'client/other.txt')));
       for (const image of images) assert.deepEqual(await readFile(join(task.worktree, 'client', image)), Buffer.from(oldPng, 'base64'));
-    } else assert.equal(task.snapshot_update.state, 'done');
+    } else {
+      const original = task.snapshot_update.files as Screenshot[];
+      const screen = join(task.worktree, 'client/screen.css');
+      await writeFile(screen, '.screen { display: grid; gap: 2px; }');
+      f.git('-C', task.worktree, 'commit', '-qm', 'Change grid gap', '--', 'client/screen.css');
+      await f.store.updateTask(task.id, current => ({ ...current,
+        gates: current.gates?.map(g => g.key === task.snapshot_update.gate ? { ...g, status: 'failed' } : g) }));
+      assert.ok((await f.store.transition(task.id, 'stuck', 'Screenshot update stopped: retry pictures.')).ok);
+      assert.ok((await f.store.transition(task.id, 'retry')).ok);
+      const second = await f.state('ready');
+      assert.equal(second.snapshot_update.files.length, original.length * 2);
+      assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, 2);
+      for (const item of original) assert.deepEqual(await f.store.readRunImage(task.id, item.after), Buffer.from(newPng, 'base64'));
+    }
     return;
   }
   assert.ok(scoped.includes('--project=chromium'));
@@ -121,12 +134,12 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
   } else if (confirmFails) {
     assert.equal(task.snapshot_update.state, 'stopped');
     assert.match(task.needs_you_reason, /^Screenshot update stopped: .*still fail/);
-    assert.ok(task.needs_you_reason.endsWith('Fix the cause and choose Try again; Foreman will try the picture update once more.'));
+    assert.ok(task.needs_you_reason.endsWith('Commit the correction to the task copy and choose Try again.'));
     assert.ok((await f.store.transition(task.id, 'retry')).ok);
     const retry = await f.state('stuck');
-    assert.match(retry.needs_you_reason, /^Screenshot update stopped:/);
+    assert.match(retry.needs_you_reason, /^Screenshot update stopped: .*already tried for this commit/);
     assert.equal(retry.snapshot_update.state, 'stopped');
-    assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, 2);
+    assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, 1);
   } else {
     const update = task.snapshot_update;
     assert.equal(update.state, 'done');

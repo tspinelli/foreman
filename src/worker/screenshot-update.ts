@@ -27,10 +27,6 @@ interface ScreenshotHost {
 
 export async function refreshScreenshotEvidence(host: ScreenshotHost, ctx: Context, task: Task): Promise<Task> {
     const update = task.snapshot_update;
-    if (update?.state === 'stopped' && !update.commit && !update.inspect &&
-        update.head !== await git(task.worktree!, ['rev-parse', 'HEAD'], ctx.controller.signal)) {
-      return host.save(ctx, current => ({ ...current, snapshot_update: undefined }));
-    }
     if (!update?.commit || !update.files?.length) return task;
     const root = await realpath(task.worktree!), signal = ctx.controller.signal;
     const head = await git(root, ['rev-parse', 'HEAD'], signal);
@@ -55,7 +51,7 @@ export async function stopScreenshots(host: ScreenshotHost, ctx: Context, gate: 
         task.snapshot_update.state = 'stopped';
         if (!task.snapshot_update.commit && detail.startsWith('Screenshot update stopped:')) {
           if (!/[.!?]$/.test(detail)) detail += '.';
-          detail += ' Fix the cause and choose Try again; Foreman will try the picture update once more.';
+          detail += ' Commit the correction to the task copy and choose Try again.';
         }
       }
       if (inspect) task.snapshot_update!.inspect = true;
@@ -84,7 +80,11 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       if (result.exit || /^\s*No tests found\b/im.test(result.output)) throw new Error(message + ': ' + firstLine(problemLines(result.output, [root, cwd]).join('\n') || result.output));
       return result.output;
     };
-    const attempt = { gate: gate.key, state: 'started' as const, at: new Date().toISOString(), head: await gitRun('rev-parse', 'HEAD') };
+    const previousFiles = task.snapshot_update?.files ?? [];
+    const attempt = { gate: gate.key, state: 'started' as const, at: new Date().toISOString(), head: await gitRun('rev-parse', 'HEAD'), files: previousFiles, prior_files: previousFiles.length };
+    if (attempt.head === task.snapshot_update?.head || attempt.head === task.snapshot_update?.commit) {
+      await stopScreenshots(host, ctx, gate.key, 'a picture update was already tried for this commit.', log);
+    }
     await host.save(ctx, current => ({ ...current, snapshot_update: attempt }));
     let restore = false;
     try {
@@ -133,7 +133,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
             !(await lstat(join(root, file))).isFile() || await realpath(join(root, file)) !== join(root, file)) {
           throw new Error('the update changed a file outside the reported pictures: ' + file);
         }
-        const index = files.length + 1;
+        const index = previousFiles.length + files.length + 1;
         const after = artifactDir + '/' + index + '-after.png';
         const before = artifactDir + '/' + index + '-before.png';
         const newFile = ['??', 'A '].includes(entry.slice(0, 2));
@@ -163,7 +163,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       const output = await run('full', command, 'the full check still fails after the update');
       await checkChanges();
       // Persist the evidence first so a restart immediately after git commits cannot hide the update.
-      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, files } }));
+      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, files: [...previousFiles, ...files] } }));
       try {
         await gitRun('commit', '--only', '-m', 'Update screenshots for the intended change', '--', ...paths);
       } catch (error) {
@@ -173,7 +173,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       const commit = await gitRun('rev-parse', 'HEAD');
       restore = false;
       const detail = `Foreman updated ${files.length} screenshot${files.length === 1 ? '' : 's'} to match this change (${files.filter(f => !f.expected).length} not mentioned in the plan). Check them on Changes before Accept.`;
-      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, state: 'done', commit, files } }));
+      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, state: 'done', commit, files: [...previousFiles, ...files] } }));
       await host.event(ctx.id, 'screenshots-updated', detail, { gate: gate.key, commit });
       return { detail, output };
     } catch (error) {

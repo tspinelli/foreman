@@ -830,7 +830,7 @@ export class Worker {
         const [commit, parent, subject] = head.split('\n');
         const saved = parent === attempt.head && subject === 'Update screenshots for the intended change';
         await this.#save(ctx, current => ({ ...current, snapshot_update: { ...attempt,
-          commit: saved ? commit : undefined, files: saved ? attempt.files : undefined } }));
+          commit: saved ? commit : undefined, files: saved ? attempt.files : attempt.files?.slice(0, attempt.prior_files ?? 0) } }));
       }
       await this.#stopScreenshots(ctx, attempt.gate, 'the worker was interrupted. Inspect the task copy and restore unfinished changes before trying again.', undefined, true);
     }
