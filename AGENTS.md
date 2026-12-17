@@ -1,5 +1,7 @@
 # Project context
 
+- If a task changes behaviour, a setting, a command, a limit or a safety rule described in README.md, update README.md in the same change and say so in the result.
+
 - Read access to local repositories is given freely; copy only what a task actually needs, never whole folders by default.
 
 - Put rebuildable artifacts and large generated output under the cache root exposed by `store.path('cache', ...)`. On the main macOS board it is `~/Library/Caches/Foreman`. Use `FOREMAN_CACHE` with a dedicated temporary folder for demos and tests. Keep durable records under the data root. Outside `projects/`, `features/` and the settings files, keep every file and folder in the data root at or below 200 MB and 20,000 files.

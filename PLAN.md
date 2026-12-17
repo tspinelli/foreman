@@ -1,5 +1,8 @@
 # Foreman — plan
 
+This is the original design. Its task states and HTTP endpoints are historical.
+See the [README](README.md) for the current workflow and [server routes](src/server/app.ts) for the current API.
+
 Foreman hands coding work to Claude and Codex, keeps track of it across projects, and reports back in
 plain words. It replaces the KnowledgeOS Portal with something much lighter.
 

@@ -1,250 +1,137 @@
 # Foreman
 
-Foreman is a local board for coding work. You describe a task (or pick a Jira ticket); headless Claude and
-Codex plan it and change the code in their own copy of the repository. Foreman runs the project's checks; you try
-the result, accept it, and Foreman lands it as one commit. It also cuts releases, keeps per-project notes,
-rules and skills for the agents, and tracks token use. Everything it knows is plain files under `data/`.
+Foreman runs a local board for coding work. Give it a request or import a Jira ticket. It sends work to the signed-in Claude and Codex CLIs, runs your project's checks, and shows you the result. When you accept a change, Foreman queues it to land. You can also use the board to ask research questions and cut releases.
 
-- **Code** lives in this repository. **Your data** (`data/`: projects, tasks, notes, settings) is a separate
-  git repository that this one ignores; `data/secrets.json` (Jira and Telegram tokens) is never committed anywhere.
-- **Working copies** are disposable, large git worktrees kept outside the code and data folders, in
-  `~/Development/foreman-worktrees` by default. Foreman leaves Time Machine settings to you and has no warning
-  for the working-copies folder.
-  To exclude it, go to System Settings › General › Time Machine › Options, choose Add and select the folder.
-- Agents run on your Claude and ChatGPT subscriptions through their CLIs; API keys are stripped from every
-  command Foreman starts.
+## Install and open the board
 
-A local queue and plain-file record for coding work. Requires Node 26 and git. There is no build step.
+Use a Mac with Node.js 26 or later and Git. Foreman runs directly from source, with no build step. Install and sign in to at least one of the `claude` and `codex` CLIs on this Mac. Foreman can use both when available. Set your Git author name and email and make sure Git can reach your project's remote if you want Foreman to push.
+
+From the Foreman checkout, run:
 
 ```sh
-npm install
+npm ci --ignore-scripts
 npm start
-# http://127.0.0.1:4317
-npm test
 ```
 
-`FOREMAN_DATA` selects the data folder (default `./data`, relative to the working directory).
-`FOREMAN_PORT` selects the port (default `4317`). The server binds only to `127.0.0.1` and accepts
-Host headers for `localhost` and `127.0.0.1`. If a version manager selects an older Node, select Node 26 first.
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317). Foreman listens on loopback. The default port is `4317`. Set `FOREMAN_PORT` to change it. If the port is already taken, this instance stands down before opening the data folder.
 
-On an empty data folder, Foreman initializes a separate git repository, ignores `secrets.json`, writes
-settings, and opens the Set up Foreman checklist. No project is created until you add your own.
-You can return to the checklist from Settings. `npm start` runs the server and worker in the same process.
-Set `FOREMAN_WORKER=off` to serve the board without executing tasks (demos and server tests).
+Foreman creates a separate Git repository for its records on first run. The default data folder is `./data` relative to where you start it. Set `FOREMAN_DATA` to use a different folder. Task records, project settings and notes live there. Connection credentials live in a private, Git-ignored file in that folder. The primary Mac board uses `~/Library/Caches/Foreman` for rebuildable files. Set `FOREMAN_CACHE` to select another cache folder.
 
-See [PLAN.md](PLAN.md) for the data layout, task markdown, states, and HTTP endpoints. The UI integration
-contract with response examples is in `.build/api-shapes.md`. Static UI files are served from `src/ui`
-with development caching disabled and an index fallback for client routes.
+### Add your first project
 
-After adding a project, replace `your-project` with its ID to create a task with JSON.
-Attachments are optional (at most 20, 10 MB each, 16 MB total request).
+1. Open **Set up Foreman**. The checklist reports Node and Git status, agent sign-in, recommended settings, working-copy backup status, start at login and optional connections. You can reopen it from **Settings**.
+2. Choose **Add a project** and select a local Git checkout or a project subfolder in it. Review the detected settings and choose the base branch, setup and check commands as needed. Save the project.
+3. On the project page, enter a task title and describe the outcome and how to tell it works. Start it or choose **Save to backlog** to keep it for later. You can also open **Backlog and Jira** to import a ticket once Jira is connected.
 
-```sh
-curl http://127.0.0.1:4317/api/projects/your-project/tasks \
-  -H 'Content-Type: application/json' \
-  -d '{"title":"Keep headings visible","request":"Scroll the tapped section to the top.","attachments":[{"name":"steps.txt","base64":"T3BlbiB0aGUgZ3VpZGUuCg=="}]}'
-```
+## From request to landed
 
-POST responses contain `{ "task": ... }` immediately after saving. No action waits for an agent.
-Attachments are stored in the task's `attachments/` folder and downloaded through
-`/api/tasks/:id/attachments/:name`. Note PUT bodies are `{ "content": "markdown" }`; filenames end in `.md`.
-Errors are `{ "error": "A plain sentence." }` with an HTTP error status.
+**Quick change** uses the fast lane. Eligible tasks go straight to code and run the type, lint and related-test gates as applicable. The default diff limits are 40 added and removed lines in total and three files. If a diff exceeds those limits or touches protected areas such as dependencies, native build configuration or migrations, Foreman moves it to the full lane. You can change the limits or turn quick changes off per project.
 
-Generate a separate demo folder containing two projects and all ten task states:
+**Full process** starts with read-only planning. Foreman can ask questions, show a plan for approval or identify work that must land first. Some small plans queue automatically. You can approve a plan for later or send it back with a note.
 
-```sh
-node scripts/demo-data.ts /tmp/foreman-demo
-FOREMAN_WORKER=off FOREMAN_DATA=/tmp/foreman-demo npm start
-```
+Foreman prepares dependencies and generated files in a disposable Git worktree based on the project's base branch. The default worktree root is `~/Development/foreman-worktrees`. The agent edits that copy and returns a result with suggested checks.
 
-The generator refuses folders that already contain tasks. Demo project/worktree paths are illustrative;
-it never creates worktrees or edits project repositories.
+Foreman runs the gates. Planner requests can add checks to the project's policy.
 
-Worker code should import `ForemanStore`, `transition`, and types from `src/core/index.ts`.
-Use `await ForemanStore.open(dir)` and close the store on shutdown. `updateTask(id, callback)` reads and
-writes under a per-task process lock. `store.transition(id, action, note?)` saves both task and history;
-the exported pure `transition(task, action, note?)` returns `{ ok, task, event }` or a typed action error.
-Owner actions follow PLAN.md. Worker actions are `start-planning`, `plan-ready`, `queue` (small only),
-`start`, `check`, `ready`, `stuck`. A small task's `plan-ready` action queues it directly.
-`more-budget` adds 45 minutes and 2,000,000 tokens before queueing; retry never checks past failures or budget.
+- **Types, lint and related tests.** Foreman runs configured type and lint commands. It selects tests linked to the change when the project has a supported related-test setup. The task shows what ran and why.
+- **Project checks and builds.** Full-lane work also runs configured project checks and can require a build for native changes.
+- **Adversarial and security review.** Full-lane review is required for medium and large tasks, work that moved out of the fast lane, and changes that trigger review rules such as sensitive files or weakened tests. Sensitive paths also require security review. Foreman prefers a reviewer from the other provider. It can use a different model or a fresh session when necessary.
+- **Page layout.** Where page checks are available, Foreman compares the changed pages with the base, saves before and after screenshots, and flags new layout problems.
 
-`writeRun` saves a receipt and optional prompt/transcript; `recordRun` also appends usage tagged with
-`project` and `task`. Call `recordRun` once per run. Receipts allow null `ended`/`exit` for an active run.
-Usage date filters apply inclusively to `started`; a date-only `to` includes that whole UTC day.
-For a diff, persist `branch`, `base`, `worktree` in task front matter (or labeled Result lines).
-Without branch/worktree metadata the diff is empty; an omitted base defaults to `main`.
-Git reads never change the checkout and have bounded runtime/output.
+Foreman compares eligible check failures with the base and can give failing gates up to two scoped fix rounds. The launch gate gets one. The task records each round. If review findings persist, Foreman can ask another agent to sort them, limit the next fix to specific findings, or ask you to decide how to proceed.
 
-All writes use temporary files and rename. JSON-lines histories preserve prior lines. Locks coordinate
-writers in this process; a later worker should share this core/store process. External edits notify
-through recursive `fs.watch`, with a short file-scan fallback if the OS refuses watching. The notifier is
-`store.changes` (`change` events with path and optional task id). SSE uses one shared listener, task
-summaries, activity lines, count changes, and a 20-second heartbeat; it disconnects clients that fall behind.
+At **Ready**, read the result and use **Try it** where a target is configured. Choose a web, simulator or device target offered by the project. Foreman can use a fast command for eligible changes or queue a full build. The task shows progress and logs. Use **Request changes** to send work back with a note.
 
-Tests normally use real loopback HTTP. Restricted sandboxes that deny socket binding use paired streams
-through Node's actual HTTP server/client parsers; no endpoints or store methods are mocked.
+**Accept** queues the task for landing. Foreman checks the candidate against the latest base, runs the applicable landing checks, and scans for secrets when Gitleaks is installed. It can batch compatible tasks and run checks on the combined result. Each task gets its own squashed commit, and Foreman pushes to the target branch when there is a remote. A conflict or a new check failure can stop the landing for repair or another decision. For a local-only project, Foreman keeps the landed commit on the task branch. Cleanup of finished copies is a separate operation.
 
+The built-but-not-landed limit defaults to four per project. Checking, ready and landing code tasks count toward it. At the limit, Foreman holds new builds while existing work can continue. Set `gates.landing_limit` to `0` for no cap. The separate `landing_batch_size` setting defaults to four tasks per batch.
 
-## Running work
+In **Project settings**, **Low-risk landing** can accept eligible work automatically after its gates pass. It starts off. Choose repository folders that hold no screens. Foreman limits automatic acceptance to small, verified changes and excludes sensitive, native, data and screen changes. Those tasks still go through landing checks.
 
-Sign in to `claude` and `codex` on this Mac first. Foreman uses those subscriptions: child environments
-remove API keys, auth/access tokens, cloud provider selectors and alternate API endpoints. It does not
-open credential files. Claude is forced to Claude subscription login and Codex to ChatGPT login.
+Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`.
 
-New tasks are planned read-only. Small plans queue automatically; other plans wait for approval.
-Code runs in `~/Development/foreman-worktrees/<project>/<task-id>` on `foreman/<task-id>`, based on the
-default branch's current local commit (origin/HEAD selects its name; its local remote-tracking ref is
-used if the local branch is absent, with main/master fallbacks).
-The source checkout is never switched. Set a local main/master branch or origin/HEAD before queueing.
-The project subdirectory must resolve inside the worktree. Foreman prepares dependencies, nested packages, CocoaPods and generated files before any task agent runs. A preparation
-failure creates no code-run folder. An earlier planning run, if any, remains recorded.
+## Research and project context
 
-The worker runs every project check itself, gives failing checks one fix attempt, and compares remaining
-failures with the immutable base in a separate temporary worktree. A failing baseline setup is an error,
-not evidence of an existing check failure. Review, when requested by the plan, gets one separate fix
-attempt followed by checks and another review. Remaining uncommitted agent changes are saved by the
-worker in a local commit before checks; configure git name/email in the repository. The worker never
-pushes, merges or deploys. Dependency changes must be disclosed in the agent's result.
+Choose a research task to get a report before making changes. The report records findings and sources and can propose tasks for you to create. You can ask a follow-up or finish the report. Use **Also read** to give the run read-only access to selected additional projects.
 
-Retry, request changes and more budget use the same worktree with fresh sessions. Previous failures
-never veto a retry. Accept removes the worktree and keeps its branch; unexpected dirty files prevent
-removal and are reported in history. Cancel terminates the process group and keeps both worktree and
-branch. Shutdown stops running children and leaves resumable task state. After a crash, recorded live
-process groups are reconciled before recovery. Verified surviving groups are stopped; if process
-identity cannot be checked, Foreman waits for the old group to exit rather than risk a second writer.
+Planning and review run read-only. Claude has Read, Glob and Grep, with Foreman's read-only Git and file tools when those tools are attached. Research can also use read-only SQLite tools for configured references. For local probes, research can run sandboxed shell commands with disposable scratch space. If project settings allow web research, it runs in a separate turn from shell probes. Claude runs in plan mode when neither shell nor Foreman's tool servers are needed and uses `dontAsk` when they are. Foreman starts both CLIs without interactive permission prompts.
 
-Budgets count execution time (including setup/checks) and input plus output tokens across runs since
-the last owner action. Cached tokens are an input subset, not added twice. Time/token checkpoints,
-uncompleted fixes and CLI pauses are saved in task front matter. CLI pauses release concurrency slots;
-limits and sign-in failures retry after 15 minutes or a reported reset timestamp. Other CLI work can
-continue. Token enforcement happens when the CLI reports usage, often at the end of a turn; a CLI
-cannot be stopped at a token count it has not yet reported. Each agent step saves prompt, complete
-JSONL transcript and receipt; usage has one line per completed/interrupted run. Restart reconstructs
-incomplete receipts from their saved transcript.
+Use a project's **Context** page to manage notes, rules, agents and skills. You can evaluate a skill link or fetch a skill without an evaluation. Foreman shows proposed changes and companion files for approval before applying them. Repository file proposals can become tasks that land through the normal checks.
 
-## Worker settings
+## Releases
 
-Edit `foreman.json` (existing array `model_rules` and `limits.max_parallel` remain supported):
+Configure the release command and any release checks in **Project settings**. Open **Release** to see landed tasks waiting for a build and the checks before you cut. Foreman can draft tester-facing notes from those tasks. Review and edit the notes before choosing **Cut**.
 
-```json
-{
-  "projects": ["my-project"],
-  "model_rules": {
-    "plan": {"agent": "claude", "model": "opus"},
-    "execute": {"agent": "codex", "model": "gpt-6.1-sol"},
-    "review": {"agent": "claude", "model": "opus"}
-  },
-  "concurrency": 3,
-  "limits": {"max_parallel": 3},
-  "budget": {"minutes": 45, "tokens": 2000000},
-  "worker": {"stagger_ms": 2500, "poll_ms": 250}
-}
-```
+Foreman runs the configured command in a separate release copy. It passes the notes file, branch and build number as `FOREMAN_NOTES`, `FOREMAN_BRANCH` and `FOREMAN_BUILD`. The command performs the project's build or upload. If it makes a version commit, Foreman pushes that commit. For a base-branch release, Foreman records the build against landed tasks whose commits are included and updates eligible Jira tickets.
 
-An empty model uses the CLI default. A project's YAML front matter can override any step with the same
-`model_rules` object. Global defaults apply to omitted steps. Settings are read between steps.
-`worker.worktree_root` can select an absolute alternative worktree directory. For tests or a vetted
-wrapper, `worker.executables` selects commands, e.g.
-`{"codex":{"command":"/absolute/path/to/node","args":["/absolute/path/to/fake-agent.mjs"]}}`.
-The wrapper receives the normal CLI flags and stdin and must emit that agent's event format.
+Set `release_notes_file` per project to keep the reviewed notes in the repository. Use a repository-relative JSON path. For base-branch builds, Foreman adds an entry with the build, date and notes, and includes it in the release command's version commit before pushing. This option requires a readable build number and a release command that commits the new build version.
 
-Claude always uses print/stream-json/verbose, `dontAsk`, and `--permission-prompts none`.
-Safe/restricted mode disables customizations and confines file tools to working directories; user,
-project and local settings and external MCP servers are excluded. Planning/review allow only
-`Read,Glob,Grep` (no shell or edit tools). Execution also pre-approves `Edit,Write,Bash`, with Claude's
-shell sandbox enabled and unsandboxed fallback disabled. Its write allowance includes the worktree,
-CLI temporary locations and the repository's shared git metadata for local commits. Codex uses
-`-a never exec --json --ignore-user-config --disable plugins`, with `-s read-only` for planning/review and
-`-s workspace-write` for execution; shared git metadata is added as a writable directory. Neither CLI
-can ask the owner an interactive question. The agent prompt prohibits pushes, merges, deployments,
-credential access and work outside the worktree (except local git metadata). Those behavioral rules
-are instructions to the agent; a pre-approved Bash tool is not a command-by-command security filter.
-Task prompts prohibit agents from building, installing or launching apps, simulators and dev servers. Device verification is a normal “Needs a device check” result for the owner’s Try it.
+You can also cut a build from an open feature branch for testers. A feature build leaves the feature separate from the base and does not mark the stories as shipped on the base release.
 
-Project setup/check commands are trusted owner-configured shell commands, run with closed stdin,
-CI mode and credential-stripped environments; Foreman does not add a separate OS sandbox to them.
+## Connections
 
-Prepared files are cached under `data/cache/prepared/<project>/<input-hash>` and cloned into task copies. Project settings show the detected folders, editable commands and native inputs, storage size and a clear button. Try it chooses the fast command for non-native changes. Full builds queue, keep complete logs and duration, and receive `FOREMAN_BUILD_DIR` under `data/cache/builds/<project>`. Direct xcodebuild commands receive `-derivedDataPath` when absent; wrapper scripts must use `FOREMAN_BUILD_DIR` themselves. Build failures show the error evidence, full log, repairs, Terminal reproduction commands and an optional read-only agent diagnosis.
+### Jira
 
-Run the isolated end-to-end trial outside a restricted sandbox after signing in:
+In **Project settings → Jira and Telegram**, connect your Jira Cloud site, email and API token, or reuse another project's connection. Choose the Jira project and set its start status, done status and final assignee as needed. Open **Backlog and Jira** to browse tickets and import one. Repeated imports reuse the existing task. Foreman imports explicitly public comments.
 
-```sh
-node scripts/worker-trial.ts
-```
+- On first start, Foreman attempts the configured start transition if Jira offers it.
+- On a successful base **Cut**, for each included, eligible linked task, Foreman moves the issue to the configured done status, sets the configured assignee, and adds the internal comment `Resolved in build <build>.` when it has a build number. It only applies the status and assignment you configured for that Jira project.
+- If the project has no release command, Foreman applies the configured completion status and assignee when the task becomes done. A build comment requires a recorded build number. When Jira cannot apply a completion update, the task shows the problem and can retry it.
 
-It creates only temporary repositories/data/worktrees, creates its task over HTTP, checks the final
-diff/result/receipts/usage, and records `.build/brief-2-real-trial.json`. It keeps artifacts for inspection.
-`node scripts/worker-trial.ts --fake` checks the same harness with the configured fake executable and
-writes a separately labeled report. Automated tests never invoke the real CLIs or the owner’s project repositories.
+### Telegram
 
-## Start at login (macOS)
+1. Send `/newbot` to **@BotFather** to create a bot. In **Project settings → Jira and Telegram**, connect its token or choose **Use the same bot as** another project. Each project has its own connection.
+2. In the intended private chat or group, send `/pair <code>` using the six-digit code shown in Foreman. For a group with a topic per project, turn on **Topics** and give the bot administrator permission to manage topics and send messages.
+3. Wait for **Paired.** and choose **Check pairing** in Foreman. The sender and chat that claim the code own that connection. To change chats, disconnect the project and pair it again.
 
-With Node 26 selected, run `npm run install-login-item`. It writes
-`~/Library/LaunchAgents/dev.foreman.plist` for this checkout and the current Node executable,
-creates `data/logs/`, and prints one `launchctl bootstrap` command. Stop any manually started
-Foreman before running that printed command yourself. The agent starts at login, restarts after
-an exit, and writes stdout/stderr to `data/logs/foreman.out.log` and `foreman.err.log`.
-Its PATH includes `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and your current PATH so
-signed-in Claude/Codex executables remain discoverable. Re-run the installer if Node or the checkout moves.
+Bot menu commands: `/status`, `/task`, `/new`, `/help`.
 
-To remove it, run `npm run uninstall-login-item`, then run its printed `launchctl bootout` command
-to stop the loaded service. Both scripts only manage the plist and print commands; neither runs
-launchctl. Installing an already loaded agent requires booting it out before bootstrapping again.
+`/status` shows work in progress and tasks that need you. Use `/task <task-number>` for a task card and `/new <description>` to save work to the backlog. Telegram messages can also carry notes and task actions. Keep Foreman running to receive them. It polls Telegram over an outbound connection.
 
-## Jira connection
+## Settings and machine
 
-In Settings, connect your Jira Cloud site (`https://your-site.atlassian.net`), email and Atlassian
-API token. Foreman verifies the account before saving. Secrets live only in the selected data
-folder's git-ignored `secrets.json` (mode 600); GET settings returns public metadata only.
-Link a project's `jira.project` to `HELP` through the project API or `project.md`. Browse open tickets
-with `GET /api/projects/:p/jira/tickets`, then import one with
-`POST /api/projects/:p/jira/tickets/HELP-57/import`. `?refresh=1` refreshes the 60-second cache.
-Repeated imports reuse the same task. Only explicitly public customer comments are imported;
-image downloads are capped at ten files and 15 MB each.
+Start with **Settings** and **Project settings**. Global settings are stored in `foreman.json` in the data folder. Project settings are stored in the project's `project.md` record there.
 
-Foreman writes internal comments only: first start, result/how to test, acceptance and cancellation.
-It attempts an available In Progress transition on first start and never resolves or closes tickets.
-Set `jira.sync: false` in a project to disable writes. Connection or permission failures appear in
-that task's history and do not fail the work. The API token needs issue read/comment/transition and
-attachment read permissions for HELP, with permission to create internal Service Management comments.
-Disconnect with `DELETE /api/settings/jira`. Exact payloads are in `.build/api-shapes.md`.
+| Setting | Default and use |
+| --- | --- |
+| `providers` | Both providers are enabled unless switched off. A provider must also be installed and signed in. |
+| `model_rules` | Claude Opus for planning and review, and Codex `gpt-6.1-sol` for coding. Research normally uses the planning choice. Independent review can choose a different provider or model. |
+| `model_rules_small`, `model_rules_by_category` | No overrides on a fresh install. Use the model table to choose by task size, kind or project. |
+| `budget`, `deep_review_budget` | Regular work starts at 45 minutes and 2,000,000 tokens. Deep review starts at 240 minutes and 10,000,000 tokens. |
+| `ceilings` | Pause new use of a provider when its reported allowance usage reaches the ceiling. Codex defaults to 90% and Claude has no preset ceiling. |
+| `escalation` | Enabled by default. Foreman can raise coding effort or change models on eligible retries. The default model ceilings are Claude Opus and the highest ranked available Codex model. |
+| `auto_tune` | Off by default. Model tuning shows recommendations and trials based on recorded work. You can apply recommendations yourself or opt in to automatic tuning. |
+| `heavy_at_once`, `scheduler` | Foreman ignores these older keys. The scheduler runs automatically and uses available CPU and memory to decide when heavy jobs can start. |
+| `cores_share_while_active`, `test_files_at_once` | In **Machine**, set the CPU share Foreman can use while you are using the Mac. It defaults to 90%. In **Settings**, use **Test files at once** to limit parallel test files. Automatic Node test concurrency uses the core count minus two, bounded to 1–16, and drops under load. A project can set its own test-file limit. |
+| `landing_batch_size`, `gates.landing_limit` | Four tasks per landing batch and four built-but-not-landed tasks per project. |
+| `fast_lane`, `research_web` | Quick changes and web research are allowed by default. Set them per project. |
+| `base`, `setup`, `prepare`, `checks`, `gates`, `try` | Project settings control the branch, preparation commands, checks and Try it targets. Review what Foreman detects when you add the project. |
+| `folders` | No board folders by default. Create and arrange project groups on the board. |
+| `worker.worktree_root` | Defaults to `~/Development/foreman-worktrees`. Set an absolute path to use a different drive or folder. |
 
-## Telegram connection
+More budget adds 45 minutes and 2,000,000 tokens to the task. If the Tests gate alone ran out of time, More budget adds 45 minutes to that gate.
 
-1. Create one bot with **@BotFather** → `/newbot`. Paste its token into Foreman's Settings → Telegram
-   and connect. The response supplies the bot username and a six-digit pairing code; tokens are never
-   included in GET settings.
-2. Choose one chat. For a group, enable **Topics**, add the bot as an administrator with **Manage Topics**
-   and **Send Messages** permissions. Pair directly in that group. For a private chat, open the bot and
-   pair there instead. Send `/pair <code>` from your own Telegram account and wait for **Paired.**
-   The first matching sender becomes the only owner; other users are ignored silently. Reconnect the
-   token in Settings to reset pairing or switch chat.
-3. For a forum group, create a task in Foreman and let it reach a needs-you state. The bot creates that
-   project's topic on demand. Create new work there with `/new Fix scrolling`, followed by the request
-   on new lines. In private chat use `/new ibird-react: Fix scrolling`. Attach a photo to that command
-   or reply with a photo to the original command or the bot's task message. If the bot cannot receive
-   replies to other users' messages, disable its privacy mode with BotFather `/setprivacy` and re-add
-   it to the group; only the paired owner is still obeyed.
-4. Use the needs-you buttons to approve/change plans, accept/request changes, retry, add budget or cancel.
-   A note button asks you to reply to its prompt; replying text to any task message also supplies a note
-   for its current needs-you state. Used buttons are removed. `/status` lists needs-you and working-now
-   tasks; `/tickets` in a project topic lists open linked Jira tickets with Import buttons. In a private
-   chat use `/tickets ibird-react`.
+Open **Machine** to see running and waiting jobs, resource readings, cache size and cleanup status. The scheduler admits jobs based on available resources. Setup reports Time Machine coverage for working copies. Machine reports coverage for the cache and warns about backup, indexing, size or cleanup problems. Use **System Settings → General → Time Machine → Options** to add exclusions yourself.
 
-The app must stay running for long polling; no webhook, public port or tunnel is needed. There are no
-activity-line alerts. `done` sends a short message. Pairing, topic ids, polling offsets and connection
-credentials survive restart in private secrets; plain `telegram-state.json` preserves task-message
-routing and notification deduplication. Disconnect with `DELETE /api/settings/telegram`.
+When idle before 6 a.m. local time, Foreman can run the full suite for projects with related tests configured. It uses a temporary copy and stops the nightly job when other work needs the machine. A supported project can also run its full suite before release.
 
-## Skills and agents from links
+Foreman cleans up processes it can verify it started. If a busy port blocks a check, Foreman reports a check startup problem and names the port or process when it can. It can stop a verified leftover server from an idle task copy and retry once. A server it cannot verify is left for you to stop before retrying.
 
-In a project's Context view, paste an HTTPS or SSH git link, or a GitHub, Bitbucket or GitLab
-folder/file link. Foreman uses this Mac's existing git sign-in, including private repositories;
-there is no token field. A direct HTTPS markdown file also works. Evaluation uses one agent run;
-“Add without evaluating” fetches one skill without an agent run. Both create proposals for approval.
+## Safety and permissions
 
-Skills include regular companion files and executable permissions, with file sizes, text previews
-and file/line cautions before approval. Symlinks, dependency folders and caches are skipped. Limits
-are 60 candidates, 40 files and 2 MB per skill, 512 KB per skill file, and a 60-second / 50 MB git
-acquisition. Oversized skills remain visible but cannot be proposed. Saved evaluations are bounded
-at 16 MB; larger payloads are reacquired at the recorded commit, and a moved ref requires re-evaluation.
+- Claude and Codex use subscription login. Foreman strips API keys, access tokens and alternate provider settings from agent and command environments. Integration tokens are for the board's Jira and Telegram connections.
+- Foreman keeps task edits in its own Git copies. Agents are instructed to leave the owner checkout, credentials and other projects alone, and to leave pushing, merging, deploying, installing and launching apps to Foreman or the owner. Coding permissions allow task-copy edits and the Git metadata needed for local work. Read-only tools enforce file restrictions, including blocked credential paths. Shell commands run under the coding sandbox, with the task instructions still governing their use.
+- Foreman itself pushes landed work and runs the release command when authorized. It preserves your branch selection and uncommitted edits. After a push, it can fast-forward a clean local base when safe. Turn off `keep_local_base` per project to manage local updates yourself.
+- Setup, check and release commands are trusted commands you configure. They run with credential-stripped environments. Review them before saving. They run without the agent's filesystem sandbox.
+
+## Start at login on macOS
+
+On the Mac hosting Foreman, use **Turn on start at login** in Setup or the login toggle in Settings. Turning it on restarts Foreman. Turning the service off can stop the running board.
+
+From Terminal you can also run `npm run install-login-item`. It writes `~/Library/LaunchAgents/dev.foreman.plist` for this checkout. Stop the manually started board before running the printed `launchctl bootstrap` command. The login item restarts the service after an exit and writes logs under `data/logs/`. Reinstall it if the checkout or Node executable moves.
+
+To remove it, use `npm run uninstall-login-item` and run the printed `launchctl bootout` command to stop the loaded service.
+
+## Work on Foreman itself
+
+See [Developing Foreman](docs/DEVELOPING.md) for the source layout, HTTP and store contracts, and test commands.
