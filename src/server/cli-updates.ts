@@ -55,7 +55,7 @@ export class CliUpdates {
     await atomicWrite(await this.store.path('cli-updates.json'), JSON.stringify({ agents: this.rows, history: this.history }, null, 2));
     this.store.changes.emit('change', { path: join(this.store.root, 'cli-updates.json') });
   }
-  check(force = true, test?: Agent) {
+  check(force = true, test?: Agent, install?: Agent) {
     const next = this.queue.then(async () => {
       if (!this.options.enabled) return this.view();
       const saved = JSON.parse(await textFile(await this.store.path('cli-updates.json'), '{}'));
@@ -71,24 +71,37 @@ export class CliUpdates {
       }
       const due = agents.filter(agent => {
         const row = this.rows[agent];
+        if (install) return agent === install && row?.state === 'available';
         if (test) return agent === test && row?.state === 'failed';
+        if (row?.state === 'needs-owner' && row.previous) return force;
         if (row?.state === 'failed') return Date.now() - Date.parse(row.at) >= retryInterval;
-        return force || !row || Date.now() - Date.parse(row.at) >= (row.state === 'waiting' ? retryInterval : day);
+        return force || !row || row.state === 'queued' || Date.now() - Date.parse(row.at) >= (row.state === 'waiting' ? retryInterval : day);
       });
       if (!due.length) return this.view();
       const recovering = due.filter(agent => this.rows[agent]?.state === 'failed');
+      const requested = due.filter(agent => {
+        const row = this.rows[agent];
+        return row?.state === 'failed' || test || install || row?.state === 'queued' || (row?.state === 'needs-owner' && row.previous);
+      });
+      for (const agent of due) if (!requested.includes(agent)) await this.update(agent);
+      if (!requested.length) return this.view();
       return withHeavy(this.store, 'maintenance', 'agent CLI maintenance', this.#controller.signal, async slot => {
         if (!await this.options.idle(recovering.length > 0)) {
           if (test) throw new ForemanError('Wait until running work finishes, then test again.', 409);
-          const updates = due.filter(agent => this.rows[agent]?.state !== 'failed');
-          for (const agent of updates) this.rows[agent] = {
-            ...this.rows[agent], state: 'waiting', message: 'Waiting for running work to finish.', at: new Date().toISOString(),
-          };
-          if (updates.length) await this.save();
-          return this.view();
+          if (requested.length === recovering.length) return this.view();
+          for (const agent of requested) {
+            const row = this.rows[agent]!;
+            if (row.state === 'failed') continue;
+            if (row.state === 'needs-owner') {
+              row.message = 'Wait until running work finishes, then check again.';
+              continue;
+            }
+            row.state = 'queued'; row.message = 'Update requested. Waiting for running work to finish.';
+          }
+          await this.save(); return this.view();
         }
         try {
-          for (const agent of recovering.length ? recovering : due) {
+          for (const agent of recovering.length ? recovering : requested) {
             if (this.rows[agent]?.state === 'failed') await this.verify(agent, this.rows[agent]!, false, slot);
             else await this.update(agent, slot);
           }
@@ -108,7 +121,7 @@ export class CliUpdates {
     }
     if ((await this.store.chatPauses())[agent]?.kind === 'upgrade') await this.store.pauseChat(agent, { kind: 'upgrade', until: Date.now() });
   }
-  async update(agent: Agent, slot: BuildRelease) {
+  async update(agent: Agent, slot?: BuildRelease) {
     const run = this.options.run ?? ((file, args, cwd) => command(file, args, cwd, slot));
     const prior = this.rows[agent];
     const row: Row = { at: new Date().toISOString(), state: 'current', message: 'Up to date.' };
@@ -117,7 +130,7 @@ export class CliUpdates {
     try {
       row.path = this.options.resolvePath ? await this.options.resolvePath(agent) : await realpath(await command('/usr/bin/which', [agent]));
       row.version = version(await run(agent, ['--version']));
-      if (prior?.owner_command && prior.version && prior.version !== row.version) {
+      if (slot && prior?.owner_command && prior.version && prior.version !== row.version) {
         Object.assign(row, { previous: prior.version, latest: row.version, method: prior.method, rollback: prior.rollback });
         await this.verify(agent, row, true, slot); return;
       }
@@ -143,15 +156,20 @@ export class CliUpdates {
         action = ['npm', 'install', '-g', packages[agent] + '@' + row.latest];
         row.rollback = pin;
       } else if (agent === 'claude' && ['/.local/share/claude/', '/.claude/local/'].some(dir => row.path!.startsWith(homedir() + dir))) {
+        row.latest = version(await run('npm', ['view', packages[agent], 'version']));
         row.method = 'Claude installer'; action = ['claude', 'update']; row.rollback = 'claude install ' + row.version;
       } else {
         row.method = 'Unknown installation'; row.state = 'needs-owner'; row.message = 'Check the installation in Terminal to identify its updater.';
         row.owner_command = 'type -a ' + agent;
       }
       if (action.length && (!row.latest || row.latest.localeCompare(row.version, 'en', { numeric: true }) > 0)) {
+        if (!slot || prior?.latest !== row.latest) {
+          row.state = 'available'; row.message = names[agent] + ' CLI ' + row.latest + ' is available (you have ' + row.version + ')';
+          await this.save(); return;
+        }
         const pause = (await this.store.chatPauses())[agent];
         if (pause && pause.until > Date.now()) {
-          row.state = 'waiting'; row.message = 'Waiting for the current provider pause to end.'; await this.save(); return;
+          row.state = 'queued'; row.message = 'Waiting for the current provider pause to end.'; await this.save(); return;
         }
         row.previous = row.version;
         // Leave enough information to recover if Foreman stops during installation.

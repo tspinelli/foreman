@@ -50,7 +50,7 @@ import { selectionAfter, selectionFeature, suggestedTasks } from './suggested-ta
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
-import { changeTrial, tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
+import { changeTrial, tuningState, applyTuning, undoTuning, reviewTuning, dismissTuning, ContextTrials } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { proposeReviewRule } from './review-suggestions.ts';
@@ -134,7 +134,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   };
   const stages = new TaskStages(store, taskStepRunning);
   const cleanup = new CleanupSweep(store);
-  const tuning = new AutoTuning(store);
+  const tuning = new ContextTrials(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   let ui = uiSnapshot(uiDir);
   const uiVersions = new Map([[ui.version, ui.files]]);
@@ -373,10 +373,10 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (method === 'POST' && path === '/api/setup/restart') return setup.restart(req, res);
     if (method === 'POST' && path === '/api/setup/sign-in') return setup.signIn(req, res);
     if (method === 'POST' && path === '/api/cli-updates/check') return send(res, await cliUpdates.check());
-    if (method === 'POST' && path === '/api/cli-updates/test') {
+    if (method === 'POST' && (path === '/api/cli-updates/test' || path === '/api/cli-updates/update')) {
       const { agent } = await body(req);
       if (agent !== 'claude' && agent !== 'codex') throw new ForemanError('Choose Claude or Codex.');
-      return send(res, await cliUpdates.check(true, agent));
+      return send(res, await (path.endsWith('/update') ? cliUpdates.check(true, undefined, agent) : cliUpdates.check(true, agent)));
     }
     if (method === 'POST' && path.startsWith('/api/self-update/')) {
       const action = path.slice('/api/self-update/'.length);
@@ -406,10 +406,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     let match: RegExpMatchArray | null;
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/review-rule$/)) && method === 'POST') return send(res, await proposeReviewRule(store, match[1], (await body(req)).key));
-    if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|review|dismiss|trial|auto))?$/))) {
+    if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|review|dismiss|trial))?$/))) {
       const id = match[1], action = match[2];
       if (!action && method === 'GET') return send(res, await tuningState(store, id));
-      if ((!action && method === 'PUT') || (action === 'auto' && method === 'POST')) return send(res, await setTuningAuto(store, id, await body(req)));
       if (method === 'POST' && action === 'trial' && id) { await changeTrial(store, id, await body(req)); return send(res, await tuningState(store, id)); }
       if (method === 'POST' && action === 'apply') return send(res, await applyTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'dismiss') return send(res, await dismissTuning(store, id, await body(req)));

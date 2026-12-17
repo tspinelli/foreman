@@ -105,7 +105,6 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
   validFile(value?.tailscale_login === undefined || typeof value.tailscale_login === 'string', 'settings');
   validFile(value?.proxy_address === undefined || proxyAddress(value.proxy_address), 'settings');
   validFile(value?.allowed_sign_in === undefined || typeof value.allowed_sign_in === 'string', 'settings');
-  validFile(value?.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'settings');
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.cores_share_while_active === undefined || validCoresShare(value.cores_share_while_active), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
@@ -223,7 +222,6 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && date(trial.started) && (trial.category === undefined || isCategory(trial.category)) &&
     (trial.id === undefined || typeof trial.id === 'string' && Boolean(trial.id)) &&
     (trial.arms === undefined ? ['low', 'medium', 'high'].includes(trial.effort) : Array.isArray(trial.arms) && trial.arms.length === 2 && trial.arms.every((rule: any) => modelRule(rule, catalog))), 'effort trial');
-  validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
   validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');
   validFile(value.release_checks === undefined || strings(value.release_checks), 'project release checks');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');

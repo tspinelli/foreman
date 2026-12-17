@@ -2,6 +2,8 @@
 
 Foreman runs a local board for coding work. Give it a request or import a Jira ticket. It sends work to the signed-in Claude and Codex CLIs, runs your project's checks, and shows you the result. When you accept a change, Foreman queues it to land. You can also use the board to ask research questions and cut releases.
 
+Foreman checks daily for Claude and Codex CLI updates. Choose Update in Settings to install and verify a version. Model recommendations support manual Apply and Undo.
+
 ## Install and open the board
 
 Use a Mac with Node.js 26 or later and Git. Foreman runs directly from source, with no build step. Install and sign in to at least one of the `claude` and `codex` CLIs on this Mac. Foreman can use both when available. Set your Git author name and email and make sure Git can reach your project's remote if you want Foreman to push.
@@ -114,7 +116,6 @@ Start with **Settings** and **Project settings**. Global settings are stored in 
 | `budget`, `deep_review_budget` | Regular work starts at 45 minutes and 2,000,000 tokens. Deep review starts at 240 minutes and 10,000,000 tokens. |
 | `ceilings` | Pause new use of a provider when its reported allowance usage reaches the ceiling. Codex defaults to 90% and Claude has no preset ceiling. |
 | `escalation` | Enabled by default. Foreman can raise coding effort or change models on eligible retries. The default model ceilings are Claude Opus and the highest ranked available Codex model. |
-| `auto_tune` | Off by default. Model tuning shows recommendations and trials based on recorded work. You can apply recommendations yourself or opt in to automatic tuning. |
 | `heavy_at_once`, `scheduler` | Foreman ignores these older keys. The scheduler runs automatically and uses available CPU and memory to decide when heavy jobs can start. |
 | `cores_share_while_active`, `test_files_at_once` | In **Machine**, set the CPU share Foreman can use while you are using the Mac. It defaults to 90%. In **Settings**, use **Test files at once** to limit parallel test files. Automatic Node test concurrency uses the core count minus two, bounded to 1–16, and drops under load. A project can set its own test-file limit. |
 | `landing_batch_size`, `gates.landing_limit` | Four tasks per landing batch and four built-but-not-landed tasks per project. |

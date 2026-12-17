@@ -691,11 +691,12 @@ const gateLogs = new Map();
 function cliUpdatesCard(updates, open) {
   if (!updates) return "";
   const box = (label, value) => value ? `<p>${label}</p><div class="prose"><pre class="log"><code>${esc(value)}</code></pre></div><button class="quiet" data-copy="${esc(value)}">Copy ${label.toLowerCase()}</button>` : "";
-  return `<details class="adv" id="cli-updates" ${open ? "open" : ""}><summary>Claude and Codex updates</summary><section class="form"><p class="hint">${updates.enabled ? "Foreman checks daily when work is idle and tests any upgraded CLI with your subscription." : "Automatic and manual CLI updates are off in this test copy. Open Settings on your main board to check for updates."}</p>
+  return `<details class="adv" id="cli-updates" ${open ? "open" : ""}><summary>Claude and Codex updates</summary><section class="form"><p class="hint">${updates.enabled ? "Foreman checks daily. Choose Update when work is idle to install and test the new version." : "Automatic and manual CLI updates are off in this test copy. Open Settings on your main board to check for updates."}</p>
     ${["claude", "codex"].map(agent => {
       const row = updates.agents[agent] || {}, name = agent === "claude" ? "Claude" : "Codex";
-      return `<details class="adv" id="cli-${agent}"><summary>${name}, ${esc(row.version || "Version unknown")}${row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? ", " + esc(row.message) : ""}</summary>
+      return `<details class="adv" id="cli-${agent}"><summary>${name}, ${esc(row.version || "Version unknown")}${row.state === "available" || row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? ", " + esc(row.message) : ""}</summary>
         <p>${esc(row.message || "No check recorded.")}</p><p class="hint">Installed with ${esc(row.method || "unknown method")}. Latest version ${esc(row.latest || "unknown")}${row.at ? ", checked " + esc(when(row.at)) : ""}</p>
+        ${row.state === "available" ? `<button data-cli-action="update" data-agent="${agent}">Update</button>` : ""}
         ${box("Error", row.error)}${box("Rollback command", row.rollback)}${box("Owner command", row.owner_command)}
         ${row.state === "failed" ? `<p class="hint">After correcting the problem, test your subscription again to resume ${name} runs.</p><button data-cli-action="test" data-agent="${agent}">Test again</button>` : ""}</details>`;
     }).join("")}

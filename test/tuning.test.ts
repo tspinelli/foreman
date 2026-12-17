@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Project, Settings } from '../src/core/types.ts';
 import { modelRule, reviewRule } from '../src/worker/config.ts';
 import { usageInsights } from '../src/server/insights.ts';
-import { AutoTuning, reviewProposals, reviewTuning, tuningJournal, tuningState } from '../src/server/tuning.ts';
+import { reviewProposals, reviewTuning, tuningJournal, tuningState } from '../src/server/tuning.ts';
 import { promptFor } from '../src/worker/prompts.ts';
 import { summary } from '../src/server/summary.ts';
 import { fixture } from './server-fixture.ts';
@@ -99,7 +99,7 @@ test('project and global manual settings remain validated', async t => {
   await git('init', '--quiet', '-b', 'main', join(store.root, 'repo'));
   await git('-C', join(store.root, 'repo'), '-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Initial');
   const save = await json('/api/projects/' + p.id, 'PUT', { repo: join(store.root, 'repo'), base: 'main', model_rules: { plan: claude('sonnet') }, model_rules_small: { review: '' }, auto_tune: false });
-  assert.equal(save.status, 200); assert.equal(save.data.project.auto_tune, false);
+  assert.equal(save.status, 200); assert.equal(save.data.project.auto_tune, undefined);
   assert.equal(save.data.project.model_rules_small.review, undefined);
   assert.equal((await json('/api/projects/' + p.id, 'PUT', { model_rules: { execute: { agent: 'other', model: '' } } })).status, 400);
 });
@@ -124,8 +124,6 @@ test('research produces owner-only sourced guidance with reported models and eff
   });
   assert.equal(result.proposals.length, 1);
   const endpoint = '/api/projects/ibird-react/tuning', key = result.proposals[0].key;
-  await json(endpoint + '/auto', 'POST', { auto: true });
-  await new AutoTuning(store).tick();
   assert.equal((await store.getProject('ibird-react')).model_rules_by_category, undefined);
   const applied = await json(endpoint + '/apply', 'POST', { key });
   assert.equal(applied.status, 200); assert.equal(applied.data.applied.source, 'agent');
@@ -153,8 +151,7 @@ test('evidence recommendations wait for scoped Apply and support Undo and Dismis
   assert.equal((await json(global + '/apply', 'POST', { keys: [pooled.key] })).status, 200);
   assert.equal((await json(project + '/apply', 'POST', { key: local.key })).status, 409);
   assert.equal((await json(global + '/undo', 'POST', { id: (await tuningJournal(store)).history[0].id })).status, 200);
-  assert.equal((await json(global + '/auto', 'POST', { auto: true })).status, 200);
-  await json(project + '/auto', 'POST', { auto: true }); await new AutoTuning(store).tick();
+  assert.equal((await json(global + '/auto', 'POST', { auto: true })).status, 404);
   assert.deepEqual((await tuningJournal(store, id)).history, []);
   assert.equal(row((await json(project)).data).key, local.key);
   const approval = await json(project + '/apply', 'POST', { key: local.key });
@@ -165,7 +162,6 @@ test('evidence recommendations wait for scoped Apply and support Undo and Dismis
   assert.equal((await json(project + '/undo', 'POST', { id: applied.id })).status, 200);
   assert.equal((await json(project + '/dismiss', 'POST', { key: local.key })).status, 200);
   assert.equal(row((await json(project)).data).key, null);
-  await new AutoTuning(store).tick(new Date(Date.now() + 3600001));
   assert.equal((await tuningJournal(store, id)).history.length, 1);
   assert.equal((await tuningJournal(store)).history.length, 1);
 });
@@ -317,20 +313,18 @@ test('small-task trials retain sparse evidence, count all runs, and revert worse
   t.mock.timers.tick(1000);
   const start = await json(endpoint, 'POST', { action: 'start', step: 'code', effort: 'low' });
   assert.equal(start.status, 200);
-  const started = start.data.trial.started;
-  const tick = new AutoTuning(store);
-  await tick.tick(new Date(started));
   assert.equal((await tuningState(store, id)).trial?.evaluation.verdict, 'not-enough');
   assert.equal((await json(endpoint, 'POST', { action: 'keep' })).status, 409);
   await finishTasks(true);
   const evaluation = (await tuningState(store, id)).trial!.evaluation;
   assert.deepEqual(evaluation.trial, { tasks: 5, enough: true, accepted: 0, fixes: 1, median_tokens: 75 });
   assert.deepEqual(evaluation.normal, { tasks: 5, enough: true, accepted: 1, fixes: 0, median_tokens: 25 });
-  await tick.tick(new Date(Date.parse(started) + 3600000));
+  assert.deepEqual((await store.getProject(id)).effort_trial, { step: 'code', effort: 'low', started: start.data.trial.started });
+  assert.equal((await json(endpoint, 'POST', { action: 'stop' })).status, 200);
   assert.equal((await store.getProject(id)).effort_trial, undefined);
   const entry = (await tuningJournal(store, id)).history.at(-1);
-  assert.equal(entry?.trial?.action, 'reverted');
-  assert.equal(entry?.by, 'auto');
+  assert.equal(entry?.trial?.action, 'stopped');
+  assert.equal(entry?.by, 'you');
 });
 
 test('category comparisons freeze two valid settings and stop without changing defaults', async t => {

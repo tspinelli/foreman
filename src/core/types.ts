@@ -25,7 +25,6 @@ export const mapStaleDefaults = { map_stale_commits: 50, map_stale_days: 14 };
 export interface Settings {
   map_stale_commits?: number;
   map_stale_days?: number;
-  auto_tune?: boolean;
   providers?: Partial<Record<Agent, { off?: boolean }>>;
   escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };
   ceilings?: Partial<Record<Agent, number | null>>;
@@ -119,7 +118,6 @@ export interface Project {
   research_web?: boolean; research_budget?: Budget;
   research_team?: boolean;
   effort_trial?: { step: 'plan' | 'code' | 'review'; effort?: Effort; started: string; id?: string; category?: Category; arms?: [ModelRule, ModelRule] };
-  auto_tune?: boolean;
 }
 export interface TestUpdate { file: string; test: string; reason: string }
 export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }

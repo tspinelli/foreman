@@ -17,7 +17,9 @@ test('CLI updates wait for idle, refresh models on success and keep a failed pro
       if (args[0] === '--version') return versions[file as keyof typeof versions];
       if (file === 'npm' && args[0] === 'view') return '1.1.0';
       if (file === 'npm' && args[0] === 'install') {
-        versions[args[2].includes('codex') ? 'codex' : 'claude'] = '1.1.0'; installs++; return '';
+        installs++;
+        if (args[2].includes('codex')) throw new Error('EACCES');
+        versions.claude = '1.1.0'; return '';
       }
       assert.ok(cwd);
       if (args[0] === 'auth') return JSON.stringify({ authMethod: 'claude.ai' });
@@ -30,9 +32,17 @@ test('CLI updates wait for idle, refresh models on success and keep a failed pro
       return 'OK';
     },
   });
-  assert.equal((await updates.check()).agents.codex?.state, 'waiting');
+  assert.equal((await updates.check()).agents.codex?.state, 'available');
   assert.equal(installs, 0);
+  assert.equal((await updates.check(true, undefined, 'claude')).agents.claude?.state, 'queued');
   idle = true;
+  await updates.check(false);
+  const manual = (await updates.check(true, undefined, 'codex')).agents.codex!;
+  assert.equal(manual.state, 'needs-owner');
+  versions.codex = '1.1.0';
+  manual.at = new Date(0).toISOString();
+  await updates.save();
+  assert.deepEqual((await updates.check(false)).agents.codex, manual);
   const { agents } = await updates.check();
   assert.equal(installs, 2); assert.equal(refreshes, 1);
   assert.equal(claudeChecks, 2);

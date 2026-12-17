@@ -283,6 +283,7 @@ export class ForemanStore {
   }
   async readSettings(missingBudget?: string[]): Promise<Settings> {
     const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings');
+    Reflect.deleteProperty(value, 'auto_tune');
     storedSettings(value, defaultSettings.budget, missingBudget, await modelCatalog(this, true));
     return this.#workLimits(value);
   }
@@ -294,13 +295,14 @@ export class ForemanStore {
         settings = input(current, missing);
         if (!settings) return current;
       } else settings = input;
+      Reflect.deleteProperty(settings, 'auto_tune');
       settingsFile(settings, await modelCatalog(this, true)); for (const p of settings.projects) projectId(p);
       settings = this.#workLimits(settings);
       await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n');
       return settings;
     });
   }
-  async writeTuningSettings(patch: Pick<Settings, 'model_rules_by_category' | 'auto_tune'>): Promise<void> {
+  async writeTuningSettings(patch: Pick<Settings, 'model_rules_by_category'>): Promise<void> {
     await withLock(join(this.root, 'settings'), async () => {
       const latest = { ...await this.readSettings(), ...patch };
       settingsFile(latest, await modelCatalog(this, true));
@@ -325,6 +327,7 @@ export class ForemanStore {
   async #readProject(id: string, catalog: ModelCatalog): Promise<Project> {
     const project = await this.#parsedFile(await this.path('projects', id, 'project.md'), source => {
       const { header, body } = frontMatter(source);
+      delete header.auto_tune;
       return { ...header, id, rules: body.replace(/^\n/, '').replace(/\n$/, '') } as Project;
     });
     projectFile(project, catalog);
@@ -334,6 +337,7 @@ export class ForemanStore {
     projectFile(project, await modelCatalog(this, true)); projectId(project.id);
     return withLock(join(this.root, 'settings'), async () => {
       const { id, rules, ...header } = project;
+      Reflect.deleteProperty(header, 'auto_tune');
       await this.#write(await this.path('projects', id, 'project.md'), markdown(header, '\n' + rules + '\n'));
       const settings = await this.readSettings();
       if (!settings.projects.includes(id)) { settings.projects.push(id); await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); }
@@ -384,10 +388,6 @@ export class ForemanStore {
         'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
-      if (input.auto_tune !== undefined) {
-        if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
-        candidate.auto_tune = input.auto_tune;
-      }
       if (input.screen_proof !== undefined) candidate.screen_proof = input.screen_proof;
       validateProjectInput(candidate);
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
