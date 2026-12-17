@@ -7,8 +7,9 @@ import type { Screenshot } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { fixture } from './worker-fixture.ts';
 
-for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'untargeted project', 'wrapper passes', 'wrapper extra file']) test('scenario: db-0008 screenshot update, ' + outcome, async t => {
+for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'untargeted project', 'wrapper passes', 'wrapper extra file', 'new commit', 'same commit']) test('scenario: db-0008 screenshot update, ' + outcome, async t => {
   const f = await fixture(t, 'db-0008', true);
+  const automatic = outcome === 'new commit' || outcome === 'same commit';
   const wrapper = outcome.startsWith('wrapper');
   const wrongProject = outcome === 'untargeted project', confirmFails = outcome === 'confirmation fails';
   const client = join(f.repo, 'client'), spec = 'e2e/layout.spec.ts', snapshots = wrapper ? 'public/help-images' : spec + '-snapshots';
@@ -43,7 +44,7 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
         console.log('    Error: expect(page).toHaveScreenshot(expected) failed');
         console.log('    200 pixels (ratio 0.01 of all image pixels) are different.');
         console.log('    Expected: ' + images[index]);
-        if (index) console.log('    Expected: ' + (${wrapper} ? images[2] : 'overview-viewport-dark.png'));
+        if (index && (!${automatic} || readFileSync('${spec}', 'utf8').includes('report both'))) console.log('    Expected: ' + (${wrapper} ? images[2] : 'overview-viewport-dark.png'));
       }
       console.log('  ' + titles.length + ' failed');
       if (${wrapper}) console.log('error: recipe test failed with exit code 1');
@@ -96,8 +97,19 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
     return Number(filter[2]);
   });
   assert.deepEqual(lines.sort(), [8, 9]);
-  assert.deepEqual(invoked.slice(index + 1), wrongProject ? [] : confirmFails ? [scoped] : [scoped, []]);
-  if (wrongProject) {
+  assert.deepEqual(invoked.slice(index + 1), wrongProject || automatic ? [] : confirmFails ? [scoped] : [scoped, []]);
+  if (automatic) {
+    assert.match(task.needs_you_reason, /outside the reported pictures.*overview-viewport-dark/);
+    assert.equal(task.snapshot_update.head, f.git('-C', task.worktree, 'rev-parse', 'HEAD'));
+    if (outcome === 'new commit') {
+      await writeFile(file, '// report both\n', { flag: 'a' });
+      f.git('-C', task.worktree, 'commit', '-qm', 'Report both pictures', '--', 'client/' + spec);
+    }
+    assert.ok((await f.store.transition(task.id, 'retry', undefined, undefined, { auto: true })).ok);
+    const retry = await f.state(outcome === 'new commit' ? 'ready' : 'stuck');
+    assert.equal(retry.snapshot_update.state, outcome === 'new commit' ? 'done' : 'stopped');
+    assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, outcome === 'new commit' ? 2 : 1);
+  } else if (wrongProject) {
     assert.equal(task.snapshot_update.state, 'stopped');
     assert.match(task.needs_you_reason, /^Screenshot update stopped:/);
     assert.ok(!task.snapshot_update.commit);
@@ -109,11 +121,12 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
   } else if (confirmFails) {
     assert.equal(task.snapshot_update.state, 'stopped');
     assert.match(task.needs_you_reason, /^Screenshot update stopped: .*still fail/);
+    assert.ok(task.needs_you_reason.endsWith('Fix the cause and choose Try again; Foreman will try the picture update once more.'));
     assert.ok((await f.store.transition(task.id, 'retry')).ok);
     const retry = await f.state('stuck');
     assert.match(retry.needs_you_reason, /^Screenshot update stopped:/);
     assert.equal(retry.snapshot_update.state, 'stopped');
-    assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, 1);
+    assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, 2);
   } else {
     const update = task.snapshot_update;
     assert.equal(update.state, 'done');

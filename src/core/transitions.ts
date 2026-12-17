@@ -60,7 +60,7 @@ const copy: Record<Action, string> = {
 };
 
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
-export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string } = {}): TransitionResult {
+export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string; auto?: boolean } = {}): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
   const secretsFound = task.state === 'stuck' && task.needs_you_reason.startsWith(secretsStop) ? task.secrets?.found ?? [] : [];
   const secretsStopped = secretsFound.length > 0;
@@ -213,6 +213,11 @@ export function transition(task: Task, action: Action, note?: string, input: { w
       || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result
       ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
+  if (action === 'retry' && !input.auto && task.needs_you_reason.startsWith('Screenshot update stopped:') &&
+      task.snapshot_update?.state === 'stopped' && !task.snapshot_update.commit) {
+    // Release the attempt but keep any required worktree inspection until the worker resumes.
+    updated.snapshot_update = task.snapshot_update.inspect ? { ...task.snapshot_update, head: undefined } : undefined;
+  }
   if (secretsStopped && action === 'accept-anyway') {
     const allowed = [...(task.secrets?.allowed ?? [])];
     for (const { rule, file } of secretsFound) {

@@ -27,6 +27,10 @@ interface ScreenshotHost {
 
 export async function refreshScreenshotEvidence(host: ScreenshotHost, ctx: Context, task: Task): Promise<Task> {
     const update = task.snapshot_update;
+    if (update?.state === 'stopped' && !update.commit && !update.inspect &&
+        update.head !== await git(task.worktree!, ['rev-parse', 'HEAD'], ctx.controller.signal)) {
+      return host.save(ctx, current => ({ ...current, snapshot_update: undefined }));
+    }
     if (!update?.commit || !update.files?.length) return task;
     const root = await realpath(task.worktree!), signal = ctx.controller.signal;
     const head = await git(root, ['rev-parse', 'HEAD'], signal);
@@ -45,9 +49,15 @@ export async function refreshScreenshotEvidence(host: ScreenshotHost, ctx: Conte
     return host.save(ctx, current => ({ ...current, snapshot_update: { ...update, compared_at: head } }));
 }
 export async function stopScreenshots(host: ScreenshotHost, ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> {
-    const detail = reason.startsWith("The check itself couldn't run:") ? reason : 'Screenshot update stopped: ' + reason;
+    let detail = reason.startsWith("The check itself couldn't run:") ? reason : 'Screenshot update stopped: ' + reason;
     await host.save(ctx, task => {
-      if (task.snapshot_update) task.snapshot_update.state = 'stopped';
+      if (task.snapshot_update) {
+        task.snapshot_update.state = 'stopped';
+        if (!task.snapshot_update.commit && detail.startsWith('Screenshot update stopped:')) {
+          if (!/[.!?]$/.test(detail)) detail += '.';
+          detail += ' Fix the cause and choose Try again; Foreman will try the picture update once more.';
+        }
+      }
       if (inspect) task.snapshot_update!.inspect = true;
       Object.assign(task.gates!.find(g => g.key === gate)!, { status: 'failed', detail, ...(log ? { log } : {}) });
       return task;
