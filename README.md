@@ -34,7 +34,7 @@ Foreman prepares dependencies and generated files in a disposable Git worktree b
 Foreman runs the gates. Planner requests can add checks to the project's policy.
 
 - **Types, lint and related tests.** Foreman runs configured type and lint commands. It selects tests linked to the change when the project has a supported related-test setup. The task shows what ran and why.
-- **Project checks and builds.** Full-lane work also runs configured project checks and can require a build for native changes.
+- **Project checks and builds.** Full-lane work also runs configured project checks and can require a build for native changes. If the tests command is a wrapper such as `just test`, set `gates.picture_update` to the command Foreman should use to regenerate expected screenshots.
 - **Adversarial and security review.** Full-lane review is required for medium and large tasks, work that moved out of the fast lane, and changes that trigger review rules such as sensitive files or weakened tests. Sensitive paths also require security review. Foreman prefers a reviewer from the other provider. It can use a different model or a fresh session when necessary.
 - **Page layout.** Where page checks are available, Foreman compares the changed pages with the base, saves before and after screenshots, and flags new layout problems.
 
@@ -49,6 +49,16 @@ The built-but-not-landed limit defaults to four per project. Checking, ready and
 In **Project settings**, **Low-risk landing** can accept eligible work automatically after its gates pass. It starts off. Choose repository folders that hold no screens. Foreman limits automatic acceptance to small, verified changes and excludes sensitive, native, data and screen changes. Those tasks still go through landing checks.
 
 Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`.
+
+After a CLI upgrade, Foreman checks subscription access up to three times. If those checks fail,
+Foreman pauses that provider and tests it again every 15 minutes when no work is running. The board
+and Machine show when the pause started, the rollback command, and a Test again button. A successful
+check lifts the pause and lets waiting tasks resume. Tasks waiting on an upgrade check do not hold
+up routine CLI updates. Codex read-only task steps require Foreman's scoped file tools at startup.
+They also use a read-only shell on offline turns and a read-only Git tool where history is available.
+If Codex cannot read the task copy while the other provider needs sign-in, is paused for an upgrade,
+or is waiting for a known subscription reset, a required step waits and resumes automatically.
+If an optional plan check or revision cannot read the task copy, Foreman keeps the original plan.
 
 ## Research and project context
 

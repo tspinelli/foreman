@@ -31,6 +31,7 @@ import { needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc, md, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
+import { testUpgrade, upgradeNotices } from '../src/ui/upgrade-notice.js';
 
 test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
   const ui = new URL('../src/ui/', import.meta.url);
@@ -1045,7 +1046,7 @@ test('a saved update has its own board strip and adds nothing to either decision
     clearTimeout, snoozed, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}, { snooze: {} }], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : { querySelectorAll: () => [] }, querySelectorAll: () => [] }, location: { pathname: '/' },
     landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
-    lowRiskBoard, bindLowRiskUndo, go() {},
+    lowRiskBoard, bindLowRiskUndo, upgradeNotices, testUpgrade, go() {},
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
     paintMachineMeter() {},
   });
@@ -1103,6 +1104,7 @@ test('board and project render statuses, actions and backlog from task summaries
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
   const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
   const low_risk = { today: [{ id: 'demo-0008', title: 'Trim journal read', change: 'Reads fewer fields.', why: 'All checks passed.' }] };
+  const cli_updates = { enabled: true, agents: { claude: { state: 'failed', at: task.created, rollback: 'claude install 2.1.348' } } };
   const update = taskSummary({ ...task, id: 'demo-0005', title: 'Update Species navigation', state: 'stuck', updated: '2026-11-22',
     needs_you_reason: 'Update checks failed.', feature_work: { action: 'sync', branch: 'species-navigation' } });
   const map = { id: 'map:demo', project: 'demo', title: 'Review the map', href: '/p/demo/settings#project-map',
@@ -1131,10 +1133,10 @@ test('board and project render statuses, actions and backlog from task summaries
     'featuresModule = { showFeatures() {} };',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired] } }).paint();',
   ].join('\n'), {
-    store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk, cli_updates }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     projectTabs, clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
-    lowRiskBoard, bindLowRiskUndo, go() {},
+    lowRiskBoard, bindLowRiskUndo, upgradeNotices, testUpgrade, go() {},
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event, location: { hash: '' },
@@ -1147,6 +1149,9 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
   assert.match(nodes.get('home')!.innerHTML, /Update checks failed/);
+  assert.match(nodes.get('home')!.innerHTML, /Claude is paused since .+ after an upgrade check failed\. Plans and reviews use Codex/);
+  assert.match(nodes.get('home')!.innerHTML, /Rollback command <code>claude install 2\.1\.348<\/code>/);
+  assert.match(nodes.get('home')!.innerHTML, /data-upgrade-test="claude">Test again/);
   assert.match(nodes.get('home')!.innerHTML, /Landed without waiting for you[\s\S]*Today[\s\S]*data-low-risk-undo="demo-0008"[\s\S]*Reads fewer fields\. All checks passed\./);
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Stuck: read why, then try again or change the plan/);

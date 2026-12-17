@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { withHeavy, weight } from '../worker/machine.ts';
 import type { BuildRelease } from '../worker/build-queue.ts';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -11,9 +12,11 @@ const packages = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' }
 const names = { claude: 'Claude', codex: 'Codex' };
 const agents = ['claude', 'codex'] as const;
 const day = 86400000;
-type Row = { state: string; message: string; at: string; method?: string; path?: string; version?: string; latest?: string; previous?: string; rollback?: string; owner_command?: string; error?: string };
+const retryInterval = 15 * 60000;
+const maintenanceTick = 60000;
+type Row = { state: string; message: string; at: string; failed_since?: string; method?: string; path?: string; version?: string; latest?: string; previous?: string; rollback?: string; owner_command?: string; error?: string };
 type History = { at: string; text: string };
-type Options = { enabled: boolean; idle(): Promise<boolean>; resume(): void; refresh(): Promise<unknown>; run?: typeof command; resolvePath?: (agent: Agent) => Promise<string> };
+type Options = { enabled: boolean; idle(recovering: boolean): Promise<boolean>; resume(): void; refresh(): Promise<unknown>; run?: typeof command; backoff?: readonly number[]; resolvePath?: (agent: Agent) => Promise<string> };
 async function command(file: string, args: string[], cwd = tmpdir(), slot?: BuildRelease): Promise<string> {
   let stdout = '';
   const result = await runProcess(file, args, {
@@ -45,7 +48,7 @@ export class CliUpdates {
     if (!this.options.enabled) return;
     this.#controller = new AbortController();
     const tick = () => { void this.check(false).catch(error => this.store.changes.emit('warning', error.message)); };
-    tick(); this.timer = setInterval(tick, 3600000); this.timer.unref();
+    tick(); this.timer = setInterval(tick, maintenanceTick); this.timer.unref();
   }
   stop() { this.#controller.abort(); clearInterval(this.timer); }
   async save() {
@@ -60,7 +63,8 @@ export class CliUpdates {
       for (const agent of agents) {
         const row = this.rows[agent];
         if (row?.state === 'testing') {
-          row.state = 'failed'; row.message = names[agent] + ' upgrade check was interrupted. Open Settings to test again.';
+          row.failed_since ??= row.at;
+          row.state = 'failed'; row.message = names[agent] + ' upgrade check was interrupted. Foreman will test again when idle.';
           await this.store.pauseChat(agent, { kind: 'upgrade', until: 8640000000000000 });
           await this.save();
         }
@@ -68,18 +72,24 @@ export class CliUpdates {
       const due = agents.filter(agent => {
         const row = this.rows[agent];
         if (test) return agent === test && row?.state === 'failed';
-        return row?.state !== 'failed' && (force || !row || row.state === 'waiting' || Date.now() - Date.parse(row.at) >= day);
+        if (row?.state === 'failed') return Date.now() - Date.parse(row.at) >= retryInterval;
+        return force || !row || Date.now() - Date.parse(row.at) >= (row.state === 'waiting' ? retryInterval : day);
       });
       if (!due.length) return this.view();
+      const recovering = due.filter(agent => this.rows[agent]?.state === 'failed');
       return withHeavy(this.store, 'maintenance', 'agent CLI maintenance', this.#controller.signal, async slot => {
-        if (!await this.options.idle()) {
+        if (!await this.options.idle(recovering.length > 0)) {
           if (test) throw new ForemanError('Wait until running work finishes, then test again.', 409);
-          for (const agent of due) this.rows[agent] = { ...this.rows[agent], state: 'waiting', message: 'Waiting for running work to finish.', at: new Date().toISOString() };
-          await this.save(); return this.view();
+          const updates = due.filter(agent => this.rows[agent]?.state !== 'failed');
+          for (const agent of updates) this.rows[agent] = {
+            ...this.rows[agent], state: 'waiting', message: 'Waiting for running work to finish.', at: new Date().toISOString(),
+          };
+          if (updates.length) await this.save();
+          return this.view();
         }
         try {
-          for (const agent of due) {
-            if (test) await this.verify(agent, this.rows[agent]!, false, slot);
+          for (const agent of recovering.length ? recovering : due) {
+            if (this.rows[agent]?.state === 'failed') await this.verify(agent, this.rows[agent]!, false, slot);
             else await this.update(agent, slot);
           }
           return this.view();
@@ -157,7 +167,7 @@ export class CliUpdates {
       if (row.previous && row.state === 'testing') {
         const current = await run(agent, ['--version']).then(version).catch(() => undefined);
         if (current !== row.previous) {
-          row.state = 'failed'; row.message = names[agent] + ' upgrade did not finish cleanly. New runs are paused. Open Settings.';
+          row.state = 'failed'; row.message = names[agent] + ' upgrade did not finish cleanly. Foreman will test again when idle.';
           row.owner_command = action.join(' '); this.history.push({ at: row.at, text: row.message });
           await this.save(); return;
         }
@@ -170,31 +180,48 @@ export class CliUpdates {
     await this.save();
   }
   async verify(agent: Agent, row: Row, justUpdated: boolean, slot: BuildRelease) {
-    const run = this.options.run ?? ((file, args, cwd) => command(file, args, cwd, slot));
-    row.at = new Date().toISOString();
-    try {
-      row.version = version(await run(agent, ['--version']));
-      if (justUpdated && row.version === row.previous && !row.latest) {
-        row.latest = row.version; row.state = 'current'; row.message = 'Up to date.'; delete row.rollback;
-        await this.clearUpgradePause(agent); await this.save(); return;
-      }
-      if (justUpdated && row.latest && row.version === row.previous) throw new Error('The active CLI still reports the previous version.');
-      if (justUpdated) row.latest = row.version;
-      const dir = await mkdtemp(join(tmpdir(), 'foreman-cli-'));
-      try {
-        const login = await run(agent, agent === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'], dir);
-        const subscribed = agent === 'claude' ? JSON.parse(login).authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login);
-        if (!subscribed) throw new Error('Sign in to ' + names[agent] + ' with your subscription, then test again.');
-        const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1'] : ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
-        if (!/^OK[.!]?$/i.test(reply.trim())) throw new Error('The subscription check did not return OK.');
-      } finally { await rm(dir, { recursive: true, force: true }); }
-    } catch (error: any) {
-      row.state = 'failed'; row.error = error.message;
-      row.message = names[agent] + ' failed its check after an upgrade. New runs are paused. Open Settings.';
+    if (justUpdated && row.state !== 'testing') {
+      row.state = 'testing'; row.message = 'Checking subscription access after the update.';
       await this.store.pauseChat(agent, { kind: 'upgrade', until: 8640000000000000 });
-      this.history.push({ at: new Date().toISOString(), text: row.message }); await this.save(); return;
+      await this.save();
     }
-    row.state = 'passed'; delete row.error; delete row.rollback; delete row.owner_command;
+    const run = this.options.run ?? ((file, args, cwd) => command(file, args, cwd, slot));
+    const attempts = justUpdated ? [0, ...(this.options.backoff ?? [30000, 90000])] : [0];
+    if (row.state === 'failed') row.failed_since ??= row.at;
+    for (const wait of attempts) {
+      if (wait) await delay(wait, undefined, { signal: this.#controller.signal });
+      row.at = new Date().toISOString();
+      try {
+        row.version = version(await run(agent, ['--version']));
+        if (justUpdated && row.version === row.previous && !row.latest) {
+          row.latest = row.version; row.state = 'current'; row.message = 'Up to date.'; delete row.rollback;
+          await this.clearUpgradePause(agent); await this.save(); return;
+        }
+        if (justUpdated && row.latest && row.version === row.previous) throw new Error('The active CLI still reports the previous version.');
+        if (justUpdated) row.latest = row.version;
+        const dir = await mkdtemp(join(tmpdir(), 'foreman-cli-'));
+        try {
+          const login = await run(agent, agent === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'], dir);
+          const subscribed = agent === 'claude' ? JSON.parse(login).authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login);
+          if (!subscribed) throw new Error('Sign in to ' + names[agent] + ' with your subscription, then test again.');
+          const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1'] : ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
+          if (!/^OK[.!]?$/i.test(reply.trim())) throw new Error('The subscription check did not return OK.');
+        } finally { await rm(dir, { recursive: true, force: true }); }
+        delete row.error;
+        break;
+      } catch (error: any) {
+        row.error = error.message;
+        this.history.push({ at: row.at, text: names[agent] + ' upgrade check failed. ' + row.error });
+        await this.save();
+      }
+    }
+    if (row.error) {
+      row.state = 'failed'; row.failed_since ??= row.at;
+      row.message = names[agent] + ' failed its check after an upgrade. Foreman will test again when idle.';
+      await this.store.pauseChat(agent, { kind: 'upgrade', until: 8640000000000000 });
+      await this.save(); return;
+    }
+    row.state = 'passed'; delete row.failed_since; delete row.rollback; delete row.owner_command;
     row.message = justUpdated ? names[agent] + ' CLI upgraded ' + row.previous + ' → ' + row.version + '.' : names[agent] + ' CLI passed its check. New runs can start.';
     await this.clearUpgradePause(agent);
     this.history.push({ at: new Date().toISOString(), text: row.message });

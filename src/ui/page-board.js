@@ -1,3 +1,4 @@
+import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, paintNav, finishedRow, bind, go } from "./app.js";
 import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
 import { needsRow, snoozed } from "./needs-row.js";
@@ -73,12 +74,12 @@ export const home = {
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
       patch(host, `
+        ${upgradeNotices(o.cli_updates)}
         ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id) }, now)}
         ${lowRiskBoard(o.low_risk)}
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
         ${(o.notices || []).map((x) => x.kind === "node-upgrade" ? `<section class="card notice tone-wait" role="status"><a href="/machine">${esc(x.text)}</a><button type="button" data-self-update="restart">Restart</button></section>` : `<div class="card notice${x.kind === "battery" ? " tone-wait" : ""}"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
           `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
-        ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${o.self_update?.restart_notice && !o.self_update.dismissed ? `<p class="hint" role="status">${esc(o.self_update.restart_notice)}</p>` : ""}
         ${!updateNeedsRecovery && ["applied", "available", "restart-pending"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
@@ -133,6 +134,7 @@ export const home = {
         } catch (error) { this.recentError = error.message; }
         finally { this.recentBusy = false; this.paint(); }
       };
+      host.querySelectorAll("[data-upgrade-test]").forEach(button => bind(button, "click", () => testUpgrade(button)));
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
         try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
         catch (e) { alert(e.message); }

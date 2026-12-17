@@ -1,3 +1,4 @@
+import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { api, esc } from "./view-helpers.js";
 
 import { ago } from "./number-format.js";
@@ -214,9 +215,9 @@ export const machine = {
       busy = true;
       try {
         const data = await api("/api/machine/page");
-        if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement)) return;
+        if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement) && !document.activeElement.matches("[data-upgrade-test]")) return;
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
-        this.patch(content, renderMachine(data), undefined, true);
+        this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data), undefined, true);
         content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.id || detail.querySelector("summary").textContent); });
         if (feedback.dataset.refreshError) { feedback.textContent = ""; delete feedback.dataset.refreshError; }
       } catch {
@@ -253,6 +254,8 @@ export const machine = {
       }
     });
     content.addEventListener("click", async event => {
+      const upgrade = event.target.closest("[data-upgrade-test]");
+      if (upgrade) { await testUpgrade(upgrade); return; }
       const button = event.target.closest("[data-machine-front], [data-alert-action]");
       if (!button || moved) return;
       moved = true;

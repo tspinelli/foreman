@@ -72,7 +72,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     await host.gateSave(ctx, gate.key, { commit: record.commit, content_hash: record.content_hash, context_hash: record.context_hash, independence: record.independence });
     const blocking = record.findings.map(f => f.text);
     detail = blocking.length ? `${blocking.length} blocking finding${blocking.length === 1 ? '' : 's'}: ${blocking.join('; ')}` : ['No blocking findings.', ...record.notes].join(' ');
-    if (record.independence) detail += ' ' + independenceText(record.independence, record.agent as Agent);
+    if (record.independence) detail += ' ' + independenceText(record.independence, record.agent as Agent, record.independence_reason);
     failure = record.classified ? formatFindings(record.classified.blocking) : blocking.join('\n');
   } else if (!command && tests) {
     ({ detail, ...testFields } = testDetails(tests, ''));

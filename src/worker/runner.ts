@@ -114,6 +114,7 @@ export class EventParser {
   sessionId = '';
   final = '';
   firstText = '';
+  readOnlyToolSucceeded = false;
   toolDenial?: string;
   tokens: Tokens = { input: 0, cached: 0, output: 0 };
   effort?: string;
@@ -182,10 +183,16 @@ export class EventParser {
       }
       const item = event.item;
       if (!item) return;
+      if (event.type === 'item.completed' && item.type === 'mcp_tool_call' && item.status === 'completed' &&
+          ['research_files', 'foreman_git'].includes(item.server) && item.result && !item.error &&
+          !item.result.isError && !item.result.is_error) this.readOnlyToolSucceeded = true;
       if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') { this.firstText ||= item.text ?? ''; this.final = item.text ?? this.final; }
       if (['command_execution', 'commandExecution'].includes(item.type)) {
         if (event.type === 'item.started') return commandActivity(item.command ?? '', this.cwd, this.root);
-        if (event.type === 'item.completed' && item.exit_code !== 0) this.toolDenial ||= sandboxReport(item.aggregated_output);
+        if (event.type === 'item.completed') {
+          if (item.exit_code !== 0) this.toolDenial ||= sandboxReport(item.aggregated_output);
+          else if (item.aggregated_output?.length) this.readOnlyToolSucceeded = true;
+        }
       }
       if (['file_change', 'fileChange'].includes(item.type)) return fileActivity(item.changes?.[0]?.path ?? '.', this.cwd, this.root, true);
       if (item.type === 'reasoning') return { text: 'Thinking about the plan', meaningful: false };
@@ -321,6 +328,8 @@ function agentJob(options: Parameters<typeof executeAgent>[0]): Job | undefined 
     kind: options.background ? 'background' : options.lightKind === 'plan' ? 'plan' : options.lightKind === 'review' ? 'review' : options.lightKind === 'chat' ? 'chat' : options.readonly ? 'plan' : 'code' };
 }
 
+export class ReadOnlyToolsUnavailable extends Error {}
+
 export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const kind = options.lightKind ?? 'agent';
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
@@ -408,11 +417,13 @@ async function executeAgent(options: {
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
-  alsoRead?: AlsoRead[]; probeReadOnly?: string[];
+  taskReadOnly?: boolean; alsoRead?: AlsoRead[]; probeReadOnly?: string[];
 }): Promise<{ parser: EventParser; exit: number }> {
   const research = options.research || options.readonly;
   const probes = Boolean(options.probes && options.research && options.readonly && options.worktree);
-  const shell = probes || !options.readonly;
+  const taskReadOnly = options.agent === 'codex' && options.readonly && options.taskReadOnly;
+  const readOnlyShell = taskReadOnly && !options.web && !probes;
+  const shell = probes || !options.readonly || readOnlyShell;
   // A run never has both a shell and web tools. Foreman runs web research as a separate turn.
   const web = Boolean(options.web && !probes);
   // Ephemeral Codex runs stay out of desktop history and cannot be resumed. Replay the full prompt instead.
@@ -445,12 +456,13 @@ async function executeAgent(options: {
   const scopedPatterns = scopedWithheld.flatMap(path => [path, path + '/**']);
   const patterns = [...privatePaths, '.npmrc', '.git-credentials', '.aws', '.aws/**', '.ssh', '.ssh/**'];
   if (options.readonly) patterns.push('*credentials*');
-  if (probes) {
+  if (probes || readOnlyShell) {
     patterns.push('.pypirc', 'docs/agent-handoff.md', 'auth.json', 'hosts.yml', 'token.json', 'tokens.json');
     for (const dir of ['.config/gh', '.docker']) patterns.push(dir, dir + '/**');
   }
-  const restrictHistory = shell && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
+  const restrictHistory = shell && !readOnlyShell && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
+  if (readOnlyShell) prompt += '\n\nUse the read-only shell or the research_files tools to inspect the task copy.';
   if (options.gitDir && !(options.research && options.readonly)) prompt += '\n\n' + gitToolPrompt;
   if (restrictHistory && !probes) {
     prompt += '\n\n' + restrictedHistoryPrompt;
@@ -486,6 +498,7 @@ async function executeAgent(options: {
     }
   }
   if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
+  if (readOnlyShell) denyRead.push('/**/.git', '/**/.git/**');
   const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => [
     ...patterns.map(pattern => `${tool}(//**/${pattern})`),
     ...unscopedWithheld.flatMap(path => [`${tool}(//**/${path})`, `${tool}(//**/${path}/**)`]),
@@ -552,18 +565,33 @@ async function executeAgent(options: {
     '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []),
-      ...(research && options.readonly && web ? ['-c', 'web_search="live"'] : probes || options.research && options.web === false ? ['-c', 'web_search="disabled"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(!shell ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
-  if (research && !probes && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
-  if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
-    '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
-    '-c', `mcp_servers.research_files.command=${JSON.stringify(helperNode)}`,
-    '-c', `mcp_servers.research_files.args=${JSON.stringify(fileArgs)}`);
+      ...(readOnlyShell || probes || options.research && options.web === false ? ['-c', 'web_search="disabled"']
+        : research && options.readonly && web ? ['-c', 'web_search="live"'] : []),
+      '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins',
+      ...(!shell ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+  if (research && !shell && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
+  if (options.agent === 'codex' && (research || alsoRead.length)) {
+    if (taskReadOnly) args.push('-c', 'mcp_servers.research_files.required=true');
+    if (taskReadOnly && !shell) {
+      prompt += '\n\nStart by calling research_files.list_files to inspect the task copy. Use research_files.read_file and research_files.search_files for source files.';
+    }
+    args.push(
+      '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
+      '-c', `mcp_servers.research_files.command=${JSON.stringify(helperNode)}`,
+      '-c', `mcp_servers.research_files.args=${JSON.stringify(fileArgs)}`);
+  }
   if (options.agent === 'codex') args.push(...reference.codex);
   if (reportGit && options.agent === 'codex') args.push(
     '-c', 'mcp_servers.foreman_git.tools={git={approval_mode="approve"}}',
     '-c', `mcp_servers.foreman_git.command=${JSON.stringify(reportGit.command)}`,
     '-c', `mcp_servers.foreman_git.args=${JSON.stringify(reportGit.args)}`);
-  if (research && options.agent === 'claude') args.push('--disallowedTools', ['Read', 'Glob', 'Grep'].flatMap(tool => ['//**/secrets.json', '**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'].map(path => `${tool}(${path})`)).concat(['Glob(**/node_modules/**)', 'Grep(**/node_modules/**)', 'Glob(**/Pods/**)', 'Grep(**/Pods/**)']).join(','));
+  if (research && options.agent === 'claude') {
+    const privateFiles = ['//**/secrets.json', '**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc',
+      '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'];
+    const deniedTools = ['Read', 'Glob', 'Grep'].flatMap(tool => privateFiles.map(path => `${tool}(${path})`));
+    deniedTools.push('Glob(**/node_modules/**)', 'Grep(**/node_modules/**)', 'Glob(**/Pods/**)', 'Grep(**/Pods/**)');
+    args.push('--disallowedTools', deniedTools.join(','));
+  }
   if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   // Claude --help lists --effort <level>. Codex accepts model_reasoning_effort via -c.
   if (options.requestedEffort) {
@@ -585,9 +613,19 @@ async function executeAgent(options: {
         if (probeRoots.write.some(root => within(root, path)) && !denyRead.some(denied => within(denied, path))) filesystem.set(path, 'read');
       }
       filesystem.set(probeGit!, 'read');
+    } else if (readOnlyShell) {
+      filesystem.set(':minimal', 'read');
+      for (const path of await Promise.all([...researchRoots, options.cwd].map(path => realpath(path).catch(() => path)))) {
+        if (!filesystem.has(path)) filesystem.set(path, 'read');
+      }
+      if (options.gitDir) {
+        const gitDir = await realpath(options.gitDir).catch(() => options.gitDir!);
+        filesystem.set(gitDir, 'deny');
+        filesystem.set(join(gitDir, '**'), 'deny');
+      }
     } else for (const folder of extraFolders) if (!filesystem.has(folder)) filesystem.set(folder, 'read');
-    if (options.gitDir && !probes) filesystem.set(options.gitDir, 'write');
-    if (!probes && options.project?.share_agents && options.worktree) {
+    if (options.gitDir && !probes && !readOnlyShell) filesystem.set(options.gitDir, 'write');
+    if (!probes && !readOnlyShell && options.project?.share_agents && options.worktree) {
       for (const path of await readableSecretFiles(options.project)) {
         if (alsoRead.length && withheld.some(name => ('/' + path + '/').includes('/' + name + '/'))) continue;
         const file = resolve(options.worktree, options.project.subdir, path);
@@ -596,9 +634,9 @@ async function executeAgent(options: {
         if ((await lstat(file)).isFile()) filesystem.set(file, 'read');
       }
     }
-    for (const path of reference.locations) filesystem.set(path, 'read');
+    for (const path of reference.locations) if (!readOnlyShell) filesystem.set(path, 'read');
     const entries = [...filesystem].map(([path, mode]) => `${JSON.stringify(path)}=${JSON.stringify(mode)}`);
-    args.push('--strict-config', '-c', 'default_permissions="foreman"', ...(probes ? [] : ['-c', 'permissions.foreman.extends=":workspace"']),
+    args.push('--strict-config', '-c', 'default_permissions="foreman"', ...(probes || readOnlyShell ? [] : ['-c', 'permissions.foreman.extends=":workspace"']),
       '-c', `permissions.foreman.filesystem={${entries.join(',')}}`);
   }
   if (options.agent === 'codex') args.push('-');
@@ -673,6 +711,10 @@ async function executeAgent(options: {
   }
   if (!referenceError && (removedHelper || stderr.split('\n').some(helperFailure))) throw new NodeRuntimeRemoved();
   if (referenceError) { parser.error = referenceError; parser.pause = undefined; return { parser, exit: 1 }; }
+  if (taskReadOnly && result.exit &&
+      /(?:required MCP|MCP (?:client|server)).{0,120}research_files|research_files.{0,120}(?:failed|timed out)/i.test(stderr + "\n" + parser.error)) {
+    throw new ReadOnlyToolsUnavailable('Codex could not start its read-only file tools.');
+  }
   if (reportGitMissing) return { parser, exit: result.exit || 1 };
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
   if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {

@@ -166,8 +166,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const loginItem = new LoginItem(options.loginItem);
   const models = new Models(store, options.models);
   const selfUpdate = options.selfUpdate ?? new SelfUpdate(store, { enabled: false });
-  async function idle(allowUpgradePauses = false) {
-    if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state) && !(allowUpgradePauses && task.worker?.pause?.kind === 'upgrade'))) return false;
+  async function idle(allowUpgradePauses = false, recoveringUpgrade = false) {
+    if (trying.alive || releases.alive || !recoveringUpgrade && (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state) && !(allowUpgradePauses && task.worker?.pause?.kind === 'upgrade'))) return false;
     return options.worker ? options.worker.pauseWhenIdle() : true;
   }
   const storage = async (id: string) => { const project = await store.getProject(id); return { ...await releases.storage(id), prepared: await preparationStorage(store, project), builds: await buildStorage(store, project) }; };
@@ -175,11 +175,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   let cliMaintenance = false, cliReserved = false, activeRequests = 0;
   const cliUpdates = new CliUpdates(store, {
     enabled: selfUpdate.enabled && !process.env.NODE_TEST_CONTEXT && resolve(store.root) === resolve(selfUpdate.root, 'data'),
-    idle: async () => {
+    idle: async recovering => {
       if (changingLoginItem || restartDraining || activeRequests || agentRunsActive()) return false;
       cliReserved = true;
       try {
-        if (!await idle(true)) return false;
+        if (!await idle(true, recovering)) return false;
         if (agentRunsActive() || trying.alive || releases.alive) { options.worker?.resume(); return false; }
         cliMaintenance = true; return true;
       } finally { cliReserved = false; }
@@ -345,7 +345,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
       })));
       return send(res, { ...page, cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
-        prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings, node_warning: nodeHealthCheck.message(), node_restarts: await nodeHealthCheck.history() });
+        prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings, cli_updates: cliUpdates.view(),
+        node_warning: nodeHealthCheck.message(), node_restarts: await nodeHealthCheck.history() });
     }
     if (path === '/api/alerts' && method === 'POST') {
       const { id, action } = await body(req);

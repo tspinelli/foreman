@@ -70,6 +70,7 @@ export interface Finding {
 export interface ReviewRecord {
   classified?: ReturnType<typeof import('./review-rounds.ts').classify>;
   independence?: Independence;
+  independence_reason?: string;
   id: string; step: 'review' | 'security'; gate: string; round: number; at: string;
   agent: string; model: string; effort: string; commit: string; content_hash: string; context_hash: string;
   result: 'passed' | 'failed' | 'plan-problem'; findings: Finding[]; notes: string[];
@@ -304,6 +305,7 @@ export interface AgentUsage {
 }
 export interface RunReceipt {
   independence?: Independence;
+  independence_reason?: string;
   fix_gate?: string; fix_round?: number;
   escalation?: { rung: number; reason: string };
   context_bytes?: Record<string, number>;

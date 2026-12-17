@@ -99,8 +99,22 @@ test('exec events produce final JSON, session, tokens and readable tool activity
   parser.push({ type: 'thread.started', thread_id: 'x1' });
   assert.match(parser.push({ type: 'item.started', item: { type: 'command_execution', command: 'node --test' } })!.text, /Running the tests/);
   assert.match(parser.push({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'tiny.js' }] } })!.text, /Editing tiny.js/);
-  parser.push({ type: 'item.completed', item: { type: 'command_execution', aggregated_output: 'usage limit reached', exit_code: 0 } });
-  assert.deepEqual([parser.pause], [undefined]);
+  const shell = new EventParser('codex');
+  const command = { type: 'command_execution', command: 'cat README.md', aggregated_output: 'usage limit reached', exit_code: 0 };
+  shell.push({ type: 'item.started', item: command });
+  shell.push({ type: 'item.completed', item: { ...command, exit_code: 1 } });
+  shell.push({ type: 'item.completed', item: { ...command, aggregated_output: '' } });
+  assert.equal(shell.readOnlyToolSucceeded, false);
+  shell.push({ type: 'item.completed', item: command });
+  assert.equal(shell.readOnlyToolSucceeded, true);
+  assert.deepEqual([shell.pause], [undefined]);
+  const tool = { type: 'mcp_tool_call', server: 'research_files', status: 'completed' };
+  parser.push({ type: 'item.completed', item: { ...tool, result: { isError: true } } });
+  assert.equal(parser.readOnlyToolSucceeded, false);
+  parser.push({ type: 'item.started', item: { ...tool, result: {} } });
+  assert.equal(parser.readOnlyToolSucceeded, false);
+  parser.push({ type: 'item.completed', item: { ...tool, result: {} } });
+  assert.equal(parser.readOnlyToolSucceeded, true);
   parser.push({ type: 'item.completed', item: { type: 'agent_message', text: '{"summary":"Fixed"}' } });
   parser.push({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 5 } });
   assert.equal(parser.final, '{"summary":"Fixed"}');
@@ -183,10 +197,12 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'review', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
     const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline', probes = mode === 'offline';
+    const taskReadOnly = research && mode !== 'auxiliary';
+    const readOnlyShell = agent === 'codex' && taskReadOnly && !web && !probes;
     const worktree = mode === 'auxiliary' ? undefined : dir;
     const gitDir = worktree ? join(dir, '.git') : undefined;
     const hasGit = report || Boolean(gitDir);
-    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, probes, probeReadOnly: probes ? [baseline] : undefined, costStore: probes ? store : undefined, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, taskReadOnly, web, probes, probeReadOnly: probes ? [baseline] : undefined, costStore: probes ? store : undefined, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args: string[] = JSON.parse(outcome.parser.final);
     const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
     assert.equal(args.includes(effortFlag), !research);
@@ -252,6 +268,7 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         assert.ok(search > args.indexOf('exec'));
       }
       assert.equal(args.some(a => a.includes('mcp_servers.research_files.command')), research);
+      assert.equal(args.includes('mcp_servers.research_files.required=true'), taskReadOnly);
       assert.equal(args.includes('mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}'), research);
       assert.equal(args.filter(a => a.startsWith('mcp_servers.foreman_git.')).length, hasGit ? 3 : 0);
       if (hasGit) {
@@ -259,10 +276,21 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         const gitArgs = args.find(a => a.startsWith(prefix))!.slice(prefix.length);
         assert.deepEqual(JSON.parse(gitArgs).slice(2), [worktree, '{}', gitDir ?? '']);
       }
-      assert.equal(args.includes('--strict-config'), !research || probes);
+      assert.equal(args.includes('--strict-config'), !research || probes || readOnlyShell);
       assert.ok(args.includes('approval_policy="never"'));
-      for (const flag of ['shell_tool', 'unified_exec', 'sandbox_mode="read-only"']) assert.equal(args.includes(flag), research && !probes);
+      for (const flag of ['shell_tool', 'unified_exec', 'sandbox_mode="read-only"']) assert.equal(args.includes(flag), research && !probes && !readOnlyShell);
       assert.equal(args.includes('permissions.foreman.extends=":workspace"'), !research);
+      if (readOnlyShell) {
+        const filesystem = args.find(arg => arg.startsWith('permissions.foreman.filesystem='))!;
+        assert.ok(filesystem.includes(`${JSON.stringify(await realpath(dir))}="read"`));
+        assert.ok(filesystem.includes('"/**/.env*"="deny"'));
+        assert.ok(filesystem.includes('"/**/.git/**"="deny"'));
+        for (const path of ['auth.json', 'hosts.yml', 'token.json', 'tokens.json', '.config/gh', '.config/gh/**', '.docker', '.docker/**']) {
+          assert.ok(filesystem.includes(`${JSON.stringify('/**/' + path)}="deny"`), path);
+        }
+        assert.ok(!filesystem.includes('="write"'));
+        assert.ok(args.includes('web_search="disabled"'));
+      }
       if (probes) {
         const filesystem = args.find(arg => arg.startsWith('permissions.foreman.filesystem='));
         assert.ok(filesystem, 'missing probe filesystem permissions');

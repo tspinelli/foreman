@@ -109,7 +109,9 @@ export async function fittedDiff(host: ReviewHost, ctx: Context, project: Projec
   return fitted.whole + extra;
 }
 
-export function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent) {
+export function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent, reason?: string) {
+  if (reason && mode === 'fresh-session') return 'Reviewed by the same model in a fresh session. ' + reason + '.';
+  if (reason && mode === 'other-model') return 'Reviewed by a different ' + providerName(agent) + ' model. ' + reason + '.';
   if (mode === 'fresh-session') return 'Reviewed by the same model in a fresh session; independent review was not available.';
   if (mode === 'other-model') return 'Reviewed by a different ' + providerName(agent) + ' model; no second provider was available.';
   return 'Reviewed by a different provider.';
@@ -426,6 +428,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const record: ReviewRecord = { ...identity, id: randomUUID(), step, gate, round, at: new Date().toISOString(),
       agent: receipt.agent, model: receipt.model, independence: receipt.independence, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
       result: 'passed', findings: [], notes: [] };
+    if ('independence_reason' in receipt) record.independence_reason = receipt.independence_reason;
     if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
       throw new Error('Each owner check must say what the owner should check.');
     const ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));

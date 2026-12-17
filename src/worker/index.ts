@@ -49,7 +49,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
-import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, ReadOnlyToolsUnavailable, type Pause } from './runner.ts';
 import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { buildHold } from './build-hold.ts';
 import { buildStartBase, refreshNote, replanChanges } from './plan-freshness.ts';
@@ -389,9 +389,13 @@ export class Worker {
         const hold = await buildHold(this.store, task, tasks, candidates, this.#active, () => this.#pass.request());
         if (hold) { this.#pass.keepPolling(); shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', hold); continue; }
         const pause = task.worker?.pause;
-        if (pause && pause.until > Date.now()) {
+        if (pause?.retry && pause.until > Date.now()) {
           this.#pass.keepPolling();
-          if (pause.retry) continue;
+          if (pause.kind !== 'auth') continue;
+          availability ??= await providerState(this.store, settings, false, tasks);
+          if (availability[pause.agent].problem === 'auth') continue;
+        } else if (pause && pause.until > Date.now()) {
+          this.#pass.keepPolling();
           const project = await this.store.getProject(task.project);
           const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || task.state === 'planning' || task.state === 'inbox' && task.lane !== 'fast' ? 'plan' : 'code';
           availability ??= await providerState(this.store, settings, false, tasks);
@@ -1135,6 +1139,7 @@ export class Worker {
     let task = await this.#task(ctx);
     project = storyProject(await this.store.getProject(project.id), task);
     const settings = await this.store.readSettings();
+    const taskReadOnly = ['plan', 'critic', 'review', 'security', 'research'].includes(step);
     const judging = step === 'arbiter' || step === 'critic';
     const configuredStep = step === 'arbiter' || step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
     const trialStep = configuredStep === 'security' ? 'review' : configuredStep === 'research' ? 'plan' : configuredStep;
@@ -1229,6 +1234,11 @@ export class Worker {
     rule = selected;
     const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
       : rule.model !== author.model ? 'other-model' : 'fresh-session';
+    const other = rule.agent === 'claude' ? 'codex' : 'claude';
+    const otherProblem = availability[other].problem;
+    const pauseDetail = !independence || independence === 'other-provider' ? undefined
+      : otherProblem === 'upgrade' ? providerName(other) + ' paused for upgrade check'
+      : otherProblem === 'limit' ? providerName(other) + ' paused at its subscription limit' : undefined;
     if (!ctx.teamTurn && !instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree && !ctx.teamTurn) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, project, task);
@@ -1251,7 +1261,7 @@ export class Worker {
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
-    const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+    const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, independence_reason: pauseDetail, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: 0, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     const transcript = await claimRun(this.store, ctx.id, receipt, prompt);
     await ctx.teamTurn?.claimed?.(receipt);
@@ -1296,7 +1306,7 @@ export class Worker {
       if (reask) { prompt += reask.text; await this.store.writeRun(ctx.id, receipt, { prompt }); }
       const probes = step === 'research' && !filesOnly;
       let earlier = { input: 0, cached: 0, output: 0 };
-      const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await budget.run(rule.agent, initialSnapshot, async () => runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
+      const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await budget.run(rule.agent, initialSnapshot, async () => runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, taskReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { if (ctx.teamTurn) withdrawTeamTurn(ctx); ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: budget.onRunning,
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
@@ -1316,7 +1326,14 @@ export class Worker {
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
           }
         },
-      })); earlier = { ...receipt.tokens }; return result; };
+      }));
+        if (rule.agent === 'codex' && taskReadOnly && !turnInterrupt.signal.aborted &&
+            !result.parser.readOnlyToolSucceeded && sandboxLimit(lastJson(result.parser.final))) {
+          receipt.exit = result.exit;
+          throw new ReadOnlyToolsUnavailable('Codex cannot read the task copy in read-only mode.');
+        }
+        earlier = { ...receipt.tokens }; return result;
+      };
       outcome = probes ? await withResearchProbes({ store: this.store, event: this.#event.bind(this) }, task, receipt, ctx.controller.signal,
         probeReadOnly => researchTurns(project.research_web !== false, prompt, turnInterrupt.signal, turn => run({ ...turn, probeReadOnly }), text => this.store.activity(ctx.id, text, true))) : await run();
       if (capacity) await this.#save(ctx, t => { delete t.worker!.capacity_fallback; return t; });
@@ -1389,6 +1406,18 @@ export class Worker {
     } catch (error) {
       if (error instanceof NodeRuntimeRemoved) throw error;
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted && (step !== 'research' || receipt.probe_files)) throw new Steered(receipt);
+      if (error instanceof ReadOnlyToolsUnavailable && !optional) {
+        const alternate = availability[other];
+        const reason = alternate.why + ' ' + error.message;
+        const message = reason + ' This step will resume when ' + providerName(other) + ' returns.';
+        if (alternate.problem === 'auth') {
+          return await this.#pause(ctx, other, { kind: 'auth', until: 8640000000000000, retry: true }, message);
+        }
+        if (alternate.until && (alternate.problem === 'upgrade' || alternate.problem === 'limit')) {
+          return await this.#pause(ctx, other, { kind: alternate.problem, until: alternate.until, retry: true }, message);
+        }
+        if (alternate.problem) throw new Error(reason);
+      }
       if (!(error instanceof MissingProvider) && !retryGitRead) throw error;
     } finally {
       if (chatImages) await rm(chatImages, { recursive: true, force: true });
@@ -1431,7 +1460,7 @@ export class Worker {
     const answer = handOver ?? lastJson(outcome.parser.final);
     const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final, task) : answer;
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
-    if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent), { independence, step });
+    if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent, pauseDetail), { independence, step });
     return value;
   }
   async #waitForProvider(ctx: Context, agent: Agent, state: Awaited<ReturnType<typeof providerState>>, choice: { wait: number; why: string } | { none: true; why: string }, optional: boolean): Promise<never> {
@@ -1442,11 +1471,11 @@ export class Worker {
     const problem = state[agent].problem;
     return this.#pause(ctx, agent, { kind: problem === 'auth' || problem === 'upgrade' ? problem : 'limit', until }, choice.why);
   }
-  async #pause(ctx: Context, agent: Agent, pause: Pause | { kind: 'upgrade'; until: number }, reason?: string): Promise<never> {
+  async #pause(ctx: Context, agent: Agent, pause: (Pause | { kind: 'upgrade'; until: number }) & { retry?: true }, reason?: string): Promise<never> {
     const until = Math.max(Date.now() + 50, pause.until ?? Date.now() + 15 * 60000);
-    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until, since: Date.now(), reason }; return task; });
+    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until, since: Date.now(), reason, retry: pause.retry }; return task; });
     const name = agent === 'claude' ? 'Claude' : 'Codex';
-    const upgradeReason = pause.kind === 'upgrade' ? `${name} failed its upgrade check. Open Settings → Claude and Codex updates and choose Test again to resume.` : undefined;
+    const upgradeReason = pause.kind === 'upgrade' ? `${name} failed its upgrade check. Foreman will test again when idle. You can also choose Test again on the board.` : undefined;
     for (const message of await this.store.readChat('task', ctx.id)) if (message.role === 'you' && ['sent', 'waiting'].includes(message.state)) await this.store.saveChat('task', ctx.id, { ...message, state: 'waiting', waiting_reason: reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Sign in to ${name} on this Mac to continue.` : `Waiting for the ${name} subscription limit to reset.`) });
     await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
