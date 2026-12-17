@@ -10,6 +10,7 @@ export const defaults = {
     secrets: 'circling', 'secrets-scan': 'circling',
     'absorbed-work': 'circling', 'fork-point': 'circling', 'arbiter-final': 'circling',
     'root-cause': 'circling', 'fix-no-change': 'circling', 'fix-rounds': 'circling', 'after-merge': 'circling',
+    'plan-risk-increased': 'ask',
     'low-risk-review': 'circling', 'high-risk-provider': 'circling',
     'check-setup': 'circling', 'withheld-tracked': 'circling', 'withheld-history': 'circling',
     restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'base-self': 'circling', 'push-moved': 'circling', network: 'circling',

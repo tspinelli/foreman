@@ -117,6 +117,7 @@ export interface Project {
   model_rules_small?: ModelRules;
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   plan_critic?: boolean;
+  approve_plans_automatically?: boolean;
   research_web?: boolean; research_budget?: Budget;
   research_team?: boolean;
   effort_trial?: { step: 'plan' | 'code' | 'review'; effort?: Effort; started: string; id?: string; category?: Category; arms?: [ModelRule, ModelRule] };
@@ -185,6 +186,10 @@ export interface Task {
   lane_source?: 'owner' | 'auto';
   lane_exit?: string;
   review_risk?: { level: 'low' | 'normal' | 'high'; reason: string; style?: boolean };
+  plan_risk?: NonNullable<Task['review_risk']>['level'];
+  plan_risk_approved?: NonNullable<Task['plan_risk']>;
+  plan_auto_approved?: boolean;
+  plan_risk_pending?: NonNullable<Task['plan_risk']>;
   review_risk_min?: 'normal' | 'high';
   review_risk_blocked?: boolean;
   change_size?: { lines: number; files: number };

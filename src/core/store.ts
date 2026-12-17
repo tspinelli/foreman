@@ -385,7 +385,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const candidate: any = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'release_target', 'release_launch_command', 'release_launch_check',
-        'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
+        'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.screen_proof !== undefined) candidate.screen_proof = input.screen_proof;
@@ -819,7 +819,7 @@ export class ForemanStore {
       return this.getTask(id);
     }));
   }
-  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; land_first?: boolean; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; requirePlanApproval?: boolean; planEstimate?: Task['plan_risk']; remove_after?: string[]; build?: string; land_first?: boolean; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     const landingAction = ['accept', 'accept-anyway', 'use-resolution', 'retry', 'more-budget'].includes(action);

@@ -15,6 +15,17 @@ export function planApprovalActions(stale) {
   ];
 }
 
+export function planRiskActions(task) {
+  if (task.state === "stuck" && task.plan_risk_pending) return [
+    { key: "retry", action: "retry", label: "Approve to continue", busy: "Approving…", primary: true },
+    { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
+  ];
+  if (task.plan_auto_approved && ["queued", "running"].includes(task.state)) return [{
+    key: "change-plan", action: "change-plan", label: "Stop and change the plan",
+    busy: "Stopping…", note: "What should change in the plan?", send: "Stop and send changes",
+  }, { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true }];
+}
+
 export function planFindings(t, esc) {
   if (!t.plan_findings?.length) return "";
   const waiting = t.state === "plan-ready";

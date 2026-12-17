@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate, ResearchReport, ResearchTeam } from '../src/core/types.ts';
+import type { Gate, ResearchReport, ResearchTeam, Task } from '../src/core/types.ts';
 import { renderResearch } from '../src/core/research.ts';
 import { existsSync } from 'node:fs';
 import { createServer } from '../src/server/app.ts';
@@ -258,9 +258,20 @@ test('scenario: a plan check the provider rejects as too long uses the original 
   assert.ok((await f.store.readRuns(task.id)).some(run => run.step === 'critic' && run.exit === 1));
 });
 
+test('scenario: an invalid plan check preserves automatic queueing for a small plan', async t => {
+  const f = await fixture(t, 'Fix answer.js broken-critic');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), plan_critic: true });
+  await f.start();
+  await f.state('ready');
+  const events = await f.store.readEvents(f.task.id);
+  assert.match(events.find(event => event.type === 'plan-critic')?.text ?? '', /Using the original plan\./);
+  assert.ok(events.some(event => event.type === 'queued' && event.data.action === 'plan-ready'));
+});
+
 for (const failure of ['sent-back', 'missing-answer', 'invalid-areas', 'invalid-files']) test('scenario: task planning recovers from ' + failure, async t => {
   const f = await fixture(t);
   const sentBack = failure === 'sent-back';
+  if (sentBack) await f.store.saveProject({ approve_plans_automatically: false }, 'trial');
   const draft = { outcome: 'code', size: 'medium', files: ['answer.js'], steps: ['code', 'check'], plan_markdown: 'Original plan.', done_when: 'The answer test passes.' };
   const invalid = failure === 'invalid-files' ? { ...draft, files: ['client/public/help/'] } :
     failure === 'invalid-areas' ? { ...draft, areas: { 'another.js': ['Change the answer'] } } : 'No structured answer.';
@@ -1558,6 +1569,78 @@ test('scenario: project chat reports the test queue while a read-only question s
   assert.equal((await until(() => replies(editId), 15000)).state, 'answered');
 });
 
+test('scenario: normal plans queue automatically and a risk increase waits before review', async t => {
+  const normal = await fixture(t, 'Fix answer.js normal-risk-plan');
+  await normal.start();
+  const ready = await normal.state('ready');
+  assert.match(ready.plan, /Fix answer.js/);
+  for (const state of ['queued', 'running'] as const) {
+    const stopped = transition({ ...ready, state }, 'change-plan', 'Keep the plan focused on answer.js.');
+    assert.ok(stopped.ok);
+    assert.equal(stopped.task.state, 'planning');
+    assert.equal(stopped.task.worker, undefined);
+  }
+  assert.ok((await normal.store.readEvents(normal.task.id)).some(event => event.text === 'Plan approved automatically: normal risk'));
+  const planning: Task = { ...ready, state: 'planning', plan_risk: 'high', plan_auto_approved: false };
+  for (const overrides of [
+    { outcome: 'code', size: 'small' },
+    { outcome: 'decision', size: 'small' },
+    { outcome: 'research', auto_plan: true },
+    { outcome: 'staged', auto_plan: true },
+    { auto_plan: true },
+    { replan: { size: planning.size, plan: planning.plan, same_scope: true } },
+  ] as Partial<Task>[]) {
+    const queued = transition({ ...planning, ...overrides }, 'plan-ready');
+    assert.ok(queued.ok);
+    assert.equal(queued.task.state, 'queued');
+    const held = transition({ ...planning, ...overrides }, 'plan-ready', undefined, { requirePlanApproval: true });
+    assert.ok(held.ok);
+    assert.equal(held.task.state, 'plan-ready');
+  }
+
+
+  const escalated = await fixture(t, 'plan-risk-escalates');
+  await escalated.start();
+  const stopped = await escalated.state('stuck');
+  assert.equal(stopped.plan_risk, 'low');
+  assert.equal(stopped.plan_risk_pending, 'normal');
+  assert.match(stopped.needs_you_reason, /Approve to continue/);
+  assert.ok(!(await escalated.store.readRuns(escalated.task.id)).some(run => run.step === 'review'));
+  assert.equal(transition(stopped, 'retry', undefined, { auto: true }).ok, false);
+  assert.ok((await escalated.store.transition(escalated.task.id, 'retry')).ok);
+  assert.equal((await escalated.state('ready')).plan_risk, 'normal');
+  assert.equal((await escalated.store.readRuns(escalated.task.id)).filter(run => run.step === 'code').length, 1);
+});
+
+test('scenario: high-risk plans and project opt-outs wait for plan approval', async t => {
+  for (const [request, auto, risk] of [
+    ['ibird-0038', true, 'high'], ['Fix answer.js normal-risk-plan', false, 'normal'],
+  ] as const) {
+    const f = await fixture(t, request);
+    await f.store.saveProject({ approve_plans_automatically: auto }, 'trial');
+    await f.start();
+    assert.equal((await f.state('plan-ready')).plan_risk, risk);
+    assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan']);
+  }
+});
+
+test('scenario: a low-risk replan keeps the tier already approved for coded changes', async t => {
+  const f = await fixture(t, 'plan-risk-escalates');
+  await f.store.saveProject({ plan_critic: true, gates: { sensitive: ['answer'] } }, 'trial');
+  await f.start();
+  assert.equal((await f.state('stuck')).plan_risk_pending, 'high');
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  assert.equal((await f.state('ready')).plan_risk, 'high');
+
+  assert.ok((await f.store.transition(f.task.id, 'request-changes', 'Clarify the README wording.')).ok);
+  const revised = await f.state('ready', 30000);
+  assert.equal(await readFile(join(revised.worktree!, 'README.md'), 'utf8'), 'The answer is 42.\n');
+  assert.equal(revised.plan_risk, 'high');
+  const events = await f.store.readEvents(f.task.id);
+  assert.equal(events.filter(event => event.text === 'Plan approved automatically: low risk').length, 2);
+  assert.equal(events.filter(event => event.text.startsWith('This turned out to touch higher-risk work')).length, 1);
+});
+
 test('scenario: a small plan waits for approval when the owner chose Full process', async t => {
   const { store, task: automatic } = await fixture(t);
   const owner = await store.createTask('trial', { title: 'Fix the answer', request: automatic.request, lane: 'full' });
@@ -1572,6 +1655,7 @@ test('scenario: a small plan waits for approval when the owner chose Full proces
 
 test('scenario: an ordered suggestion waits for landing and asks for approval even for a small plan', async t => {
   const f = await fixture(t);
+  await f.store.saveProject({ approve_plans_automatically: false }, 'trial');
   const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-qu', 'origin', 'main');

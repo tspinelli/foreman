@@ -9,7 +9,7 @@ import { transition } from '../src/core/transitions.ts';
 import type { Project, Task } from '../src/core/types.ts';
 import { ownChange, sinceAccepted } from '../src/worker/acceptance.ts';
 import { requiredGates } from '../src/worker/config.ts';
-import { reviewRisk, taskReviewRisk } from '../src/worker/review-risk.ts';
+import { planHasApprovalConcerns, planRiskForDiff, reviewRisk, riskIncreased, taskDiffRisk, taskReviewRisk } from '../src/worker/review-risk.ts';
 
 async function fixture(t: TestContext, text: string) {
   const repo = await mkdtemp(join(tmpdir(), 'foreman-acceptance-'));
@@ -187,7 +187,9 @@ test('review risk follows the actual Git diff and enforces the corresponding rev
   assert.deepEqual(gates({ lane: 'full' }), ['types', 'lint', 'tests']);
   assert.deepEqual(gates({ lane: 'full', requested_gates: ['review', 'security'] }), ['types', 'lint', 'tests', 'review']);
 
-  const raised = await taskReviewRisk(project, { ...task, review_risk: low, review_risk_min: 'high' }, signal);
+  const raisedTask: Task = { ...task, review_risk: low, review_risk_min: 'high' };
+  assert.deepEqual(await taskDiffRisk(project, raisedTask, signal), low);
+  const raised = await taskReviewRisk(project, raisedTask, signal);
   assert.deepEqual(raised, { level: 'high', reason: 'Raised by the owner' });
 
   await f.write('source.js', 'export const value = 2;\n');
@@ -202,7 +204,7 @@ test('review risk follows the actual Git diff and enforces the corresponding rev
 
   const expected = {
     'README.md': 'low', 'docs/guide.md': 'low', 'notes.md': 'low',
-    'AGENTS.md': 'normal', 'sub/CLAUDE.md': 'normal', 'skills/x/SKILL.md': 'normal', 'rules/safety.md': 'normal',
+    'AGENTS.md': 'normal', 'AGENTS.override.md': 'normal', 'sub/CLAUDE.local.md': 'normal', 'sub/CLAUDE.md': 'normal', 'skills/x/SKILL.md': 'normal', 'rules/safety.md': 'normal',
     '.claude/agents/a.md': 'normal', 'prompts/review.txt': 'normal', 'team.md': 'normal', 'src/worker/prompts.ts': 'normal',
     'GEMINI.md': 'normal', 'SKILL.md': 'normal', 'skills/x/guide.md': 'normal', 'review.prompt.md': 'normal',
     'ios/README.md': 'low', 'src/modules/x.css': 'low', 'ios/View.swift': 'normal',
@@ -252,4 +254,44 @@ test('review risk follows the actual Git diff and enforces the corresponding rev
   await f.write('source.js', 'export const view = <span>\n// {renderValue()}\n</span>;\n');
   f.commit(jsxBase);
   assert.equal((await taskReviewRisk(project, task, signal)).level, 'normal', 'JSX text in a .js file');
+});
+
+test('plan approval concerns distinguish ordinary wording from explicit concerns', () => {
+  const plan = { size: 'medium', done_when: 'No open questions.', approval_concerns: [],
+    plan_markdown: 'No data migration is needed. Changing the settings page is out of scope.' };
+  assert.equal(planHasApprovalConcerns(plan), false);
+  assert.equal(planHasApprovalConcerns({ ...plan, approval_concerns: ['Confirm the migration'] }), true);
+  assert.equal(planHasApprovalConcerns({ ...plan, plan_markdown: '## Before you approve\n- Confirm the migration' }), true);
+});
+
+test('sending back a high-risk replan keeps the last approved tier for the existing changes', async t => {
+  const f = await fixture(t, 'old\n');
+  const project: Project = { id: 'risk-fixture', name: 'Risk fixture', repo: f.repo, subdir: '',
+    setup: '', checks: [], agent: 'codex', rules: '', base: 'risk-base' };
+  f.ref(project.base!, f.base);
+  const signal = AbortSignal.timeout(10_000);
+  const initial = { state: 'planning', plan_risk: 'normal', plan_auto_approved: true, plan: 'Change source.js.',
+    worktree: f.repo, size: 'medium', budget: { tokens: 1000, minutes: 1 } } as Task;
+  const queued = transition(initial, 'plan-ready');
+  assert.ok(queued.ok);
+  assert.equal(queued.task.state, 'queued');
+  const started = transition(queued.task, 'start');
+  assert.ok(started.ok);
+  await f.write('source.js', 'export const value = 1;\n');
+  const first = f.commit(f.base);
+
+  const proposed = transition({ ...started.task, state: 'planning', plan_risk: 'high', plan_auto_approved: false }, 'plan-ready');
+  assert.ok(proposed.ok);
+  assert.equal(proposed.task.state, 'plan-ready');
+  const sentBack = transition(proposed.task, 'change-plan', 'Leave auth.js out of the plan.');
+  assert.ok(sentBack.ok);
+  assert.equal(sentBack.task.state, 'planning');
+  const revisedRisk = await planRiskForDiff(project, sentBack.task, 'low', signal);
+  assert.equal(revisedRisk, 'normal');
+
+  await f.write('auth.js', 'export const access = false;\n');
+  f.commit(first);
+  const actual = await taskDiffRisk(project, sentBack.task, signal);
+  assert.equal(actual.level, 'high');
+  assert.equal(riskIncreased(revisedRisk, actual.level), true);
 });

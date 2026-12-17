@@ -16,7 +16,7 @@ import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { projectTabs } from '../src/ui/project-tabs.js';
 import { searchResults } from '../src/ui/page-search.js';
-import { planApproval, planApprovalActions, planFindings } from '../src/ui/page-plan-approval.js';
+import { planApproval, planApprovalActions, planFindings, planRiskActions } from '../src/ui/page-plan-approval.js';
 import { decisionRows } from '../src/ui/decision-options.js';
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
@@ -452,7 +452,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
   const store = { pending: new Map(), drafts: new Map(), errors: new Map(), answers: new Map() };
   const actionsHtml = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) +
     source.slice(source.indexOf('function questionsHtml('), source.indexOf('function agentNote(')) + '; actionsHtml',
-    { store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
+    { planRiskActions, store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
   const notice = 'Your local Develop has uncommitted changes, so Foreman left it alone. Pull when ready.';
   const howTo = '<section><h2>How to test it yourself</h2></section>';
   const empty = () => '';
@@ -526,7 +526,7 @@ test('a refused feature move keeps its destination, offers the exact fix and lea
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, retryNote, buildBox: () => ({}),
+    planRiskActions, esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, retryNote, buildBox: () => ({}),
     store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const handlers = new Map<string, (event?: any) => Promise<void>>();
@@ -643,7 +643,7 @@ test('task stops explain the failure or question and fill only a recommendation 
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    esc: String, decisionRows, mergeReady, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    planRiskActions, esc: String, decisionRows, mergeReady, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const render = (task: any, reason: string, recommendation: object | null) => {
     const stop = taskStop(task, recommendation, reason);
@@ -1001,7 +1001,7 @@ test('page modules are imported by the shell and use exported helpers', async ()
     if (file === 'page-plan-approval.js') {
       const rail = await readFile(new URL('stage-rail.js', ui), 'utf8');
       assert.match(rail, /from "\.\/page-plan-approval\.js"/);
-      assert.match(shell, /import \{ planApprovalActions \} from "\.\/page-plan-approval\.js"/);
+      assert.match(shell, /import \{ planRiskActions, planApprovalActions \} from "\.\/page-plan-approval\.js"/);
       continue;
     }
     if (file === 'page-models.js') {
@@ -1325,7 +1325,7 @@ test('live task changes update the shared overview without refreshing unrelated 
 
 test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { retryNote, buildBox: () => ({}) });
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { planRiskActions, retryNote, buildBox: () => ({}) });
   assert.deepEqual(Array.from(actionsFor({ state: 'done' }), (action: { key: string }) => action.key), ['reopen']);
   assert.equal(actionsFor({ state: 'done', unlanded: 2 })[0].key, 'land');
   assert.ok(actionsFor({ state: 'decision', branch: 'task', decision: { choices: [] } }).some((action: { key: string }) => action.key === 'finish-unlanded'));
@@ -1353,7 +1353,7 @@ test('cancel buttons resolve to a runnable action', async () => {
 
 test('the Tests budget stop offers more test time without a plain retry', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { retryNote });
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { planRiskActions, retryNote });
   const actions = actionsFor({ state: 'stuck', needs_you_reason: testsBudgetStop });
   assert.deepEqual(Array.from(actions, (action: { action: string }) => action.action), ['more-budget', 'cancel']);
   assert.equal(actions[0].label, 'Give tests 45 more minutes');
@@ -1796,7 +1796,7 @@ test('research page uses task styling, live history and usage without note metad
   const app = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsHtml = runInNewContext(app.slice(app.indexOf('function actionsFor('), app.indexOf('function tryHtml('))
     + app.slice(app.indexOf('function actionsHtml('), app.indexOf('function agentNote(')) + '\nactionsHtml', {
-    esc, mergeReady, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    planRiskActions, esc, mergeReady, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');

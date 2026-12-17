@@ -63,7 +63,7 @@ import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
-import { planCheckNeeded } from './review-risk.ts';
+import { estimatePlanRisk, planCheckNeeded, planHasApprovalConcerns, planRiskForDiff } from './review-risk.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
@@ -644,7 +644,7 @@ export class Worker {
     return task;
   }
   async #ask(task: Task, kind: AskKind, note: string, lock: Parameters<ForemanStore['transition']>[3], input: Parameters<ForemanStore['transition']>[4] = {}, prepareReport?: () => Promise<void>) {
-    const preview = transition(task, kind, note);
+    const preview = transition(task, kind, note, input);
     if (!preview.ok || !preview.task.needs_you) return this.store.transition(task.id, kind, note, lock, input);
     let head = '', dirty = false;
     if (task.worktree) {
@@ -663,7 +663,7 @@ export class Worker {
       && await lstat(join(dirname(await this.store.taskFile(task.id)), 'podfile-lock-from-pod-install.lock')).then(file => file.isFile(), () => false);
     if (adopt && (next === 'adopt-generated' || next === 'ask')) ask.default = 'adopt-generated';
     else if (next === 'replan') { action = 'start-planning'; ask.default = next; }
-    else if (next === 'queue' && response?.data.action === 'approve' && !task.plan_findings?.length && !task.after_hint?.length) ask.default = next;
+    else if (next === 'queue' && !input.requirePlanApproval && response?.data.action === 'approve' && !task.plan_findings?.length && !task.after_hint?.length) ask.default = next;
     else if (next !== 'ask') {
       let resume = next === 're-plan-with-answers' && response?.data.action === 'answer';
       // Only committed work counts: Foreman's check step commits everything in the copy, so uncommitted changes never take this default.
@@ -683,7 +683,7 @@ export class Worker {
     await prepareReport?.();
     return this.store.transition(task.id, action, note, lock, { ...input, ask });
   }
-  async #move(ctx: Context, action: Action, note?: string, prepareReport?: () => Promise<void>): Promise<Task> {
+  async #move(ctx: Context, action: Action, note?: string, prepareReport?: () => Promise<void>, input: Parameters<ForemanStore['transition']>[4] = {}): Promise<Task> {
     const lock = { epoch: ctx.epoch };
     if (action === 'decide') {
       const task = await this.#task(ctx);
@@ -693,7 +693,7 @@ export class Worker {
       }
     }
     const result = askActions.includes(action as AskKind)
-      ? await this.#ask(await this.store.getTask(ctx.id), action as AskKind, note ?? '', lock, {}, prepareReport)
+      ? await this.#ask(await this.store.getTask(ctx.id), action as AskKind, note ?? '', lock, input, prepareReport)
       : await this.store.transition(ctx.id, action, note, lock);
     if (!result.ok) throw new Interrupted(result.error.message);
     return result.task;
@@ -895,6 +895,7 @@ export class Worker {
       if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
       let findings: NonNullable<Task['plan_findings']> = [];
       const attempts = await planAttempts(this.store, task, ctx.controller.signal);
+      let planCheckFailed = false;
       let sameScope = Boolean(task.replan?.refresh && project.plan_critic === false && value.same_scope === true);
       if (project.plan_critic !== false && planCheckNeeded(task)) {
         let count = 0;
@@ -916,12 +917,14 @@ export class Worker {
           }
         } catch (error) {
           if (error instanceof NodeRuntimeRemoved || ctx.controller.signal.aborted || error instanceof Paused || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
+          planCheckFailed = true;
           failure = planCheckFallback(error);
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
       }
       if (await fixAgainStop(this.#landingHost(), ctx, value, attempts)) return;
-      const beforeApproval = findings.length ? '## Before you approve\n\n' + findings.map(f => `- ${f.problem} — Suggested fix: ${f.suggestion}`).join('\n') + '\n\n' : '';
+      const concerns = [...(value.approval_concerns ?? []), ...findings.map(f => `${f.problem} — Suggested fix: ${f.suggestion}`)];
+      const beforeApproval = concerns.length ? '## Before you approve\n\n' + concerns.map(item => '- ' + item).join('\n') + '\n\n' : '';
       const outcome = value.outcome;
       const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
       const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
@@ -937,8 +940,15 @@ export class Worker {
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
       task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       if (changes.length) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
+      const requirePlanApproval = project.approve_plans_automatically === false ||
+        Boolean(findings.length || changes.length || hints.length || value.approval_concerns?.length);
+      const risk = estimatePlanRisk(project, value, planHasApprovalConcerns(value) || Boolean(findings.length || changes.length || hints.length));
+      const planRisk = await planRiskForDiff(project, task, risk.level, ctx.controller.signal);
+      task = await this.#save(ctx, current => ({ ...current, plan_risk: planRisk, plan_risk_pending: undefined,
+        plan_auto_approved: outcome === 'code' && risk.level !== 'high' && !requirePlanApproval && !planCheckFailed &&
+          !(current.lane === 'full' && current.lane_source === 'owner') }));
       const refreshed = refreshNote(task);
-      task = await this.#move(ctx, 'plan-ready');
+      task = await this.#move(ctx, 'plan-ready', undefined, undefined, { requirePlanApproval, planEstimate: risk.level });
       if (refreshed && task.state === 'queued') await this.#event(ctx.id, 'plan-refreshed', refreshed);
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }

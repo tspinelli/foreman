@@ -7,6 +7,10 @@ function releaseTargetOptions(targets, selected) {
     `<option value="${esc(name)}"${name === selected ? " selected" : ""}>${esc(name)}</option>`).join("");
 }
 
+export function readAutomaticPlanApproval() {
+  return { approve_plans_automatically: document.getElementById("pf-auto-plan")?.checked };
+}
+
 export function projectFieldGroups(pr, branches) {
   const base = branches?.length
     ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
@@ -34,7 +38,9 @@ export function projectFieldGroups(pr, branches) {
         <input id="pf-release-launch-command" class="path" type="text" value="${esc(pr.release_launch_command || "")}" placeholder="Use the detected command" aria-describedby="pf-release-launch-hint">
         <p class="hint" id="pf-release-launch-hint">Foreman uses this to build a release copy of the app for a simulator it owns. Leave empty to use the detected command. The command must not sign, install or launch the app.</p></div>
     </div></details>` : ""}`,
-    critic: `<div><label><input type="checkbox" id="pf-plan-critic" role="switch" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>`,
+    critic: `<div><label><input type="checkbox" id="pf-plan-critic" role="switch" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>
+      <div><label><input type="checkbox" id="pf-auto-plan" role="switch" aria-describedby="pf-auto-plan-hint" ${pr.approve_plans_automatically !== false ? "checked" : ""}> Approve plans automatically</label>
+      <p class="hint" id="pf-auto-plan-hint">Queue low- and normal-risk plans. Turn this off to review every plan before it queues.</p></div>`,
     research: `<label><input type="checkbox" id="pf-research-web" role="switch" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label><p class="hint">Allow research agents to consult online sources.</p>
     ${projectTeamField(pr)}
     ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}

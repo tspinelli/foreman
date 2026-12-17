@@ -3,7 +3,7 @@ import type { Project, Task } from '../core/types.ts';
 import { ownChange } from './acceptance.ts';
 import { sensitivePath, testPath } from './config.ts';
 import { taskForkPoint } from './feature-updates.ts';
-import { git } from './git.ts';
+import { git, taskHasChanges } from './git.ts';
 
 type Change = Awaited<ReturnType<typeof ownChange>>['files'][number];
 type Risk = NonNullable<Task['review_risk']>;
@@ -11,7 +11,7 @@ const rank = { low: 0, normal: 1, high: 2 };
 const style = /\.(?:css|scss|sass|less|styl)$/i;
 const picture = /\.(?:png|jpe?g|webp|gif|avif|ico|snap)$/i;
 const docs = /\.(?:md|markdown|rst|adoc)$/i;
-const instructions = /(?:^|\/)(?:(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$|\.(?:cursor|windsurf)rules$|(?:skills|rules|prompts|\.claude|\.agents|\.cursor)\/|prompt[^/]*$)|\.prompt(?:\.md)?$/i;
+const instructions = /(?:^|\/)(?:(?:AGENTS(?:\.override)?|CLAUDE(?:\.local)?|GEMINI|SKILL)\.md$|\.(?:cursor|windsurf)rules$|(?:skills|rules|prompts|\.claude|\.agents|\.cursor)\/|prompt[^/]*$)|\.prompt(?:\.md)?$/i;
 const protectedDirectories = /(?:^|\/)(?:data|migrations?|auth|permissions?|signing|fastlane|build|release|releases|\.github|\.circleci)(?:\/|$)/i;
 const protectedName = /(?:^|[\/._-])(?:auth|authentication|authorization|permissions?|signing|release|migration)(?:[\/._-]|$)/i;
 const buildConfig = /(?:^|\/)(?:Dockerfile[^/]*|Makefile|CMakeLists\.txt|Jenkinsfile|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Podfile[^/]*|Package\.swift|app\.config\.[^/]+|Gemfile(?:\.lock)?|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|requirements[^/]*\.txt|pyproject\.toml|pom\.xml|gradle\.properties)$|\.(?:gradle(?:\.kts)?|pbxproj|xcconfig|entitlements|plist|keystore|mobileprovision|p12|p8|pem)$/i;
@@ -49,6 +49,36 @@ export function reviewRisk(project: Project, files: Change[], comments = new Set
   return { level: 'normal', reason: 'The diff includes changes outside the low-risk categories' };
 }
 
+type Plan = {
+  files?: string[]; areas?: Record<string, string[]>; lockfiles?: string[]; category?: string;
+  plan_markdown: string; done_when: string; approval_concerns?: string[]; size: string;
+};
+
+export function planHasApprovalConcerns(plan: Plan): boolean {
+  return Boolean(plan.approval_concerns?.length) ||
+    /^ {0,3}#{1,6}[ \t]+Before you approve[: \t]*(?:#+[ \t]*)?$/im.test(plan.plan_markdown);
+}
+
+export function estimatePlanRisk(project: Project, plan: Plan, concerns: boolean): Risk {
+  if (concerns || plan.size === 'large')
+    return { level: 'high', reason: 'The plan needs a scope or safety decision' };
+  if (['native', 'deps', 'data'].includes(plan.category ?? ''))
+    return { level: 'high', reason: 'The plan touches ' + plan.category };
+  const paths = [...new Set([...(plan.files ?? []), ...(plan.lockfiles ?? []), ...Object.keys(plan.areas ?? {})])];
+  if (!paths.length) return { level: 'high', reason: 'The plan does not name the files it will change' };
+  return reviewRisk(project, paths.map(path => ({ file: posix.join(project.subdir || '.', path), status: 'M', oldMode: '100644', newMode: '100644', hunks: [] })));
+}
+
+export function riskIncreased(estimated: Risk['level'], actual: Risk['level']): boolean {
+  return rank[actual] > rank[estimated];
+}
+
+export async function planRiskForDiff(project: Project, task: Task, estimate: Risk['level'], signal: AbortSignal): Promise<Risk['level']> {
+  const prior = task.plan_risk_approved;
+  if (task.started_at && prior && riskIncreased(estimate, prior) && await taskHasChanges(task, project, signal)) return prior;
+  return estimate;
+}
+
 export function planCheckNeeded(task: Task): boolean {
   if (task.review_risk?.level === 'low') return false;
   if (task.review_risk?.level !== 'normal') return true;
@@ -61,8 +91,7 @@ function commentCandidate(file: Change) {
       !/\b(?:eslint|biome|deno|prettier|istanbul|c8|webpack|vite|ts-ignore|ts-expect-error|ts-check|ts-nocheck)\b/i.test(line)));
 }
 
-export async function taskReviewRisk(project: Project, task: Task, signal: AbortSignal): Promise<Risk> {
-  let risk: Risk;
+export async function taskDiffRisk(project: Project, task: Task, signal: AbortSignal): Promise<Risk> {
   try {
     const base = await taskForkPoint(project, task, signal);
     const { files, head } = await ownChange(task.worktree!, base, signal);
@@ -76,14 +105,21 @@ export async function taskReviewRisk(project: Project, task: Task, signal: Abort
         !/[`\uFFFD\u2028\u2029]|\r(?!\n)|\\\r?\n|\/\*/.test(source) &&
         !(javascript && /<\/|\/>/.test(source)))) comments.add(file.file);
     }
-    risk = reviewRisk(project, files, comments);
+    return reviewRisk(project, files, comments);
   } catch {
     signal.throwIfAborted();
-    risk = { level: 'high', reason: 'Foreman could not verify the complete diff' };
+    return { level: 'high', reason: 'Foreman could not verify the complete diff' };
   }
+}
+
+export function reviewRiskWithMinimum(task: Task, risk: Risk): Risk {
   if (task.review_risk_min && rank[task.review_risk_min] > rank[risk.level])
     risk = { level: task.review_risk_min, reason: 'Raised by the owner' };
   const prior = task.review_risk;
   if (prior && rank[prior.level] > rank[risk.level] && (task.review_risk_blocked || task.worker?.review_fix)) return prior;
   return risk;
+}
+
+export async function taskReviewRisk(project: Project, task: Task, signal: AbortSignal): Promise<Risk> {
+  return reviewRiskWithMinimum(task, await taskDiffRisk(project, task, signal));
 }

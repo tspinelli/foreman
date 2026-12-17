@@ -2,7 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { confirmAction } from "./confirm-dialog.js";
-import { readTryFields } from "./project-fields.js";
+import { readAutomaticPlanApproval, readTryFields } from "./project-fields.js";
 import { installMotion, quiet } from "./motion.js";
 import { installJump } from "./jump.js";
 import { decisionRows } from "./decision-options.js";
@@ -10,7 +10,7 @@ import { mergeReady } from "./stage-rail.js";
 import { snoozed } from "./needs-row.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
-import { planApprovalActions } from "./page-plan-approval.js";
+import { planRiskActions, planApprovalActions } from "./page-plan-approval.js";
 import { retryNote, stopActions } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
@@ -492,6 +492,8 @@ for (const event of ["focusout", "selectionchange", "pointerleave", "toggle"]) {
 
 // ---------- actions the owner can take ----------
 function actionsFor(t) {
+  const planAction = planRiskActions(t);
+  if (planAction) return planAction;
   const codeDecision = t.state === "decision" && !t.kind && (t.outcome ?? "code") === "code" && (t.branch || t.worktree);
   if (t.kind === "batch" && t.state === "ready") return [{ key: "cancel", action: "cancel", label: "Cancel batch", busy: "Cancelling…", quiet: true }];
   if (t.kind === "batch" && t.state === "done") return [];
@@ -1472,7 +1474,8 @@ function readProjectFields(prepare) {
   const keys = [...new Set(jira.split(/[\s,]+/).filter(Boolean))];
   const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
   const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
-  return { fast_lane: { off: !document.getElementById("pf-quick").checked, lines: Number(v("pf-quick-lines")), files: Number(v("pf-quick-files")) }, keep_local_base: document.getElementById("pf-keep-local").checked, ...setupModule.readCacheFields(), keep_finished_days: Number(v("pf-keep-finished")), checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, plan_critic: document.getElementById("pf-plan-critic").checked, research_web: document.getElementById("pf-research-web").checked,
+  return { ...readAutomaticPlanApproval(),
+    fast_lane: { off: !document.getElementById("pf-quick").checked, lines: Number(v("pf-quick-lines")), files: Number(v("pf-quick-files")) }, keep_local_base: document.getElementById("pf-keep-local").checked, ...setupModule.readCacheFields(), keep_finished_days: Number(v("pf-keep-finished")), checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, plan_critic: document.getElementById("pf-plan-critic").checked, research_web: document.getElementById("pf-research-web").checked,
     research_team: document.getElementById("pf-research-team")?.checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), task_prefix: document.getElementById("pf-task-prefix")?.value.trim(), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     build_gate: { enabled: document.getElementById("pf-build-enabled").checked, command: v("pf-build-command") },
     prepare: { generated_from: prepare?.generated_from, ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },

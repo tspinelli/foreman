@@ -213,7 +213,10 @@ if (prompt.startsWith('Probe background sleep')) {
   if (dependency) {
     for (let i = 0; i < 600 && !existsSync('.fake-dependency-ready'); i++) await new Promise(resolve => setTimeout(resolve, 50));
   }
-  done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
+  done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}),
+    ...(request.includes('plan-risk-escalates') ? { files: ['README.md'] }
+      : request.includes('normal-risk-plan') ? { files: ['answer.js'] }
+      : request.includes('plan-files') ? { files: ['planned.js'], category: 'data' } : {}), size: /approval-needed|normal-risk-plan/.test(request) ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
   if (step === 'review' && request.includes('review-trimmed') && (
     !prompt.includes('Diff against the base commit:\ndiff --git a/answer.js b/answer.js\n') ||
@@ -399,6 +402,8 @@ if (prompt.startsWith('Probe background sleep')) {
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
+    if (request.includes('plan-risk-escalates') && prompt.includes('Clarify the README wording.'))
+      writeFileSync('README.md', 'The answer is 42.\n');
     if (step === 'code' && request.includes('review-trimmed')) {
       writeFileSync('large.txt', 'x'.repeat(300_000) + '\n');
       writeFileSync('a', ''); // This smaller diff would otherwise be shown first.

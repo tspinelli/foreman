@@ -192,6 +192,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
   validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');
+  validFile(value.approve_plans_automatically === undefined || typeof value.approve_plans_automatically === 'boolean', 'automatic plan approval setting');
   validFile(value.plan_critic === undefined || typeof value.plan_critic === 'boolean', 'plan check setting');
   validFile(value.research_web === undefined || typeof value.research_web === 'boolean', 'research web setting');
   validFile(value.research_team === undefined || typeof value.research_team === 'boolean', 'research team setting');
@@ -350,6 +351,9 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');
   validFile(value.lockfiles === undefined || podfileLockPaths(value.lockfiles), 'task CocoaPods lockfiles');
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
+  for (const key of ['plan_risk', 'plan_risk_approved', 'plan_risk_pending'] as const)
+    validFile(value[key] === undefined || ['low', 'normal', 'high'].includes(value[key]), 'plan risk');
+  validFile(value.plan_auto_approved === undefined || typeof value.plan_auto_approved === 'boolean', 'plan approval');
   validFile(value.plan_findings === undefined || planFindings(value.plan_findings), 'plan findings');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
   validFile(value.build_runs === undefined || Array.isArray(value.build_runs) && value.build_runs.every((run: unknown) => object(run) && date(run.at) && count(run.ms) && typeof run.ok === 'boolean'), 'task build runs');

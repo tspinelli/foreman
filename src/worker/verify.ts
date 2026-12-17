@@ -9,7 +9,7 @@ import { withholdsSharedFiles } from '../core/shared.ts';
 import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
 import { fastLaneExit, requiredGates } from './config.ts';
-import { taskReviewRisk } from './review-risk.ts';
+import { reviewRiskWithMinimum, riskIncreased, taskDiffRisk } from './review-risk.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
@@ -202,7 +202,13 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         await host.saveRemainingChanges(ctx, task);
         await host.event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
-      const risk = await taskReviewRisk(project, task, ctx.controller.signal);
+      const diffRisk = await taskDiffRisk(project, task, ctx.controller.signal);
+      const risk = reviewRiskWithMinimum(task, diffRisk);
+      if (task.plan_risk && riskIncreased(task.plan_risk, diffRisk.level)) {
+        await host.save(ctx, current => ({ ...current, plan_risk_pending: diffRisk.level, review_risk: risk }));
+        await host.move(ctx, 'stuck', `This turned out to touch higher-risk work (${diffRisk.reason}). Approve to continue.`);
+        throw new Interrupted();
+      }
       const dropSecurity = risk.level === 'low' && !task.worker?.landing_fix && task.gates!.some(g => g.key === 'security');
       if (dropSecurity || JSON.stringify(risk) !== JSON.stringify(task.review_risk)) {
         task = await host.save(ctx, current => ({ ...current, review_risk: risk,

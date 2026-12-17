@@ -81,13 +81,14 @@ for (const root of ['src', 'scripts']) {
     test(`${file} stays within its size and line-length ceilings`, async () => {
       const source = await readFile(path);
       const [allowed, longest, limit = 400] = lineLimits[file] ?? [0, 400];
+      const fix = " Shorten the line or raise this file's line allowance in the table in the same change and say so in the result.";
       let count = 0;
       for (const [index, line] of source.toString('utf8').split(/\r?\n/).entries()) {
         const length = [...line].length;
         if (length <= limit) continue;
         count++;
-        assert.ok(count <= allowed, `${file} line ${index + 1} exceeds the allowance of ${allowed} lines over ${limit} characters.`);
-        assert.ok(length <= longest, `${file} line ${index + 1} has ${length} characters (limit ${longest}).`);
+        assert.ok(count <= allowed, `${file} line ${index + 1} exceeds the allowance of ${allowed} lines over ${limit} characters.${fix}`);
+        assert.ok(length <= longest, `${file} line ${index + 1} has ${length} characters (limit ${longest}).${fix}`);
       }
     });
   }
