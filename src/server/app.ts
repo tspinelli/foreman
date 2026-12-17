@@ -1,3 +1,5 @@
+import { nodeHealth } from './node-health.ts';
+import { nodeExecutable } from '../core/node-runtime.ts';
 import { hotFiles } from '../core/hot-files.ts';
 import { setupRoutes } from './setup-routes.ts';
 import { decisionRoutes } from './decisions.ts';
@@ -221,6 +223,19 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     uiVersions.set(ui.version, ui.files);
     stream.uiUpdated(ui.version);
   }, releasing: () => releases.alive, restartBlocked, restartBusy, restartWork, resume: resumeAfterRestartCheck });
+  const nodeBusy = () => Boolean(selfUpdate.inProgress || cliReserved || cliMaintenance || activeRequests ||
+    restartBlocked() || restartBusy() || restartWork().length || options.worker?.restartWorkActive());
+  const nodeHealthCheck = nodeHealth(store, selfUpdate, {
+    changed: () => stream.refreshOverview(), busy: nodeBusy,
+    reserve: async () => {
+      if (changingLoginItem || nodeBusy()) return false;
+      restartDraining = changingLoginItem = true;
+      if (!options.worker || await options.worker.pauseWhenIdle(true)) return true;
+      resumeAfterRestartCheck();
+      return false;
+    },
+    release: resumeAfterRestartCheck,
+  });
   async function readOverview() {
     const records = store.listTaskSummaries(undefined, task => task);
     const [waiting, overview, notices, providers, tasks, alertNotices] = await Promise.all([
@@ -237,11 +252,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       Promise.all(overview.projects.filter(project => project.release).map(project => latestRelease(store, project.id))),
     ]);
     const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
-    const battery = batteryNotice(store);
+    const battery = batteryNotice(store), nodeWarning = nodeHealthCheck.message();
     const { checked_at, items } = healthView;
     return { ...overview, ...staged, low_risk: lowRiskDigest(tasks, new Date(now)),
       scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false,
-      notices: [...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+      notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   const guard = remoteGuard(store), setup = setupRoutes(store, loginItem, {
@@ -330,7 +345,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
       })));
       return send(res, { ...page, cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
-        prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings });
+        prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings, node_warning: nodeHealthCheck.message(), node_restarts: await nodeHealthCheck.history() });
     }
     if (path === '/api/alerts' && method === 'POST') {
       const { id, action } = await body(req);
@@ -366,7 +381,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const action = path.slice('/api/self-update/'.length);
       if (action === 'check') return send(res, await selfUpdate.check('owner'));
       if (action === 'apply') return send(res, await selfUpdate.check('owner', true));
-      if (action === 'restart') { const result = await selfUpdate.restartNow(); return send(res, result); }
+      if (action === 'restart') { const result = await (nodeHealthCheck.message() ? nodeHealthCheck.restart() : selfUpdate.restartNow()); return send(res, result); }
       if (action === 'dismiss') return send(res, await selfUpdate.dismiss());
       if (action === 'go-back') return send(res, await selfUpdate.goBack());
     }
@@ -857,7 +872,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const task = await store.getTask(match[1]);
       if (!['planning', 'running', 'checking', 'landing'].includes(task.state)) throw new ForemanError('Open a running task to watch its commands.', 409);
       const script = fileURLToPath(new URL('../../scripts/watch-agent.ts', import.meta.url));
-      const command = [process.execPath, script, 'http://127.0.0.1:' + req.socket.localPort, task.id].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+      const command = [nodeExecutable(), script, 'http://127.0.0.1:' + req.socket.localPort, task.id].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
       if (method === 'POST') {
         const opener = spawn('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application "Terminal" to do script (item 1 of argv)', '-e', 'tell application "Terminal" to activate', '-e', 'end run', command], { detached: true, stdio: 'ignore' });
         const [code] = await once(opener, 'exit').catch(() => [1]);
@@ -1132,7 +1147,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   });
   const proxy = new ProxyListener(store, server, options);
   server.on('listening', () => { void proxy.refresh(); });
-  server.on('close', () => { proxy.close(); });
+  server.on('close', () => { nodeHealthCheck.stop(); proxy.close(); });
+  if (!process.env.NODE_TEST_CONTEXT) server.on('listening', () => nodeHealthCheck.start());
   server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
   server.on('close', () => { store.changes.off('scheduler-notice', onSchedulerNotice); if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;

@@ -1,3 +1,4 @@
+import { nodeExecutable, NodeRuntimeRemoved, removedNodeHelper } from '../core/node-runtime.ts';
 import { sandboxReport } from '../core/decision.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { providerLevels, providerQueued, providerWaitReason } from './provider-levels.ts';
@@ -355,8 +356,13 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
 async function probeReadRoots(worktree: string, references: string[]) {
   const home = homedir();
   const system = new Set(['/System', '/usr', '/bin', '/sbin', '/dev', '/lib', '/lib32', '/lib64', '/proc', '/sys']);
+  const node = nodeExecutable();
+  const resolvedNode = await realpath(node).catch(error => {
+    if (removedNodeHelper(node, error)) throw new NodeRuntimeRemoved();
+    throw error;
+  });
   const toolchains = ['/usr', '/bin', '/sbin', '/opt', '/etc', '/private/etc', '/private/var/db/xcode_select_link', '/private/var/db/timezone', '/private/var/select', '/Library/Developer/CommandLineTools',
-    '/Applications/Xcode.app/Contents/Developer', resolve(await realpath(process.execPath), '../..'),
+    '/Applications/Xcode.app/Contents/Developer', resolve(resolvedNode, '../..'),
     ...['.nvm', '.volta', '.fnm', '.local/share/fnm', '.local/share/mise', '.asdf', '.pyenv', '.rbenv', '.rustup', '.cargo/bin', '.bun', '.deno'].map(path => join(home, path))];
   const real = async (paths: string[]) => [...new Set((await Promise.all(paths.map(path => realpath(path).catch(() => '')))).filter(Boolean))];
   // The Claude sandbox reads everything by default and allowRead only reopens denied folders, so deny every top-level folder but the system ones.
@@ -493,8 +499,9 @@ async function executeAgent(options: {
     for (const dir of readDirectories) deny.push(`Edit(/${dir}/**)`, `Write(/${dir}/**)`);
   }
   const reportWorktree = (options.research === true && options.readonly) || options.gitDir ? options.worktree : undefined;
+  const helperNode = nodeExecutable();
   const reportGit = reportWorktree || alsoRead.length ? {
-    command: process.execPath,
+    command: helperNode,
     args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(withheld), reportWorktree ?? '',
       JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo, withheld }) => [id, { repo, withheld }]))), options.gitDir ?? ''],
   } : undefined;
@@ -504,7 +511,7 @@ async function executeAgent(options: {
   const fileArgs = [fileURLToPath(new URL('./research-files.ts', import.meta.url)),
     JSON.stringify([...unscopedWithheld, ...[...scopedWithheld, ...extraGitDirs].map(path => path.slice(1))]),
     JSON.stringify(reference.links), ...researchRoots];
-  const claudeFiles = options.readonly && mcp ? { command: process.execPath, args: fileArgs } : undefined;
+  const claudeFiles = options.readonly && mcp ? { command: helperNode, args: fileArgs } : undefined;
   const mcpConfig = JSON.stringify({ mcpServers: { foreman_git: reportGit, foreman_files: claudeFiles, foreman_sqlite: reference.sqlite } });
   const allowedTools = claudeTools + (reportGit ? ',mcp__foreman_git__git' : '') + (claudeFiles ? ',mcp__foreman_files__read_file,mcp__foreman_files__list_files,mcp__foreman_files__search_files' : '') + reference.tools;
   deny.push(...reference.deny);
@@ -549,7 +556,7 @@ async function executeAgent(options: {
   if (research && !probes && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
   if (options.agent === 'codex' && (research || alsoRead.length)) args.push(
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
-    '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
+    '-c', `mcp_servers.research_files.command=${JSON.stringify(helperNode)}`,
     '-c', `mcp_servers.research_files.args=${JSON.stringify(fileArgs)}`);
   if (options.agent === 'codex') args.push(...reference.codex);
   if (reportGit && options.agent === 'codex') args.push(
@@ -605,8 +612,26 @@ async function executeAgent(options: {
   };
   options.interrupt?.addEventListener('abort', requestInterrupt, { once: true });
   if (options.interrupt?.aborted) requestInterrupt();
-  let pending = ''; let stderr = ''; let reportGitMissing = false;
+  let pending = ''; let stderr = ''; let reportGitMissing = false; let removedHelper = false;
+  const helperFailure = (diagnostic: string) => /ENOENT|No such file/i.test(diagnostic) && (
+    reference.sqlite && /\bforeman_sqlite\b/.test(diagnostic) && removedNodeHelper(reference.sqlite.command) ||
+    (diagnostic.includes(helperNode) || /\b(?:research_files|foreman_git|foreman_files)\b/.test(diagnostic)) && removedNodeHelper(helperNode)
+  );
   const line = (text: string) => { if (reportGitMissing) return; try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity);
+    if (options.agent === 'codex' && ['error', 'warning', 'turn.failed'].includes(event.type) && helperFailure(text)) {
+      removedHelper = reportGitMissing = true;
+      interrupted.abort();
+      return;
+    }
+    if (options.agent === 'claude' && event.type === 'system' && event.subtype === 'init' &&
+        (event.mcp_servers?.some?.((server: { name: string; status: string }) =>
+          server.status === 'failed' && (server.name === 'foreman_sqlite' && reference.sqlite ? removedNodeHelper(reference.sqlite.command)
+            : ['foreman_git', 'foreman_files'].includes(server.name) && removedNodeHelper(helperNode))) ||
+          reportGit && !event.tools?.includes?.('mcp__foreman_git__git') && removedNodeHelper(helperNode))) {
+      removedHelper = reportGitMissing = true;
+      interrupted.abort();
+      return;
+    }
     if (reportGit && options.agent === 'claude' && event.type === 'system' && event.subtype === 'init' &&
         (!Array.isArray(event.tools) || !event.tools.includes('mcp__foreman_git__git'))) {
       reportGitMissing = true;
@@ -623,14 +648,21 @@ async function executeAgent(options: {
     }
     if (options.interrupt?.aborted && parser.sessionId && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
   let result, referenceError;
+  const command = options.executable?.command;
+  const agentNode = command === process.execPath;
+  const executable = agentNode ? helperNode : command ?? options.agent;
   try {
-    result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
+    result = await runProcess(executable, [...options.executable?.args ?? [], ...args], {
       job: agentJob(options), sweepGroup: probes, env: probeGit ? { ...subscriptionEnvironment(), ...await probeGitEnvironment(probeGit) } : undefined,
       cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn, onRunning: options.onRunning,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
+  } catch (error) {
+    if (agentNode && removedNodeHelper(executable, error)) removedHelper = true;
+    if (removedHelper) throw new NodeRuntimeRemoved();
+    throw error;
   } finally {
     clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt);
     if (probeGit) await rm(probeGit, { recursive: true, force: true });
@@ -639,6 +671,7 @@ async function executeAgent(options: {
     await writerDone;
     if (referenceError && !result) throw new Error(referenceError);
   }
+  if (!referenceError && (removedHelper || stderr.split('\n').some(helperFailure))) throw new NodeRuntimeRemoved();
   if (referenceError) { parser.error = referenceError; parser.pause = undefined; return { parser, exit: 1 }; }
   if (reportGitMissing) return { parser, exit: result.exit || 1 };
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }

@@ -130,6 +130,12 @@ On the Mac hosting Foreman, use **Turn on start at login** in Setup or the login
 
 From Terminal you can also run `npm run install-login-item`. It writes `~/Library/LaunchAgents/dev.foreman.plist` for this checkout. Stop the manually started board before running the printed `launchctl bootstrap` command. The login item restarts the service after an exit and writes logs under `data/logs/`. Reinstall it if the checkout or Node executable moves.
 
+If Homebrew removes the Node executable that launched Foreman, new helpers use the
+supported Node at the original launch path. The Board and Machine page show a
+Restart action. Under the login item, Foreman restarts automatically when idle and
+records the restart on Machine. Tasks whose helpers failed because the old Node
+disappeared resume after restart without using a fix attempt.
+
 To remove it, use `npm run uninstall-login-item` and run the printed `launchctl bootout` command to stop the loaded service.
 
 ## Work on Foreman itself

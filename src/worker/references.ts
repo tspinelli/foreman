@@ -1,3 +1,4 @@
+import { nodeExecutable } from '../core/node-runtime.ts';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -170,7 +171,7 @@ export async function agentReferenceAccess(project: Project | undefined, worktre
     }
   }
   const sqlite = targets.length && project ? {
-    command: process.execPath,
+    command: nodeExecutable(),
     args: [fileURLToPath(new URL('./research-sqlite.ts', import.meta.url)), await referenceRoot(project), JSON.stringify(targets), JSON.stringify(withheldPaths(project))],
   } : undefined;
   return {

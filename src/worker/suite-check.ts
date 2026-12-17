@@ -122,6 +122,8 @@ export class NightlySuite {
     return this.#job;
   }
 
+  get running() { return Boolean(this.#job); }
+
   async stop() { this.#controller?.abort(); await this.#job; }
 
   async #run(store: ForemanStore, tasks: Task[], idle: () => boolean, day: string, signal: AbortSignal) {

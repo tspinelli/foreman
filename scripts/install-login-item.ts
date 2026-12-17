@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { replacementNode } from '../src/core/node-runtime.ts';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, userInfo } from 'node:os';
@@ -43,7 +44,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
 /** Foreman needs Node 26. If the login item is being installed from an older Node, use Homebrew's instead of pinning the old one. */
 function supportedNode(): string {
-  if (Number(process.versions.node.split('.')[0]) >= 26) return process.execPath;
-  for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) if (existsSync(candidate)) return candidate;
-  return process.execPath;
+  const brew = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/(node(?:@\d+)?)\//.exec(process.execPath);
+  const stable = brew && replacementNode([`${brew[1]}/opt/${brew[2]}/bin/node`]);
+  if (stable) return stable.path;
+  if (Number(process.versions.node.split('.')[0]) >= 26 && existsSync(process.execPath)) return process.execPath;
+  const fallback = replacementNode() ?? replacementNode(['/opt/homebrew/bin/node', '/usr/local/bin/node']);
+  if (fallback) return fallback.path;
+  throw new Error('Install Node 26 or newer before setting up the Foreman login item.');
 }

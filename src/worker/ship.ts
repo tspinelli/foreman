@@ -1,3 +1,4 @@
+import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -50,7 +51,7 @@ export async function ship(host: ShipHost, ctx: Context, project: Project, task:
         if (task.proposal_id && !task.proposal_applied) task = await host.prepareProposal(ctx, project, task);
         if (!await landBatch(host.landingHost(), ctx, project, task)) await landTask({
           ...host.landingHost(), featureUpdates: host.featureUpdates,
-          isControlError: error => error instanceof Paused || error instanceof host.SandboxBlocked,
+          isControlError: error => error instanceof NodeRuntimeRemoved || error instanceof Paused || error instanceof host.SandboxBlocked,
         }, ctx, project, await host.task(ctx));
         const landed = await host.store.getTask(task.id);
         if (landed.state === 'done' && landed.landed_commit) {
@@ -337,7 +338,7 @@ Do NOT stage or run git add; ${sensitive ? 'leave the result in the working file
 Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch ${retry || touched.size ? 'files outside the lists above' : 'other files'}.`);
       } catch (error) {
         if (signal.aborted) throw signal.reason;
-        if (error instanceof Paused || error instanceof Interrupted) throw error;
+        if (error instanceof NodeRuntimeRemoved || error instanceof Paused || error instanceof Interrupted) throw error;
         if (error instanceof MergePreparationError) return preparationFailed(error, head);
         // Foreman stages the files itself, so a sandbox report only matters if the files are still unresolved.
         if (error instanceof host.SandboxBlocked) blocked = error;

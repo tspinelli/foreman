@@ -1,3 +1,4 @@
+import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
 import { fixGate, checkLane, recordWeakening, verify, unrunNote } from './verify.ts';
 import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
@@ -147,6 +148,7 @@ export class Worker {
   }
   store: ForemanStore;
   #improvements: ImprovementRunner;
+  #nodeRestartWait = new Set<string>();
   #nightly = new NightlySuite();
   #landings = new Map<string, { holder: string; tail: Promise<void> }>();
   #active = new Map<string, Context>();
@@ -180,10 +182,11 @@ export class Worker {
     this.#improvements = new ImprovementRunner(store);
   }
   pauseForRestart() { this.#paused = true; }
-  async pauseWhenIdle(): Promise<boolean> {
+  restartWorkActive() { return this.#nightly.running || this.#active.size || this.#chats.size || this.#improvements.active.size; }
+  async pauseWhenIdle(preserveNightly = false): Promise<boolean> {
     this.pauseForRestart();
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
-    if (!this.#active.size && !this.#chats.size && !this.#improvements.active.size) { await this.#nightly.stop(); return true; }
+    if (!(preserveNightly && this.#nightly.running) && !this.#active.size && !this.#chats.size && !this.#improvements.active.size) { await this.#nightly.stop(); return true; }
     this.resume();
     return false;
   }
@@ -354,6 +357,7 @@ export class Worker {
       for (const task of taskStartOrder(tasks)) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
+        if (this.#nodeRestartWait.has(task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for Foreman to restart after Node was upgraded.'); continue; }
         if (waitingForFeatureUpdate(task, tasks)) continue;
         const landingWait = landingQueue.wait(task);
         if (landingWait) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', landingWait); continue; }
@@ -709,6 +713,12 @@ export class Worker {
         if (latest.worker?.epoch !== ctx.epoch || !activeStates.includes(latest.state)) return;
         const reason = ctx.controller.signal.reason;
         if (reason instanceof Interrupted) return;
+        if (error instanceof NodeRuntimeRemoved) {
+          this.#nodeRestartWait.add(ctx.id);
+          await this.#event(ctx.id, 'node-restart-wait', error.message + ' Foreman will pick this task back up after restarting.');
+          await this.store.activity(ctx.id, error.message, true, 'machine');
+          return;
+        }
         if (error instanceof SandboxBlocked) {
           const detail = error.message.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
           const note = `The agent's sandbox stopped it: ${detail}. Foreman can't do this inside the agent's sandbox. Change the request and try again, or start a new task from a branch so Foreman copies the work first.`;
@@ -886,7 +896,7 @@ export class Worker {
             findings = revised.unresolved;
           }
         } catch (error) {
-          if (ctx.controller.signal.aborted || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
+          if (error instanceof NodeRuntimeRemoved || ctx.controller.signal.aborted || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
           failure = planCheckFallback(error);
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
@@ -1095,7 +1105,7 @@ export class Worker {
       while (!review) review = await this.#runReview(ctx, project, await this.#task(ctx), cwd, 'report', 0);
       finding = review.findings.map(f => f.text).join('\n');
     } catch (error) {
-      if (error instanceof Interrupted || error instanceof Paused || error instanceof SandboxBlocked || ctx.controller.signal.aborted) throw error;
+      if (error instanceof NodeRuntimeRemoved || error instanceof Interrupted || error instanceof Paused || error instanceof SandboxBlocked || ctx.controller.signal.aborted) throw error;
       finding = 'Foreman could not finish the report check.';
     }
     await this.#save(ctx, t => ({ ...t, agent_note: decision.report, report_finding: finding }));
@@ -1377,6 +1387,7 @@ export class Worker {
         await this.#saveRemainingChanges(ctx, task);
       }
     } catch (error) {
+      if (error instanceof NodeRuntimeRemoved) throw error;
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted && (step !== 'research' || receipt.probe_files)) throw new Steered(receipt);
       if (!(error instanceof MissingProvider) && !retryGitRead) throw error;
     } finally {

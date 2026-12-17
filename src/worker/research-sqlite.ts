@@ -1,3 +1,4 @@
+import { nodeExecutable, NodeRuntimeRemoved, removedNodeHelper } from '../core/node-runtime.ts';
 import { execFile } from 'node:child_process';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -46,12 +47,14 @@ async function databasePath(root: string, targets: ReferenceTarget[], withheld: 
 export async function researchSqlite(root: string, targets: ReferenceTarget[], withheld: string[], input: Input, timeoutMs = 10_000) {
   const sql = selectStatement(input?.sql);
   const file = await databasePath(root, targets, withheld, input?.path);
+  const node = nodeExecutable();
   try {
-    const result = await exec(process.execPath, [script, '--query', file, sql], {
+    const result = await exec(node, [script, '--query', file, sql], {
       timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: maxBytes, env: {},
     });
     return result.stdout;
   } catch (error: any) {
+    if (removedNodeHelper(node, error)) throw new NodeRuntimeRemoved();
     if (error.killed) throw new Error('The SQLite query timed out. Try a smaller selection.');
     throw new Error(error.stderr?.trim() || 'SQLite could not run this read-only query.');
   }

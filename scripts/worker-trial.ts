@@ -1,3 +1,4 @@
+import { nodeExecutable } from '../src/core/node-runtime.ts';
 /** Isolated end-to-end trial. --fake exercises the harness without calling a real CLI. */
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, readFile } from 'node:fs/promises';
@@ -21,9 +22,9 @@ await writeFile(join(repo, 'answer.js'), 'export const answer = 0;\n');
 await writeFile(join(repo, 'answer.test.js'), "import { answer } from './answer.js'; import assert from 'node:assert/strict'; import test from 'node:test'; test('answer', () => assert.equal(answer, 42));\n");
 git('add', '.'); git('commit', '-qm', 'A deliberately failing answer test');
 const store = await ForemanStore.open(join(root, 'data'));
-await store.writeProject({ id: 'trial', name: 'Isolated worker trial', repo, subdir: '', setup: '', checks: [`'${process.execPath.replaceAll("'", "'\\''")}' --test`], agent: 'codex', rules: 'Do not change the test. Fix the exported answer in answer.js. No dependency changes.' });
+await store.writeProject({ id: 'trial', name: 'Isolated worker trial', repo, subdir: '', setup: '', checks: [`'${nodeExecutable().replaceAll("'", "'\\''")}' --test`], agent: 'codex', rules: 'Do not change the test. Fix the exported answer in answer.js. No dependency changes.' });
 const settings = await store.readSettings();
-const executable = { command: process.execPath, args: [fileURLToPath(new URL('../test/fixtures/agent.mjs', import.meta.url))] };
+const executable = { command: nodeExecutable(), args: [fileURLToPath(new URL('../test/fixtures/agent.mjs', import.meta.url))] };
 await store.writeSettings({ ...settings, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, ...(fake ? { executables: { claude: executable, codex: executable } } : {}) } });
 const server = createServer(store); const worker = new Worker(store);
 let fetch = globalThis.fetch; let base = ''; let agent: import('node:http').Agent | undefined;

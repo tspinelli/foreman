@@ -1,3 +1,4 @@
+import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Agent, RunReceipt, Task } from '../core/index.ts';
 import { networkErrorLine } from '../core/task-stop.ts';
@@ -38,7 +39,7 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
       charged += parent.spent - before;
     };
   };
-  const refund = (agent: Agent, snapshot: string, cause: unknown, exit = -1) => {
+  const refundAttempt = (exit = -1) => {
     receipt.exit = exit || 1;
     ctx.tokens = tokens;
     parent.spent -= charged;
@@ -47,6 +48,9 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
     delete receipt.budget_epoch;
     delete receipt.fix_gate;
     delete receipt.fix_round;
+  };
+  const refund = (agent: Agent, snapshot: string, cause: unknown, exit?: number) => {
+    refundAttempt(exit);
     throw new NetworkInterruption(agent, snapshot, cause);
   };
   return {
@@ -60,6 +64,7 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
       let result: T;
       try { result = await run(); }
       catch (error) {
+        if (canRefund() && error instanceof NodeRuntimeRemoved) refundAttempt();
         if (canRefund() && interrupted(error instanceof Error ? error.message : String(error))) refund(agent, snapshot, error);
         throw error;
       }

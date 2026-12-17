@@ -1570,7 +1570,7 @@ function updateNav() {
   document.getElementById("mac-status").textContent = boardMac(store.overview);
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
-  const n = store.overview.needs_you.filter(t => !snoozed(t)).length + (store.overview.waiting?.length || 0);
+  const n = store.overview.needs_you.filter(t => !snoozed(t)).length + (store.overview.waiting?.length || 0) + Number(store.overview.notices?.some(row => row.kind === "node-upgrade") ?? false);
   patch(nav, `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
     <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`);

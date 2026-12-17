@@ -1,3 +1,4 @@
+import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -192,6 +193,7 @@ async function runParts(host: Host, ctx: Context, project: Project, task: Task, 
     ms: Math.min(120_000, task.budget.minutes * 3_000),
     claimed: async receipt => { team.split_run = receipt.run; await save(); },
   }, splitPrompt).catch(error => {
+    if (error instanceof NodeRuntimeRemoved) throw error;
     ctx.controller.signal.throwIfAborted();
     single(error instanceof NoFreeSlot ? 'The split lost its free slot, so Foreman used one agent.' : 'The split did not return a usable answer, so Foreman used one agent.');
     return null;
@@ -225,6 +227,7 @@ async function runParts(host: Host, ctx: Context, project: Project, task: Task, 
       }
       part.state = part.answer ? 'done' : 'failed';
     } catch (error) {
+      if (error instanceof NodeRuntimeRemoved) throw error;
       part.state = error instanceof NoFreeSlot ? 'withdrawn' : 'failed';
     }
     part.tokens = receipt ? usage(receipt) : 0;
@@ -278,7 +281,7 @@ export async function researchReports(host: Host, ctx: Context, project: Project
       if (automatic && (!report.verdicts || !report.verdicts.length && (first?.findings.length || first?.proposals.length)))
         throw new InvalidResearchReport('Missing verdicts.');
     } catch (error) {
-      if (!automatic) throw error;
+      if (!automatic || error instanceof NodeRuntimeRemoved) throw error;
       const signal = ctx.controller.signal;
       if (!(signal.reason instanceof BudgetStop)) signal.throwIfAborted();
       const why = error instanceof BudgetStop || signal.reason instanceof BudgetStop ? 'the task reached its budget'

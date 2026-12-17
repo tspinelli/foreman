@@ -1,3 +1,4 @@
+import { nodeExecutable } from '../core/node-runtime.ts';
 import { realpath, readFile, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,14 +55,16 @@ function scratchUpdates(root: string) {
     });
   } catch { return false; }
 }
-export function reexecNode(node = process.execPath) {
-  const env = node === process.execPath ? process.env : { ...process.env,
+export function reexecNode(node = nodeExecutable()) {
+  const sameNode = node === process.execPath;
+  const env = sameNode ? process.env : { ...process.env,
     PATH: [dirname(node), process.env.PATH].filter(Boolean).join(delimiter) };
-  process.execve!(node, [node, ...process.execArgv, ...process.argv.slice(1)], env);
+  process.execve!(node, [sameNode ? process.argv0 : node, ...process.execArgv, ...process.argv.slice(1)], env);
 }
 export class SelfUpdate {
   store: ForemanStore; options: Options; root: string; enabled: boolean;
   #project?: string; #state?: Update; #running = ''; #queue: Promise<unknown> = Promise.resolve(); #timer?: ReturnType<typeof setInterval>; #seen = new Set<string>();
+  #pending = 0;
   #restartTick = false;
   #restartCheckoutChanged = false;
   #checkLimits = new Map<string, number>();
@@ -74,7 +77,13 @@ export class SelfUpdate {
       (!process.env.FOREMAN_PORT || process.env.FOREMAN_PORT === '4317') && (!process.env.FOREMAN_DATA || resolve(process.env.FOREMAN_DATA) === resolve(this.root, 'data'))));
   }
   #git(args: string[]) { return git(this.root, args, AbortSignal.timeout(30000)); }
-  #serial<T>(fn: () => Promise<T>): Promise<T> { const next = this.#queue.then(fn); this.#queue = next.catch(() => {}); return next; }
+  get inProgress() { return this.#pending > 0; }
+  #serial<T>(fn: () => Promise<T>): Promise<T> {
+    this.#pending++;
+    const next = this.#queue.then(fn).finally(() => { this.#pending--; });
+    this.#queue = next.catch(() => {});
+    return next;
+  }
   async #self() {
     this.root = await realpath(await this.#git(['rev-parse', '--show-toplevel']));
     this.#project = undefined;

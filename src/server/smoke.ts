@@ -1,3 +1,4 @@
+import { nodeExecutable, removedNodeHelper, NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { cp, lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -89,10 +90,12 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
     // Copying and opening the data must leave the candidate its full startup window.
     deadline = AbortSignal.timeout(45000);
     const env = { ...subscriptionEnvironment(), FOREMAN_SELF_UPDATE: 'off', FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: copy };
-    child = spawn(process.execPath, ['src/server/index.ts'], { cwd: code, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const node = nodeExecutable();
+    let removed = false;
+    child = spawn(node, ['src/server/index.ts'], { cwd: code, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
     child.stderr!.on('data', chunk => { stderr = (stderr + chunk).slice(-3000); });
     const stopped = new AbortController();
-    child.once('error', error => { stderr += error.message; });
+    child.once('error', error => { removed = removedNodeHelper(node, error); stderr += error.message; });
     closed = new Promise(done => child!.once('close', () => { stopped.abort(); done(); }));
     const running = AbortSignal.any([deadline, stopped.signal, ...cancellation]);
     const get = async (path: string, signal = running) => {
@@ -109,6 +112,7 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
         if (startup.aborted) {
           signal?.throwIfAborted();
           const message = stderr.trim() || 'Foreman did not answer /api/overview in time.';
+          if (removed) throw new NodeRuntimeRemoved();
           if (stopped.signal.aborted) throw new Error(message);
           throw new SmokeTimeout(message);
         }
@@ -121,7 +125,9 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
     if (!modules.includes('app.js')) throw new Error('Missing app.js');
     for (const name of modules) {
       const source = await get('/' + name);
-      await promisify(execFile)(process.execPath, ['--check', join('src/ui', name)], { cwd: code, env, signal: running });
+      const executable = nodeExecutable();
+      try { await promisify(execFile)(executable, ['--check', join('src/ui', name)], { cwd: code, env, signal: running }); }
+      catch (error) { if (removedNodeHelper(executable, error)) throw new NodeRuntimeRemoved(); throw error; }
       for (const match of source.matchAll(/\bfrom\s*["']((?:\.\/|\/)[^"']+\.js)["']/g)) {
         if (!modules.includes(match[1].replace(/^\.?\//, ''))) throw new Error(name + ' imports missing module ' + match[1]);
       }
