@@ -182,6 +182,9 @@ export interface Task {
   lane?: 'fast' | 'full';
   lane_source?: 'owner' | 'auto';
   lane_exit?: string;
+  review_risk?: { level: 'low' | 'normal' | 'high'; reason: string; style?: boolean };
+  review_risk_min?: 'normal' | 'high';
+  review_risk_blocked?: boolean;
   change_size?: { lines: number; files: number };
   started_at?: string;
   screen_proof?: { at: string; device?: string; target?: string; before?: string; after?: string; reason?: string };

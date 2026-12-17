@@ -9,6 +9,7 @@ import { withholdsSharedFiles } from '../core/shared.ts';
 import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
 import { fastLaneExit, requiredGates } from './config.ts';
+import { taskReviewRisk } from './review-risk.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
@@ -201,6 +202,12 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         await host.saveRemainingChanges(ctx, task);
         await host.event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
+      const risk = await taskReviewRisk(project, task, ctx.controller.signal);
+      const dropSecurity = risk.level === 'low' && !task.worker?.landing_fix && task.gates!.some(g => g.key === 'security');
+      if (dropSecurity || JSON.stringify(risk) !== JSON.stringify(task.review_risk)) {
+        task = await host.save(ctx, current => ({ ...current, review_risk: risk,
+          gates: dropSecurity ? current.gates!.filter(g => g.key !== 'security') : current.gates }));
+      }
       const files = await changedFiles(task, project, ctx.controller.signal);
       const measured = task.lane === 'fast';
       task = await checkLane(host, ctx, project, task);
@@ -227,7 +234,8 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
       // Starting a review removes shared files that agents may not read.
-      const deferReview = firstReview && pending.some(g => g.key !== 'review' && g.key !== 'security') && await withholdsSharedFiles(project, task.worktree, task);
+      const deferReview = firstReview && pending.some(g => g.key !== 'review' && g.key !== 'security') &&
+        (task.review_risk?.level === 'low' || await withholdsSharedFiles(project, task.worktree, task));
       if (deferReview) await host.store.activity(ctx.id, 'The review starts after the checks finish', true);
       const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || !deferReview && g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;
@@ -244,6 +252,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         if (screenshotCommit && screenshotCommit !== task.snapshot_update?.commit && !log?.endsWith('-full.log')) {
           await host.gateSave(ctx, gate.key, { status: 'pending' }); continue;
         }
+        if (failure && reviewed) await host.save(ctx, current => ({ ...current, review_risk_blocked: true }));
         // Command gates finish before steering; discard their stale outcome, including failures.
         if ((await host.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
         if (reviewed?.result === 'plan-problem') {
@@ -262,6 +271,18 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         await host.event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
         const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
+        if (failure && reviewed && task.review_risk?.level === 'low') {
+          const latest = reviewRounds(await host.store.readEvents(ctx.id), gate.key).at(-1);
+          if (latest?.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text))) {
+            const decision = { gate: gate.key, headline: gate.name + ' found blocking test changes',
+              report: formatFindings(latest.findings), choices: reviewDecisionChoices(latest) };
+            await host.save(ctx, current => ({ ...current, decision, agent_note: decision.report }));
+            await host.move(ctx, 'decide');
+          } else {
+            await host.move(ctx, 'stuck', 'The low-risk review found a blocking issue: ' + firstLine(failure) + '. Raise the review risk or send a fix instruction before trying again.');
+          }
+          throw new Interrupted();
+        }
         if (reviewed && (gate.key === 'review' || gate.key === 'security')) {
           const key = gate.key;
           const entry = task.arbitration?.[key];
@@ -281,7 +302,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
             }
             throw new Interrupted();
           }
-          if (failure && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text)) && !(rounds && repeatedThrice(rounds))) {
+          if (failure && task.review_risk?.level !== 'low' && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text)) && !(rounds && repeatedThrice(rounds))) {
             await arbitrate(host.reviewHost(), ctx, project, task, key, cwd, reviewed);
             if ((await host.task(ctx)).worker!.pending_fix) await fixGate(host, ctx, project, cwd);
             continue;

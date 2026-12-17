@@ -239,7 +239,10 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
   for (const [key, name] of [['types', 'Type check'], ['lint', 'Lint check'], ['tests', 'Related tests']] as const) {
     if (key === 'tests' || project.gates?.[key] || task.requested_gates?.includes(key)) add(key, name, `This project requires ${key === 'tests' ? 'related tests' : key === 'types' ? 'type checks' : 'lint checks'} for every code task.`);
   }
-  if (task.lane === 'fast') return gates.map(g => ({ ...g, why: 'Quick change: ' + g.why }));
+  const high = task.review_risk?.level === 'high';
+  const raised = Boolean(task.review_risk_min);
+  const low = task.review_risk?.level === 'low';
+  if (task.lane === 'fast' && !high && !raised) return gates.map(g => ({ ...g, why: 'Quick change: ' + g.why }));
   const full = fullSuite(project);
   project.checks.forEach((command, i) => {
     if (command.trim() !== full) add(`check-${i}`, `Project check ${i + 1}`, 'This is a project check.');
@@ -247,8 +250,15 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
   if (project.build_gate?.enabled && project.build_gate.command.trim()) add('build', 'Build', 'This project compiles the app when a task changes native files.');
   const weakensTests = task.test_weakening?.some(blocks);
   const updatedScreenshots = task.snapshot_update?.files?.length;
-  if (task.lane_exit || weakensTests || updatedScreenshots || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.lane_exit ?? (weakensTests ? 'This change weakens tests.' : updatedScreenshots ? 'The reviewer must check each updated screenshot.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.'));
-  if (sensitive || task.requested_gates?.includes('security')) add('security', 'Security review', sensitive ? 'Sensitive code changed.' : 'The planner requested security review.');
+  if (high || raised || task.lane_exit || weakensTests || updatedScreenshots || task.size !== 'small' ||
+      sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) {
+    const why = task.lane_exit ?? (weakensTests ? 'This change weakens tests.' :
+      updatedScreenshots ? 'The reviewer must check each updated screenshot.' :
+      (high || raised) && task.review_risk ? task.review_risk.reason : sensitive ? 'Sensitive code changed.' :
+      task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.');
+    add('review', 'Adversarial review', low ? why + ' One lightweight review pass.' : why);
+  }
+  if (!low && (high || sensitive || task.requested_gates?.includes('security'))) add('security', 'Security review', high ? task.review_risk!.reason : sensitive ? 'Sensitive code changed.' : 'The planner requested security review.');
   return gates;
 }
 

@@ -35,7 +35,7 @@ const variants = [1280, 390, 768, 1920].flatMap(width => (['light', 'dark'] as c
 type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean>; pageActions: PageActions };
 const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {}, pageActions: {} };
 const ownScreen = 'On your screen: On a test copy (Try it), inspect the changed page and confirm the drawing, animation or layout looks right on your display.';
-const uiFile = (file: string) => !testPath(file) && /(?:^|\/)ui\/|\.(?:css|html|jsx|tsx|vue|svelte)$/i.test(file);
+const uiFile = (file: string) => !testPath(file) && /(?:^|\/)ui\/|\.(?:css|scss|sass|less|styl|html|jsx|tsx|vue|svelte)$/i.test(file);
 const localPath = (path: unknown): path is string => typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\x00-\x1f\x7f]/.test(path);
 
 export async function readRouteTable(tree: string): Promise<RouteTable | undefined> {
@@ -161,7 +161,7 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
 
 async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, captures: Captures, signal: AbortSignal, newPages: Set<string>) {
   const pattern = (page: string) => table && Object.hasOwn(table.pagePaths, page) ? table.pagePaths[page] : page;
-  const idle = await demo.speed();
+  const idle = task.review_risk?.level === 'low' ? undefined : await demo.speed();
   const tasks = await demo.tasks().catch(() => undefined);
   const baseline = { newPages, idle_frames: idle?.frames, data: Array.isArray(tasks) ? dataPrint(tasks) : undefined };
   let ids: { project: string; id: string } | undefined;
@@ -306,8 +306,10 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
       });
       signal.throwIfAborted();
     } finally { await rmdir(root).catch(error => { if (!missing(error) && error.code !== 'ENOTEMPTY') throw error; }); }
-    compareProblems(check);
-    compareSpeed(check, baselines.before, baselines.after);
+    if (task.review_risk?.level !== 'low') {
+      compareProblems(check);
+      compareSpeed(check, baselines.before, baselines.after);
+    }
     if (baselines.before.data && baselines.after.data && baselines.before.data !== baselines.after.data &&
         !check.notes.includes('Speed not compared: the two copies hold different data.'))
       check.notes.push('The two demo copies hold different task data, which can change the screenshots.');
@@ -349,7 +351,8 @@ function savePageCheck(task: Task, check?: PageCheck) {
 
 export async function checkPages(store: ForemanStore, project: Project, task: Task, signal: AbortSignal,
   save: (update: (task: Task) => Task) => Promise<Task>, event: (note: string) => Promise<unknown>, open?: WithDemo) {
-  const check = await runPageCheck(store, project, task, signal, open);
+  const check = task.review_risk?.level === 'low' && !task.review_risk.style
+    ? undefined : await runPageCheck(store, project, task, signal, open);
   const existing = check?.layout?.existing ?? [];
   const added = check?.layout?.added ?? [];
   if (check && existing.length) {

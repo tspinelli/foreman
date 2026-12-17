@@ -289,7 +289,9 @@ export async function reviewMaterial(host: ReviewHost, ctx: Context, project: Pr
     const arbitrationScope = await arbiterScope(host, task, step);
     const risks = step === 'review' ? task.test_weakening : undefined;
     const scan = risks ? assertionReviewInstructions(risks, task.review_scope?.review?.waived) : '';
-    const extra = scope + arbitrationScope + evidence + generated + pods + podReview + scan + '\n' + (task.managed_write ?? '');
+    const lightweight = step === 'review' && task.review_risk?.level === 'low'
+      ? '\nThis is the only automatic review pass. Flag blocking defects explicitly and put other findings in notes.\n' : '';
+    const extra = lightweight + scope + arbitrationScope + evidence + generated + pods + podReview + scan + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(host.store, project, { ...task, base: fork }, step, extra, await host.troubleshootDirectories(project));
     const context = await reviewContextHash(host, task, prompt);
     // A review's own confirmation changes the outcome, without changing the evidence it reviewed.
@@ -334,7 +336,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const stamp = await reviewFingerprint(task, project.base, signal);
     if (gate !== 'report') await checkAbsorbedWork(task, stamp, stamp.commit, signal, await projectTaskBranches(host.store, project.id, task.id));
     if (!stamp.clean) throw new Error('The worktree changed before review.');
-    task = await assignTrialArm(host.store, await host.store.getProject(project.id), task, 'review');
+    if (gate !== 'review' || task.review_risk?.level !== 'low')
+      task = await assignTrialArm(host.store, await host.store.getProject(project.id), task, 'review');
     if (gate === 'review' && task.test_updates?.length) {
       const active = await currentTestUpdates(task, project, stamp.fork, stamp.commit, signal);
       const stale = task.test_updates.filter(update => !active.includes(update));
@@ -412,6 +415,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
         const fault = reviewFormatFault(review, gate, previous);
         if (fault) {
+          if (task.review_risk?.level === 'low' && gate === 'review') throw new Error('The lightweight reviewer returned an invalid result. Choose Try again to review it.');
           await host.event(ctx.id, 'result-reasked', `The reviewer's result had a format fault: ${fault} Asked the same reviewer once more to fix only the result.`, { gate, fault });
           const text = `\n\nForeman rejected the review result: ${fault}\nRejected JSON:\n${JSON.stringify(review)}\nKeep the code as is; fix only the result. Return the same JSON with only that fixed.`;
           ctx.reask = { session: receipt?.session_id ?? '', text };
@@ -511,7 +515,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         }
         classified.notes.push(...normalizeReview({ blocking: [], notes: notes.filter(text => !classified.notes.some(n => n.text === text)) }).notes);
       }
-      if (!reused && candidates.length) {
+      if (!reused && candidates.length && task.review_risk?.level !== 'low') {
         const items = candidates.map((f, i) => (i + 1) + '. ' + formatFindings([f])).join('\n');
         const text = '\n\nYou described these as notes:\n' + items + '\nFor each, is it blocking? Answer blocking or not blocking with one reason.'
           + ' Return {"verdicts":[{"n":1,"verdict":"blocking|not blocking","reason":"…"}]}. Keep the code as is.';

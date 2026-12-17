@@ -641,12 +641,22 @@ export class ForemanStore {
       backlog: true, backlog_ordered: undefined, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
       worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
   }
-  async editTask(id: string, { stop_running, stop_waiting_on, ...input }: { stop_running?: boolean; stop_waiting_on?: string; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }, stepRunning = () => false): Promise<Task> {
+  async editTask(id: string, { stop_running, stop_waiting_on, ...input }: { stop_running?: boolean; stop_waiting_on?: string; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean; review_risk_min?: Task['review_risk_min'] }, stepRunning = () => false): Promise<Task> {
     const all = input.backlog === true ? await this.listTasks() : [];
     let from: Task['state'] | undefined;
     let released = false;
     const move = { locks: [] as string[], waiters: new Map<Task, Task>() };
     const edit = () => this.updateTask(id, async task => {
+      if (input.review_risk_min !== undefined) {
+        const level = input.review_risk_min;
+        if (Object.keys(input).length !== 1 || !['normal', 'high'].includes(level)) throw new ForemanError('Choose a higher review risk.');
+        if (task.kind || !['inbox', 'plan-ready', 'queued', 'stuck'].includes(task.state) || stepRunning())
+          throw new ForemanError('Raise review risk before work starts or while the task is stopped.', 409);
+        if (task.review_risk_min === 'high' || task.review_risk?.level === 'high' ||
+          level === 'normal' && (task.review_risk_min === 'normal' || task.review_risk?.level === 'normal'))
+          throw new ForemanError('This task already has that review risk or higher.', 409);
+        return { ...task, review_risk_min: level };
+      }
       if (input.category !== undefined) {
         if (!isCategory(input.category)) throw new ForemanError('Choose a task category.');
         if (['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task is finished.', 409);

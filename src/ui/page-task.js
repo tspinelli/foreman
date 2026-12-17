@@ -49,6 +49,28 @@ function taskEditor(t) {
     <button class="primary">Save</button><p class="inline-error" role="alert" id="edit-error"></p>
   </form></details>`;
 }
+function reviewRisk(t) {
+  const risk = t.review_risk;
+  const floor = t.review_risk_min;
+  const canRaise = !t.kind && ["inbox", "plan-ready", "queued", "stuck"].includes(t.state) &&
+    floor !== "high" && risk?.level !== "high";
+  if (!risk && !floor && !canRaise) return "";
+  const label = risk ? risk.level[0].toUpperCase() + risk.level.slice(1) + " risk" : "Review risk";
+  const steps = risk?.level === "low" ? "After coding, Foreman skips security review and the arbiter. It skips the plan check on later plans."
+    : risk?.level === "normal" ? "If a blocker remains after a fix round, the arbiter may step in. Foreman checks later plans only if adversarial review still reports a blocker after that round."
+    : "All review steps run.";
+  return `<div class="card">
+    <p><strong>${label}</strong>${risk ? `: ${esc(risk.reason)}${risk.level === "low" ? " → at most one review pass" : ""}` : ". Foreman checks the diff after coding."}</p>
+    ${risk ? `<p class="hint">${steps}</p>` : ""}
+    ${floor ? `<p class="hint">You set the minimum to ${esc(floor)}.</p>` : ""}
+    ${canRaise ? `<details class="adv"><summary>Raise review risk</summary><form class="form" id="review-risk-form">
+      <label for="review-risk-level">Minimum review risk</label>
+      <select id="review-risk-level">${floor !== "normal" && risk?.level !== "normal" ? '<option value="normal">Normal</option>' : ""}<option value="high">High</option></select>
+      <p class="hint">Choose High to require a security review as well. Foreman applies the new minimum the next time it checks this task.</p>
+      <button class="quiet">Raise risk</button><p class="inline-error" role="alert"></p>
+    </form></details>` : ""}
+  </div>`;
+}
 function pageCheck(t) {
   const check = t.page_check;
   if (!check) return "";
@@ -61,6 +83,19 @@ function pageCheck(t) {
   </details>`;
 }
 function wireTaskEditor(t, refresh) {
+  const riskForm = document.getElementById("review-risk-form");
+  if (riskForm) riskForm.onsubmit = async event => {
+    event.preventDefault();
+    const button = riskForm.querySelector("button");
+    button.disabled = true;
+    try {
+      await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { review_risk_min: riskForm.querySelector("select").value } });
+      await refresh();
+    } catch (error) {
+      riskForm.querySelector('[role="alert"]').textContent = error.message;
+      button.disabled = false;
+    }
+  };
   const editor = document.getElementById("task-edit-form");
   if (editor && !editor.dataset.wired) {
     editor.dataset.wired = "true";
@@ -386,6 +421,7 @@ export const task = {
           reviewFindings, agentNote, actionsHtml: railActions, howTo: firstHowTo ? howTo : "", tryArea: featureTry ? trySection : "",
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
+        ${reviewRisk(t)}
         ${lowRiskTask(t)}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
         ${consoleDetail}

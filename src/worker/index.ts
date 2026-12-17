@@ -62,6 +62,7 @@ import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
+import { planCheckNeeded } from './review-risk.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
@@ -881,7 +882,7 @@ export class Worker {
       let findings: NonNullable<Task['plan_findings']> = [];
       const attempts = await planAttempts(this.store, task, ctx.controller.signal);
       let sameScope = Boolean(task.replan?.refresh && project.plan_critic === false && value.same_scope === true);
-      if (project.plan_critic !== false) {
+      if (project.plan_critic !== false && planCheckNeeded(task)) {
         let count = 0;
         let failure = '';
         try {
@@ -1155,6 +1156,7 @@ export class Worker {
     let preferred = rule;
     const reviewing = judging || step === 'review' || step === 'security';
     const availability = await routingState(this.store, settings, rule, reviewing);
+    const independentSecurity = step === 'security' && task.review_risk?.level === 'high';
     let author: Pick<RunReceipt, 'agent' | 'model'> | undefined;
     if (step === 'arbiter') {
       const reviewer = (await this.store.readReviews(task.id)).findLast(r => r.gate === task.gates?.find(g => g.status === 'failed')?.key);
@@ -1165,6 +1167,13 @@ export class Worker {
       const authorStep = step === 'critic' ? 'plan' : 'code';
       author = authorRun(receipts, authorStep)
         ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size, category) : { agent: task.agent, model: task.model });
+      if (independentSecurity) {
+        const other = reviewRule(rule, author.agent);
+        const state = availability[other.agent];
+        if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
+          return this.#waitForProvider(ctx, other.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.atCapacity ? 'Waiting for another provider turn.' : state.why }, false);
+        if (state.problem) throw new Error('High-risk security review needs the other provider. ' + state.why + ' Make it available, then choose Try again.');
+      }
       const catalog = await modelCatalog(this.store, false, true);
       preferred = availability[rule.agent].problem ? rule : reviewRule(rule, author.agent);
       const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog, category) : reviewRule(rule, author, availability, catalog);
@@ -1211,7 +1220,7 @@ export class Worker {
     }
     const block = availability[rule.agent];
     if (ctx.teamTurn && (block.problem || block.atCapacity)) withdrawTeamTurn(ctx);
-    const capacity = !ctx.teamTurn ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
+    const capacity = !ctx.teamTurn && !independentSecurity ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
     if (capacity && 'stuck' in capacity) throw new Error(capacity.stuck);
     const choice: ReturnType<typeof usableRule> = capacity ?? (paired ? pairedResearchChoice(rule, block)
       : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs));
@@ -1231,7 +1240,8 @@ export class Worker {
       await this.#event(ctx.id, 'allowance-fallback', reason);
       categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(selected));
     }
-    rule = selected;
+    rule = step === 'review' && task.review_risk?.level === 'low'
+      ? { ...selected, model: selected.agent === 'claude' ? 'haiku' : 'gpt-6-luna', effort: 'low' } : selected;
     const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
       : rule.model !== author.model ? 'other-model' : 'fresh-session';
     const other = rule.agent === 'claude' ? 'codex' : 'claude';
@@ -1257,7 +1267,8 @@ export class Worker {
       prompt += `\nConversation history:\n${(await this.store.chatConversation('task', ctx.id)).messages.map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
-    const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
+    const effort = step === 'review' && task.review_risk?.level === 'low'
+      ? { requested: 'low' as const, source: 'auto' as const, reason: 'Lightweight review for a low-risk diff.' } : escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;

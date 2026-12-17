@@ -28,6 +28,8 @@ const reasons: [RegExp, string, string][] = [
   [/^Foreman can't tell where this task's work starts/i, 'fork-point', 'Cannot find the start of the task branch'],
   [/still fails after the arbiter's scoped round and your extra round/i, 'arbiter-final', 'Review still failing after the extra round'],
   [/still fails after (?:one fix attempt|two fix attempts)\b/i, 'fix-rounds', 'Checks or review still failing after one or more fix rounds'],
+  [/^The low-risk review found a blocking issue:/i, 'low-risk-review', 'Lightweight review found a blocking issue'],
+  [/^High-risk security review needs the other provider/i, 'high-risk-provider', 'Security review needs the other provider'],
   [/This check cannot pass on the base either:/i, 'check-setup', 'Check needs project setup'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
   [/^The Tests gate ran out of its time budget/i, 'tests-budget', 'Tests ran out of time'],
