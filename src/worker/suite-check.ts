@@ -1,3 +1,4 @@
+import { isSelfRepo, postNotice } from '../core/task-notices.ts';
 import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from './busy-port.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, textFile } from '../core/files.ts';
@@ -98,11 +99,13 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
   const history = (await git(project.repo, ['rev-list', '--first-parent', '-100', commit], signal)).split('\n');
   const recent = history.flatMap(hash => candidates.get(hash) ?? []);
   const suspect = recent.find(task => task.files?.some(file => detail.includes(file))) ?? recent[0];
-  await store.createTask(project.id, { title, request: [
+  const input = { title, request: [
     'Investigate the full-suite failures at ' + commit + '.',
     suspect ? 'Start with ' + suspect.id + ' (' + suspect.title + '), the most likely landed task based on the failure and recent landings.' : 'No recent Foreman landing was found on this revision.',
     detail,
-  ].join('\n\n') });
+  ].join('\n\n') };
+  if (await isSelfRepo(project.repo)) return postNotice(store, project.id, { ...input, backlog: true }, title + (key ?? detail));
+  await store.createTask(project.id, input);
 }
 
 export class NightlySuite {

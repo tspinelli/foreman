@@ -141,6 +141,8 @@ Foreman cleans up processes it can verify it started. If a busy port blocks a ch
 
 ## Start at login on macOS
 
+Automatic maintenance findings for Foreman appear under **Needs you** on the board. Expand a notice to read the evidence and choose **Create a task**. Choose **Dismiss** to clear a notice without filing work. Notice history keeps the finding and a link to any task you create. A candidate that crashes during startup with a stack frame in its own source can still create a repair task automatically. A missing Node executable or a busy port leaves the update pending for up to three automatic attempts. Choose **Update now** to retry after that.
+
 On the Mac hosting Foreman, use **Turn on start at login** in Setup or the login toggle in Settings. Turning it on restarts Foreman. Turning the service off can stop the running board.
 
 From Terminal you can also run `npm run install-login-item`. It writes `~/Library/LaunchAgents/dev.foreman.plist` for this checkout. Stop the manually started board before running the printed `launchctl bootstrap` command. The login item restarts the service after an exit and writes logs under `data/logs/`. Reinstall it if the checkout or Node executable moves.

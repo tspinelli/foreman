@@ -1,3 +1,4 @@
+import { acceptNotice, taskNotices } from '../core/task-notices.ts';
 import { nodeHealth } from './node-health.ts';
 import { nodeExecutable } from '../core/node-runtime.ts';
 import { hotFiles } from '../core/hot-files.ts';
@@ -256,6 +257,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const { checked_at, items } = healthView;
     return { ...overview, ...staged, low_risk: lowRiskDigest(tasks, new Date(now)),
       scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false,
+      task_notices: await taskNotices(store),
       notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
@@ -275,6 +277,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     let url: URL; let path: string;
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); path = decodeURIComponent(url.pathname); }
     catch { throw new ForemanError('Use a valid URL.'); }
+    let match: RegExpMatchArray | null;
     const method = req.method || 'GET';
     if ((cliReserved || cliMaintenance) && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is checking the CLIs. Try again shortly.', 409);
     if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
@@ -325,6 +328,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
+    if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/([\w-]+)(\/dismiss)?$/))) return send(res, await acceptNotice(store, match[1], !!match[2]));
     if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
     if (method === 'GET' && path === '/api/knowledge') {
       const q = url.searchParams.get('q')?.trim();
@@ -404,7 +408,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (typeof input.project !== 'string') throw new ForemanError('Choose a project for the rules review.');
       return send(res, await reviewRules(store, input.project));
     }
-    let match: RegExpMatchArray | null;
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/review-rule$/)) && method === 'POST') return send(res, await proposeReviewRule(store, match[1], (await body(req)).key));
     if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|review|dismiss|trial))?$/))) {
       const id = match[1], action = match[2];

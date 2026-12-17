@@ -1,0 +1,60 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { atomicWrite, textFile, withLock } from './files.ts';
+import type { ForemanStore } from './store.ts';
+import { ForemanError, type Task, type TaskInput } from './types.ts';
+
+type Sync = { branch: string; tip: string; worktrees: string };
+export function prepareSync(task: Task, sync: Sync): Task {
+  return { ...task, state: 'landing', base: sync.tip, branch: 'foreman/' + task.id, worktree: join(sync.worktrees, task.project, task.id),
+    landing: { checks_pending: true }, feature_work: { branch: sync.branch, action: 'sync', tip: sync.tip } };
+}
+type Notice = { id: string; finding?: string; project: string; input: TaskInput; at: string; sync?: Sync; dismissed?: boolean; task?: string };
+const pathFor = (store: ForemanStore) => store.path('task-notices.json');
+export async function taskNotices(store: ForemanStore): Promise<Notice[]> {
+  return JSON.parse(await textFile(await pathFor(store), '[]'));
+}
+export async function isSelfRepo(repo: string) {
+  return await realpath(repo).catch(() => '') === await realpath(fileURLToPath(new URL('../../', import.meta.url)));
+}
+export async function postNotice(store: ForemanStore, project: string, input: TaskInput, key = input.title, sync?: Sync) {
+  const path = await pathFor(store);
+  const finding = createHash('sha256').update(JSON.stringify([project, key])).digest('hex');
+  await withLock(path, async () => {
+    const rows = await taskNotices(store);
+    if (rows.some(row => (row.finding ?? row.id) === finding && !row.task && !row.dismissed)) return;
+    const id = randomBytes(32).toString('hex');
+    rows.unshift({ id, finding, project, input, sync, at: new Date().toISOString() });
+    await atomicWrite(path, JSON.stringify(rows));
+    store.changes.emit('change', { project, path });
+  });
+}
+export function acceptNotice(store: ForemanStore, id: string): Promise<{ task: string }>;
+export function acceptNotice(store: ForemanStore, id: string, dismiss: boolean): Promise<{ task: string } | { dismissed: true }>;
+export async function acceptNotice(store: ForemanStore, id: string, dismiss = false) {
+  const path = await pathFor(store);
+  return withLock(path, async () => {
+    const rows = await taskNotices(store);
+    const row = rows.find(row => row.id === id);
+    if (!row) throw new ForemanError('Notice not found.', 404);
+    if (dismiss) {
+      row.dismissed = true;
+      await atomicWrite(path, JSON.stringify(rows));
+      store.changes.emit('change', { project: row.project, path });
+      return { dismissed: true as const };
+    }
+    if (row.dismissed) throw new ForemanError('This notice was dismissed.', 409);
+    if (!row.task) {
+      const source = 'notice:' + row.id;
+      const existing = (await store.listTaskSummaries(row.project, t => ({ id: t.id, source: t.suggested_from?.source }))).find(t => t.source === source);
+      row.task = existing?.id ?? (await store.createTask(row.project, row.input, task => ({
+        ...(row.sync ? prepareSync(task, row.sync) : task), suggested_from: { source, index: 0, selection: '[]' },
+      }))).id;
+      await atomicWrite(path, JSON.stringify(rows));
+      store.changes.emit('change', { project: row.project, path });
+    }
+    return { task: row.task };
+  });
+}

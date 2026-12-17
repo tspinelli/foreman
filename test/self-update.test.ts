@@ -1,3 +1,6 @@
+import { taskNotices } from '../src/core/task-notices.ts';
+import { CandidateCrash } from '../src/server/smoke.ts';
+import { NodeRuntimeRemoved } from '../src/core/node-runtime.ts';
 import { addSampleProject } from './server-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -374,7 +377,7 @@ test('failed smoke check keeps the live checkout and keeps one open repair', asy
     probes++;
     assert.equal(sample, task.id);
     assert.equal(await f.git(code, 'rev-parse', 'HEAD'), await f.git(f.source, 'rev-parse', 'HEAD'));
-    throw new Error('chat.js is broken');
+    throw new CandidateCrash('chat.js is broken\n    at candidate/src/ui/chat.js:1:1');
   };
   await f.change('src/ui/chat.js', 'Foreman task ' + task.id);
   await f.updater.check('landed');
@@ -389,7 +392,7 @@ test('failed smoke check keeps the live checkout and keeps one open repair', asy
   assert.equal(repairs.length, 1);
   const repairCommit = await f.change('src/ui/repair.js', 'Foreman task ' + repairs[0].id);
   await f.store.updateTask(repairs[0].id, task => ({ ...task, state: 'done', landed_commit: repairCommit }));
-  f.updater.options.smoke = async () => { throw new Error('repair still fails'); };
+  f.updater.options.smoke = async () => { throw new CandidateCrash('repair still fails\n    at candidate/src/server/index.ts:1:1'); };
   await f.updater.check('landed');
   const replacements = (await f.store.listTasks()).filter(t => t.title === 'Fix again: ' + repairs[0].title);
   assert.equal(replacements.length, 1);
@@ -399,6 +402,30 @@ test('failed smoke check keeps the live checkout and keeps one open repair', asy
   assert.equal(f.exits(), 0);
   f.updater.options.smoke = async () => {};
   assert.equal((await f.updater.check('owner', true)).state, 'applied');
+});
+
+test('a missing Node executable leaves the update waiting with one notice', async t => {
+  const f = await fixture(t);
+  await f.change('src/ui/first.js');
+  let attempts = 0;
+  f.updater.options.smoke = async () => { attempts++; throw new Error('spawn /old/node ENOENT'); };
+  for (const reason of ['landed', 'smoke-retry', 'smoke-retry', 'smoke-retry']) assert.equal((await f.updater.check(reason)).state, 'waiting');
+  assert.equal((await f.store.listTasks()).length, 0);
+  assert.equal(attempts, 3);
+  const notices = await taskNotices(f.store);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].input.request, /spawn .*ENOENT/);
+  f.updater.options.smoke = async () => {};
+  assert.equal((await f.updater.check('owner', true)).state, 'applied');
+});
+
+test('Node removed during the start-up check counts as an environment reason', async t => {
+  const f = await fixture(t);
+  await f.change('src/ui/first.js');
+  f.updater.options.smoke = async () => { throw new NodeRuntimeRemoved(); };
+  assert.equal((await f.updater.check('landed')).state, 'waiting');
+  assert.equal((await f.store.listTasks()).length, 0);
+  assert.equal((await taskNotices(f.store))[0].input.title, 'The executable needed for the start-up check could not be found');
 });
 
 test('smoke timeouts can retry at the core count even when the scheduler allows startup', async t => {
@@ -520,7 +547,7 @@ test('smoke gives the candidate a fresh startup window and reports a startup cra
   finally { mockedTimeout.mock.restore(); }
   await mkdir(join(f.source, 'src/server'), { recursive: true });
   await writeFile(join(f.source, 'src/server/index.ts'), 'throw new Error("candidate crashed")');
-  await assert.rejects(smokeTest({ ...options, code: f.source }), /candidate crashed/);
+  await assert.rejects(smokeTest({ ...options, code: f.source }), error => error instanceof CandidateCrash && /candidate crashed/.test(error.message));
 });
 
 test('smoke leaves bulky run and attachment files out of the candidate data', async t => {

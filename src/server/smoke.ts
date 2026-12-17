@@ -13,6 +13,7 @@ import { subscriptionEnvironment } from '../worker/runner.ts';
 import { smokeTimeoutUnderLoad } from './smoke-gate.ts';
 
 type Options = { code: string; data: string; project?: string; task?: string; signal?: AbortSignal };
+export class CandidateCrash extends Error {}
 class SmokeTimeout extends Error {}
 export class SmokeNotRun extends SmokeTimeout {}
 
@@ -113,7 +114,10 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
           signal?.throwIfAborted();
           const message = stderr.trim() || 'Foreman did not answer /api/overview in time.';
           if (removed) throw new NodeRuntimeRemoved();
-          if (stopped.signal.aborted) throw new Error(message);
+          if (stopped.signal.aborted) {
+            if (message.split('\n').some(line => /^\s*at /.test(line) && line.includes(code + '/src/'))) throw new CandidateCrash(message);
+            throw new Error(message);
+          }
           throw new SmokeTimeout(message);
         }
         if (!(error instanceof TypeError)) throw error;

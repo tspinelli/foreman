@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { isSelfRepo, postNotice, prepareSync } from '../core/task-notices.ts';
 import { featuresFor, featureFinish } from '../core/features.ts';
 import { withLock } from '../core/files.ts';
 import type { ForemanStore, Project, Settings, Task } from '../core/index.ts';
@@ -24,10 +24,13 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
         const tip = await featureHead(project.repo, branch, signal);
         const common = await git(project.repo, ['merge-base', base, tip], signal);
         if (common === base) continue;
-        await store.createTask(project.id, { title: 'Update ' + feature.name, request: 'Merge the latest ' + name + ' into ' + branch + ' and run the full checks.' },
-          task => ({ ...task, state: 'landing', base: tip, branch: 'foreman/' + task.id,
-            worktree: join(worktreeRoot(settings), project.id, task.id),
-            landing: { checks_pending: true }, feature_work: { branch, action: 'sync', tip } }));
+        const input = { title: 'Update ' + feature.name, request: 'Merge the latest ' + name + ' into ' + branch + ' and run the full checks.' };
+        const sync = { branch, tip, worktrees: worktreeRoot(settings) };
+        if (await isSelfRepo(project.repo)) {
+          await postNotice(store, project.id, input, branch + tip, sync);
+          continue;
+        }
+        await store.createTask(project.id, input, task => prepareSync(task, sync));
       }
     }).catch(error => store.changes.emit('warning', 'Could not check feature branches: ' + firstLine(error)));
   }

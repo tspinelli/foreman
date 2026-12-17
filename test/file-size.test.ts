@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const byteLimits: Record<string, number> = {
   'src/core/store.ts': 91689,
-  'src/server/app.ts': 93340,
+  'src/server/app.ts': 93626,
   'src/ui/app.js': 140425,
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 92600,

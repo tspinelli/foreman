@@ -1,3 +1,4 @@
+import { taskNotices } from '../src/core/task-notices.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
@@ -387,7 +388,7 @@ test('the hourly pass drafts tighter limits once after enough quick tasks need r
       const now = new Date();
       await proposeLaneTightening(store, 'trial', now);
       await proposeLaneTightening(store, 'trial', now);
-      const drafts = (await store.listTasks('trial')).filter(t => t.title.startsWith('Tighten quick-change'));
+      const drafts = (await taskNotices(store)).map(row => row.input).filter(t => t.title.startsWith('Tighten quick-change'));
       const qualifies = evidence === 'larger same-symptom reopens';
       assert.equal(drafts.length, qualifies ? 1 : 0);
       if (!qualifies) return;

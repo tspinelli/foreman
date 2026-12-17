@@ -1,3 +1,4 @@
+import { isSelfRepo, postNotice } from '../core/task-notices.ts';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { atomicWrite, json, safePath, textFile, withLock } from '../core/files.ts';
@@ -70,6 +71,10 @@ export async function proposeSizeTidies(store: ForemanStore, project: Project) {
         `Set the ceiling in ${ceilingFile} to the new file size plus 1,000 bytes. Say how many bytes the tidy removed in the result.`,
         ...(file === 'src/ui/styles.css' ? ['The page layout gate checks that the stylesheet changes preserve the layout.'] : []),
       ].join('\n\n');
+      if (await isSelfRepo(project.repo)) {
+        await postNotice(store, project.id, { title, request, backlog: true }, title + record.starting_size);
+        continue;
+      }
       const task = await store.createTask(project.id, { title, request, backlog: true });
       record.open = { task: task.id, bytes_at_filing: size };
     }

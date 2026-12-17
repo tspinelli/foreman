@@ -1,3 +1,4 @@
+import { postNotice } from '../core/task-notices.ts';
 import { reviewRounds, stalled } from '../core/review-rounds.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { makeAsk } from '../core/owner-asks.ts';
@@ -263,7 +264,7 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
     if (coveredTitles.has(title.toLowerCase())) continue;
     const links = rows.sort((a,b) => b.total - a.total).slice(0, 10).map(r => `- [${r.id}](/t/${r.id}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
     const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
-    await store.createTask(self, { title, request, backlog: true });
+    await postNotice(store, self, { title, request, backlog: true }, title + Math.floor(+now / (7 * 86400000)));
     coveredTitles.add(title.toLowerCase());
   }
 }
@@ -294,7 +295,7 @@ export async function proposeLaneTightening(store: ForemanStore, self: string, n
       `The ${held.length} that held averaged ${heldLines.toFixed(1)} lines and ${average(held, 'files').toFixed(1)} files.`,
       `Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`,
     ].join(' ');
-    await store.createTask(self, { title, request, backlog: true, lane: 'full' });
+    await postNotice(store, self, { title, request, backlog: true, lane: 'full' }, title + Math.floor(+now / (7 * 86400000)));
   }
 }
 

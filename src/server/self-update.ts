@@ -1,4 +1,5 @@
-import { nodeExecutable } from '../core/node-runtime.ts';
+import { postNotice } from '../core/task-notices.ts';
+import { nodeExecutable, NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { realpath, readFile, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import { promisify } from 'node:util';
 import { atomicWrite, ForemanError } from '../core/index.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { git } from '../worker/git.ts';
-import { installSmokeDependencies, SmokeNotRun, smokeTest } from './smoke.ts';
+import { CandidateCrash, installSmokeDependencies, SmokeNotRun, smokeTest } from './smoke.ts';
 import { macBusy, oldCopyTimeout, SmokeRetry, waitingForMac } from './smoke-gate.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 import type { RunningCheck } from '../worker/build-queue.ts';
@@ -257,7 +258,7 @@ export class SelfUpdate {
       const files = (await this.#git(['diff', '--name-only', '--no-renames', '-z', `${old}..${current}`])).split('\0');
       const previousFailure = !this.#smokeRetry.manual && state.smoke?.commit === current ? state.smoke : undefined;
       if (!previousFailure) {
-        if (this.#smokeRetry.exhausted) return await this.#waitForSmoke(state, checkout, this.#smokeRetry.message);
+        if (this.#smokeRetry.exhausted) return await this.#waitForSmoke(state, checkout, last?.message || this.#smokeRetry.message);
         if (await (this.options.machineBusy ?? macBusy)()) return await this.#waitForSmoke(state, checkout, waitingForMac);
       }
       this.#smokeRetry.clear();
@@ -265,16 +266,29 @@ export class SelfUpdate {
         if (previousFailure) throw new Error(previousFailure.error);
         await this.#smoke(state, files.includes('package-lock.json'));
       } catch (error: any) {
-        if (error instanceof SmokeNotRun) return await this.#waitForSmoke(state, checkout, this.#smokeRetry.notRun());
-        this.#smokeRetry.reset();
+        if (error instanceof SmokeNotRun) {
+          return this.#waitForSmoke(state, checkout, this.#smokeRetry.notRun());
+        }
         const detail = error.message;
+        const environment = /EADDRINUSE|address already in use/i.test(detail) ? 'The start-up port is already in use'
+          : error instanceof NodeRuntimeRemoved || /spawn .*ENOENT/i.test(detail) ? 'The executable needed for the start-up check could not be found' : '';
+        if (environment || !(error instanceof CandidateCrash) && !previousFailure?.fixes.length) {
+          const title = environment || 'Foreman could not verify the update';
+          await postNotice(this.store, p.id, { title, request: detail, backlog: true }, environment || title + detail);
+          if (environment) {
+            delete state.smoke;
+            this.#smokeRetry.notRun();
+            return this.#waitForSmoke(state, checkout, title + ': ' + detail + (this.#smokeRetry.exhausted ? '. Press Update now to retry.' : '. Foreman will retry.'));
+          }
+        }
+        this.#smokeRetry.reset();
         const fixes: string[] = [];
         for (const id of state.smoke?.fixes ?? []) {
           const repair = await this.store.getTask(id);
           if (!['done', 'landed', 'cancelled'].includes(repair.state)) fixes.push(id);
         }
         const landed = state.tasks[0];
-        if (!fixes.length) {
+        if (!fixes.length && error instanceof CandidateCrash) {
           const task = landed && await this.store.getTask(landed.id);
           let request = `Foreman failed its start-up check at ${current}: ${detail}`;
           if (task) request += `\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;
@@ -286,7 +300,7 @@ export class SelfUpdate {
         const pending = applied?.state === 'restart-pending';
         const running = this.#running || (pending ? applied.previous : old);
         await this.#save({ ...(applied ?? state), state: pending ? 'restart-pending' : 'blocked', smoke: { commit: current, error: detail, fixes },
-          message: `Foreman did not update. The new version failed its start-up check after ${titles} landed: ${detail}. Foreman keeps running ${running.slice(0, 7)}.${fixes.length ? ' Created Fix again: ' + fixes.join(', ') + '.' : ''}` });
+          message: `Foreman did not update. ${error instanceof CandidateCrash || fixes.length ? 'The new version failed its start-up check after ' + titles + ' landed' : 'The start-up check failed'}: ${detail}. Foreman keeps running ${running.slice(0, 7)}.${fixes.length ? ' Created Fix again: ' + fixes.join(', ') + '.' : ''}` });
         return this.view();
       }
       this.#smokeRetry.reset();

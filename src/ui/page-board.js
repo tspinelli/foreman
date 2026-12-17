@@ -135,6 +135,17 @@ export const home = {
         } catch (error) { this.recentError = error.message; }
         finally { this.recentBusy = false; this.paint(); }
       };
+      document.querySelectorAll("[data-dismiss-task-notice]").forEach(b => bind(b, "click", async () => {
+        try {
+          await api(`/api/task-notices/${b.dataset.dismissTaskNotice}/dismiss`, { method: "POST" });
+          store.overview = await api("/api/overview");
+          this.paint();
+        } catch (error) { alert(error.message); }
+      }));
+      document.querySelectorAll("[data-create-notice]").forEach(b => bind(b, "click", async () => {
+        try { const result = await api(`/api/task-notices/${b.dataset.createNotice}`, { method: "POST" }); go("/t/" + result.task); }
+        catch (error) { alert(error.message); }
+      }));
       host.querySelectorAll("[data-upgrade-test]").forEach(button => bind(button, "click", () => testUpgrade(button)));
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
         try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
@@ -228,8 +239,12 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   }).join("");
   return `<h1>Board</h1>
     <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
-      ${awake.length ? grouped
+      ${(o.task_notices || []).filter(n => !n.task && !n.dismissed).map(n => `<details class="adv">
+        <summary>${esc(n.input.title)}</summary><p class="prose">${esc(n.input.request)}</p><p class="hint">${n.sync ? "Create a task starts the feature update." : "Create a task files this in the backlog."} Nothing starts until you choose Create a task.</p>
+        <button class="quiet" data-create-notice="${esc(n.id)}">Create a task</button> <button class="quiet" data-dismiss-task-notice="${esc(n.id)}">Dismiss</button></details>`).join("")}
+      ${awake.length ? grouped : o.task_notices?.some(n => !n.task && !n.dismissed) ? ""
         : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</section>
+    ${o.task_notices?.length ? `<details class="adv"><summary>Notice history</summary>${o.task_notices.map(n => `<p class="prose">${n.dismissed ? "Dismissed — " : ""}${esc(n.at)} — ${esc(n.input.title)}: ${esc(n.input.request)} ${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</p>`).join("")}</details>` : ""}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}
