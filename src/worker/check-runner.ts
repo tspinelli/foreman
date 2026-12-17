@@ -1,15 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { clearEnvironmentRetry, Environment, repeated } from './environment.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
 import { cacheRetryTracker, simulatorCommand, xcodeCacheRun } from './xcode-cache.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
 import { guardReferences, ReferenceError } from './references.ts';
-import { oncePerRun, refreshReferenceLinks, shareFiles } from '../core/shared.ts';
-import { prepareCopy, buildDirectory, inspectPreparation } from './preparation.ts';
+import { oncePerRun, refreshReferenceLinks, shareFiles, sharedEntries } from '../core/shared.ts';
+import { baseCheckKey, readBaseCheck, saveBaseCheck, type BaseCheckLog } from '../core/base-check-cache.ts';
+import { prepareCopy, buildDirectory, inspectPreparation, keyFor } from './preparation.ts';
 import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
-import { rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
+import { rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
@@ -23,7 +25,7 @@ import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { launchOutput } from './launch-gate.ts';
-import { checkEnvironment, namedFailures, serverFailure } from './busy-port.ts';
+import { checkEnvironment, namedFailures, playwrightTimeout, serverFailure } from './busy-port.ts';
 import { inFolder } from './process-cleanup.ts';
 
 interface CheckHost {
@@ -40,7 +42,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   let charged = 0;
   const parent = ctx.parallelParent ?? ctx;
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
-  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string } | undefined;
+  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string; incomplete?: boolean } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
   const budgetedTests = testsGate && origin === 'task-check';
   if (budgetedTests) requireTestsTime(ctx, task);
@@ -164,7 +166,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     if (error instanceof MachineStillBusy && origin === 'task-check') throw error;
     const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
     if (error instanceof ReferenceError) throw error;
-    result = { exit: 1, output: outputText, busy: false, ...(afterBuild ? { setupFailure: outputText } : {}) };
+    result = { exit: 1, output: outputText, busy: false, incomplete: true, ...(afterBuild ? { setupFailure: outputText } : {}) };
   } finally {
     try {
       buildStarted = tracker?.retriedAt ?? buildStarted;
@@ -241,7 +243,7 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
       await host.event(ctx.id, 'load-related-check', text, { load_related: retry });
       return { ...result, detail: text + (tests?.node && retry.retried && retry.passed ? busyTestDetail : '') };
     }
-    return { ...result, detail: '' };
+    return { ...result, detail: '', ...(portRetried ? { incomplete: true } : {}) };
   } finally { releaseTaskSlotWait(ctx); }
 }
 
@@ -268,7 +270,7 @@ export async function confirmProblems(host: CheckHost, ctx: Context, command: st
 }
 
 export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string):
-  Promise<{ problems: string[]; unusable?: string; environment?: string }> {
+  Promise<{ problems: string[]; unusable?: string; environment?: string; reused?: BaseCheckLog }> {
   if (gate.key === 'types' && project.gates?.types_strict) return { problems: [] };
   if (tests && !failed?.length) return { problems: [] };
   const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
@@ -285,6 +287,25 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     const dir = scope?.dir ?? commandDir(configured);
     if (dir && !await stat(resolve(baseCwd, dir)).catch(() => undefined)) return { problems: [], unusable: 'The original revision has no ' + dir + ' directory.' };
     if (dir) await workdir(baseCwd, dir);
+    const preparation = await inspectPreparation(project, taskRoot);
+    const baseFiles: string[] = [];
+    for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
+    const command = exactCommand ?? (tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command);
+    if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
+    const key = origin === 'task-check' ? await (async () => {
+      const preparationKey = await keyFor(project, taskCwd, preparation);
+      const commit = await git(path, ['rev-parse', 'HEAD'], ctx.controller.signal);
+      const shared = await Promise.all((await sharedEntries(project, true)).flatMap(entry => entry.files).sort().map(async file => {
+        const info = await lstat(resolve(project.repo, project.subdir, file));
+        return [file, info.size, info.mtimeMs, info.ctimeMs];
+      }));
+      return baseCheckKey([project.id, project.repo, commit.trim(), command, dir, preparationKey,
+        gate.key === 'tests', shared, process.version, process.platform, process.arch,
+        process.env.PATH, process.env.LANG, process.env.LC_ALL, process.env.TZ, process.env.PLAYWRIGHT_BROWSERS_PATH,
+        project.gates?.test_files_at_once ?? (await host.store.readSettings()).test_files_at_once]);
+    })().catch(() => undefined) : undefined;
+    const cached = key && !gate.run_base_again ? await readBaseCheck(host.store, key) : undefined;
+    if (cached) return { problems: cached.problems, reused: { at: cached.at, task: cached.task, log: cached.log } };
     for (let folder = dir ? await workdir(taskCwd, dir) : taskCwd; ; folder = dirname(folder)) {
       const ignored = (await git(folder, ['status', '--porcelain', '--ignored', '--untracked-files=normal', '-z', '--', '.'], ctx.controller.signal))
         .split('\0').filter(entry => entry.startsWith('!! ')).map(entry => entry.slice(3).replace(/\/$/, ''));
@@ -296,7 +317,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       }
       if (folder === taskRoot) break;
     }
-    const { packages } = await inspectPreparation(project, taskRoot);
+    const { packages } = preparation;
     for (const folder of packages) {
       const source = resolve(taskCwd, folder, 'node_modules'), targetDir = resolve(baseCwd, folder);
       // The original revision may lack this directory or have a symlink in its place.
@@ -305,11 +326,8 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       try { await symlink(source, join(targetDir, 'node_modules')); }
       catch (error) { if (!['EEXIST', 'ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
     }
-    const baseFiles: string[] = [];
-    for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
-    const command = exactCommand ?? (tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command);
-    if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
-    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, gate.key === 'tests');
+    const baseLog = log.replace(/\.log$/, gate.run_base_again ? '-' + randomUUID() + '-base.log' : '-base.log');
+    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', baseLog), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, gate.key === 'tests');
     // An unusable baseline can never prove the task's problems predate the change.
     if (result.environment) return {
       problems: namedFailures(result.output, [baseCwd, path, await realpath(path)]),
@@ -322,9 +340,18 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     if (result.exit && ([126, 127].includes(result.exit) || startupError(result.output))) {
       return { problems: [], unusable: firstLine(result.output.split('\n').find(startupError) ?? result.output) };
     }
-    if (!result.exit || tests?.node && result.busy) return { problems: [] };
-    const problems = problemLines(result.output, [baseCwd, path, await realpath(path)]);
-    return { problems, environment: baseEnvironment(result.output, problems.length) };
+    const problems = !result.exit || tests?.node && result.busy ? [] : problemLines(result.output, [baseCwd, path, await realpath(path)]);
+    const environment = baseEnvironment(result.output, problems.length);
+    ctx.controller.signal.throwIfAborted();
+    // The shell wrapper reports signals as 128 + signal. Timeout tools can exit with 124.
+    const output = stripVTControlCharacters(result.output);
+    const incomplete = result.incomplete || result.exit === 124 || (result.exit > 128 && result.exit <= 192)
+      || playwrightTimeout.test(output) || /\bTimed out waiting \d+(?:\.\d+)?s for the test suite to run\b/i.test(output);
+    if (key && !environment && !incomplete && !result.busy && !result.load_related
+      && (!result.exit || problems.length)) {
+      await saveBaseCheck(host.store, key, { problems, at: new Date().toISOString(), task: ctx.id, log: baseLog });
+    }
+    return { problems, environment };
   } catch (error) {
     ctx.controller.signal.throwIfAborted();
     if (error instanceof Interrupted || error instanceof Environment) throw error;

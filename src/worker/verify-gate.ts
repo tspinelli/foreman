@@ -30,7 +30,7 @@ type VerifyHost = {
   shell: LaunchShell;
   runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; environment?: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
-  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string }>;
+  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string; reused?: Gate['base_reused'] }>;
   confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
   buildCommand(command: string, project: Project): unknown;
   updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun, configured?: string): Promise<{ detail: string; output: string }>;
@@ -62,6 +62,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   await host.gateSave(ctx, gate.key, { status: 'running', command });
   await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
   let testFields: Partial<Gate> = {};
+  let baseReused: Gate['base_reused'];
   let detail = ''; let failure = ''; let sorted = ''; let headline: string | undefined; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
   let reviewed: ReviewRecord | undefined;
   if (model) {
@@ -140,6 +141,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       const baseline = problems.length ? await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check',
         landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined) : undefined;
       projectProblem = true;
+      baseReused = baseline?.reused;
       detail = failure = environmentReport(output.environment, problems, baseline);
     } else if (loadRelated?.retried === false) {
       failure = firstLine(output.output) || output.detail;
@@ -154,6 +156,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       } else {
         const problems = problemLines(output.output, roots);
         const baseline = await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined);
+        baseReused = baseline.reused;
         const added = problems.filter(line => !baseline.problems.includes(line));
         unrelated ||= problems.length > added.length;
         if (baseline.unusable) {
@@ -224,5 +227,5 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(host.store, project, tree, true, task.id);
     }
   }
-  return { gate, model, landingFix, command, event, testFields, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed };
+  return { gate, model, landingFix, command, event, testFields: { ...testFields, base_reused: baseReused, run_base_again: undefined }, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed };
 }

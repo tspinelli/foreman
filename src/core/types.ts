@@ -53,6 +53,8 @@ export interface Settings {
 }
 export interface GatePolicy { picture_update?: string; types?: string; types_strict?: boolean; lint?: string; tests?: string; tests_full?: string; tests_full_at_landing?: boolean; test_files_at_once?: number; landing_limit?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
 export interface Gate {
+  base_reused?: import('./base-check-cache.ts').BaseCheckLog;
+  run_base_again?: boolean;
   tests_ran?: string[]; tests_skipped?: number; tests_reason?: string; landing_tests?: string;
   load_related?: { retried: true; passed: boolean } | { retried: false; reason: string };
   independence?: Independence;

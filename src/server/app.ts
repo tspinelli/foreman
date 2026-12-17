@@ -76,7 +76,8 @@ import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { clearBaseChecks } from '../core/base-check-cache.ts';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -346,6 +347,10 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/machine/repair' && method === 'POST') {
       await repair(store, (await body(req)).id);
+      return send(res, { ok: true });
+    }
+    if (path === '/api/machine/base-check-cache' && method === 'DELETE') {
+      await clearBaseChecks(store);
       return send(res, { ok: true });
     }
     if (path === '/api/machine/page' && method === 'GET') {
@@ -858,6 +863,27 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (task.state !== 'stuck') throw new ForemanError('This task is no longer waiting for a resolution.', 409);
       const { worktree, files } = await resolveTarget(await store.readSettings(), task);
       return send(res, { files: await conflictMarkers(worktree, files) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/run-base-again$/)) && method === 'POST') {
+      const input = await body(req) as { gate?: string };
+      const id = match[1];
+      const check = (current: Task) => {
+        const gate = current.gates?.find(g => g.key === input.gate && g.base_reused);
+        if (!gate || !['ready', 'stuck'].includes(current.state) || current.landing || current.decision || !current.worker?.result || !current.worktree)
+          throw new ForemanError('This check is no longer available to run again. Refresh the task to see its current status.', 409);
+        return { gate, result: current.worker.result };
+      };
+      check(await store.getTask(id));
+      await trying.stop(id);
+      const task = await store.updateTask(id, current => {
+        const { gate, result } = check(current);
+        gate.status = 'pending';
+        gate.run_base_again = true;
+        return { ...current, state: 'queued', needs_you: false, needs_you_reason: '',
+          worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result } };
+      });
+      await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'base-check-requested', text: 'Queued checks with a fresh base comparison requested.', data: { to: 'queued', gate: input.gate } });
+      return send(res, { task });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/mark-resolved$/)) && method === 'POST') {
       const result = await store.transition(match[1], 'retry', undefined, { state: 'stuck', beforeSave: async task => {

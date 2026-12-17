@@ -494,6 +494,8 @@ export const task = {
         checks: () => `${section("Checks", null, visibleGates.length ? checkList(visibleGates, g => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
           <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>
+          ${g.base_reused ? `<div class="hint">Base result reused from ${esc(new Date(g.base_reused.at).toLocaleString())}.${gateLogHtml(g.base_reused.task, { key: "base-" + g.key, log: g.base_reused.log }).replace("Show the output", "Show the base log")}</div>
+            ${["ready", "stuck"].includes(t.state) && t.worker?.result && !t.landing && !t.decision ? `<button type="button" class="quiet" data-run-base-again="${esc(g.key)}">Run base again</button><p class="hint">Queues the check with a fresh comparison if it still fails.</p><p class="inline-error" role="alert" hidden></p>` : ""}` : ""}
           ${g.key === "launch" && g.status === "skipped" && g.detail?.startsWith("Not set up") ? `<p class="sub"><a href="/p/${encodeURIComponent(t.project)}/settings#release-launch">Set up the release build launch check</a></p>` : ""}
           ${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
         plan: () => `${t.state === "plan-ready" ? "" : planFindings(t, esc)}${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
@@ -523,6 +525,19 @@ export const task = {
       patch(document.getElementById("task-rest"), waitingForTab
         ? this.tabError ? `<p class="inline-error" role="alert">${esc(this.tabError)} Select the tab again to retry.</p>` : loadingLine
         : pages[tab]());
+      document.querySelectorAll("[data-run-base-again]").forEach(button => {
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await api(`/api/tasks/${encodeURIComponent(t.id)}/run-base-again`, { method: "POST", body: { gate: button.dataset.runBaseAgain } });
+            await this.refresh();
+          } catch (error) {
+            const feedback = button.parentElement.querySelector(".inline-error");
+            feedback.textContent = error.message;
+            feedback.hidden = false;
+          } finally { button.disabled = false; }
+        };
+      });
       bindVerdicts(t, () => this.id === t.id && this.refresh());
       document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {
         button.onclick = async () => {

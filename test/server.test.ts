@@ -8,6 +8,38 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fixture } from './server-fixture.ts';
 import { Jira } from '../src/integrations/jira.ts';
+import { TryManager } from '../src/worker/try.ts';
+
+test('running the base again stops Try it before queuing checks', async t => {
+  const stopped: string[] = [];
+  const { dir, store, json } = await fixture(t, store => {
+    const trying = new TryManager(store);
+    t.mock.method(trying, 'stop', async (id: string) => store.updateTask(id, task => {
+      assert.equal(task.state, 'ready');
+      assert.ok(task.trying?.running);
+      stopped.push(id);
+      return { ...task, trying: { ...task.trying, running: false } };
+    }));
+    return { trying, workerEnabled: false };
+  }, { inMemory: true });
+  const task = await store.createTask('ibird-react', { title: 'Check the base again', request: '' });
+  const result = { summary: 'Changed the task copy.', how_to_test: '', check_steps: [], watch_for: [] };
+  await store.updateTask(task.id, current => ({ ...current, state: 'ready', worktree: dir,
+    worker: { epoch: 'old', spent_ms: 0, tokens: 0, result },
+    trying: { running: true, since: current.created, output: '', target: 'Web', mode: 'full', reason: '' },
+    gates: [{ key: 'check-0', name: 'Project check', why: '', detail: '', rounds: 0, status: 'passed',
+      base_reused: { at: current.created, task: task.id, log: '1/gate-base.log' } }],
+  }));
+  const route = `/api/tasks/${task.id}/run-base-again`;
+  assert.equal((await json(route, 'POST', { gate: 'wrong' })).status, 409);
+  assert.deepEqual(stopped, []);
+  const response = await json(route, 'POST', { gate: 'check-0' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(stopped, [task.id]);
+  assert.equal(response.data.task.state, 'queued');
+  assert.equal(response.data.task.trying.running, false);
+  assert.equal(response.data.task.gates[0].run_base_again, true);
+});
 
 test('Usage compares offers on first coding runs of the same size', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));

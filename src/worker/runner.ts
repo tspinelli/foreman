@@ -219,7 +219,7 @@ export async function runProcess(command: string, args: string[], options: {
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
   onExit?: (at: number) => void;
-}): Promise<{ exit: number; output: string }> {
+}): Promise<{ exit: number; output: string; incomplete?: boolean }> {
   if (options.signal.aborted) throw options.signal.reason;
   const script = command === '/bin/sh' && args[0] === '-c' && args[1];
   if (script) {
@@ -240,7 +240,7 @@ export async function runProcess(command: string, args: string[], options: {
     : commandPriority(command, args, options.background);
   const input = marker ? 'start\n' + (options.input ?? '') : options.input;
   activeCommands++;
-  return new Promise<{ exit: number; output: string }>((resolve, reject) => {
+  return new Promise<{ exit: number; output: string; incomplete?: boolean }>((resolve, reject) => {
     const env = options.env ?? subscriptionEnvironment();
     const child = spawn(invocation.command, invocation.args, {
       cwd: options.cwd, detached: true,
@@ -324,7 +324,7 @@ export async function runProcess(command: string, args: string[], options: {
           if (failure) return reject(failure);
           if (timedOut || playwrightTimeout.test(output)) await requirements(options.cwd, script, env, true, options.cleanup);
         }
-        resolve({ exit: options.cleanup && options.signal.aborted ? 1 : code ?? 1, output: output + cleanupOutput });
+        resolve({ exit: options.cleanup && options.signal.aborted ? 1 : code ?? 1, output: output + cleanupOutput, ...(timedOut || code === null || options.signal.aborted ? { incomplete: true } : {}) });
       }).catch(reject);
     });
   }).finally(() => { activeCommands--; git?.untrack(); });

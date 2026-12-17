@@ -163,7 +163,7 @@ export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachi
   }
 }
 /** Measure after admission. Node test evidence also needs the load during the run. */
-export async function observeCheck(run: () => Promise<{ exit: number; output: string }>, during = false) {
+export async function observeCheck(run: () => Promise<{ exit: number; output: string; incomplete?: boolean }>, during = false) {
   let busy = overloaded(await readMachine(true));
   if (!during || busy) return { ...await run(), busy };
   let pending: Promise<void> | undefined;

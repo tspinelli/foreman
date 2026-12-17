@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, mkdir, realpath, unlink } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, realpath, unlink, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate, Task } from '../src/core/types.ts';
@@ -893,4 +893,79 @@ test('project check suites wait for one another when enabled', async t => {
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
   const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
   assert.ok(!events.some(e => e.type === 'check-failed'));
+});
+
+test('scenario: base check results are reused across tasks only for matching usable checks', async t => {
+  let busy = false;
+  // Change the cached load reading while keeping check execution itself idle.
+  setMachineReader(fresh => ({ cores: 8, memory: 16 * 1024 ** 3, load: [0, 0, 0], cpuPercent: busy && !fresh ? 95 : 0 }));
+  t.after(() => setMachineReader());
+  const f = await fixture(t, 'Fix answer.js', true);
+  const marker = join(f.root, 'base-checks');
+  await writeFile(marker, '');
+  const [baseOutput, taskOutput] = await Promise.all(['-base', '-rerun'].map(suffix =>
+    readFile(new URL(`./fixtures/db-0024-check${suffix}.log`, import.meta.url), 'utf8')));
+  const regressionOutput = taskOutput.replace(/^  (\d+) failed$/m, (_, count) =>
+    `  ${Number(count) + 1} failed\n    [desktop] › tests/cache.spec.js:1:1 › task-only failure`);
+  await writeFile(join(f.repo, 'check.js'), `
+import { appendFileSync, writeSync } from 'node:fs';
+import { answer } from './answer.js';
+const mode = process.argv[2];
+if (!answer) appendFileSync(${JSON.stringify(marker)}, 'base\\n');
+if (mode === 'environment') {
+  process.stdout.write(answer ? ${JSON.stringify(regressionOutput)} : ${JSON.stringify(baseOutput)});
+} else {
+  if (!answer) console.log('ok 1 - applied-then-timeout evicts cached flags');
+  writeSync(1, 'answer.js(1,1): error TS1001: Existing problem\\n');
+  if (!answer && mode === 'suite-timeout') console.log('Error: Timed out waiting 10s for the test suite to run');
+  if (!answer && mode === 'signal') process.kill(process.pid, 'SIGKILL');
+}
+process.exitCode = !answer && mode === 'command-timeout' ? 124 : 1;
+`);
+  f.git('add', '.'); f.git('commit', '-qm', 'Add failing check');
+  const command = `${process.execPath} check.js`;
+  // Earlier tasks stay Ready so later cases can compare against the same base.
+  const project = { ...await f.store.getProject('trial'), gates: { landing_limit: 0 } };
+  await f.store.writeProject({ ...project, checks: [command] });
+  await f.start();
+  await f.state('ready');
+
+  async function next(check: string, state: 'ready' | 'stuck' = 'ready') {
+    await f.store.writeProject({ ...project, checks: [check] });
+    const task = await f.store.createTask('trial', { title: 'Another answer', request: 'Fix answer.js', backlog: true });
+    await f.store.updateTask(task.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
+    const finished = await until(async () => {
+      const current = await f.store.getTask(task.id);
+      return current.state === state && current;
+    });
+    if (state === 'stuck') assert.equal(stuckReason(finished.needs_you_reason).key, 'check-setup');
+    return finished.gates!.find((gate: Gate) => gate.key === 'check-0')!;
+  }
+  const count = async () => (await readFile(marker, 'utf8')).trim().split('\n').length;
+  assert.equal(await count(), 1);
+  busy = true;
+  assert.equal((await next(command)).base_reused?.task, f.task.id);
+  busy = false;
+  assert.equal(await count(), 1);
+
+  assert.equal((await next(command + ' changed')).base_reused, undefined);
+  assert.equal(await count(), 2);
+
+  f.git('commit', '--allow-empty', '-qm', 'Move the base');
+  assert.equal((await next(command)).base_reused, undefined);
+  assert.equal(await count(), 3);
+
+  const cache = await f.store.path('cache', 'base-checks');
+  const saved = (await readdir(cache)).sort();
+  for (const mode of ['signal', 'suite-timeout', 'command-timeout']) {
+    const before = await count();
+    await next(command + ' ' + mode);
+    assert.equal(await count(), before + 1, mode);
+    assert.deepEqual((await readdir(cache)).sort(), saved, mode);
+  }
+  await next(command + ' environment', 'stuck');
+  const before = await count();
+  assert.equal((await next(command + ' environment', 'stuck')).base_reused, undefined);
+  assert.ok(await count() > before);
+  assert.deepEqual((await readdir(cache)).sort(), saved);
 });

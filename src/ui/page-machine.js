@@ -108,6 +108,7 @@ function cachePanel(cache, pruning, topProcess) {
         return `<strong>${name}</strong><span>${reading ? `${number(reading.cpu)}% of one CPU core, ${memory(reading.bytes)} of memory` : cache?.processes ? "Not running at the last sample" : "No reading yet"}</span>`;
       }, "", "cols")}
     </details>
+    <button type="button" class="quiet" data-clear-base-cache>Clear saved base results</button><p class="hint">The next failed check will compare against the original code again.</p>
     <details class="adv"><summary>Last prepared cache cleanup by project</summary>
       ${list(pruning, row => `<strong>${esc(row.project)}</strong><div class="prose">
         <p>${row.before == null || row.after == null ? "" : `${size(row.before)} before and ${size(row.after)} after. `}${esc(new Date(row.at).toLocaleString())}</p>
@@ -258,14 +259,17 @@ export const machine = {
     content.addEventListener("click", async event => {
       const upgrade = event.target.closest("[data-upgrade-test]");
       if (upgrade) { await testUpgrade(upgrade); return; }
-      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair]");
+      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache]");
       if (!button || moved) return;
       moved = true;
       button.disabled = true;
       delete feedback.dataset.refreshError;
       try {
         const action = button.dataset.alertAction;
-        if (button.dataset.repair) {
+        if (button.hasAttribute("data-clear-base-cache")) {
+          await api("/api/machine/base-check-cache", { method: "DELETE" });
+          feedback.textContent = "Saved base results cleared.";
+        } else if (button.dataset.repair) {
           const agent = button.dataset.agent;
           const result = agent ? await api("/api/providers/test", { method: "POST", body: { agent } })
             : await api("/api/machine/repair", { method: "POST", body: { id: button.dataset.repair } });

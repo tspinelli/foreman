@@ -133,7 +133,7 @@ export function generatedReviewNote(pairs: Record<string, string[]>, files: stri
     paths.map(path => path + ' from ' + pairs[path].join(' + ')).join('\n');
 }
 
-async function keyFor(project: Project, root: string, info: PreparationInfo) {
+export async function keyFor(project: Project, root: string, info: PreparationInfo) {
   const hash = createHash('sha256').update(JSON.stringify([project.subdir, project.setup, project.prepare, info]));
   for (const folder of info.packages) for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'package.json']) {
     const path = join(folder, name);
