@@ -126,7 +126,7 @@ Start with **Settings** and **Project settings**. Global settings are stored in 
 
 More budget adds 45 minutes and 2,000,000 tokens to the task. If the Tests gate alone ran out of time, More budget adds 45 minutes to that gate.
 
-Open **Machine** to see running and waiting jobs, resource readings, cache size and cleanup status. The scheduler admits jobs based on available resources. Setup reports Time Machine coverage for working copies. Machine reports coverage for the cache and warns about backup, indexing, size or cleanup problems. Use **System Settings → General → Time Machine → Options** to add exclusions yourself.
+Open **Machine** to see running and waiting jobs, resource readings, cache size and cleanup status. Expand **Largest source files** to compare Foreman’s ten largest committed source files with their sizes 14 days ago. Growth of at least 5% prompts an optional tidy suggestion. File size never blocks work or creates a task. The scheduler admits jobs based on available resources. Setup reports Time Machine coverage for working copies. Machine reports coverage for the cache and warns about backup, indexing, size or cleanup problems. Use **System Settings → General → Time Machine → Options** to add exclusions yourself.
 
 When idle before 6 a.m. local time, Foreman can run the full suite for projects with related tests configured. It uses a temporary copy and stops the nightly job when other work needs the machine. A supported project can also run its full suite before release.
 

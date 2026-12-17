@@ -89,7 +89,7 @@ export async function machinePage(store: ForemanStore) {
   const now = Date.now();
   const [costs, projects, levels, settings, file_sizes] = await Promise.all([
     machineCosts(store), store.listProjects(),
-    providerLevels(store), store.readSettings(), sizeReport(store),
+    providerLevels(store), store.readSettings(), sizeReport(),
   ]);
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));

@@ -10,7 +10,7 @@
 - Agents must not run `test/worker.test.ts`, `test/worker-scheduling.test.ts` or `test/runner.test.ts` themselves. The Codex sandbox refuses the folder renames and removals they need. Leave them to Foreman's tests gate and say so in the result. For any other test the sandbox refuses, hand over normally.
 - For changes to `src/worker/index.ts`, `src/core/transitions.ts` or `src/worker/prompts.ts`, "how to check it" must include an owner step: replay a named, recently stuck real task in Try it with temporary demo data, the worker on, a scratch checkout and a spare port (never 4317 or the real data folder), and say what outcome to expect. This is the owner's own check. Agents cannot run it and reviewers cannot see it, so it never blocks a review or landing.
 
-- Put new worker logic in modules behind the Worker class. Review code lives in `src/worker/reviews.ts` and batch landing in `src/worker/landing.ts`. When extracting worker methods, keep their bodies intact and pass worker services through the host. Keep new page and worker logic out of `src/ui/app.js` and `src/worker/index.ts`. Lower the corresponding ceiling in `test/file-size.test.ts` after each extraction.
+- Put new worker logic in modules behind the Worker class. Review code lives in `src/worker/reviews.ts` and batch landing in `src/worker/landing.ts`. When extracting worker methods, keep their bodies intact and pass worker services through the host. Keep new page and worker logic out of `src/ui/app.js` and `src/worker/index.ts`.
 
 ## UI standards
 
@@ -26,8 +26,6 @@
 <!-- foreman:start -->
 - Put source code in the matching src/<area>/ folder (core, integrations, server, ui, worker), and put standalone TypeScript utilities directly in scripts/. Do not add new top-level source folders unless the task calls for it.
 - Reuse existing rules and patterns first. Put new UI code in `src/ui/page-<name>.js`, new worker code in a module behind the Worker class, and new server code in a smaller module next to `src/server/app.ts`.
-- When a task needs more room in a capped file, raise its ceiling in `test/file-size.test.ts` by the bytes needed in the same change. Name the file and increase in the plan or result. Never stop, retry or ask the owner over a ceiling.
-- Reviewers must not block on a ceiling raise the task names.
 - Put tests directly in test/ and name them <topic>.test.ts. Do not add subdirectories for tests.
 - Name shared test helpers test/<kind>-fixture.ts, and reuse an existing fixture (context, http, integration, process, server) before adding a new one.
 - Put non-TypeScript test assets in test/fixtures/.

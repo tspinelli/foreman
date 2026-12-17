@@ -1,4 +1,3 @@
-import { sizeHeadroom } from './size-headroom.ts';
 import { blockingRule } from '../core/review-finish-line.ts';
 import { isCodeTask } from '../core/decision.ts';
 import { pageLayoutStop } from '../core/stuck-reasons.ts';
@@ -72,8 +71,6 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
     : '';
   if (step === 'plan' || step === 'critic') {
     if (step === 'critic' && task.replan) extra += `\nApproved plan: ${task.replan.plan}\nInclude same_scope (boolean): does the new plan deliver the same behaviour and deliverables as the approved plan?`;
-    const room = await sizeHeadroom(join(task.worktree ?? project.repo, project.subdir));
-    if (room) extra += '\n' + room;
     if (task.replan?.refresh) extra += step === 'critic'
       ? '\nItems under Before you approve in the approved plan were accepted by the owner. Raise one again only if the newer code changes its answer.'
       : '\nRefresh the approved plan against the current code. Keep the approved choices and deliverables, and drop work that has already landed. Include same_scope (boolean) in the completed plan, true only if it keeps the approved deliverables.';

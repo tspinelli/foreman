@@ -21,7 +21,6 @@ import { oneShotRule } from './providers.ts';
 import { runAgent } from './runner.ts';
 import { detectSkillsUsed } from '../core/skill-usage.ts';
 import { baseHead, git, workdir } from './git.ts';
-import { proposeSizeTidies } from './size-tidy.ts';
 
 /** One ordinary plan-model run per project; the repository is read-only to the agent. */
 export class ImprovementRunner {
@@ -43,9 +42,6 @@ export class ImprovementRunner {
         if (await realpath(project.repo).catch(() => undefined) === root) {
           await proposeStuckFixes(this.store, project.id);
           await proposeLaneTightening(this.store, project.id);
-          await proposeSizeTidies(this.store, project).catch(error => {
-            this.store.changes.emit('warning', `File size upkeep for ${project.name} will retry: ${String(error.message).slice(0, 200)}`);
-          });
           break;
         }
       }

@@ -21,12 +21,12 @@ test('Machine renders Mac readings, jobs and history', () => {
       points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'test_files_at_once', before: 2, after: 3 }] },
     costs: [{ project: 'guide', kind: 'code', samples: 5, usualSeconds: 120, measured: { cores: 2, memory: 1 } }],
     projects: [{ id: 'guide', name: 'Field Guide' }],
-    file_sizes: [{ file: 'src/ui/styles.css', size: 92558, ceiling: 92600, last_tidied: undefined, bytes_removed: undefined, tidy_task: 'foreman-0001' }],
+    file_sizes: [{ file: 'src/ui/styles.css', size: 92558, growth: 5000, suggest: true }],
   });
 
   assert.equal((html.match(/<line x1=/g) || []).length, 2);
   assert.ok(html.indexOf('<h2>Running') < html.indexOf('<h2>Waiting'));
-  assert.match(html, /File size limits[\s\S]*src\/ui\/styles\.css[\s\S]*of [^<]+ bytes\.[\s\S]*Not tidied yet\.[\s\S]*href="\/t\/foreman-0001"/);
+  assert.match(html, /Largest source files[\s\S]*14 days[\s\S]*src\/ui\/styles\.css[\s\S]*\+5\D?000 bytes\.[\s\S]*Consider removing duplicate/);
   assert.match(html, /<summary>All clear. No warnings recorded./);
   assert.match(html, /<polygon .*fill-opacity=/);
   assert.equal(html.split('class="machine-time hint">')[1].split('</div>')[0].match(/<span>/g)?.length, 5);

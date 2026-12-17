@@ -6,7 +6,6 @@ import { hotFiles } from '../src/core/hot-files.ts';
 import type { Task } from '../src/core/index.ts';
 import { buildHold } from '../src/worker/build-hold.ts';
 import { buildStartBase, replanChanges, staleNamedFiles } from '../src/worker/plan-freshness.ts';
-import { sizeHeadroom } from '../src/worker/size-headroom.ts';
 import { promptFor } from '../src/worker/prompts.ts';
 import { fixture } from './context-fixture.ts';
 
@@ -93,16 +92,17 @@ test('a refresh only flags material changes and other replans still flag dropped
 
 test('planning and critic prompts use the remaining bytes from the task copy ceiling table', async t => {
   const { store, repo } = await fixture(t);
-  assert.equal(await sizeHeadroom(repo), '');
   await mkdir(join(repo, 'test'));
   await writeFile(join(repo, 'test/file-size.test.ts'), "const byteLimits: Record<string, number> = {\n  'base.txt': 20,\n};\n");
-  const room = 'Room left under file size ceilings: base.txt: 15 bytes left.';
-  assert.equal(await sizeHeadroom(repo), room);
   const project = await store.getProject('trial');
   const task = await store.createTask('trial', { title: 'Edit a file', request: '' });
   for (const step of ['plan', 'critic'] as const) {
     const prompt = await promptFor(store, project, { ...task, worktree: repo, replan: { refresh: true, plan: 'Approved', size: 'small' } }, step);
-    assert.ok(prompt.includes(room));
+    assert.doesNotMatch(prompt, /Room left under file size ceilings/i);
+    assert.doesNotMatch(prompt, /base\.txt: [\d,]+ bytes left/i);
+    if (step === 'plan') assert.deepEqual(prompt.split('\n').filter(line => line.startsWith('Refresh the approved plan')), [
+      'Refresh the approved plan against the current code. Keep the approved choices and deliverables, and drop work that has already landed. Include same_scope (boolean) in the completed plan, true only if it keeps the approved deliverables.',
+    ]);
     if (step === 'critic') assert.match(prompt, /accepted by the owner/);
   }
 });

@@ -3,15 +3,6 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 
-const byteLimits: Record<string, number> = {
-  'src/core/store.ts': 91689,
-  'src/server/app.ts': 93626,
-  'src/ui/app.js': 140425,
-  'src/ui/graph.js': 62535,
-  'src/ui/styles.css': 92600,
-  'src/worker/index.ts': 135626,
-};
-
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.
 const lineLimits: Record<string, [count: number, longest: number, limit?: number]> = {
   'scripts/demo-data.ts': [1, 457],
@@ -87,19 +78,16 @@ for (const root of ['src', 'scripts']) {
     if (!entry.isFile() || !/\.(ts|js|css|html)$/.test(entry.name)) continue;
     const path = join(entry.parentPath, entry.name);
     const file = relative(project, path).split(sep).join('/');
-    test(`${file} stays within its size and line-length ceilings`, async t => {
+    test(`${file} stays within its size and line-length ceilings`, async () => {
       const source = await readFile(path);
-      const ceiling = byteLimits[file] ?? 60000;
-      if (file in byteLimits) t.diagnostic(`${file}: ${(ceiling - source.length).toLocaleString('en-US')} bytes left under its ceiling`);
-      assert.ok(source.length <= ceiling, `${file} has ${source.length} bytes (limit ${ceiling}). Put new code in a smaller module.`);
-
       const [allowed, longest, limit = 400] = lineLimits[file] ?? [0, 400];
       let count = 0;
       for (const [index, line] of source.toString('utf8').split(/\r?\n/).entries()) {
         const length = [...line].length;
         if (length <= limit) continue;
-        const maximum = ++count <= allowed ? longest : limit;
-        assert.ok(length <= maximum, `${file} line ${index + 1} has ${length} characters (limit ${maximum}).`);
+        count++;
+        assert.ok(count <= allowed, `${file} line ${index + 1} exceeds the allowance of ${allowed} lines over ${limit} characters.`);
+        assert.ok(length <= longest, `${file} line ${index + 1} has ${length} characters (limit ${longest}).`);
       }
     });
   }
