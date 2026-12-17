@@ -92,7 +92,7 @@ p { margin: 0; }
 .search-match { color: var(--ink); text-decoration: underline; }
 .wordmark { font: 600 var(--fs-4)/1 var(--font-ui); color: var(--rail-ink); display: inline-flex; align-items: center; gap: 0.5rem; letter-spacing: -0.02em; flex: none; }
 .wordmark:hover { color: var(--rail-ink); text-decoration: none; }
-.wordmark::before { content: ""; width: 1.3rem; height: 1.3rem; border-radius: var(--r-sm); background: var(--rail-ink); }
+.wordmark img { width: 1.25rem; height: 1.25rem; border-radius: var(--r-sm); outline: 1px solid #fff; }
 #nav { display: flex; align-items: center; gap: var(--s1); margin-right: auto; }
 #nav a { display: inline-flex; align-items: center; justify-content: center; height: var(--bar-h); gap: var(--s1); padding-inline: var(--s3); border-radius: var(--r-pill); color: var(--rail-ink); white-space: nowrap; }
 #nav a:hover, #nav a[aria-current="page"] { background: var(--rail-current); }
