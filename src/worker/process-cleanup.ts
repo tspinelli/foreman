@@ -60,7 +60,7 @@ async function listProcesses(tries = 1) {
 export const noTerminal = (row: Process) => ['?', '??', '-'].includes(row.terminal);
 const lsof = (...args: string[]) => probe('/usr/sbin/lsof', ['-nP', '-w', ...args]);
 const pidFields = (output?: string) => (output ?? '').split('\n').flatMap(line => /^p\d+$/.test(line) ? [+line.slice(1)] : []);
-export const portListeners = (port: number) => lsof('-iTCP:' + port, '-sTCP:LISTEN', '-Fp').then(pidFields);
+export const portListeners = (port: number) => processProbes.listeners(port);
 async function folders(pids: number[]) {
   const cwd = new Map<number, string>();
   if (!pids.length) return cwd;
@@ -76,6 +76,7 @@ export async function processFolder(pid: number) { return (await folders([pid]))
 
 // Discard the command arguments and retain only the ownership marker.
 export const processProbes = {
+  listeners: (port: number) => lsof('-iTCP:' + port, '-sTCP:LISTEN', '-Fp').then(pidFields),
   rows: readProcessRows,
   async marker(pid: number) {
     const args = ['-ww', '-p', String(pid), '-o', 'command='];

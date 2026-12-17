@@ -140,9 +140,10 @@ function warningsPanel(alerts, now) {
 }
 
 /** @param {{now: number, reading: object, running?: object[], waiting?: ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>,
+ * environment?: ReturnType<typeof import("../worker/environment.ts").problems>,
  * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").sizeReport>>,
  * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
-export function renderMachine({ now, reading, running = [],
+export function renderMachine({ environment = [], now, reading, running = [],
   waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
   cores_share_while_active, file_sizes = [] }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
@@ -155,7 +156,9 @@ export function renderMachine({ now, reading, running = [],
   const needsLook = alerts.some(a => a.firing || (a.trial && a.trial.endedAt == null && a.trial.days.length >= 3));
   const lastWarning = alerts.reduce((last, a) => Math.max(last, a.lastFiredAt ?? 0), 0);
   const clear = `<details class="adv" id="machine-warnings"><summary>All clear. ${lastWarning ? "Last warning " + ago(lastWarning, now) + "." : "No warnings recorded."}</summary>${warnings}</details>`;
-  return `${node_warning ? `<section class="card notice tone-wait" role="status"><p>${esc(node_warning)}</p><button type="button" data-self-update="restart">Restart</button></section>` : ""}
+  return `${environment.length ? `<div class="card notice tone-wait" role="status">Waiting on the Mac: ${environment.map(row =>
+    `${row.id ? `<a href="/t/${encodeURIComponent(row.id)}">${esc(row.id)}</a> ` : ""}${esc(row.message)} ${row.action ? `<button class="quiet" data-repair="${esc(row.id)}" data-agent="${esc(row.agent)}">${esc(row.action)}</button>` : ""}`).join(" ")}</div>` : ""}
+    ${node_warning ? `<section class="card notice tone-wait" role="status"><p>${esc(node_warning)}</p><button type="button" data-self-update="restart">Restart</button></section>` : ""}
     ${node_restarts.length ? `<details class="adv"><summary>Node restart history</summary><ul class="rows">${node_restarts.map(row =>
       `<li><time datetime="${esc(row.at)}">${esc(new Date(row.at).toLocaleString())}</time> ${esc(row.text)}</li>`).join("")}</ul></details>` : ""}
     ${card('Now <span class="machine-live" aria-hidden="true"></span>', nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
@@ -255,14 +258,19 @@ export const machine = {
     content.addEventListener("click", async event => {
       const upgrade = event.target.closest("[data-upgrade-test]");
       if (upgrade) { await testUpgrade(upgrade); return; }
-      const button = event.target.closest("[data-machine-front], [data-alert-action]");
+      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair]");
       if (!button || moved) return;
       moved = true;
       button.disabled = true;
       delete feedback.dataset.refreshError;
       try {
         const action = button.dataset.alertAction;
-        if (action) {
+        if (button.dataset.repair) {
+          const agent = button.dataset.agent;
+          const result = agent ? await api("/api/providers/test", { method: "POST", body: { agent } })
+            : await api("/api/machine/repair", { method: "POST", body: { id: button.dataset.repair } });
+          feedback.textContent = result.message || "Foreman will check again automatically.";
+        } else if (action) {
           await api("/api/alerts", { method: "POST", body: { id: button.dataset.alertId, action } });
           feedback.textContent = action === "silence" ? "Messages silenced." : action === "unsilence" ? "Messages turned back on." : "Trial marked as seen.";
         } else {

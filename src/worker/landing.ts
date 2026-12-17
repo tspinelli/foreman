@@ -1,3 +1,4 @@
+import { Environment } from './environment.ts';
 import { suggestFeatureMessage } from './feature-message.ts';
 import { landingCheckStop, movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
@@ -238,7 +239,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
         return { checked: checks.length > 0, test_ms: Date.now() - start, failure };
       } catch (error) {
         if (signal.aborted && !(signal.reason instanceof BudgetStop)) throw signal.reason;
-        if (error instanceof Interrupted) throw error;
+        if (error instanceof Interrupted || error instanceof Environment) throw error;
       }
     };
     await showBatch();
@@ -311,6 +312,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     return members.some(member => member.task.id === first.id);
   } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof Environment) throw error;
     if (error instanceof Interrupted && !pushing) {
       if (receiptTip) for (const task of running) await host.store.updateTask(task.id, current =>
         sameAcceptance(current, task) && current.landing?.batch?.tip === receiptTip ? { ...current, landing: task.landing } : current);
@@ -734,6 +736,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           await landingCommand(host.store, ctx.id, 'push', () => git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal), { project: project.id, branch: project.repo + ':' + target });
         }
         catch (error) {
+          if (error instanceof Environment) throw error;
           signal.throwIfAborted();
           const output = error instanceof Error ? error.message : String(error);
           await writeFile(join(dirname(await host.store.taskFile(ctx.id)), 'landing.log'), output);

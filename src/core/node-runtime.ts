@@ -15,6 +15,8 @@ function launchCandidates() {
   return (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).map(dir => join(dir, process.argv0));
 }
 
+export const launchNode = process.argv0.includes('/') ? resolve(launchDirectory, process.argv0) : launchCandidates().find(path => existsSync(path));
+
 function readVersion(path: string) {
   try { return execFileSync(path, ['--version'], { encoding: 'utf8', timeout: 2000, env: {} }).trim(); }
   catch { return ''; }

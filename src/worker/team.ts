@@ -15,7 +15,8 @@ import { overloaded, readMachine } from './machine.ts';
 import { providerLevels } from './provider-levels.ts';
 import { routingState } from './providers.ts';
 import { SECOND_OPINION_QUESTION, researchWithRetry, storeResearchReport } from './second-opinion.ts';
-import { BudgetStop, checkpointTime, timeProcess } from './task-budget.ts';
+import { agentAttemptBudget } from './agent-network.ts';
+import { BudgetStop, checkpointTime } from './task-budget.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 
 const cap = 3;
@@ -96,10 +97,11 @@ export function withdrawTeamTurn(ctx: Context, why = 'there was no free slot'): 
 
 export function teamAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt) {
   const part = ctx.teamTurn!, parent = ctx.parallelParent!;
+  const budget = agentAttemptBudget(ctx, task, receipt);
   return {
-    async run<T>(_agent: Agent, _snapshot: string, run: () => Promise<T>) { return run(); },
+    run: budget.run,
     onRunning() {
-      const stop = timeProcess(ctx, task)();
+      const stop = budget.onRunning();
       const ms = part.opinion ? task.budget.minutes * 60_000 - checkpointTime(parent) : part.ms;
       const timer = setTimeout(() => ctx.controller.abort(new BudgetStop('This part ran out of its time share.')), ms);
       return () => { clearTimeout(timer); stop(); };

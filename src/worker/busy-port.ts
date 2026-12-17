@@ -9,7 +9,9 @@ import { inFolder, noTerminal, portListeners, processFolder, processRows, stopLe
 const passingTitle = /^\s*(?:# Subtest:|ok \d+\b|PASS(?:\s|$)|--- PASS:|(?:\[.*?\]\s*)?[✓✔√]\s|test .* \.\.\. ok\s*$)|\sPASSED\s*$/;
 const failingTitle = /^\s*(?:not ok\b|(?:\[.*?\]\s*)?[×✖✕❯●]\s|\d+\) .* › )|:\d+:\d+ › /;
 const sourceFrame = /^\s*(?:>\s*)?\d+\s*[|│]/;
-const busyLine = /\bport\s+(\d{1,5})\s+is (?:already )?in use\b|\b(?:listen|bind)\s+EADDRINUSE\b|(?:^\s*|\berror:\s*)EADDRINUSE\s*$|\bEADDRINUSE:\s*address already in use\b/i;
+// A timeout alone can be a broken server. Only the command runner can verify its configured ports.
+export const playwrightTimeout = /\bTimed out waiting \d+ms from config\.webServer\b/i;
+const busyLine = /https?:\/\/[^\s/]+:\d{1,5}\S* is already used, make sure that nothing is running on the port\/url|\bport\s+(\d{1,5})\s+is (?:already )?in use\b|\b(?:listen|bind)\s+EADDRINUSE\b|(?:^\s*|\berror:\s*)EADDRINUSE\s*$|\bEADDRINUSE:\s*address already in use\b/i;
 const fallbackPort = /^[\s,.;:-]*(?:trying another|using (?:an? )?(?:another|available) port)\b/i;
 const webServerLine = /Process from config\.webServer was not able to start|\bconfig\.webServer\b.*(?:timed out|could not start|failed to start)/i;
 type StartupFailure = { busy: boolean; port?: number };

@@ -124,6 +124,8 @@ export interface Screenshot { key: string; test: string; path: string; before?: 
 export interface ChangeReport { plain_words: string; file_reasons: { file: string; reason: string }[]; tests_added?: number; outside_request?: string }
 export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned?: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
+  environment_retry?: string;
+  environment?: { message: string; folder?: string; tool?: string; node?: string; agent?: Agent; port?: number; browser?: string; path?: string; until: number };
   epoch: string; spent_ms: number; tokens: number;
   landing_fix?: NonNullable<NonNullable<Task['landing']>['failed_check']>;
   landing_network_retry?: { attempts: number; at: number };

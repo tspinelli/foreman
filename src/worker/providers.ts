@@ -57,7 +57,7 @@ async function inspect(store: ForemanStore, settings: Settings, agent: Agent) {
 }
 
 const pending = new Map<string, Promise<Saved>>();
-export async function providerState(store: ForemanStore, settings: Settings, refresh = false, knownTasks?: readonly { worker?: Pick<NonNullable<Task['worker']>, 'pause'> }[]): Promise<ProviderState> {
+export async function providerState(store: ForemanStore, settings: Settings, refresh: boolean | Agent = false, knownTasks?: readonly { worker?: Pick<NonNullable<Task['worker']>, 'pause'> }[]): Promise<ProviderState> {
   const [saved, pauses, tasks, readings] = await Promise.all([
     readSaved(await store.path('providers-state.json')), store.chatPauses(), knownTasks ?? store.listTasks(), store.readAllowance(),
   ]);
@@ -66,7 +66,7 @@ export async function providerState(store: ForemanStore, settings: Settings, ref
   await Promise.all(agents.map(async agent => {
     const on = !settings.providers?.[agent]?.off, key = keyFor(settings, agent);
     let probe = saved[agent]?.key === key ? saved[agent] : undefined;
-    if (on && (refresh || !probe || Date.now() - probe.checked >= 15 * 60000)) {
+    if (on && (refresh === true || refresh === agent || !probe || Date.now() - probe.checked >= 15 * 60000)) {
       const id = JSON.stringify([store.root, agent, key]);
       const job = pending.get(id) ?? inspect(store, settings, agent).finally(() => pending.delete(id));
       pending.set(id, job);

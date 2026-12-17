@@ -1,7 +1,14 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Environment, environmentFailure, preflight, repair, requirements, signature, verifyToolFailure, waiting } from '../src/worker/environment.ts';
+import { launchNode } from '../src/core/node-runtime.ts';
+import { processProbes } from '../src/worker/process-cleanup.ts';
+import { EventParser, runAgent, runProcess, subscriptionEnvironment } from '../src/worker/runner.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
-import type { RunReceipt, Task } from '../src/core/index.ts';
+import type { ForemanStore, RunReceipt, Task } from '../src/core/index.ts';
 import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork } from '../src/worker/agent-network.ts';
 import type { Context } from '../src/worker/index.ts';
 import { powerTick } from '../src/worker/power-watch.ts';
@@ -14,6 +21,173 @@ function fixture() {
   const receipt = { budget_epoch: ctx.epoch, tokens: { input: 90, cached: 0, output: 0 }, fix_gate: 'review', fix_round: 1 } as RunReceipt;
   return { ctx, task, receipt };
 }
+
+const lines = (await readFile(new URL('./fixtures/environment.txt', import.meta.url), 'utf8')).trim().split('\n');
+
+test('environment failures refund the fake agent turn and leave fixes unspent', async t => {
+  t.mock.method(processProbes, 'listeners', async (port: number) => [4390, 3000].includes(port) ? [123] : []);
+  for (const line of lines) {
+    if (line.includes('Timed out waiting')) continue; // Needs the command and project config below.
+    const { ctx, task, receipt } = fixture();
+    const budget = agentAttemptBudget(ctx, task, receipt);
+    const run = budget.run('codex', '', async () => {
+      const parser = new EventParser('codex');
+      parser.supplied = ['/opt/homebrew/Cellar/node/26.0.0/bin/node', '/opt/homebrew/Cellar/node/26.13.1_2/bin/node'];
+      parser.push({ type: 'turn.failed', error: { message: line } });
+      const stop = budget.onRunning();
+      receipt.tokens.input = 30;
+      budget.updateTokens(parser.error);
+      stop();
+      await verifyToolFailure(line, import.meta.dirname, [{ command: process.execPath, args: ['--version'] }]);
+      return { exit: 1, parser };
+    });
+    if (/limit reached|provider is paused/i.test(line)) assert.equal((await run).parser.pause?.kind, 'limit');
+    else await assert.rejects(run, Environment);
+    assert.equal(ctx.spent, 100);
+    assert.equal(ctx.tokens, 20);
+    assert.equal(receipt.budget_epoch, undefined);
+    assert.equal(receipt.fix_round, undefined);
+  }
+  assert.equal(await environmentFailure('Error: spawn ./project-script ENOENT'), undefined);
+  assert.equal(await environmentFailure('not ok 1 - handles EADDRINUSE'), undefined);
+});
+
+test('only the running, launch and supplied programs qualify for a missing executable wait', async t => {
+  assert.ok(launchNode);
+  for (const path of [process.execPath, launchNode]) assert.equal(signature('spawn ' + path + ' ENOENT')?.issue.node, path);
+  const cwd = await mkdtemp(join(tmpdir(), 'foreman-cli-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const command = join(cwd, 'missing-cli');
+  const helper = join(cwd, 'missing-helper');
+  assert.equal(await environmentFailure(lines.find(line => line.includes('26.13.1_2'))!, [command, helper]), undefined);
+  assert.equal((await environmentFailure('spawn ' + helper + ' ENOENT', [command, helper]))?.issue.path, helper);
+  await assert.rejects(runAgent({ agent: 'codex', model: '', readonly: false, executable: { command }, cwd,
+    prompt: '', transcript: join(cwd, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} }),
+  (error: unknown) => error instanceof Environment && error.issue.path === command);
+});
+
+test('a Playwright timeout waits only for a held port in the named or wrapped config', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'foreman-playwright-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const app = join(cwd, 'app');
+  await mkdir(join(app, 'node_modules/playwright'), { recursive: true });
+  await writeFile(join(app, 'node_modules/playwright/index.js'), 'exports.chromium = { executablePath: () => process.execPath };');
+  await writeFile(join(app, 'package.json'), '{"devDependencies":{"playwright":"*"}}');
+  await writeFile(join(app, 'playwright.config.cjs'), "module.exports = { webServer: { url: 'http://localhost:3000', reuseExistingServer: true } };");
+  await writeFile(join(app, 'other.cjs'), 'module.exports = { webServer: { port: 3001, reuseExistingServer: true } };');
+  const timeout = lines.find(line => line.includes('Timed out waiting'));
+  assert.ok(timeout);
+  await writeFile(join(cwd, 'check.sh'), 'cd app && sh ./playwright test\n');
+  await writeFile(join(app, 'playwright'), "echo '" + timeout + "' >&2\nexit 1\n");
+  let held = 3000;
+  t.mock.method(processProbes, 'listeners', async (port: number) => port === held ? [123] : []);
+  const store = { path: async (...parts: string[]) => join(cwd, '.store', ...parts) } as unknown as ForemanStore;
+  const run = (command: string) => runProcess('/bin/sh', ['-c', command], { cwd, signal: AbortSignal.timeout(10000), cleanup: { store, root: cwd } });
+  const named = 'cd app && sh ./playwright test --config=other.cjs';
+  await assert.rejects(run('sh check.sh'), (error: unknown) => error instanceof Environment && error.issue.port === 3000);
+  assert.equal((await run(named)).exit, 1);
+  held = 3001;
+  assert.equal((await run('sh check.sh')).exit, 1);
+  await assert.rejects(run(named), (error: unknown) => error instanceof Environment && error.issue.port === 3001);
+  // A directory change on its own line falls back to the config search.
+  held = 3000;
+  await writeFile(join(cwd, 'check.sh'), 'cd app\nsh ./playwright test\n');
+  await assert.rejects(run('sh check.sh'), (error: unknown) => error instanceof Environment && error.issue.port === 3000);
+});
+
+test('the Playwright config reader is an owned command that loads only the wrapped config of a Playwright project', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'foreman-reader-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const store = { path: async (...parts: string[]) => join(cwd, '.store', ...parts) } as unknown as ForemanStore;
+  const logged: string[] = [];
+  const cleanup = { store, root: cwd, log: (line: string) => logged.push(line) };
+  const file = (name: string) => JSON.stringify(join(cwd, name));
+  await mkdir(join(cwd, 'node_modules/playwright'), { recursive: true });
+  await writeFile(join(cwd, 'node_modules/playwright/index.js'), 'exports.chromium = { executablePath: () => process.execPath };');
+  await writeFile(join(cwd, 'package.json'), '{"devDependencies":{"playwright":"*"}}');
+  await mkdir(join(cwd, 'app')); await mkdir(join(cwd, 'other'));
+  // A slow config that starts its own process and blocks past the reader's 4-second limit.
+  await writeFile(join(cwd, 'app/playwright.config.cjs'), `const fs = require('node:fs'), cp = require('node:child_process');
+fs.writeFileSync(${file('marker')}, process.env.FOREMAN_COMMAND_ID || 'none');
+fs.writeFileSync(${file('pid')}, String(cp.spawn('sleep', ['60'], { stdio: 'ignore' }).pid));
+cp.execFileSync('sleep', ['60']);\n`);
+  await writeFile(join(cwd, 'other/playwright.config.cjs'), `require('node:fs').writeFileSync(${file('other-loaded')}, '');\n`);
+  await writeFile(join(cwd, 'check.sh'), 'cd app && ../node_modules/.bin/playwright test\n');
+  await requirements(cwd, 'sh check.sh', subscriptionEnvironment(), true, cleanup);
+  assert.match(await readFile(join(cwd, 'marker'), 'utf8'), /^[\da-f]{8}-[\da-f-]{27}$/);
+  const pid = Number(await readFile(join(cwd, 'pid'), 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.ok(logged.some(line => /^Foreman (?:stopped|force-killed) /.test(line)), logged.join('\n'));
+  await assert.rejects(readFile(join(cwd, 'other-loaded')));
+  // Without a Playwright dependency the reader never starts.
+  await rm(join(cwd, 'marker'));
+  await writeFile(join(cwd, 'package.json'), '{}');
+  await requirements(cwd, 'sh check.sh', subscriptionEnvironment(), true, cleanup);
+  await assert.rejects(readFile(join(cwd, 'marker')));
+});
+
+test('unverified and repeated signatures keep the failed turn charged', async t => {
+  t.mock.method(processProbes, 'listeners', async (port: number) => port === 4390 ? [] : [123]);
+  await preflight(import.meta.dirname, 'PGPORT=5432 REDIS_PORT=6379 npm test --port 5678');
+  for (const error of ['spawn node ENOENT', 'spawn /opt/homebrew/Cellar/node/0.0.0/bin/node ENOENT', 'EADDRINUSE', 'Port 4390 is in use', 'Port 4391 is in use']) {
+    const { ctx, task, receipt } = fixture();
+    task.worker = { epoch: ctx.epoch, spent_ms: 100, tokens: 20, environment_retry: 'Port 4391 is busy. Stop the server using it.' };
+    const budget = agentAttemptBudget(ctx, task, receipt);
+    const result = await budget.run('codex', '', async () => {
+      receipt.tokens.input = 30;
+      budget.updateTokens(error);
+      return { exit: 1, parser: { error } };
+    });
+    assert.equal(result.exit, 1);
+    assert.equal(ctx.tokens, 50);
+    assert.equal(receipt.fix_round, 1);
+  }
+});
+
+test('installing browsers releases a wait on a revision the project no longer uses', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-browsers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'node_modules/.bin'), { recursive: true });
+  await writeFile(join(dir, 'node_modules/.bin/playwright'), '#!/bin/sh\n', { mode: 0o755 });
+  const task = { id: 'task', project: 'p', state: 'checking', worktree: dir,
+    worker: { environment: { message: 'missing', browser: 'webkit', path: join(dir, 'webkit-1'), until: 1 } } };
+  const store = { getTask: async () => task, getProject: async () => ({ subdir: '' }),
+    updateTask: async (_: string, change: (value: typeof task) => unknown) => change(task) } as unknown as ForemanStore;
+  await repair(store, 'task');
+  assert.equal(task.worker.environment.path, undefined);
+});
+
+test('preflight requires a working tool handshake and task directory', async t => {
+  const cwd = import.meta.dirname;
+  await preflight(cwd, undefined, [{ command: process.execPath, args: ['../src/worker/research-files.ts', '[]', '[]', cwd] }]);
+  await assert.rejects(preflight(cwd, undefined, [{ command: process.execPath, args: ['--version'] }]), Environment);
+  const root = await mkdtemp(join(tmpdir(), 'foreman-folder-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, 'task');
+  const { task } = fixture();
+  task.state = 'running'; // Only the owner can restore a running task's folder.
+  const store = { root, updateTask: async (_: string, change: (value: Task) => Task) => change(task) } as unknown as ForemanStore;
+  await assert.rejects(preflight(folder), (error: unknown) => {
+    assert.ok(error instanceof Environment);
+    task.worker = { epoch: 'test', spent_ms: 0, tokens: 0, environment: { ...error.issue, until: 0 } };
+    return true;
+  });
+  assert.equal(await waiting(store, task), true);
+  await mkdir(folder);
+  task.worker!.environment!.until = 0;
+  assert.equal(await waiting(store, task), false);
+  assert.equal(task.worker!.environment, undefined);
+  // A checking task waits until its copy is actually restored, not just until a parent folder exists.
+  task.state = 'checking';
+  await writeFile(join(root, 'blocker'), '');
+  task.worktree = join(root, 'blocker', 'task');
+  task.worker!.environment = { folder: task.worktree, message: 'missing', until: 0 };
+  (store as any).getProject = async () => ({ id: 'p', repo: root });
+  assert.equal(await waiting(store, task), true);
+  task.worktree = task.worker!.environment!.folder = folder;
+  task.worker!.environment!.until = 0;
+  assert.equal(await waiting(store, task), false);
+});
 
 for (const [agent, error] of [
   ['claude', "API Error: Can't reach the API server - check your internet or DNS (ENOTFOUND)"],

@@ -1,3 +1,4 @@
+import { preflight, environmentFailure, noteEnvironment } from './environment.ts';
 import { appStoreRelease, releasedBuilds, releaseOutputStage, releaseProgress } from './release-stages.ts';
 import { checkSuite, reportSuiteFailure } from './suite-check.ts';
 import { featuresFor, featureFinish, waitingForBase } from '../core/features.ts';
@@ -312,7 +313,10 @@ export class ReleaseManager {
     this.#checkStopped();
     await this.#record(id, state); // reserve durably before running the command
     (feature ? this.#feature : this.#state).set(id, state);
-    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => {
+    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => {
+      noteEnvironment(this.store, 'Release ' + id, error);
+      state.running = false; state.ok = false; state.result = (error as Error).message;
+    }).finally(async () => {
       setReleasePhase(this.store, undefined);
       state.finished = new Date().toISOString();
       this.#pid = undefined;
@@ -397,6 +401,7 @@ export class ReleaseManager {
       this.#checkStopped();
       if (notesPath) notesContent = await writeNotesFile(copy, notesPath, entries, entry(state.build), this.#signal());
       const references = await startReferenceGuard(project);
+      await preflight(cwd, project.release!, undefined, undefined, undefined, { store: this.store, root: copy, log: line => this.store.changes.emit('warning', line) });
       const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile,
         FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '',
         FOREMAN_RELEASE_NOTES_FILE: commandNotesPath });
@@ -412,6 +417,8 @@ export class ReleaseManager {
       this.#pid = undefined;
       const referenceChange = await referenceFailure(references);
       if (referenceChange) throw new Error(referenceChange);
+      const issue = code !== 0 && !this.#stopped && await environmentFailure(state.output);
+      if (issue) throw issue;
       if (code === 0 || this.#stopped || attempt > 0 || !staleLocalSpecs.test(state.output)) break;
       firstFailure = errorLine();
       await git(copy, ['reset', '--hard', checkedCommit], this.#signal());
@@ -515,6 +522,7 @@ export class ReleaseManager {
       const cwd = await workdir(copy, project.subdir);
       this.#checkStopped();
       const references = await startReferenceGuard(project);
+      await preflight(cwd, item.command, undefined, undefined, undefined, { store: this.store, root: copy, log: line => this.store.changes.emit('warning', line) });
       const child = heldCommand(item.command, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_BUILD: state.build });
       trackJob(child, { store: this.store, project: id, kind: 'release' });
       this.#pid = child.pid;
@@ -529,6 +537,8 @@ export class ReleaseManager {
       this.#pid = undefined; state.running = false;
       const failure = await referenceFailure(references);
       if (failure) throw new Error(failure);
+      const issue = code !== 0 && !this.#stopped && await environmentFailure(state.output);
+      if (issue) throw issue;
       if (code !== 0 || this.#stopped) { state.ok = false; state.result = this.#stopped ? 'You stopped this.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The command failed.'; return; }
       // The file may carry the build number in its name: accept the configured path or the last line the command printed.
       const printed = state.output.split('\n').map(line => line.trim()).filter(Boolean).at(-1) ?? '';
@@ -537,7 +547,10 @@ export class ReleaseManager {
         try { await safePath(root, relative(root, candidate)); const info = await stat(candidate); if (info.isFile()) { state.file = candidate; state.ok = true; await atomicWrite(await this.#filesPath(id), JSON.stringify([...(await this.#files(id)).filter(entry => entry.file !== candidate), { name, file: candidate, build: state.build, at: new Date().toISOString() }], null, 2)).catch(() => {}); this.#sizes.delete(id); state.result = `Made ${candidate.split('/').at(-1)} (${Math.max(1, Math.round(info.size / 1048576))} MB) from build ${state.build || 'unknown'}.`; return; } } catch {}
       }
       state.ok = false; state.result = `The command finished but ${item.file} was not there.`;
-    }, async reason => { state.output = reason; await record(); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(() => { this.#pid = undefined; return record().catch(() => {}); }));
+    }, async reason => { state.output = reason; await record(); }).catch(error => {
+      noteEnvironment(this.store, 'Release ' + id, error);
+      state.running = false; state.ok = false; state.result = (error as Error).message;
+    }).finally(() => { this.#pid = undefined; return record().catch(() => {}); }));
     return state;
     } finally { this.#starting = false; started(); this.#startup = undefined; }
   }

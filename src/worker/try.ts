@@ -1,3 +1,4 @@
+import { Environment, environmentFailure, noteEnvironment, preflight } from './environment.ts';
 import { cacheRetryTracker, xcodeCacheRun } from './xcode-cache.ts';
 import { detectBuildGate, setupSource } from '../core/repositories.ts';
 import { registerCleanupStop, removeCopy, temporaryCopy } from './cleanup.ts';
@@ -441,6 +442,7 @@ export class TryManager {
       const launchTree = snapshot && needsLaunchInstall(task, ctx.value.target) ? snapshot.tree : undefined;
       const previousInstall = launchTree && target ? await simulatorTarget(target, cwd) : undefined;
       signal.throwIfAborted();
+      await preflight(cwd, cache.command, [], cache.env, undefined, { store: this.store, root: copy, log: line => this.store.changes.emit('warning', line) });
       const cleanup = await commandCleanup({ store: this.store, root: copy, log: async line => {
         ctx.buffer += '\n' + line + '\n';
         await appendFile(ctx.value.log!, '\n' + line + '\n');
@@ -483,13 +485,19 @@ export class TryManager {
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
       child.stdout.on('data', output); child.stderr.on('data', output);
       child.on('error', error => output(error.message));
-      ctx.done = new Promise<void>(resolve => child.once('close', code => {
+      ctx.done = new Promise<void>(resolve => child.once('close', async code => {
         clearTimeout(ctx.timer); writer.end();
         counter?.flush();
         if (counter) ctx.value.issues = counter.issues;
         if (verification) ctx.controller.abort();
         const exit = code ?? 1;
         ctx.value.running = false; ctx.value.exit = exit;
+        const issue = exit && !ctx.stopping && await environmentFailure(ctx.buffer);
+        if (issue) {
+          noteEnvironment(this.store, 'Try it ' + ctx.id, issue);
+          ctx.value.step = issue.message;
+          ctx.buffer += '\n' + issue.message;
+        }
         finishDevices(ctx.value.devices, ctx.stopping ? 'The run was stopped.' : 'Open Watch the build for details.');
         ctx.value.duration_ms = Math.max(0, (ended ?? Date.now()) - (tracker?.retriedAt ?? started));
         if (ctx.value.verification === 'waiting') ctx.value.verification = ctx.stopping ? undefined : 'failed';
@@ -511,7 +519,7 @@ export class TryManager {
             await this.#recordBuild(ctx, ok ? 'ok' : 'failed');
           }
           const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
-          if (!ctx.stopping) ctx.value.step = ctx.value.exit === 0 ? 'Done'
+          if (!ctx.stopping && !issue) ctx.value.step = ctx.value.exit === 0 ? 'Done'
             : ctx.value.build_failure && !failure ? 'Build failed' : 'Failed: ' + reason;
           await this.#save(ctx);
           if (launchTree && !ctx.stopping && !failure) {
@@ -562,7 +570,8 @@ export class TryManager {
         if (!signal.aborted) {
           resume();
           const message = error instanceof Error ? error.message : String(error);
-          ctx.value.step = 'Failed: ' + (message.trim().split('\n').find(Boolean) || 'Preparation failed.').slice(0, 500);
+          noteEnvironment(this.store, 'Try it ' + ctx.id, error);
+          ctx.value.step = error instanceof Environment ? message : 'Failed: ' + (message.trim().split('\n').find(Boolean) || 'Preparation failed.').slice(0, 500);
           ctx.buffer += (ctx.buffer ? '\n' : '') + message;
           ctx.value.running = false; ctx.value.exit = 1;
           finishDevices(ctx.value.devices, 'Open Watch the build for details.');

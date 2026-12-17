@@ -13,6 +13,7 @@ import { ForemanStore } from '../src/core/index.ts';
 import { createServer } from '../src/server/app.ts';
 import { Worker } from '../src/worker/index.ts';
 import { TryManager } from '../src/worker/try.ts';
+import { problems } from '../src/worker/environment.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
 import { macBusy, smokeTimeoutUnderLoad } from '../src/server/smoke-gate.ts';
 import { smokeTest } from '../src/server/smoke.ts';
@@ -366,6 +367,23 @@ process.exit(fs.existsSync(${JSON.stringify(failure)}) ? 1 : 0);
   assert.equal(installed.notifier, 'false');
   assert.equal(exits, fails ? 0 : 1);
   if (fails) { assert.equal(updater.view().state, 'blocked'); assert.match(updater.view().message!, /Dependency installation failed.*npm ci --ignore-scripts.*before restarting/); }
+});
+
+test('a missing Node during the start-up check waits and retries without opening a repair', async t => {
+  const f = await fixture(t);
+  await f.change('src/ui/first.js');
+  const running = process.execPath, removed = '/opt/homebrew/Cellar/node/0.0.0/bin/node';
+  t.after(() => { process.execPath = running; });
+  f.updater.options.smoke = async () => { process.execPath = removed; throw new Error('spawn ' + removed + ' ENOENT'); };
+  const waiting = await f.updater.check('landed');
+  process.execPath = running;
+  assert.equal(waiting.state, 'waiting');
+  assert.match(waiting.message!, /Waiting on the Mac: .*Node/);
+  assert.match(problems(f.store, [])[0].message, /start-up check.*Node/);
+  assert.equal((await f.store.listTasks()).length, 0);
+  f.updater.options.smoke = async () => {};
+  assert.equal((await f.updater.check('smoke-retry')).state, 'applied');
+  assert.deepEqual(problems(f.store, []), []);
 });
 
 test('failed smoke check keeps the live checkout and keeps one open repair', async t => {

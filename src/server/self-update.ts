@@ -12,6 +12,7 @@ import type { ForemanStore } from '../core/index.ts';
 import { git } from '../worker/git.ts';
 import { CandidateCrash, installSmokeDependencies, SmokeNotRun, smokeTest } from './smoke.ts';
 import { macBusy, oldCopyTimeout, SmokeRetry, waitingForMac } from './smoke-gate.ts';
+import { Environment, environmentFailure, noteEnvironment } from '../worker/environment.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 import type { RunningCheck } from '../worker/build-queue.ts';
 
@@ -265,7 +266,14 @@ export class SelfUpdate {
       try {
         if (previousFailure) throw new Error(previousFailure.error);
         await this.#smoke(state, files.includes('package-lock.json'));
+        noteEnvironment(this.store, 'Foreman start-up check', undefined);
       } catch (error: any) {
+        const issue = error instanceof Environment ? error : await environmentFailure(error.message ?? '');
+        if (issue) {
+          delete state.smoke;
+          noteEnvironment(this.store, 'Foreman start-up check', issue);
+          return await this.#waitForSmoke(state, checkout, issue.message);
+        }
         if (error instanceof SmokeNotRun) {
           return this.#waitForSmoke(state, checkout, this.#smokeRetry.notRun());
         }

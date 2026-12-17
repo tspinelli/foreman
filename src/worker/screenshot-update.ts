@@ -1,3 +1,4 @@
+import { Environment } from './environment.ts';
 import { execFile } from 'node:child_process';
 import { copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -190,6 +191,10 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
           }
         }
       } catch (cleanup) { inspect = true; reason += '. Could not restore the task copy: ' + firstLine(cleanup); }
+      if (error instanceof Environment && !inspect) {
+        await host.save(ctx, current => ({ ...current, snapshot_update: undefined }));
+        throw error;
+      }
       return stopScreenshots(host, ctx, gate.key, reason, activeLog, inspect);
     }
 }

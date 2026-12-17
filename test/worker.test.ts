@@ -22,6 +22,9 @@ import { machineJobs } from '../src/worker/machine-jobs.ts';
 import { admitLight, setMachineReader } from '../src/worker/machine.ts';
 import { admitTaskStarts, finishTaskStart } from '../src/worker/task-shadow.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
+import { processProbes } from '../src/worker/process-cleanup.ts';
+import { Environment } from '../src/worker/environment.ts';
+import { jobScope, type Job } from '../src/worker/job-needs.ts';
 import { idleSchedulerReading } from './process-fixture.ts';
 
 test('scenario: release launch runs last, gets one fix round, then Accept anyway lands it', async t => {
@@ -1602,15 +1605,76 @@ test('scenario: an ordered suggestion waits for landing and asks for approval ev
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan']);
 });
 
-test('scenario: a busy test server port stops at Try again without a fix round', async t => {
+test('scenario: an environment failure at push waits and resumes landing without another coding turn', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-qu', 'origin', 'main');
+  await f.start();
+  const ready = await f.state('ready');
+  const run = jobScope.run.bind(jobScope);
+  let pushes = 0;
+  t.mock.method(jobScope, 'run', (job: Job, work: () => unknown) => {
+    if (job.store === f.store && job.kind === 'push' && ++pushes === 1) {
+      throw new Environment({ message: 'Foreman cannot run Node. Restore Node 26 and restart Foreman.' });
+    }
+    return run(job, work);
+  });
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const stopped = await until(async () => {
+    const task = await f.store.getTask(ready.id);
+    return (task.worker?.environment || task.state === 'stuck') && task;
+  });
+  assert.equal(stopped.state, 'landing');
+  assert.match(stopped.worker.environment.message, /cannot run Node/);
+  await f.store.updateTask(ready.id, task => { task.worker!.environment!.until = 0; return task; });
+  const done = await f.state('done');
+  assert.equal(pushes, 2);
+  assert.equal(f.git('--git-dir=' + remote, 'rev-parse', 'main'), done.landed_commit);
+  assert.equal((await f.store.readRuns(ready.id)).filter(run => run.step === 'code').length, 1);
+});
+
+test('scenario: a busy test server port stops at Try again without a fix round', async t => {
+  let held = true;
+  t.mock.method(processProbes, 'listeners', async (port: number) => held && port === 4390 ? [99999999] : []);
+  const f = await fixture(t, 'Fix answer.js', true);
+  // The coding turn recovers from the same port problem before the tests encounter it again.
+  await f.store.updateTask(f.task.id, task => ({ ...task, worker: {
+    epoch: 'retry', spent_ms: 0, tokens: 0, environment_retry: 'Port 4390 is busy. Stop the server using it.',
+  } }));
   await f.store.saveProject({ checks: [], gates: { tests: "printf '%s\\n' 'ok 1 - saved an answer' '[help-demo] Port 4390 is in use' '  at startup (help.js:10)'; exit 1" } }, 'trial');
   await f.start();
-  const stopped = await f.state('stuck');
+  const stopped = await until(async () => {
+    const task = await f.store.getTask(f.task.id);
+    return task.worker?.environment && task;
+  });
   const gate = stopped.gates.find((gate: Gate) => gate.key === 'tests');
-  assert.match(stopped.needs_you_reason, /^The check itself couldn't run: port 4390 is already in use/);
-  assert.equal(gate.status, 'failed');
+  assert.equal(stopped.state, 'checking');
+  assert.match(stopped.worker.environment.message, /Port 4390 is busy/);
+  assert.equal(gate.status, 'pending');
   assert.equal(gate.rounds, 0);
-  assert.doesNotMatch(gate.detail, /new problems|at startup/);
+  assert.equal(stopped.tests_spent_ms ?? 0, 0);
+  held = false;
+  await f.store.saveProject({ checks: [], gates: { tests: 'true' } }, 'trial');
+  await f.store.updateTask(f.task.id, task => { task.worker!.environment!.until = 0; return task; });
+  assert.equal((await f.state('ready')).worker?.environment_retry, undefined);
   assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
+});
+
+test('scenario: a checking task whose copy cannot be recreated waits on the Mac', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.start();
+  const ready = await f.state('ready');
+  // A regular file in the folder path makes git worktree add fail.
+  const blocker = join(f.root, 'blocker');
+  await writeFile(blocker, 'not a folder');
+  await f.store.updateTask(ready.id, task => ({ ...task, state: 'checking', worktree: join(blocker, ready.id) }));
+  const stopped = await until(async () => {
+    const task = await f.store.getTask(ready.id);
+    return (task.worker?.environment || task.state !== 'checking') && task;
+  });
+  assert.equal(stopped.state, 'checking');
+  assert.equal(stopped.worker.environment.folder, join(blocker, ready.id));
+  assert.match(stopped.worker.environment.message, /task folder is missing/);
+  assert.ok(!(await f.store.readEvents(ready.id)).some(event => event.type === 'setup-failed'));
 });

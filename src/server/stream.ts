@@ -58,6 +58,7 @@ export class LiveStream {
     if (change.chat) { this.#broadcast('chat', change.chat); return; }
     if (change.activity) { this.#showActivity(change.activity.id, change.activity.text, change.activity.wait_kind); return; }
     const { taskId: id, project, event, path } = change;
+    if (path === this.#store.root) return this.refreshOverview();
     if (id) {
       const file = relative(this.#store.root, path);
       const detailOnly = event?.type === 'activity' || /^projects\/[^/]+\/tasks\/[^/]+\/(?:attachments(?:\/|$)|runs\/\d+\/(?:prompt\.md|transcript\.jsonl)$)/.test(file);

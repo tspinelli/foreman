@@ -1,3 +1,4 @@
+import { preflight } from './environment.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -58,6 +59,7 @@ export async function stageCommand(
 }
 
 export async function landingCommand<T>(store: ForemanStore, task: string, operation: 'merge' | 'push' | 'fetch', run: () => Promise<T>, scope?: { project: string; branch: string }) {
+  await preflight((await store.getTask(task)).worktree ?? store.root);
   const command = randomUUID(), start = new Date().toISOString();
   const record = (t: string, type: string, text: string, status?: 'passed' | 'failed') =>
     store.appendEvent(task, { t, type, text, data: { command, operation, status } })

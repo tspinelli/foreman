@@ -1,0 +1,10 @@
+Error: spawn /opt/homebrew/Cellar/node/26.0.0/bin/node ENOENT
+The git history tool did not start. Foreman could not start it.
+Error: browserType.launch: Executable doesn't exist at /Users/example/Library/Caches/ms-playwright/webkit-2287/pw_run.sh
+[help-demo] Port 4390 is in use
+Error: listen EADDRINUSE: address already in use :::4390
+Usage limit reached
+Provider is paused
+spawn /opt/homebrew/Cellar/node/26.13.1_2/bin/node ENOENT
+Error: http://localhost:3000 is already used, make sure that nothing is running on the port/url or set reuseExistingServer:true in config.webServer.
+Error: Timed out waiting 60000ms from config.webServer.

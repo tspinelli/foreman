@@ -1,3 +1,4 @@
+import { Environment, noteEnvironment } from '../worker/environment.ts';
 import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from '../worker/busy-port.ts';
 import { withHeavy } from '../worker/machine.ts';
 import { homedir } from 'node:os';
@@ -238,7 +239,10 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
       }
       if (!commandSignal!.aborted && !result.exit) return { ...item, status: 'pass', detail: 'The command passed.' };
       return { ...item, status: 'fail', detail: commandSignal!.aborted ? 'The check exceeded 20 seconds.' : 'The command failed.', output: errorDetail(result.output.trim().split('\n').at(-1) || ''), fix: 'Review this extra check in Project settings and try again.' };
-    } catch { return { ...item, status: 'fail', detail: 'The extra check could not run.', fix: 'Check the project folder and the command in Project settings.' }; }
+    } catch (error) {
+      noteEnvironment(store, 'Release check for ' + project.id, error);
+      if (error instanceof Environment) return { ...item, status: 'fail', detail: error.message };
+      return { ...item, status: 'fail', detail: 'The extra check could not run.', fix: 'Check the project folder and the command in Project settings.' }; }
   };
   const [remoteLine, diskLine, command, extras, { state }] = await Promise.all([remote(), disk(), releaseCommand(project.release || '', cwd), Promise.all((project.release_checks ?? []).map(extra)), view]);
   const pending = state?.ok && state.unpushed;

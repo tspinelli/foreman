@@ -1,3 +1,5 @@
+import { Environment, preflight, environmentFailure, requirements, signature, verifyToolFailure } from './environment.ts';
+import { playwrightTimeout } from './busy-port.ts';
 import { nodeExecutable, NodeRuntimeRemoved, removedNodeHelper } from '../core/node-runtime.ts';
 import { sandboxReport } from '../core/decision.ts';
 import type { ForemanStore } from '../core/index.ts';
@@ -66,7 +68,7 @@ export function classifyFailure(value: unknown): Pause | undefined {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
   if (!text) return;
   const kind = /authentication_failed|not (?:logged|signed) in|please (?:run \/login|log in|sign in)|sign in again|unauthorized|invalid.*(?:auth|token)|requires? authentication|401\b/i.test(text) ? 'auth' :
-    /(?:usage|rate|subscription)[_ -]?limit|limit (?:has been |was )?reached|too many requests|429\b|out of (?:usage|credits)|hit your limit/i.test(text) ? 'limit' : undefined;
+    /(?:usage|rate|subscription)[_ -]?limit|limit (?:has been |was )?reached|provider (?:is )?paused|too many requests|429\b|out of (?:usage|credits)|hit your limit/i.test(text) ? 'limit' : undefined;
   if (!kind) return;
   const obj = typeof value === 'object' && value ? value as any : {};
   const reset = obj.resets_at ?? obj.resetsAt ?? obj.reset_at ?? obj.retry_at ?? obj.reset_time ?? text.match(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/)?.[0];
@@ -107,6 +109,7 @@ function commandActivity(command: string, cwd: string, root: string): Activity {
 
 /** Unknown messages are deliberately ignored; raw lines are always retained by runAgent. */
 export class EventParser {
+  supplied: string[] = [];
   allowance?: ReturnType<typeof claudeReading>;
   agent: Agent;
   cwd: string;
@@ -218,6 +221,11 @@ export async function runProcess(command: string, args: string[], options: {
   onExit?: (at: number) => void;
 }): Promise<{ exit: number; output: string }> {
   if (options.signal.aborted) throw options.signal.reason;
+  const script = command === '/bin/sh' && args[0] === '-c' && args[1];
+  if (script) {
+    await preflight(options.cwd, script, [], options.env, undefined, options.cleanup);
+    options.signal.throwIfAborted();
+  }
   let cleanupOutput = '';
   const cleanup = options.cleanup && await commandCleanup({ ...options.cleanup, log: async line => {
     const text = '\n' + line + '\n';
@@ -242,6 +250,25 @@ export async function runProcess(command: string, args: string[], options: {
     const owned = cleanup?.attach(child);
     const measured = trackJob(child, options.job);
     let output = ''; let spawnError: Error | undefined;
+    const supplied = [command, invocation.command];
+    let issue: ReturnType<typeof signature>;
+    let timedOut = false;
+    const capture = (write?: (chunk: string) => void) => {
+      let partial = '';
+      return (chunk: string) => {
+        output = (output + chunk).slice(-65536);
+        if (script && !issue) {
+          const lines = (partial + chunk).split('\n');
+          partial = lines.pop()!.slice(-4096);
+          if (lines.length) {
+            const text = lines.join('\n');
+            issue = signature(text, supplied, options.cwd);
+            timedOut ||= playwrightTimeout.test(text);
+          }
+        }
+        write?.(chunk);
+      };
+    };
     let metadata = Promise.resolve();
     let closed = false;
     let finishRunning: (() => void) | undefined;
@@ -277,8 +304,8 @@ export async function runProcess(command: string, args: string[], options: {
       metadata.catch(error => { spawnError = error; child.stdin.destroy(); stop(); });
     });
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => { output = (output + chunk).slice(-65536); options.stdout?.(chunk); });
-    child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
+    child.stdout.on('data', capture(options.stdout));
+    child.stderr.on('data', capture(options.stderr));
     child.on('error', error => { spawnError = error; });
     child.stdin.on('error', () => {}); if (!options.onSpawn && !marker) child.stdin.end(input);
     child.on('close', code => {
@@ -291,8 +318,14 @@ export async function runProcess(command: string, args: string[], options: {
         } else if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer);
         else if (options.sweepGroup) await killed;
         await measured;
-        if (spawnError) reject(spawnError); else resolve({ exit: options.cleanup && options.signal.aborted ? 1 : code ?? 1, output: output + cleanupOutput });
-      });
+        if (spawnError) return reject(spawnError);
+        if (script && code !== 0 && !options.signal.aborted) {
+          const failure = await environmentFailure(output, supplied, options.cwd, issue);
+          if (failure) return reject(failure);
+          if (timedOut || playwrightTimeout.test(output)) await requirements(options.cwd, script, env, true, options.cleanup);
+        }
+        resolve({ exit: options.cleanup && options.signal.aborted ? 1 : code ?? 1, output: output + cleanupOutput });
+      }).catch(reject);
     });
   }).finally(() => { activeCommands--; git?.untrack(); });
 }
@@ -352,6 +385,7 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   activeRuns++;
   try {
     options.onAdmitted?.();
+    await preflight(options.cwd, undefined, [], undefined, store && { store, agent: options.agent, executable: options.executable });
     await cliAdmission.check?.(options.agent);
     const result = await executeAgent(options);
     if (!admissionSignal.aborted) await finish?.({
@@ -689,7 +723,10 @@ async function executeAgent(options: {
   const command = options.executable?.command;
   const agentNode = command === process.execPath;
   const executable = agentNode ? helperNode : command ?? options.agent;
+  parser.supplied = [executable, helperNode, ...(reference.sqlite ? [reference.sqlite.command] : [])];
   try {
+    const files = options.agent === 'codex' && (research || alsoRead.length) ? { command: helperNode, args: fileArgs } : claudeFiles;
+    await preflight(options.cwd, undefined, [reportGit, files, reference.sqlite]);
     result = await runProcess(executable, [...options.executable?.args ?? [], ...args], {
       job: agentJob(options), sweepGroup: probes, env: probeGit ? { ...subscriptionEnvironment(), ...await probeGitEnvironment(probeGit) } : undefined,
       cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn, onRunning: options.onRunning,
@@ -697,9 +734,21 @@ async function executeAgent(options: {
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
+    if (!options.signal.aborted && !parser.pause && (removedHelper || result.exit && stderr)) {
+      const missing = await environmentFailure(stderr + '\n' + parser.error, parser.supplied, options.cwd);
+      if (missing) throw missing;
+    }
+    if (!removedHelper && !parser.pause && !options.signal.aborted) {
+      const failure = parser.error || (parser.final?.includes('"sandbox_blocked"') ? parser.final : result.exit ? stderr : '');
+      if (failure) await verifyToolFailure(failure, options.cwd, [reportGit, files, reference.sqlite]);
+    }
   } catch (error) {
+    if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const missing = await environmentFailure(error.message, parser.supplied, options.cwd);
+      if (missing) throw missing;
+    }
     if (agentNode && removedNodeHelper(executable, error)) removedHelper = true;
-    if (removedHelper) throw new NodeRuntimeRemoved();
+    if (removedHelper && !(error instanceof Environment)) throw new NodeRuntimeRemoved();
     throw error;
   } finally {
     clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt);

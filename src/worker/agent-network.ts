@@ -1,3 +1,5 @@
+import { MissingProvider } from './providers.ts';
+import { Environment, environmentFailure, repeated } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Agent, RunReceipt, Task } from '../core/index.ts';
@@ -39,8 +41,9 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
       charged += parent.spent - before;
     };
   };
-  const refundAttempt = (exit = -1) => {
+  const refund = (exit = -1) => {
     receipt.exit = exit || 1;
+    if (ctx.teamTurn) parent.tokens -= ctx.tokens - tokens;
     ctx.tokens = tokens;
     parent.spent -= charged;
     if (ctx.controller.signal.reason instanceof BudgetStop) ctx.controller = new AbortController();
@@ -48,10 +51,7 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
     delete receipt.budget_epoch;
     delete receipt.fix_gate;
     delete receipt.fix_round;
-  };
-  const refund = (agent: Agent, snapshot: string, cause: unknown, exit?: number) => {
-    refundAttempt(exit);
-    throw new NetworkInterruption(agent, snapshot, cause);
+    charged = 0;
   };
   return {
     onRunning,
@@ -60,16 +60,29 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
       ctx.tokens = tokens + receipt.tokens.input - receipt.tokens.cached + receipt.tokens.output;
       if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
     },
-    async run<T extends { exit: number; parser: { error: string; pause?: unknown } }>(agent: Agent, snapshot: string, run: () => Promise<T>) {
+    async run<T extends { exit: number; parser: { error: string; pause?: unknown; final?: string; supplied?: string[]; cwd?: string } }>(agent: Agent, snapshot: string, run: () => Promise<T>) {
       let result: T;
       try { result = await run(); }
       catch (error) {
-        if (canRefund() && error instanceof NodeRuntimeRemoved) refundAttempt();
-        if (canRefund() && interrupted(error instanceof Error ? error.message : String(error))) refund(agent, snapshot, error);
+        if (error instanceof Environment && repeated(task, error)) throw new Error(error.issue.message);
+        if (canRefund() && (error instanceof Environment || error instanceof MissingProvider || error instanceof NodeRuntimeRemoved)) refund();
+        else if (!ctx.teamTurn && canRefund() && interrupted(error instanceof Error ? error.message : String(error))) {
+          refund();
+          throw new NetworkInterruption(agent, snapshot, error);
+        }
         throw error;
       }
-      if (canRefund() && !result.parser.pause && (result.exit || result.parser.error) && interrupted(result.parser.error))
-        refund(agent, snapshot, new Error(result.parser.error || 'The agent exited before finishing.'), result.exit);
+      if (canRefund()) {
+        const { error, final, pause } = result.parser;
+        const failure = await environmentFailure(error || (final?.includes('"sandbox_blocked"') ? final : ''), result.parser.supplied, result.parser.cwd);
+        if (failure && !pause && repeated(task, failure)) return result;
+        if (pause || failure) refund(result.exit);
+        if (failure && !pause) throw failure;
+        if (!ctx.teamTurn && !pause && (result.exit || error) && interrupted(error)) {
+          refund(result.exit);
+          throw new NetworkInterruption(agent, snapshot, new Error(error || 'The agent exited before finishing.'));
+        }
+      }
       return result;
     },
   };

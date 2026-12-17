@@ -1,3 +1,4 @@
+import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
 import { fixGate, checkLane, recordWeakening, verify, unrunNote } from './verify.ts';
@@ -358,6 +359,7 @@ export class Worker {
       for (const task of taskStartOrder(tasks)) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
+        if (task.worker?.environment && await waitingOnMac(this.store, task)) continue;
         if (this.#nodeRestartWait.has(task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for Foreman to restart after Node was upgraded.'); continue; }
         if (waitingForFeatureUpdate(task, tasks)) continue;
         const landingWait = landingQueue.wait(task);
@@ -712,6 +714,16 @@ export class Worker {
     const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, testsSpent: current.tests_spent_ms ?? 0, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx); taskShadow(this.store, current, 'start', 'The worker admitted the task.');
     ctx.promise = runTaskStart(this.store, current, () => this.#flow(ctx)).catch(async error => {
+      if (error instanceof Environment && repeated(await this.store.getTask(ctx.id), error)) error = new Error(error.issue.message);
+      if (error instanceof Environment && !ctx.controller.signal.aborted) {
+        await this.#save(ctx, task => {
+          for (const gate of task.gates ?? []) if (gate.status === 'running') gate.status = 'pending';
+          task.worker!.environment = { ...error.issue, until: Date.now() + 30_000 };
+          return task;
+        });
+        await this.store.activity(ctx.id, error.message, true, 'machine');
+        return;
+      }
       if (error instanceof Paused || error instanceof Interrupted) return;
       try {
         const latest = await this.store.getTask(ctx.id);
@@ -822,6 +834,8 @@ export class Worker {
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
     const project = storyProject(await this.store.getProject(task.project), task);
+    await preflight(this.store.root);
+    await taskFolder(project, task, ctx.controller.signal, this.store);
     const attempt = task.snapshot_update;
     if (attempt?.state === 'started') {
       // The artifact list is written immediately before commit. Recover that commit or drop the uncommitted evidence.
@@ -901,7 +915,7 @@ export class Worker {
             findings = revised.unresolved;
           }
         } catch (error) {
-          if (error instanceof NodeRuntimeRemoved || ctx.controller.signal.aborted || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
+          if (error instanceof NodeRuntimeRemoved || ctx.controller.signal.aborted || error instanceof Paused || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
           failure = planCheckFallback(error);
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
@@ -970,7 +984,7 @@ export class Worker {
         await this.#prepareTaskCopy(ctx, project, task);
         await this.#prepareNpm(ctx, project, task);
       } catch (error) {
-        if (error instanceof Interrupted) throw error;
+        if (error instanceof Interrupted || error instanceof Paused) throw error;
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
         const reason = `Couldn't get the project ready: ${preparationErrorLine(error)}.`;
         await this.#event(ctx.id, 'setup-failed', reason);
@@ -1343,7 +1357,12 @@ export class Worker {
           receipt.exit = result.exit;
           throw new ReadOnlyToolsUnavailable('Codex cannot read the task copy in read-only mode.');
         }
-        earlier = { ...receipt.tokens }; return result;
+        if (task.worker?.environment_retry) {
+          clearEnvironmentRetry(task);
+          await this.#save(ctx, clearEnvironmentRetry);
+        }
+        earlier = { ...receipt.tokens };
+        return result;
       };
       outcome = probes ? await withResearchProbes({ store: this.store, event: this.#event.bind(this) }, task, receipt, ctx.controller.signal,
         probeReadOnly => researchTurns(project.research_web !== false, prompt, turnInterrupt.signal, turn => run({ ...turn, probeReadOnly }), text => this.store.activity(ctx.id, text, true))) : await run();

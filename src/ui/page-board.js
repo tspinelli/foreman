@@ -74,6 +74,7 @@ export const home = {
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
       patch(host, `
+        ${o.environment?.length ? `<div class="card notice tone-wait" role="status"><a href="/machine">Waiting on the Mac: ${esc([...new Set(o.environment.map(row => row.message))].join(" "))} Open Machine for fixes.</a></div>` : ""}
         ${upgradeNotices(o.cli_updates)}
         ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id) }, now)}
         ${lowRiskBoard(o.low_risk)}

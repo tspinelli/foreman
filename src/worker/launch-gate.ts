@@ -1,3 +1,4 @@
+import { Environment } from './environment.ts';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { appendFile, cp, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
@@ -283,7 +284,7 @@ export async function runLaunchGate(host: LaunchHost, ctx: Context, project: Pro
   } catch (error) {
     signal.throwIfAborted();
     if (decided) return decided;
-    if (error instanceof ReferenceError) throw error;
+    if (error instanceof ReferenceError || error instanceof Environment) throw error;
     return skipped(unavailable(explain(error)));
   } finally {
     releaseApp?.();

@@ -8,6 +8,7 @@ import { lowRiskDigest, lowRiskRoutes } from './low-risk.ts';
 import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
+import { Environment, problems, repair } from '../worker/environment.ts';
 import { machinePage } from './machine-page.ts';
 import { batteryNotice } from '../worker/power-watch.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
@@ -255,7 +256,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
     const battery = batteryNotice(store), nodeWarning = nodeHealthCheck.message();
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, low_risk: lowRiskDigest(tasks, new Date(now)),
+    return { ...overview, ...staged, environment: problems(store, tasks), low_risk: lowRiskDigest(tasks, new Date(now)),
       scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false,
       task_notices: await taskNotices(store),
       notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
@@ -343,12 +344,16 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/machine/repair' && method === 'POST') {
+      await repair(store, (await body(req)).id);
+      return send(res, { ok: true });
+    }
     if (path === '/api/machine/page' && method === 'GET') {
       const [page, reading, warnings] = await Promise.all([machinePage(store), readMachine(), alerts.view()]);
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
       })));
-      return send(res, { ...page, cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
+      return send(res, { ...page, environment: problems(store, await store.listTaskSummaries(undefined, task => task)), cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
         prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings, cli_updates: cliUpdates.view(),
         node_warning: nodeHealthCheck.message(), node_restarts: await nodeHealthCheck.history() });
     }
@@ -1144,6 +1149,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (mutation) activeRequests++;
     void route(req, res).finally(() => { if (mutation) activeRequests--; }).catch(error => {
       if (res.headersSent) { res.destroy(); return; }
+      if (error instanceof Environment) error = new ForemanError(error.message, 409);
       const expected = error instanceof ForemanError;
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.', fix: expected ? error.fix : undefined }, expected ? error.status : 500);
     });

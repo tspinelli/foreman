@@ -1,3 +1,4 @@
+import { environmentFailure, noteEnvironment } from './environment.ts';
 import { isSelfRepo, postNotice } from '../core/task-notices.ts';
 import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from './busy-port.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
@@ -89,6 +90,8 @@ function tapFailureKey(text: string) {
 }
 
 export async function reportSuiteFailure(store: ForemanStore, project: Project, commit: string, detail: string, source: 'Nightly' | 'Pre-release', signal: AbortSignal) {
+  const issue = await environmentFailure(detail);
+  if (issue) throw issue;
   const tasks = await store.listTasks(project.id);
   const title = source + ' tests failed';
   const key = tapFailureKey(detail);
@@ -150,6 +153,7 @@ export class NightlySuite {
       } catch (error) {
         if (signal.aborted) return;
         await atomicWrite(receipt, day);
+        noteEnvironment(store, 'Nightly tests for ' + project.id, error);
         store.changes.emit('warning', 'Nightly tests for ' + project.id + ': ' + (error as Error).message);
       }
     }

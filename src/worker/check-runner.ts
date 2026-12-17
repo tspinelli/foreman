@@ -1,3 +1,4 @@
+import { clearEnvironmentRetry, Environment, repeated } from './environment.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
 import { cacheRetryTracker, simulatorCommand, xcodeCacheRun } from './xcode-cache.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
@@ -8,7 +9,7 @@ import { prepareCopy, buildDirectory, inspectPreparation } from './preparation.t
 import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
-import { appendFile, rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
+import { rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
@@ -22,7 +23,7 @@ import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { launchOutput } from './launch-gate.ts';
-import { checkEnvironment, namedFailures, retryPortCheck, serverFailure } from './busy-port.ts';
+import { checkEnvironment, namedFailures, serverFailure } from './busy-port.ts';
 import { inFolder } from './process-cleanup.ts';
 
 interface CheckHost {
@@ -35,7 +36,10 @@ interface CheckHost {
 
 export const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 
-export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, appendLog = false) {
+export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>) {
+  let charged = 0;
+  const parent = ctx.parallelParent ?? ctx;
+  const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
   let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
   const budgetedTests = testsGate && origin === 'task-check';
@@ -60,8 +64,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const buildDir = await buildDirectory(host.store, project);
   if (log) await mkdir(dirname(log), { recursive: true });
   const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
-  const offset = log && appendLog ? (await stat(log)).size : 0;
-  const file = log ? await open(log, appendLog ? 'a' : 'w') : undefined;
+  const file = log ? await open(log, 'w') : undefined;
   let writes = Promise.resolve();
   const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
   try {
@@ -125,7 +128,14 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, cache.command, {
       cleanup: { store: host.store, root: copy, log: line => host.event(ctx.id, 'process-cleanup', line) },
       cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
-      stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests),
+      stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
+        const stop = timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests)();
+        return () => {
+          const before = parent[field];
+          stop();
+          charged += parent[field] - before;
+        };
+      },
       onExit: at => { commandEnded = at; },
       env: { ...cache.env, FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
       onSpawn: async pid => {
@@ -146,6 +156,11 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
     if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
+    if (error instanceof Environment) {
+      if (repeated(task, error)) throw new Error(error.issue.message);
+      parent[field] -= charged;
+      throw error;
+    }
     if (error instanceof MachineStillBusy && origin === 'task-check') throw error;
     const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
     if (error instanceof ReferenceError) throw error;
@@ -171,13 +186,14 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
         await host.save(ctx, task => {
           if (ctx.parallelParent) task.worker!.verify_processes = task.worker!.verify_processes?.filter(process => process.pid !== processPid);
           else delete task.worker!.process;
+          if (result) clearEnvironmentRetry(task);
           return task;
         }).catch(() => {});
       }
     }
   }
   await host.task(ctx);
-  const text = log ? (await readFile(log)).subarray(offset).toString('utf8') : result!.output;
+  const text = log ? await readFile(log, 'utf8') : result!.output;
   if (result!.exit && isolate && node && release?.ownerTryOverlap) {
     await host.event(ctx.id, 'tests-alone-try-overlap', 'A device build from Try it was running during a failed test re-run.');
     // A failed re-run with competing work cannot be dismissed as a baseline match.
@@ -203,17 +219,15 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
       const script = retry && tests?.refreshIsolation ? tests.command : command;
       const path = retry ? log.replace(/\.log$/, '-rerun.log') : log;
       const selection = retry && tests ? { ...tests, refreshIsolation: undefined } : tests;
-      let output = await shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate);
-      if (!portRetried) {
-        const retried = await retryPortCheck(host.store, ctx.id, output, async stopped => {
-          const note = stopped.join('\n') + '\nRetrying the check once after stopping a leftover server.';
-          if (path) await appendFile(path, '\n' + note + '\n');
-          await host.event(ctx.id, 'process-cleanup', note);
-          return shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate, undefined, Boolean(path));
-        });
-        output = retried.result;
-        portRetried = retried.retried;
-      }
+      const run = () => shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate);
+      const output = await run().catch(async error => {
+        if (portRetried || !(error instanceof Environment) || !error.issue.port) throw error;
+        const { stopped } = await checkEnvironment(host.store, { busy: true, port: error.issue.port }, { retry: true, task: ctx.id });
+        if (!stopped.length) throw error;
+        portRetried = true;
+        await host.event(ctx.id, 'process-cleanup', stopped.join('\n') + '\nRetrying the check once after stopping a leftover server.');
+        return run();
+      });
       if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
       return output;
     },
@@ -313,7 +327,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     return { problems, environment: baseEnvironment(result.output, problems.length) };
   } catch (error) {
     ctx.controller.signal.throwIfAborted();
-    if (error instanceof Interrupted) throw error;
+    if (error instanceof Interrupted || error instanceof Environment) throw error;
     return { problems: [], unusable: firstLine(error) };
   } finally {
     await removeCopy(host.store, project, { worktree: path, force: true });
