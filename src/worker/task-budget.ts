@@ -4,6 +4,10 @@ import type { Context } from './index.ts';
 import { catchUp, sleptDuring } from './power-watch.ts';
 
 export class BudgetStop extends Error {}
+export class TestsTimeout extends BudgetStop {
+  started = false;
+  constructor(command: string) { super(testsBudgetStop + ' Running ' + command.slice(0, 240)); }
+}
 
 type Running = NonNullable<Context['running']>;
 const concurrent = new WeakMap<Context, Set<Running>>();
@@ -25,34 +29,39 @@ export function checkpointTestsTime(ctx: Context) {
   return ctx.testsSpent + activeTime(running(ctx).filter(run => run.tests));
 }
 
-function testsLimit(task: Task) {
+export function testsLimit(task: Task) {
   return (task.tests_budget_minutes ?? testsBudgetMinutes) * 60000;
-}
-
-export function requireTestsTime(ctx: Context, task: Task) {
-  if (checkpointTestsTime(ctx.parallelParent ?? ctx) < testsLimit(task)) return;
-  const error = new BudgetStop(testsBudgetStop);
-  ctx.controller.abort(error);
-  throw error;
 }
 
 export function budgetReason(ctx: Context, task: Task): string | undefined {
   const runs = running(ctx);
-  if (runs.some(run => run.tests) && checkpointTestsTime(ctx) >= testsLimit(task)) return testsBudgetStop;
   const work = runs.filter(run => !run.tests);
   if (task.state === 'landing' || !work.length) return;
   if (ctx.spent + activeTime(work) >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
   if (ctx.tokens >= task.budget.tokens) return 'Ran out of its token budget.';
 }
 
-export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boolean, tests = false) {
+export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boolean, tests = false, deadline?: AbortController, command = 'tests') {
   return () => {
     const parent = ctx.parallelParent ?? ctx;
     const run = { since: catchUp(), check: discardCheck !== undefined, tests };
     const jobs = ctx.parallelParent ? concurrent.get(parent) ?? new Set<Running>() : undefined;
     if (jobs) { jobs.add(run); concurrent.set(parent, jobs); }
     else ctx.running = run;
+    // Stop only this command so the gate can still report earlier failures.
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const left = testsLimit(task) - checkpointTestsTime(parent);
+      if (left > 0) timer = setTimeout(check, left);
+      else {
+        const error = new TestsTimeout(command);
+        error.started = true;
+        deadline!.abort(error);
+      }
+    };
+    if (deadline) check();
     return () => {
+      clearTimeout(timer);
       if (tests || !discardCheck?.()) {
         const reason = !ctx.controller.signal.aborted && budgetReason(parent, task);
         if (tests) parent.testsSpent += elapsed(run);

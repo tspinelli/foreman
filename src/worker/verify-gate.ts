@@ -1,5 +1,5 @@
 import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Agent, ForemanStore, Gate, Project, Task, ReviewRecord } from '../core/index.ts';
@@ -8,13 +8,14 @@ import { nativeFingerprint, nativeBuilds, nativeChange, buildGatePatterns } from
 import { buildProblems } from './build-errors.ts';
 import { gateCommand } from './config.ts';
 import { planTests, failedTestFiles, cleanTree, passedTree, parallelFiles, testDetails, type TestRun } from './related-tests.ts';
-import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, unknownBaseline } from './checks.ts';
-import { busyTestDetail, type Confirmation } from './test-isolation.ts';
+import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
+import { confirmationLimit, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { formatFindings } from '../core/review-rounds.ts';
 import { independenceText } from './reviews.ts';
 import { firstLine } from './landing.ts';
 import { releaseBlocksNewWork } from './task-shadow.ts';
-import { releaseTaskSlotWait } from './task-budget.ts';
+import { git } from './git.ts';
+import { TestsTimeout, releaseTaskSlotWait } from './task-budget.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { picturesOnly, sortFailures, updateCommands, uiFile } from './snapshots.ts';
 import { launchCommand, runLaunchGate, type LaunchShell } from './launch-gate.ts';
@@ -131,15 +132,43 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
     await prepare(ctx);
     ctx.controller.signal.throwIfAborted();
-    let tree = tests && await cleanTree(cwd, ctx.controller.signal);
-    let output = await host.runCheck(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined, gate.key === 'tests');
+    let tree = gate.key === 'tests' && await cleanTree(cwd, ctx.controller.signal);
+    const commit = tree && await git(cwd, ['rev-parse', 'HEAD'], ctx.controller.signal);
+    const runsDir = join(dirname(await host.store.taskFile(ctx.id)), 'runs');
+    const saved = gate.tests_result;
+    let partial = false;
+    let output: Awaited<ReturnType<VerifyHost['runCheck']>>;
+    const previous = commit && saved && saved.commit === commit && saved.command === command && /^\d+\/gate-tests-\d+\.log$/.test(saved.log)
+      ? await readFile(join(runsDir, saved.retried ? saved.log.replace('.log', '-rerun.log') : saved.log), 'utf8').catch(() => undefined) : undefined;
+    if (saved && previous) {
+      log = saved.log;
+      output = { exit: 1, output: previous, busy: saved.busy, detail: 'Resumed from the saved test run.',
+        load_related: saved.retried ? { retried: true, passed: false } : undefined };
+      await fail();
+    } else {
+      if (saved) await host.gateSave(ctx, gate.key, { tests_result: undefined });
+      const logPath = join(runsDir, log);
+      output = await host.runCheck(ctx, command, cwd, logPath, 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined, gate.key === 'tests')
+        .catch(async error => {
+          if (!(error instanceof TestsTimeout) || !error.started) throw error;
+          const text = await readFile(logPath, 'utf8').catch(() => '');
+          if (!namedFailures(text, [cwd]).length || serverFailure(text)) throw error;
+          await fail();
+          partial = true;
+          return { exit: 1, output: text, busy: false, detail: '' };
+        });
+      command = tests?.command ?? command;
+      if (commit && !partial && output.exit && !output.environment && !cannotRun(output.output)) {
+        await host.gateSave(ctx, gate.key, { tests_result: { commit, command, log, busy: output.busy, retried: Boolean(output.load_related?.retried) } });
+      }
+    }
     ctx.controller.signal.throwIfAborted();
-    command = tests?.command ?? command;
     loadRelated = output.load_related;
     if (output.environment) {
       const problems = namedFailures(output.output, [cwd, task.worktree!]);
       const baseline = problems.length ? await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check',
-        landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined) : undefined;
+        landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined)
+        .catch(error => { if (!(error instanceof TestsTimeout)) throw error; return undefined; }) : undefined;
       projectProblem = true;
       baseReused = baseline?.reused;
       detail = failure = environmentReport(output.environment, problems, baseline);
@@ -155,9 +184,22 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
         failure = detail;
       } else {
         const problems = problemLines(output.output, roots);
-        const baseline = await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined);
+        const failed = failedTestFiles(tests, output.output, cwd);
+        let shortcut = partial ? 'Test time ran out during the suite.' : '';
+        const baseline: Awaited<ReturnType<VerifyHost['baselineProblems']>> = shortcut ? { problems: [] } :
+          await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failed, gate.key === 'tests' ? landingCommand : undefined)
+            .catch(error => {
+              if (!(error instanceof TestsTimeout)) throw error;
+              shortcut = 'Test time ran out during the base comparison.';
+              return { problems: [] };
+            });
         baseReused = baseline.reused;
         const added = problems.filter(line => !baseline.problems.includes(line));
+        const failedTests = added.filter(line => testFailure.test(line)).length;
+        if (!shortcut && gate.key === 'tests' && (!output.busy || loadRelated?.retried) && failedTests > confirmationLimit && !picturesOnly(sortFailures(output.output))) {
+          shortcut = 'Many tests failed (' + failedTests + ').';
+        }
+        const outstanding = problems.length ? added : ['Test command exited with status ' + output.exit + '.'];
         unrelated ||= problems.length > added.length;
         if (baseline.unusable) {
           detail = baseline.unusable.startsWith("The check itself couldn't run:")
@@ -170,11 +212,20 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
             headline = failureHeadline(output.output);
           }
         } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
-          const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests');
+          const rerun: Confirmation = shortcut ? { confirmed: [], flaky: [], unconfirmed: outstanding } : await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests')
+            .catch(error => {
+              if (!(error instanceof TestsTimeout)) throw error;
+              return { confirmed: [], flaky: [], unconfirmed: outstanding };
+            });
           projectProblem = Boolean(rerun.cannotRun);
           unrelated ||= rerun.flaky.length > 0;
-          failure = rerun.confirmed.join('\n');
+          const pending = rerun.unconfirmed?.map(line => line + ' (not yet confirmed against the base)') ?? [];
+          failure = [...rerun.confirmed, ...pending].join('\n');
           detail = failure ? `${rerun.confirmed.length} new problem${rerun.confirmed.length === 1 ? '' : 's'}: ${firstLine(failure)}` : `No new problems (${problems.length - added.length} were already there before this change).`;
+          if (pending.length) {
+            detail = (shortcut || 'Test time ran out during confirmation.') + ' ' + pending.length + ' not yet confirmed against the base.';
+            failure = detail + '\n' + failure;
+          }
           if (rerun.flaky.length) detail += ` ${rerun.flaky.length} flaky, passed on re-run: ${firstLine(rerun.flaky[0])}.`;
           if (rerun.busy) detail += busyTestDetail;
           if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
@@ -227,5 +278,6 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(host.store, project, tree, true, task.id);
     }
   }
+  if (gate.key === 'tests') testFields.tests_result = undefined;
   return { gate, model, landingFix, command, event, testFields: { ...testFields, base_reused: baseReused, run_base_again: undefined }, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed };
 }

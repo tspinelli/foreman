@@ -1018,7 +1018,7 @@ test('scenario: the Tests gate keeps its active time across retries and gets its
   await f.store.updateTask(f.task.id, task => ({ ...task, tests_spent_ms: startSpent }));
   await f.start();
   const stopped = await f.state('stuck');
-  assert.equal(stopped.needs_you_reason, 'The Tests gate ran out of its time budget.');
+  assert.equal(stopped.needs_you_reason, 'The Tests gate ran out of its time budget. Running sleep 0.3');
   assert.ok(stopped.tests_spent_ms! >= startSpent + 100);
   assert.ok(stopped.worker?.result);
 

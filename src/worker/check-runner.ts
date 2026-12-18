@@ -3,7 +3,7 @@ import { clearEnvironmentRetry, Environment, repeated } from './environment.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
 import { cacheRetryTracker, simulatorCommand, xcodeCacheRun } from './xcode-cache.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
-import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
+import { TestsTimeout, testsLimit, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
 import { guardReferences, ReferenceError } from './references.ts';
 import { oncePerRun, refreshReferenceLinks, shareFiles, sharedEntries } from '../core/shared.ts';
 import { baseCheckKey, readBaseCheck, saveBaseCheck, type BaseCheckLog } from '../core/base-check-cache.ts';
@@ -45,7 +45,8 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string; incomplete?: boolean } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
   const budgetedTests = testsGate && origin === 'task-check';
-  if (budgetedTests) requireTestsTime(ctx, task);
+  const deadline = budgetedTests ? new AbortController() : undefined;
+  if (deadline && parent.testsSpent >= testsLimit(task)) throw new TestsTimeout(command);
   const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
   const landingTests = origin !== 'task-check' && Boolean(testsGate || tests?.full || isolate && node);
   const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
@@ -62,7 +63,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   let clean = false, buildStarted = 0, attemptStarted = 0, commandEnded = 0;
   let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
   const releaseAbort = new AbortController();
-  const signal = gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
+  const signal = deadline ? AbortSignal.any([ctx.controller.signal, deadline.signal]) : gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
   const buildDir = await buildDirectory(host.store, project);
   if (log) await mkdir(dirname(log), { recursive: true });
   const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
@@ -131,7 +132,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       cleanup: { store: host.store, root: copy, log: line => host.event(ctx.id, 'process-cleanup', line) },
       cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
       stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
-        const stop = timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests)();
+        const stop = timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests, deadline, command)();
         return () => {
           const before = parent[field];
           stop();
@@ -157,6 +158,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     if (!gateBuild && !afterBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Math.max(0, (commandEnded || Date.now()) - buildStarted), clean);
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+    deadline?.signal.throwIfAborted();
     if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
     if (error instanceof Environment) {
       if (repeated(task, error)) throw new Error(error.issue.message);
@@ -217,6 +219,8 @@ type CheckResult = Awaited<ReturnType<typeof retryBusyCheck>> & { detail: string
 export async function runCheck(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true, onFailure?: () => Promise<void>, testsGate = false): Promise<CheckResult> {
   try {
     let portRetried = false;
+    const taskTests = testsGate && confirmFiles && origin === 'task-check';
+    let firstFailure: Awaited<ReturnType<typeof shell>> | undefined;
     const result = await retryBusyCheck(async (retry, clearBy) => {
       const script = retry && tests?.refreshIsolation ? tests.command : command;
       const path = retry ? log.replace(/\.log$/, '-rerun.log') : log;
@@ -230,10 +234,16 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
         await host.event(ctx.id, 'process-cleanup', stopped.join('\n') + '\nRetrying the check once after stopping a leftover server.');
         return run();
       });
+      if (taskTests && !retry && output.exit) firstFailure = output;
       if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
       return output;
     },
-      ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await host.store.activity(ctx.id, reason, true, 'machine'); }, output => !portRetried && !serverFailure(output) && (!tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length))), async () => true);
+      ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await host.store.activity(ctx.id, reason, true, 'machine'); }, output => !portRetried && !serverFailure(output)
+        && (!tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length))), async () => true)
+      .catch(error => {
+        if (error instanceof TestsTimeout && firstFailure) return { ...firstFailure, load_related: undefined };
+        throw error;
+      });
     const startup = result.exit && serverFailure(result.output);
     if (startup) return { ...result, detail: '', environment: (await checkEnvironment(host.store, startup)).message };
     if (result.load_related) {
@@ -354,7 +364,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     return { problems, environment };
   } catch (error) {
     ctx.controller.signal.throwIfAborted();
-    if (error instanceof Interrupted || error instanceof Environment) throw error;
+    if (error instanceof TestsTimeout || error instanceof Interrupted || error instanceof Environment) throw error;
     return { problems: [], unusable: firstLine(error) };
   } finally {
     await removeCopy(host.store, project, { worktree: path, force: true });

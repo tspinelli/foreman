@@ -2,12 +2,14 @@ import { checkEnvironment, environmentReport, namedFailures, serverFailure } fro
 import type { IsolationEvidence } from '../core/test-isolation.ts';
 import type { Project } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
+import { TestsTimeout } from './task-budget.ts';
 import { cannotRun, problemLines } from './checks.ts';
 import { learnedRuleInEffect, recordLearnedRule, runAloneRule } from './learned-rules.ts';
 import { failedTestFiles, nodeFailures, nodeCommand, parallelFiles, testSlot, type TestRun } from './related-tests.ts';
 
 export interface Confirmation {
   confirmed: string[];
+  unconfirmed?: string[];
   flaky: string[];
   learned?: string[];
   busy?: boolean;
@@ -16,6 +18,7 @@ export interface Confirmation {
   output?: string;
 }
 
+export const confirmationLimit = 3;
 export const busyTestDetail = ' Flaky test failure while the Mac was overloaded. Foreman skipped isolation learning.';
 
 export function failedRetry(retry: { exit: number; output: string }, problems: string[]): Confirmation {
@@ -47,7 +50,14 @@ export async function confirmNodeFailures(
   const confirmed: string[] = [], passed: string[] = [], evidence: IsolationEvidence[] = [];
   let busy = false;
   for (const [index, file] of files.entries()) {
-    const retry = await run(node.retryFile?.(file) ?? nodeCommand(node, [file], true), index);
+    let retry;
+    try { retry = await run(node.retryFile?.(file) ?? nodeCommand(node, [file], true), index); }
+    catch (error) {
+      if (!(error instanceof TestsTimeout)) throw error;
+      const remaining = failures.filter(f => f.file && files.slice(index).includes(f.file));
+      const pending = problemLines(remaining.map(f => 'FAIL ' + f.test).join('\n'), roots);
+      return { confirmed, flaky: passed, unconfirmed: pending.filter(line => !baseline.includes(line)) };
+    }
     const environment = await rerunEnvironment(store, retry, roots, baseline);
     if (environment) return environment;
     if (retry.exit && cannotRun(retry.output)) return { confirmed: [retry.output.trim().split('\n')[0]], flaky: [], cannotRun: true };

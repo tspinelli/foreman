@@ -22,6 +22,7 @@ import { testRisks } from './test-risk.ts';
 import { assertionFixInstructions } from './test-scan-detail.ts';
 import { legacyFindingText } from './test-weakening.ts';
 import { recordTestUpdates } from './test-updates.ts';
+import { testsLimit } from './task-budget.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
 import { recordLaunchCheck } from './launch-check.ts';
@@ -98,6 +99,7 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     await host.save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
       const gate = task.gates!.find(g => g.key === pending.gate)!;
+      if (gate.key === 'tests' && ctx.testsSpent >= testsLimit(task)) ctx.testsSpent = 0;
       gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
       if (launch) {
         for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';

@@ -1,0 +1,17 @@
+test at test/agent-network.test.ts:55:1
+✖ only the running, launch and supplied programs qualify for a missing executable wait (5002.685ms)
+
+test at test/agent-secret-denials.test.ts:51:3
+✖ Claude coding launch denies private files and strips keys (5007.457667ms)
+
+test at test/agent-secret-denials.test.ts:51:3
+✖ Claude read-only launch denies private files and strips keys (5005.639625ms)
+
+test at test/agent-secret-denials.test.ts:74:1
+✖ Codex coding launch selects the workspace profile with private file denials and strips keys (5003.363125ms)
+
+test at test/agent-secret-denials.test.ts:104:1
+✖ Codex read-only launch disables shells, uses the filtered file tool and strips keys (5002.965541ms)
+
+test at test/process-cleanup.test.ts:143:3
+✖ detached server is swept on success (443.475625ms)

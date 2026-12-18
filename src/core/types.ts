@@ -55,6 +55,7 @@ export interface GatePolicy { picture_update?: string; types?: string; types_str
 export interface Gate {
   base_reused?: import('./base-check-cache.ts').BaseCheckLog;
   run_base_again?: boolean;
+  tests_result?: { commit: string; command: string; log: string; busy: boolean; retried: boolean };
   tests_ran?: string[]; tests_skipped?: number; tests_reason?: string; landing_tests?: string;
   load_related?: { retried: true; passed: boolean } | { retried: false; reason: string };
   independence?: Independence;

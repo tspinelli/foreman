@@ -9,6 +9,7 @@ import { parseDecision } from '../src/core/decision.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
+import { namedFailures } from '../src/worker/busy-port.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { isolationFiles, learnedIsolation } from '../src/core/test-isolation.ts';
 import { useLearnedRules } from '../src/worker/learned-rules.ts';
@@ -506,6 +507,38 @@ for (const mode of ['calm', 'busy flaky', 'busy persistent']) test(
   const events = await f.store.readEvents(f.task.id);
   assert.ok(events.some(e => e.type === 'tests-alone'));
   assert.equal(events.filter(e => e.type === 'check-passed' && e.data.gate === 'tests' && e.data.selected).length, 2);
+});
+
+test('scenario: six failures on a busy Mac pass on one calm Tests retry without a fix round', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const output = await readFile(new URL('./fixtures/load-timeouts-6.log', import.meta.url), 'utf8');
+  assert.equal(namedFailures(output, []).length, 6);
+  const command = `if test -f '${f.root}/first-attempt'; then exit 0; fi
+touch '${f.root}/first-attempt'
+cat <<'FAILURES'
+${output.trimEnd()}
+FAILURES
+exit 1`;
+  const idle = { ...await readMachine(), pressure: 'normal' as const, cpuPercent: 0, recentHighLoad: false };
+  let attempts = 0, startingBusy = false;
+  const activity = f.store.activity.bind(f.store);
+  t.mock.method(f.store, 'activity', async (...args: Parameters<typeof activity>) => {
+    await activity(...args);
+    if (args[1] === 'Running the check.' && ++attempts === 1) startingBusy = true;
+  });
+  setMachineReader(fresh => {
+    if (!fresh || !startingBusy) return idle;
+    startingBusy = false;
+    return { ...idle, cpuPercent: 95 };
+  });
+  t.after(() => setMachineReader(() => idle));
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: command } });
+  await f.start();
+  const gate = (await f.state('ready')).gates!.find((g: Gate) => g.key === 'tests');
+  assert.equal(attempts, 2);
+  assert.equal(gate?.status, 'passed');
+  assert.deepEqual(gate.load_related, { retried: true, passed: true });
+  assert.ok(!(await f.store.readRuns(f.task.id)).some(run => run.fix_gate));
 });
 
 test('scenario: a landing test passes alone when the baseline cannot run', async t => {

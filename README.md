@@ -126,6 +126,10 @@ Start with **Settings** and **Project settings**. Global settings are stored in 
 
 More budget adds 45 minutes and 2,000,000 tokens to the task. If the Tests gate alone ran out of time, More budget adds 45 minutes to that gate.
 
+The task’s Tests gate counts 45 minutes of active test commands. Waiting for the Mac or another check uses none of that time. When tests fail on a busy Mac, Foreman retries the command when the Mac calms down or confirms the failing files individually when it can identify them. After comparing against the base, Foreman sends more than three new failures from a calm run or a whole-command retry to the agent without individual reruns. Picture-only failures still go through confirmation and the usual picture update checks. If time runs out during those checks, the agent gets the failures so far, with outstanding cases marked “not yet confirmed against the base”. After time runs out, the next Tests gate gets a fresh allowance even if the agent made no changes.
+
+If time runs out before any result, Foreman shows which command ran out of time. Try again and More test time reuse a saved failed run from an interrupted comparison when the task copy is clean and the commit and command still match. Try again keeps the time already spent.
+
 Open **Machine** to see running and waiting jobs, resource readings, cache size and cleanup status. Expand **Largest source files** to compare Foreman’s ten largest committed source files with their sizes 14 days ago. Growth of at least 5% prompts an optional tidy suggestion. File size never blocks work or creates a task. The scheduler admits jobs based on available resources. Setup reports Time Machine coverage for working copies. Machine reports coverage for the cache and warns about backup, indexing, size or cleanup problems. Use **System Settings → General → Time Machine → Options** to add exclusions yourself.
 
 When idle before 6 a.m. local time, Foreman can run the full suite for projects with related tests configured. It uses a temporary copy and stops the nightly job when other work needs the machine. A supported project can also run its full suite before release.
