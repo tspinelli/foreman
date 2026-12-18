@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import type { Gate, ResearchReport, ResearchTeam, Task } from '../src/core/types.ts';
 import { renderResearch } from '../src/core/research.ts';
 import { existsSync } from 'node:fs';
@@ -352,6 +354,151 @@ test('scenario: an idle worker skips task scans and remembers settled proposals'
   assert.ok(scans.callCount() > initialScans, 'a settings change wakes the worker immediately');
   assert.equal(await worker.pauseWhenIdle(), true);
   assert.equal(proposalReads(), 1, 'a new pass skips already settled proposals');
+});
+
+test('scenario: dependency bumps go through planning with quick changes enabled', async t => {
+  const f = await fixture(t);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), fast_lane: { off: false } });
+  const task = await f.store.createTask('trial', { title: 'Fix the answer', request: 'Bump the sqlite3 package to the fixed version.' });
+  assert.equal(task.lane, 'full');
+  const full = ['Add the lodash package', 'Remove the unused moment dependency', 'Upgrade React',
+    'Update lodash to 4.17.21', 'Move express to 4.21.0', 'Move lodash to a fixed version'];
+  const quick = ['Update the line height to 1.5', 'Move the button 2.5rem', 'Move the button to 2.5rem', 'Ping version 2.5', 'Movie version 2.5', 'Add a package size column'];
+  for (const title of [...full, ...quick]) {
+    const candidate = await f.store.createTask('trial', { title, request: '', backlog: true });
+    assert.equal(candidate.lane, full.includes(title) ? 'full' : 'fast', title);
+  }
+  for (const edit of ['title', 'request', 'chat'] as const) {
+    const candidate = await f.store.createTask('trial', { title: 'Fix the answer', request: '', backlog: true });
+    assert.equal(candidate.lane, 'fast');
+    if (edit === 'chat') assert.ok((await f.store.transition(candidate.id, 'quick')).ok);
+    const updated = edit === 'chat' ? await f.store.amendTask(candidate.id, 'Move express to 4.21.0') :
+      await f.store.editTask(candidate.id, { [edit]: 'Move express to 4.21.0' });
+    assert.equal(updated.lane, 'full');
+    assert.equal(updated.plan, '');
+    assert.deepEqual(updated.steps, ['plan', 'code', 'check']);
+  }
+  await f.start();
+  await until(async () => (await f.store.readRuns(task.id)).length > 0);
+  assert.equal((await f.store.readRuns(task.id))[0].step, 'plan');
+});
+
+for (const missing of [false, true]) test(`scenario: db-0080 registry recovery ${missing ? 'asks for the missing fact' : 'replans and delivers the tarball file'}`, async t => {
+  const f = await fixture(t, 'registry-recovery ' + (missing ? 'missing-fact' : 'Fix answer.js'), true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, lane: 'fast', lane_source: 'auto' }));
+  const tar = Buffer.alloc(2048);
+  const content = 'sqlite_version=3.52.0';
+  tar.write('package/deps/common-sqlite.gypi');
+  tar.write(content.length.toString(8).padStart(11, '0'), 124);
+  tar.write(content, 512);
+  const bytes = gzipSync(tar);
+  const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+  const registry = new URL(process.env.npm_config_registry || 'https://registry.npmjs.org/');
+  const tarball = new URL('sqlite3.tgz', registry).href;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === tarball) return new Response(new Uint8Array(bytes));
+    if (url === new URL('sqlite3', registry).href) return Response.json({ versions: {
+      '6.0.1': { name: 'sqlite3', version: '6.0.1', dist: { tarball, integrity } },
+    } });
+    return new Response(null, { status: 404 });
+  });
+  await f.start();
+  const task = await f.state(missing ? 'stuck' : 'ready');
+  const events = await f.store.readEvents(task.id);
+  assert.equal(task.lane, 'full');
+  assert.equal(events.filter(event => event.type === 'package-replan' && event.data.to === 'planning').length, 1);
+  assert.equal(events.filter(event => ['stuck', 'questions', 'plan-ready', 'decision-needed'].includes(event.type)).length, Number(missing));
+  assert.deepEqual((await f.store.readRuns(task.id)).filter(run => ['code', 'plan'].includes(run.step)).map(run => run.step),
+    missing ? ['code', 'plan'] : ['code', 'plan', 'code']);
+  if (missing) assert.match(task.needs_you_reason, /Which sqlite3 release should be used\? Add the answer in a note/);
+  else {
+    assert.equal(task.package_plan_done, true);
+    const revision = transition(task, 'request-changes', 'Use a different dependency.');
+    assert.ok(revision.ok);
+    assert.equal(revision.task.package_fact, undefined);
+    assert.equal(revision.task.package_plan_done, undefined);
+
+    const running = { ...revision.task, state: 'running' as const, lane_source: 'owner' as const };
+    const recovery = transition(running, 'package-replan', 'Verify the new dependency release');
+    assert.ok(recovery.ok);
+    assert.equal(recovery.task.lane_source, 'owner');
+    assert.deepEqual(recovery.task.replan?.files, running.files);
+
+    for (const [lane, sameScope, risk, expected] of [
+      ['full', false, 'normal', 'plan-ready'], ['full', true, 'normal', 'queued'], ['fast', undefined, 'normal', 'queued'], ['fast', undefined, 'low', 'queued'],
+      ['full', true, 'high', 'plan-ready'], ['fast', undefined, 'high', 'plan-ready'], ['fast', undefined, undefined, 'plan-ready'],
+    ] as const) {
+      const replanned = transition({ ...running, lane, lane_source: 'auto', replan: undefined }, 'package-replan', 'Verify the release');
+      assert.ok(replanned.ok);
+      assert.equal(Boolean(replanned.task.replan), lane === 'full');
+      const planned = transition({ ...replanned.task, size: expected === 'queued' ? 'large' : 'small', plan_risk: risk, plan_risk_approved: undefined,
+        replan: replanned.task.replan && { ...replanned.task.replan, same_scope: sameScope } }, 'plan-ready');
+      assert.ok(planned.ok);
+      assert.equal(planned.task.state, expected, `${lane} ${sameScope} ${risk}`);
+      assert.equal(planned.task.plan_risk_approved, expected === 'queued' ? risk : undefined);
+    }
+
+    const accepted = { id: 'change', head: 'abc' };
+    const landing: Task = { ...task, state: 'landing', landing: { checks_pending: true },
+      accepted_change: accepted, reviewed_change: accepted, carry_acceptance: true, since_accepted: [] };
+    const stopped = transition(landing, 'stuck', 'Published package information is missing. Which sqlite3 release should be used?');
+    assert.ok(stopped.ok);
+    const retried = transition(stopped.task, 'retry', 'Use the published release.');
+    assert.ok(retried.ok);
+    assert.equal(retried.task.state, 'planning');
+    for (const key of ['landing', 'accepted_change', 'reviewed_change', 'carry_acceptance', 'since_accepted'] as const)
+      assert.equal(retried.task[key], undefined, key);
+    const stoppedAgain = transition(retried.task, 'stuck', 'The project could not be prepared.');
+    assert.ok(stoppedAgain.ok);
+    const triedAgain = transition(stoppedAgain.task, 'retry');
+    assert.ok(triedAgain.ok);
+    assert.equal(triedAgain.task.state, 'queued');
+
+    for (const special of [{ feature_work: { action: 'finish' } as Task['feature_work'] },
+      { reverts: { task: task.id, commit: 'abc' } }, { proposal_id: 'proposal' }]) {
+      const landing = { ...running, ...special, state: 'landing' as const };
+      assert.equal(transition(landing, 'package-replan', 'Verify the release').ok, false);
+      const stop = transition(landing, 'stuck', 'Published package information is missing. Verify the release.');
+      assert.ok(stop.ok);
+      const retry = transition(stop.task, 'retry', 'Use the published release.');
+      assert.ok(retry.ok);
+      assert.equal(retry.task.state, 'landing');
+    }
+  }
+});
+
+test('scenario: db-0080 registry recovery waits for approval when the plan is high risk', async t => {
+  const f = await fixture(t, 'registry-recovery high-risk', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, lane: 'fast', lane_source: 'auto' }));
+  await f.start();
+  const task = await f.state('plan-ready');
+  assert.equal(task.plan_risk, 'high');
+  assert.equal(task.plan_risk_approved, undefined);
+  const events = await f.store.readEvents(task.id);
+  assert.equal(events.filter(event => event.type === 'package-replan' && event.data.to === 'planning').length, 1);
+  assert.ok(!events.some(event => ['stuck', 'questions'].includes(event.type)));
+  assert.deepEqual((await f.store.readRuns(task.id)).filter(run => ['code', 'plan'].includes(run.step)).map(run => run.step), ['code', 'plan']);
+  const approved = transition(task, 'approve');
+  assert.ok(approved.ok);
+  assert.equal(approved.task.state, 'queued');
+  assert.equal(approved.task.plan_risk_approved, 'high');
+});
+
+test('scenario: an owner-chosen quick change can replan an npm registry block into a decision', async t => {
+  const f = await fixture(t, 'registry-recovery release-decision', true);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), fast_lane: { off: false }, approve_plans_automatically: false });
+  await f.store.updateTask(f.task.id, task => ({ ...task, lane: 'fast', lane_source: 'owner' }));
+  await f.start();
+  const waiting = await f.state('plan-ready');
+  assert.equal(waiting.plan_risk, 'high');
+  assert.equal(waiting.plan_risk_approved, undefined);
+  assert.ok((await f.store.transition(waiting.id, 'approve')).ok);
+  const task = await f.state('decision');
+  assert.equal(task.lane, 'full');
+  assert.match(task.decision!.report, /No sqlite3 release with the fix has been published/);
+  const events = await f.store.readEvents(task.id);
+  assert.equal(events.filter(event => event.type === 'package-replan').length, 1);
+  assert.ok(!events.some(event => ['stuck', 'questions'].includes(event.type)));
 });
 
 for (const request of ['sandbox-blocked-plan', 'sandbox-blocked-code', 'sandbox-tool-denial']) test('scenario: db-0009 sandbox limit stops as Stuck, not a decision — ' + request, async t => {

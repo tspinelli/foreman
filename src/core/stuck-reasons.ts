@@ -7,12 +7,15 @@ export const testsBudgetMinutes = 45;
 export const secretsStop = 'Secrets found before landing:';
 export const checkSetupStop = 'This check cannot pass on the base either:';
 
+export const packageFactStop = 'Published package information is missing.';
+
 const reasons: [RegExp, string, string][] = [
   [/A withheld shared file is tracked in the task copy:/i, 'withheld-tracked', 'Task copy tracks a file agents may not read'],
   [/^An earlier commit on this feature branch contains /i, 'withheld-history', 'Feature history contains a file agents may not read'],
   [/The local base branch .* now points at this task's own work/, 'base-self', "Base branch was moved onto the task's own work"],
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
   [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],
+  [/^Published package information is missing\./, 'package-fact', 'Published package information is missing'],
   [/^Page layout fails:/, 'layout', 'New page layout problems'],
   [/^Screenshot update stopped/i, 'snapshots', 'Screenshot update could not finish'],
   [/^Fix again plan has no root cause/i, 'root-cause', 'Fix again plan missing root cause'],

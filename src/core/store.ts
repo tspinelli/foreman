@@ -1,3 +1,4 @@
+import { dependencyRequest } from './package-requests.ts';
 import { attachFailures } from './failure-evidence.ts';
 import { updateRequirements } from './requirements.ts';
 import { learnedIsolation, recentIsolation, type IsolationEvidence } from './test-isolation.ts';
@@ -43,6 +44,15 @@ export const defaultSettings = { projects: [], model_rules: { plan: { agent: 'cl
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
 async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
+
+function planDependencyEdit(task: Task) {
+  if (task.lane !== 'fast' || task.lane_source !== 'auto' || task.started_at || !['inbox', 'queued'].includes(task.state) ||
+      !dependencyRequest(task.title + '\n' + task.request)) return;
+  task.lane = 'full';
+  task.size = 'medium';
+  task.steps = ['plan', 'code', 'check'];
+  task.plan = '';
+}
 
 export function usagePeriod(filters: { from?: string; to?: string }) {
   const parseDate = (value: string | undefined, end: boolean) => {
@@ -581,7 +591,7 @@ export class ForemanStore {
       // Prepared children and chat hand-offs already have their own plan or workflow.
       if (!prepare && !task.kind && !task.reverts && !proposalId && !task.jira_key && task.source === 'direct') {
         if (input.lane === 'fast' && p.fast_lane?.off) throw new ForemanError('Quick changes are turned off in Project settings. Choose Full process.');
-        task.lane = input.lane ?? (p.fast_lane?.off ? 'full' : 'fast');
+        task.lane = input.lane ?? (p.fast_lane?.off || dependencyRequest(task.title + '\n' + task.request) ? 'full' : 'fast');
         task.lane_source = input.lane ? 'owner' : 'auto';
         if (task.lane === 'fast') {
           task.size = 'small';
@@ -700,7 +710,15 @@ export class ForemanStore {
       }
       if (task.state !== 'inbox' && !(input.title !== undefined && Object.keys(input).length === 1) && !(['plan-ready', 'queued'].includes(task.state) && input.after !== undefined && Object.keys(input).length === 1) && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
-      if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
+      if (input.request !== undefined) {
+        string(input.request, 'request');
+        if (task.request !== input.request) {
+          delete task.package_fact;
+          delete task.package_plan_done;
+        }
+        task.request = input.request;
+      }
+      if (input.title !== undefined || input.request !== undefined) planDependencyEdit(task);
       if (input.after !== undefined) {
         const after = this.#after(input.after, await this.listTasks(), task.project, id, task.feature);
         task.after = after.length ? after : undefined;
@@ -933,7 +951,7 @@ export class ForemanStore {
       }
       await guard?.beforeSave?.(task);
       await this.#appendEvent(id, result.event);
-      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
+      if (note?.trim() && !['stuck', 'package-replan', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task, task);
       const saved = await this.getTask(id);
       this.changes.emit('transition', saved, result.event);
@@ -1052,7 +1070,11 @@ export class ForemanStore {
     if (text.length > 30000) throw new ForemanError('Keep the addition under 30000 characters.');
     const task = await this.updateTask(id, task => {
       if (['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended.', 409);
-      return { ...task, request: task.request + '\n\nAdded from chat:\n' + text.trim() };
+      task.request += '\n\nAdded from chat:\n' + text.trim();
+      delete task.package_fact;
+      delete task.package_plan_done;
+      planDependencyEdit(task);
+      return task;
     });
     await this.appendEvent(id, { t: new Date().toISOString(), type: 'owner-chat', text: text.trim(), data: {} });
     return task;

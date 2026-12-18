@@ -72,6 +72,36 @@ if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-i
   const path = prompt.match(/Images the owner attached \(view them; do not edit or commit them\): (.+)/)?.[1];
   if (!path || !path.startsWith('.foreman-chat') || readFileSync(path, 'utf8') !== 'chat image') throw new Error('Continuation image was not readable inside the worktree.');
 }
+if (request.includes('registry-recovery')) {
+  const report = request.includes('release-decision');
+  const what = report ? 'read npm registry metadata for sqlite3' : 'Verify published sqlite3 package metadata';
+  const packageFact = 'No sqlite3 release with the fix has been published.';
+  if (step === 'code' && !prompt.includes('Foreman fetched and verified the npm records') && !prompt.includes(packageFact)) {
+    done({ sandbox_blocked: { what, why: report ? 'no network access' : 'The sandbox could not resolve registry.npmjs.org' } });
+    process.exit(0);
+  }
+  if (step === 'plan') {
+    if (!prompt.includes('Find this from published metadata: ' + JSON.stringify(what))) throw new Error('Missing recovery note');
+    if (request.includes('missing-fact')) done({ questions: ['Which sqlite3 release should be used?'] });
+    else if (report) done({ outcome: 'decision', size: 'medium', steps: [], package_fact: packageFact + ' Source: release history in the project notes.',
+      plan_markdown: 'Explain the available choices.', done_when: 'The owner knows why no release can be used yet.' });
+    else done({ outcome: 'code', size: 'small', files: [request.includes('high-risk') ? 'package.json' : 'answer.js'], steps: ['code', 'check'], plan_markdown: 'Read the bundled SQLite version and update answer.js.',
+      done_when: 'The answer test passes.', npm: { packages: ['sqlite3@6.0.1'], files: ['sqlite3@6.0.1/deps/common-sqlite.gypi'] } });
+    process.exit(0);
+  }
+  if (step === 'code') {
+    if (report) {
+      done({ decision: { headline: 'Choose how to proceed', report: packageFact, choices: [
+        { label: 'Wait for a release', effect: 'Keep the report and current dependency.', action: 'none' },
+        { label: 'Evaluate a replacement', effect: 'Compare supported SQLite packages.', action: 'report' },
+      ] } });
+      process.exit(0);
+    }
+    const root = prompt.match(/Foreman fetched and verified the npm records in (.+?)\. Read index/)[1];
+    const index = JSON.parse(readFileSync(root + '/index.json', 'utf8'));
+    if (readFileSync(root + '/' + index.files['sqlite3@6.0.1/deps/common-sqlite.gypi'], 'utf8') !== 'sqlite_version=3.52.0') throw new Error('Missing requested nested tarball file');
+  }
+}
 if (request.includes('sandbox-blocked-' + step)) {
   done({ sandbox_blocked: { what: 'read git history', why: 'the sandbox denies access to .git/objects' } }); process.exit(0);
 }

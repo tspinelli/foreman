@@ -350,6 +350,8 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.declined === undefined || typeof value.declined === 'boolean', 'task');
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');
   validFile(value.lockfiles === undefined || podfileLockPaths(value.lockfiles), 'task CocoaPods lockfiles');
+  validFile(value.package_plan_done === undefined || typeof value.package_plan_done === 'boolean', 'package recovery plan');
+  validFile(value.package_fact === undefined || typeof value.package_fact === 'string', 'missing package fact');
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
   for (const key of ['plan_risk', 'plan_risk_approved', 'plan_risk_pending'] as const)
     validFile(value[key] === undefined || ['low', 'normal', 'high'].includes(value[key]), 'plan risk');

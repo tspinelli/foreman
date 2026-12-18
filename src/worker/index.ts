@@ -39,6 +39,8 @@ import { prepareTaskContext, selectNotes, prepareSkills } from '../core/context.
 import { withheldPaths } from '../core/secrets.ts';
 import { alsoReadFor, alsoReadPrompt } from './also-read.ts';
 import { linkReferences, mentionedWaits, oncePerRun, shareFiles } from '../core/shared.ts';
+import { packageRegistryAccess, supportsPackagePlanning } from '../core/package-requests.ts';
+import { checkPackagePlan, MissingPackageFact, packageFactReason, packagePlanningNote } from './package-recovery.ts';
 import { fetchNpmMetadata, installedVersions } from './npm-metadata.ts';
 import { prepareCopy, PreparationError, preparationErrorLine } from './preparation.ts';
 import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart } from './task-shadow.ts';
@@ -90,7 +92,12 @@ class NeedsDecision extends Error {
 }
 class SandboxBlocked extends Error {
   readonly final: string;
-  constructor(message: string, final: string) { super(message); this.final = final; }
+  readonly step: string;
+  constructor(message: string, final: string, step = '') {
+    super(message);
+    this.final = final;
+    this.step = step;
+  }
 }
 function sandboxLimit(value: any) {
   const limit = value?.sandbox_blocked;
@@ -738,6 +745,22 @@ export class Worker {
           await this.store.activity(ctx.id, error.message, true, 'machine');
           return;
         }
+        if (error instanceof SandboxBlocked && ['code', 'fix'].includes(error.step) && packageRegistryAccess(error.message)) {
+          const operation = lastJson(error.final)?.sandbox_blocked?.what;
+          const fact = typeof operation === 'string' && operation.trim() ? operation.trim() : error.message;
+          if (!latest.package_fact && !latest.package_plan_done && supportsPackagePlanning(latest) && ['running', 'checking', 'landing'].includes(latest.state)) {
+            await this.#move(ctx, 'package-replan', fact);
+            return;
+          }
+          if (supportsPackagePlanning(latest)) {
+            await this.#save(ctx, current => ({ ...current, package_fact: fact, package_plan_done: true }));
+          }
+          error = new MissingPackageFact(fact);
+        }
+        if (error instanceof MissingPackageFact || latest.state === 'planning' && !latest.package_plan_done && latest.package_fact && error instanceof SandboxBlocked && packageRegistryAccess(error.message)) {
+          await this.#move(ctx, 'stuck', packageFactReason(error instanceof MissingPackageFact ? error.message : latest.package_fact!));
+          return;
+        }
         if (error instanceof SandboxBlocked) {
           const detail = error.message.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
           const note = `The agent's sandbox stopped it: ${detail}. Foreman can't do this inside the agent's sandbox. Change the request and try again, or start a new task from a branch so Foreman copies the work first.`;
@@ -784,6 +807,7 @@ export class Worker {
     const installed = await installedVersions(task.npm.packages, task.worktree && workdir(task.worktree, project.subdir));
     const { missing, reused } = await fetchNpmMetadata(dir, task.npm, { signal: ctx.controller.signal, installed });
     if (missing.length) {
+      if (task.package_fact && task.package_plan_done) throw new MissingPackageFact(`${task.package_fact} (could not retrieve ${missing.join(', ')})`);
       const reason = `Couldn't get npm records for: ${missing.join(', ')}. Foreman stopped before coding.`;
       await this.#event(ctx.id, 'setup-failed', reason);
       await this.#move(ctx, 'stuck', reason);
@@ -866,7 +890,12 @@ export class Worker {
       const cwd = await workdir(task.worktree!, project.subdir);
       const plan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
         reason => this.#event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }));
-      let value = await plan(task.plan_problem ? JSON.stringify(task.plan_problem) : '');
+      const packageFact = task.package_plan_done ? undefined : task.package_fact;
+      const keepPlanApproval = Boolean(packageFact && (task.lane === 'full' && task.lane_source === 'owner' ||
+        (await this.store.readEvents(ctx.id)).some(event => event.type === 'approved' && !event.data.auto)));
+      let value = await plan([task.plan_problem && JSON.stringify(task.plan_problem),
+        packageFact && packagePlanningNote(packageFact)].filter(Boolean).join('\n\n'));
+      if (packageFact) checkPackagePlan(value, packageFact);
       while (value?.questions !== undefined && value?.wrong_project === undefined) {
         if (!Array.isArray(value.questions) || !value.questions.length || value.questions.length > 4 || !value.questions.every((question: unknown) => typeof question === 'string' && question.trim())) throw new Error('The agent did not return one to four questions.');
         await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
@@ -895,15 +924,16 @@ export class Worker {
           count = findings.length;
           sameScope = check.same_scope === true && (!count || Boolean(task.replan?.refresh));
           if (count) {
-            const revised = await this.#agentTurn(ctx, project, 'plan', cwd, `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}`, undefined, false, true);
+            const revised = await this.#agentTurn(ctx, project, 'plan', cwd, `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}${packageFact ? '\nKeep package_fact and the npm records in the revised plan unless a finding corrects them.' : ''}`, undefined, false, true);
             validatePlan(revised);
+            if (packageFact) checkPackagePlan(revised, packageFact);
             if (!planFindings(revised.unresolved)) throw new Error('The revised plan did not list its remaining findings.');
             value = revised;
             if (task.replan?.refresh) sameScope &&= revised.same_scope === true;
             findings = revised.unresolved;
           }
         } catch (error) {
-          if (error instanceof NodeRuntimeRemoved || ctx.controller.signal.aborted || error instanceof Paused || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
+          if (error instanceof MissingPackageFact || error instanceof NodeRuntimeRemoved || ctx.controller.signal.aborted || error instanceof Paused || error instanceof Interrupted || (error instanceof BudgetStop && !(error instanceof PromptTooLarge)) || error instanceof SandboxBlocked) throw error;
           planCheckFailed = true;
           failure = planCheckFallback(error);
         }
@@ -922,13 +952,15 @@ export class Worker {
       const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
       const npmItems = value.npm ? [...value.npm.packages, ...(value.npm.files ?? [])] : [];
       const npmSection = npmItems.length ? '\n\n## npm metadata\n\n' + npmItems.map(id => `- \`${id}\``).join('\n') : '';
+      const factSection = packageFact && typeof value.package_fact === 'string' && value.package_fact.trim()
+        ? '\n\n## Verified package information\n\n' + value.package_fact.trim() : '';
       const all = task.after?.length ? [] : await this.store.listTasks(); const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project, all);
       const open = mentioned.length ? all.filter(other => other.id !== task.id && other.state !== 'done' && compatibleLandingTargets(task, other)) : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
-      if (changes.length) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
-      const requirePlanApproval = project.approve_plans_automatically === false ||
-        Boolean(findings.length || changes.length || hints.length || value.approval_concerns?.length);
+      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${factSection}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      const requirePlanApproval = keepPlanApproval || !(packageFact && !task.replan) && (project.approve_plans_automatically === false || changes.length > 0) ||
+        Boolean(findings.length || hints.length || value.approval_concerns?.length);
+      if (changes.length && requirePlanApproval) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
       const risk = estimatePlanRisk(project, value, planHasApprovalConcerns(value) || Boolean(findings.length || changes.length || hints.length));
       const planRisk = await planRiskForDiff(project, task, risk.level, ctx.controller.signal);
       task = await this.#save(ctx, current => ({ ...current, plan_risk: planRisk, plan_risk_pending: undefined,
@@ -945,6 +977,7 @@ export class Worker {
       task = await this.#save(ctx, t => ({ ...t, plan_version: PLAN_VERSION }));
     }
     if (task.state === 'queued' && task.outcome === 'research') {
+      if (task.package_plan_done) await this.#prepareNpm(ctx, project, task);
       task = await this.#save(ctx, t => ({ ...t, kind: 'research' }));
       await this.#research(ctx, project, task); return;
     }
@@ -981,7 +1014,7 @@ export class Worker {
         await this.#prepareTaskCopy(ctx, project, task);
         await this.#prepareNpm(ctx, project, task);
       } catch (error) {
-        if (error instanceof Interrupted || error instanceof Paused) throw error;
+        if (error instanceof MissingPackageFact || error instanceof Interrupted || error instanceof Paused) throw error;
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
         const reason = `Couldn't get the project ready: ${preparationErrorLine(error)}.`;
         await this.#event(ctx.id, 'setup-failed', reason);
@@ -1354,7 +1387,8 @@ export class Worker {
         },
       }));
         if (rule.agent === 'codex' && taskReadOnly && !turnInterrupt.signal.aborted &&
-            !result.parser.readOnlyToolSucceeded && sandboxLimit(lastJson(result.parser.final))) {
+            !result.parser.readOnlyToolSucceeded && sandboxLimit(lastJson(result.parser.final)) &&
+            !(step === 'plan' && task.package_fact && !task.package_plan_done && packageRegistryAccess(result.parser.final))) {
           receipt.exit = result.exit;
           throw new ReadOnlyToolsUnavailable('Codex cannot read the task copy in read-only mode.');
         }
@@ -1393,7 +1427,7 @@ export class Worker {
       }
       const limit = explicitLimit || (!answer && !outcome.exit && !outcome.parser.error && outcome.parser.toolDenial);
       if (!instructionsOnly && (step === 'code' || step === 'fix')) handOver = testRunHandOver(answer);
-      if (limit && !handOver && !outcome.parser.pause) throw new SandboxBlocked(limit, outcome.parser.final);
+      if (limit && !handOver && !outcome.parser.pause) throw new SandboxBlocked(limit, outcome.parser.final, step);
       if (!outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         if (!ctx.teamTurn && !instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined)
           rerun = await this.#dependsOn(ctx, project, task, answer.depends_on, !dependencyRetry);

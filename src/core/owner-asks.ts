@@ -14,6 +14,7 @@ export const defaults = {
     'low-risk-review': 'circling', 'high-risk-provider': 'circling',
     'check-setup': 'circling', 'withheld-tracked': 'circling', 'withheld-history': 'circling',
     restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'base-self': 'circling', 'push-moved': 'circling', network: 'circling',
+    'package-fact': 'ask',
     'agent-capacity': 'circling', 'agent-network': 'circling',
     layout: 'circling', snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', 'too-large': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },

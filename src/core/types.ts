@@ -5,7 +5,7 @@ export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Independence = 'other-provider' | 'other-model' | 'fresh-session';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
-export type Action = 'quick' | 'wait-for' | 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
+export type Action = 'quick' | 'wait-for' | 'plan-stale' | 'plan-wrong' | 'replan' | 'package-replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'finish-unlanded' | 'nothing-to-land' | 'land' | 'stuck' | 'cancel';
 export const ownerActions = ['choose', 'stop-here', 'finish-unlanded', 'land', 'follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export const defaultCoresShareWhileActive = 0.9;
@@ -265,6 +265,8 @@ export interface Task {
   stages?: { outcome: 'decision' | 'code'; what: string }[];
   plan_version?: number;
   plan_stale?: boolean;
+  package_fact?: string;
+  package_plan_done?: boolean;
   plan_problem?: { reason: string; corrected_plan: string };
   managed_write?: string;
   report_finding?: string;
