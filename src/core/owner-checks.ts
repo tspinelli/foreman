@@ -2,8 +2,10 @@ const setup = 'To start a test copy, open the task and choose Try it.';
 const testCopy = /\bon a test copy \(try it\)/i;
 
 export function ownerCheckSteps(steps: readonly string[] = []) {
-  return [...new Set(steps.map(step => step.trim().replace(/\s*\r?\n\s*/g, ' ').replace(/^(?:(?:Needs a device check|On your screen):\s*)+/i, 'On your screen: '))
-    .filter(step => step && step !== setup))].slice(0, 3);
+  const unique = [...new Set(steps.map(step => step.trim().replace(/\s*\r?\n\s*/g, ' ').replace(/^(?:(?:Needs a device check|On your screen):\s*)+/i, 'On your screen: '))
+    .filter(step => step && step !== setup))];
+  const proof = unique.find(step => step.startsWith('Proof:'));
+  return [...(proof ? [proof] : []), ...unique.filter(step => !step.startsWith('Proof:')).slice(0, 3)];
 }
 
 export function ownerWatchFor(items: readonly string[] = []) {

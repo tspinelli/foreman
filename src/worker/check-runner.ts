@@ -1,3 +1,4 @@
+import { compileSkip, passedCases, proofFailures, selectionSkip, wrapperUnavailable } from './fix-proof.ts';
 import { randomUUID } from 'node:crypto';
 import { clearEnvironmentRetry, Environment, repeated } from './environment.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
@@ -44,7 +45,8 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
   let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string; incomplete?: boolean } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
-  const budgetedTests = testsGate && origin === 'task-check';
+  const proof = tests?.proof;
+  const budgetedTests = testsGate && origin === 'task-check' && !proof;
   const deadline = budgetedTests ? new AbortController() : undefined;
   if (deadline && parent.testsSpent >= testsLimit(task)) throw new TestsTimeout(command);
   const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
@@ -63,7 +65,10 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   let clean = false, buildStarted = 0, attemptStarted = 0, commandEnded = 0;
   let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
   const releaseAbort = new AbortController();
-  const signal = deadline ? AbortSignal.any([ctx.controller.signal, deadline.signal]) : gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
+  // The proof command gets its own timeout, including time waiting for a check slot.
+  const proofTimeout = proof && AbortSignal.timeout(testsLimit(task));
+  const signal = proofTimeout ? AbortSignal.any([ctx.controller.signal, proofTimeout])
+    : deadline ? AbortSignal.any([ctx.controller.signal, deadline.signal]) : gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
   const buildDir = await buildDirectory(host.store, project);
   if (log) await mkdir(dirname(log), { recursive: true });
   const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
@@ -72,7 +77,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
   try {
     ctx.building ??= Date.now();
-    release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
+    release = await acquireBuildSlot(ctx.id, proofTimeout ? signal : ctx.controller.signal, undefined, {
       shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
       project: native ? undefined : project.id,
       landingTests, testsGate, launchCheck: Boolean(afterBuild),
@@ -132,6 +137,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       cleanup: { store: host.store, root: copy, log: line => host.event(ctx.id, 'process-cleanup', line) },
       cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
       stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
+        if (proof) return () => {};
         const stop = timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests, deadline, command)();
         return () => {
           const before = parent[field];
@@ -158,6 +164,8 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     if (!gateBuild && !afterBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Math.max(0, (commandEnded || Date.now()) - buildStarted), clean);
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+    if (proof && error instanceof Interrupted) throw error;
+    if (proofTimeout?.aborted) throw new Error('The proof command timed out.');
     deadline?.signal.throwIfAborted();
     if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
     if (error instanceof Environment) {
@@ -227,7 +235,7 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
       const selection = retry && tests ? { ...tests, refreshIsolation: undefined } : tests;
       const run = () => shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate);
       const output = await run().catch(async error => {
-        if (portRetried || !(error instanceof Environment) || !error.issue.port) throw error;
+        if (tests?.proof || portRetried || !(error instanceof Environment) || !error.issue.port) throw error;
         const { stopped } = await checkEnvironment(host.store, { busy: true, port: error.issue.port }, { retry: true, task: ctx.id });
         if (!stopped.length) throw error;
         portRetried = true;
@@ -238,14 +246,16 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
       if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
       return output;
     },
-      ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await host.store.activity(ctx.id, reason, true, 'machine'); }, output => !portRetried && !serverFailure(output)
+      ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await host.store.activity(ctx.id, reason, true, 'machine'); }, output => !tests?.proof && !portRetried && !serverFailure(output)
         && (!tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length))), async () => true)
       .catch(error => {
         if (error instanceof TestsTimeout && firstFailure) return { ...firstFailure, load_related: undefined };
         throw error;
       });
     const startup = result.exit && serverFailure(result.output);
-    if (startup) return { ...result, detail: '', environment: (await checkEnvironment(host.store, startup)).message };
+    if (startup) return { ...result, detail: '', environment: tests?.proof
+      ? startup.busy ? 'A port needed by the tests is already in use.' : 'The web server needed by the tests could not start.'
+      : (await checkEnvironment(host.store, startup)).message };
     if (result.load_related) {
       const retry = result.load_related;
       if (!retry.retried && origin === 'task-check') throw new MachineStillBusy();
@@ -284,11 +294,13 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
   if (gate.key === 'types' && project.gates?.types_strict) return { problems: [] };
   if (tests && !failed?.length) return { problems: [] };
   const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
-  if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
+  if (!tests?.proof && !tests?.node && buildCommand(configured, project)) return { problems: [] };
   const path = await temporaryCopy(host.store, project, 'baseline');
   try {
     await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
     const baseCwd = await workdir(path, project.subdir);
+    const proof = tests?.proof;
+    if (proof) await git(path, ['restore', '--worktree', '--source=' + proof.head, '--', ...proof.paths.map(file => ':(literal)' + file)], ctx.controller.signal);
     await shareFiles(project, path, oncePerRun(ctx.parallelParent ?? ctx, text => host.event(ctx.id, 'share', text)), false, host.store);
     const taskCwd = await workdir(task.worktree!, project.subdir);
     const taskRoot = await realpath(task.worktree!);
@@ -309,7 +321,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
         const info = await lstat(resolve(project.repo, project.subdir, file));
         return [file, info.size, info.mtimeMs, info.ctimeMs];
       }));
-      return baseCheckKey([project.id, project.repo, commit.trim(), command, dir, preparationKey,
+      return baseCheckKey([project.id, project.repo, commit.trim(), command, dir, preparationKey, ...(proof ? [proof.blobs, proof.names] : []),
         gate.key === 'tests', shared, process.version, process.platform, process.arch,
         process.env.PATH, process.env.LANG, process.env.LC_ALL, process.env.TZ, process.env.PLAYWRIGHT_BROWSERS_PATH,
         project.gates?.test_files_at_once ?? (await host.store.readSettings()).test_files_at_once]);
@@ -336,7 +348,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       try { await symlink(source, join(targetDir, 'node_modules')); }
       catch (error) { if (!['EEXIST', 'ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
     }
-    const baseLog = log.replace(/\.log$/, gate.run_base_again ? '-' + randomUUID() + '-base.log' : '-base.log');
+    const baseLog = (proof ? log.replace('.log', '-proof.log') : log).replace(/\.log$/, gate.run_base_again ? '-' + randomUUID() + '-base.log' : '-base.log');
     const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', baseLog), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, gate.key === 'tests');
     // An unusable baseline can never prove the task's problems predate the change.
     if (result.environment) return {
@@ -344,19 +356,30 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       unusable: result.environment,
     };
     if (result.load_related?.retried === false) return { problems: [], unusable: result.detail };
+    const proofProblems = proof ? proofFailures(result.output, proof.names) : [];
+    const reported = proof && (proofProblems.length || passedCases(result.output, proof.names, 'any'));
+    if (wrapperUnavailable(proof, result)) return { problems: [], unusable: 'The test runner could not start.' };
     const startupError = (line: string) => cannotRun(line)
       || /(?:npm (?:err!|error) )?missing script:|(?:sh|bash|zsh): .*no such file or directory/i.test(line)
       || /^\s*Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package) ['"](?:@playwright\/test|playwright(?:-core)?)(?:\/[^'"]*)?['"]/im.test(line);
-    if (result.exit && ([126, 127].includes(result.exit) || startupError(result.output))) {
-      return { problems: [], unusable: firstLine(result.output.split('\n').find(startupError) ?? result.output) };
+    if (!reported && result.exit && ([126, 127].includes(result.exit) || startupError(result.output))) {
+      const reason = firstLine(result.output.split('\n').find(startupError) ?? result.output);
+      return { problems: [], unusable: proof ? 'The test runner could not start: ' + reason + '.' : reason };
     }
-    const problems = !result.exit || tests?.node && result.busy ? [] : problemLines(result.output, [baseCwd, path, await realpath(path)]);
+    const problems = !result.exit || !proof && tests?.node && result.busy ? [] : proof ? proofProblems
+      : problemLines(result.output, [baseCwd, path, await realpath(path)]);
     const environment = baseEnvironment(result.output, problems.length);
     ctx.controller.signal.throwIfAborted();
     // The shell wrapper reports signals as 128 + signal. Timeout tools can exit with 124.
     const output = stripVTControlCharacters(result.output);
     const incomplete = result.incomplete || result.exit === 124 || (result.exit > 128 && result.exit <= 192)
       || playwrightTimeout.test(output) || /\bTimed out waiting \d+(?:\.\d+)?s for the test suite to run\b/i.test(output);
+    if (proof && (incomplete || result.exit && result.busy && !problems.length || environment)) return { problems: [], unusable: environment || 'The base run was interrupted or busy.' };
+    if (proof && !result.exit && (!passedCases(output, proof.names) || proofProblems.length)) return { problems: [], unusable: selectionSkip };
+    if (proof && result.exit && !problems.length) {
+      const compile = /SyntaxError|ImportError|ModuleNotFoundError|ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)|does not provide an export|error TS\d+|failed to compile|cannot find .* in scope/i.test(output);
+      return { problems: [], unusable: compile ? compileSkip : /No tests (?:found|ran)|collected 0 items/i.test(output) ? selectionSkip : 'No changed test failure could be identified on the base.' };
+    }
     if (key && !environment && !incomplete && !result.busy && !result.load_related
       && (!result.exit || problems.length)) {
       await saveBaseCheck(host.store, key, { problems, at: new Date().toISOString(), task: ctx.id, log: baseLog });

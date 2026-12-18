@@ -168,7 +168,7 @@ export async function pruneApps(apps: string) {
   }
 }
 
-function redact(text: string) {
+export function redact(text: string) {
   return text.replace(/(\w+:\/\/)[^\s/'"]+@/g, '$1[redacted]@')
     .replace(/(https?:\/\/[^\s?'"]+)\?[^\s'"]+/gi, '$1?[redacted]')
     .replace(/(using an API key)\b[^\n]*/gi, '$1 [redacted]')

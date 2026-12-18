@@ -1,3 +1,5 @@
+import { bugFix } from './fix-proof.ts';
+import { evidenceFile } from '../core/failure-evidence.ts';
 import { checklist, doneCriteria } from '../core/requirements.ts';
 import { blockingRule } from '../core/review-finish-line.ts';
 import { isCodeTask } from '../core/decision.ts';
@@ -46,6 +48,11 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
   const reviewInstructions = `Return {"blocking":[{"priority":"P1|P2|P3","file":"path:line","text":"description","previous":1,"preexisting":false}],"notes":[],"owner_checks":[]}. Some rules or plan items can only be met by the owner: seeing Try it, a device check, a release, or an approval. No agent step can satisfy them. Never list them as blocking or as a plan problem. Return only checks missing from the coder’s result as optional owner_checks, one action and its expected outcome per string. Use “On a test copy (Try it)” when it applies and leave setup directions to Foreman. Use the same item shape for notes. For notes that are follow-up suggestions, list dependent work in order and add an optional one-line order_reason such as “2 builds on 1 because it uses the new API.” Mark pick-one notes alternative:true. In the first note, optionally give a suggestion_note explaining what the follow-ups share or why they can run independently, and a short feature_name for a shared feature. On the first review report every blocker at once. P1 breaks something or loses owner data. P2 is a real defect with limited effect. P3 is an improvement and goes in notes. Check base behaviour with git show ${task.base}:path before calling a regression. If already present and not worsened, set preexisting and put it in notes. ${step === 'security' ? 'On later rounds block only on an open finding (include its 1-based previous number), a new defect on changed lines, or a P1 anywhere.' : 'For fix reviews, follow the scope and verdict instructions supplied with the previous findings.'} Omit previous for new findings. Withdraw previous findings that concern only changes inherited from the base.`
     + ' ' + blockingRule + (step === 'review' ? ' ' + nativeBuildCheck + checklist(task, true) : '');
   if (['plan', 'critic', 'code', 'fix'].includes(step)) {
+    if (step === 'plan') extra += '\nFor a defect, include “Bug fix: yes” on its own line in the plan. Use “Bug fix: no” for a false positive.';
+    if ((step === 'code' || step === 'fix') && bugFix(task)) {
+      extra += '\nWrite a regression test that reproduces the reported problem on the original code and passes with the fix. Foreman runs the changed cases on the base. If they cannot load on the base or be selected individually, explain how you proved the fix in a summary line “Alternative proof: <method and outcome>”.';
+      if (task.attachments?.some(a => evidenceFile.test(a.name))) extra += '\nTurn the actual attached evidence into a safe fixture. In summary include a line “Evidence replay: <attachment filename>, <case and outcome>”. Say what was tested and what remains unverified. Never invent a replay.';
+    }
     const events = await store.readEvents(task.id);
     if (step === 'code' && !extra.startsWith('FOREMAN_MERGE_RESOLVE')) {
       const retry = events.findLastIndex(event => event.data.to === 'queued');

@@ -348,6 +348,7 @@ export async function testConcurrency(store: ForemanStore, project: Project) {
   return overloaded(machine) ? Math.max(1, Math.floor(limit / 2)) : limit;
 }
 export interface TestRun {
+  proof?: import('./fix-proof.ts').Overlay;
   command: string; full: boolean; files: string[]; skipped: number; reason?: string;
   refreshIsolation?: () => Promise<TestRun | undefined>;
   native?: boolean; runnerSelected?: boolean; nativeTemplate?: string; folder?: string; node?: { template: string; alone: string[]; concurrency: number; retryFile?: (file: string) => string };

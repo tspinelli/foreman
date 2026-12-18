@@ -1,3 +1,5 @@
+import { evidenceFile } from '../core/failure-evidence.ts';
+import { bugFix, compileSkip, passedCases, proofFailures, proofOutcome, proofRun, proofSkip, proofUnavailable, selectionSkip, unselectableTests, wrapperUnavailable } from './fix-proof.ts';
 import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -12,13 +14,14 @@ import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, t
 import { confirmationLimit, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { formatFindings } from '../core/review-rounds.ts';
 import { independenceText } from './reviews.ts';
-import { firstLine } from './landing.ts';
+import { firstLine, Interrupted } from './landing.ts';
+import { MachineStillBusy } from './machine.ts';
 import { releaseBlocksNewWork } from './task-shadow.ts';
 import { git } from './git.ts';
 import { TestsTimeout, releaseTaskSlotWait } from './task-budget.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { picturesOnly, sortFailures, updateCommands, uiFile } from './snapshots.ts';
-import { launchCommand, runLaunchGate, type LaunchShell } from './launch-gate.ts';
+import { launchCommand, redact, runLaunchGate, type LaunchShell } from './launch-gate.ts';
 import type { SimulatorRunner } from './launch-simulator.ts';
 
 type VerifyHost = {
@@ -29,7 +32,7 @@ type VerifyHost = {
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
   runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
   shell: LaunchShell;
-  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; environment?: string; load_related?: Gate['load_related'] }>;
+  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; incomplete?: boolean; detail: string; environment?: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
   baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string; environment?: string; reused?: Gate['base_reused'] }>;
   confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
@@ -63,6 +66,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   await host.gateSave(ctx, gate.key, { status: 'running', command });
   await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
   let testFields: Partial<Gate> = {};
+  let passedOutput = '';
   let baseReused: Gate['base_reused'];
   let detail = ''; let failure = ''; let sorted = ''; let headline: string | undefined; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
   let reviewed: ReviewRecord | undefined;
@@ -157,6 +161,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           partial = true;
           return { exit: 1, output: text, busy: false, detail: '' };
         });
+      if (gate.key === 'tests' && !output.exit) passedOutput = output.output;
       command = tests?.command ?? command;
       if (commit && !partial && output.exit && !output.environment && !cannotRun(output.output)) {
         await host.gateSave(ctx, gate.key, { tests_result: { commit, command, log, busy: output.busy, retried: Boolean(output.load_related?.retried) } });
@@ -278,6 +283,64 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(host.store, project, tree, true, task.id);
     }
   }
+  let proofLine: string | undefined;
+  if (gate.key === 'tests' && !failure && bugFix(task)) {
+    const exempt = proofSkip(files);
+    const skip = exempt ?? (!project.gates?.tests ? 'No test command is configured.' : undefined);
+    let proof = proofOutcome(task, skip);
+    if (!skip) try {
+      const signal = ctx.controller.signal;
+      const base = await taskForkPoint(project, task, signal);
+      const run = await proofRun(task, project, files, base, tests, signal);
+      if (typeof run === 'string') proof = run === unselectableTests ? proofOutcome(task, run, []) : proofUnavailable(run);
+      else if (run) {
+        log ??= `${Math.max(0, ...(await host.store.readRuns(ctx.id)).map(run => run.run))}/gate-tests-${gate.rounds}.log`;
+        const result = await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', base, run, run.files, run.command);
+        baseReused = result.reused;
+        const issue = result.environment || result.unusable;
+        if (issue) proof = issue === compileSkip ? proofOutcome(task, issue, []) : proofUnavailable(redact(issue));
+        else {
+          proof = proofOutcome(task, undefined, result.problems);
+          if (result.problems.length && !(run.node && passedCases(passedOutput, result.problems))) {
+            const path = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-proof.log'));
+            const replay = await host.runCheck(ctx, run.command, cwd, path, 'task-check', undefined, run, false, undefined, true);
+            const names = run.proof.names;
+            const failed = proofFailures(replay.output, names);
+            if (failed.length) {
+              log = log.replace('.log', '-proof.log');
+              const problem = 'The regression tests did not pass with the change.\n' + redact(failed.join('\n'));
+              proof = { detail: problem, failure: problem };
+            } else if (replay.environment || replay.incomplete || replay.exit) {
+              const unavailable = !passedCases(replay.output, names, 'any') &&
+                (wrapperUnavailable(run.proof, replay) || [126, 127].includes(replay.exit) || cannotRun(replay.output));
+              const issue = replay.environment || (unavailable ? 'The test runner could not start.' : '')
+                || replay.detail || (replay.busy || replay.incomplete ? 'The replay was interrupted or busy.' : 'No changed test failure could be identified with the change.');
+              proof = proofUnavailable(redact(issue));
+            } else if (!passedCases(replay.output, result.problems)) {
+              proof = proofUnavailable(selectionSkip);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      ctx.controller.signal.throwIfAborted();
+      if (error instanceof Interrupted) throw error;
+      proof = proofUnavailable(error instanceof MachineStillBusy ? 'The Mac was too busy to run the proof.' : redact(firstLine(error)) + '.');
+    }
+    if (proof.detail.startsWith('Proof:')) proofLine = proof.detail;
+    const evidence = task.attachments.filter(a => evidenceFile.test(a.name));
+    const replay = task.worker?.result?.summary.match(/^Evidence replay:[ \t]*(.+)$/im)?.[1];
+    if (!exempt && evidence.length) {
+      const files = evidence.map(a => a.name).join(', ');
+      const reported = evidence.some(a => replay?.includes(a.name) &&
+        /[^\s,;:.-]/.test(replay.slice(replay.indexOf(a.name) + a.name.length)));
+      if (reported) proof.detail = 'Agent replay (unverified): ' + replay + '. ' + proof.detail;
+      if (!reported || evidence.some(a => !replay?.includes(a.name))) proof.detail += ' Evidence: ' + files + '.';
+      if (!reported) proof.detail = 'No evidence replay outcome was reported. ' + proof.detail;
+    }
+    failure = proof.failure;
+    detail = proof.detail + ' ' + detail;
+  }
   if (gate.key === 'tests') testFields.tests_result = undefined;
-  return { gate, model, landingFix, command, event, testFields: { ...testFields, base_reused: baseReused, run_base_again: undefined }, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed };
+  return { gate, model, landingFix, command, event, testFields: { ...testFields, base_reused: baseReused, run_base_again: undefined }, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed, proofLine };
 }

@@ -346,7 +346,9 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
 
 function savePageCheck(task: Task, check?: PageCheck) {
   const steps = (task.check_steps ?? []).filter(step => step !== ownScreen);
-  return { ...task, page_check: check, check_steps: check?.own_screen && !steps.some(step => step.startsWith('On your screen:')) ? ownerCheckSteps([...steps.slice(0, 2), ownScreen]) : steps };
+  const proof = steps.find(step => step.startsWith('Proof:'));
+  return { ...task, page_check: check, check_steps: check?.own_screen && !steps.some(step => step.startsWith('On your screen:'))
+    ? ownerCheckSteps([...steps.slice(0, proof ? 3 : 2), ownScreen]) : steps };
 }
 
 export async function checkPages(store: ForemanStore, project: Project, task: Task, signal: AbortSignal,

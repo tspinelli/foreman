@@ -398,11 +398,32 @@ if (prompt.startsWith('Probe background sleep')) {
     done({ decision: { headline: 'Please waive the skip.', report: '', choices: [{ label: 'Waive the skip', effect: 'Keep the skip.' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {
     done({ summary: 'Stopped: the change needs approval for @scope/pkg 1.2.3.', how_to_test: 'node --test', learned: [] });
+  } else if (request.includes('proof-docs')) {
+    writeFileSync('README.md', 'The answer is 42.\n');
+    done({ summary: 'Updated the guide.', how_to_test: 'Read the guide.' });
   } else if (request.includes('report-options')) {
     done({ summary: 'Recommendation: Run a pilot.\n1. Pilot: Run a pilot\n2. Implement: Build it now', how_to_test: '', learned: [] });
   } else if (prompt.includes('Owner notes:\nno-op') || request.includes('no-change') && !prompt.includes('Owner notes:\ntry now')) {
     done({ summary: 'No changes\n- `src/x.ts`: handles it\n- `test/x.test.ts`: covers it', how_to_test: 'node --test', learned: [] });
   } else {
+    const missingProofCase = request.includes('missing-proof-case');
+    const failedProofReplay = request.includes('failed-proof-replay');
+    if (request.includes('proof-case') && (!missingProofCase || step === 'fix')) {
+      if (request.includes('proof-evidence') && !prompt.includes('Turn the actual attached evidence into a safe fixture')) throw new Error('Missing evidence instruction');
+      const weak = request.includes('weak-proof') && step === 'code';
+      const expected = failedProofReplay && step === 'code' ? 43 : 42;
+      const proofFailure = missingProofCase ? 'Add a new or changed test case that reproduces the reported problem on the base.'
+        : failedProofReplay ? 'The regression tests did not pass with the change.\nreproduces the wrong value'
+        : 'The new tests pass without the fix';
+      if (step === 'fix' && !prompt.includes(proofFailure)) throw new Error('Missing proof instruction');
+      const regression = "test('reproduces the wrong value', () => assert.equal(" + (weak ? '42' : 'answer') + ', ' + expected + '));\n';
+      const load = request.includes('proof-load-error') ? "if (answer !== 42) throw new Error('Old data could not open');\n" : '';
+      if (request.includes('weak-proof')) {
+        // The original case fails on the base and must never count as proof.
+        const original = readFileSync('answer.test.js', 'utf8').split('\n')[0];
+        writeFileSync('answer.test.js', original + '\n' + regression);
+      } else writeFileSync('regression.test.js', "import { answer } from './answer.js'; import assert from 'node:assert/strict'; import test from 'node:test';\n" + load + regression);
+    }
     if (step === 'code' && request.includes('edit-existing-test') || step === 'fix' && request.includes('edit-test-in-fix')) {
       writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace('answer, 42', 'answer, 6 * 7'));
     }
@@ -448,6 +469,6 @@ if (prompt.startsWith('Probe background sleep')) {
         { file: 'optional.test.js', test: 'service fallback', reason: 'The plan adds fallback behaviour when the service is missing.' }]
       : step === 'fix' && request.includes('fix-rename-test')
         ? [{ file: 'answer.test.js', test: 'answer is 42', reason: 'The title states the expected answer.' }] : undefined;
-    done({ summary: 'Corrected the answer.', how_to_test: 'Run node --test.', test_updates: updates, learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
+    done({ summary: request.includes('proof-evidence') ? 'Corrected the answer.\nEvidence replay: original.log, the view stayed in place.' : 'Corrected the answer.', how_to_test: 'Run node --test.', test_updates: updates, learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
   }
 }

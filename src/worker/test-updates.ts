@@ -41,12 +41,12 @@ export function editedTests(before: Map<string, string>, after: Map<string, stri
   }).map(([key]) => key);
 }
 
-function readableTests(project: Project, files: string[]) {
+export function readableTests(project: Project, files: string[], extra?: RegExp) {
   const access = { ...project, share_agents: Object.fromEntries(Object.entries(project.share_agents ?? {}).map(([path, allow]) => [join(project.subdir, path), allow])) };
-  return files.filter(file => (testFile.test(file) || /(?:^|\/)(?:__snapshots__|[^/]+-snapshots)\//.test(file)) && agentsMayRead(access, file));
+  return files.filter(file => (testFile.test(file) || extra?.test(file) || /(?:^|\/)(?:__snapshots__|[^/]+-snapshots)\//.test(file)) && agentsMayRead(access, file));
 }
 
-async function readTexts(task: Task, commit: string, files: string[], signal: AbortSignal) {
+export async function readTexts(task: Task, commit: string, files: string[], signal: AbortSignal) {
   if (!files.length) return new Map<string, string>();
   const present = new Set((await git(task.worktree!, ['ls-tree', '-r', '--name-only', '-z', commit, '--', ...files.map(file => ':(literal)' + file)], signal)).split('\0'));
   return new Map(await Promise.all(files.filter(file => present.has(file)).map(async file =>

@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path';
 import { arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
 import { choicesFromNote } from '../core/decision.ts';
 import type { Action, CodeResult, Gate, Project, ReviewGate, Task } from '../core/index.ts';
-import { ownerChecks } from '../core/owner-checks.ts';
+import { ownerChecks, ownerCheckSteps } from '../core/owner-checks.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
 import { withholdsSharedFiles } from '../core/shared.ts';
@@ -40,6 +40,13 @@ interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildComm
   refreshScreenshotEvidence(ctx: Context, task: Task): Promise<Task>;
   reviewHost(): Parameters<typeof applyRulings>[0];
   reviewMaterial(ctx: Context, project: Project, task: Task, step: ReviewGate, files: string[], fork: string): Promise<{ hash: string }>;
+}
+
+function recordProofStep(task: Task, proof?: string) {
+  const steps = task.check_steps?.filter(step => !step.startsWith('Proof:')) ?? [];
+  task.check_steps = ownerCheckSteps(proof ? [proof, ...steps] : steps);
+  if (task.worker?.result) task.worker.result.check_steps = task.check_steps;
+  return task;
 }
 
 export async function fixGate(host: VerifyHost, ctx: Context, project: Project, cwd: string): Promise<void> {
@@ -248,7 +255,11 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || !deferReview && g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;
       const prepare = (check: Context) => preparation ??= host.prepareTaskCopy(check.parallelParent ?? check, project, task, 'task-check');
-      const run = (gate: Gate, check: Context, fail?: () => Promise<void>) => evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail);
+      const run = async (gate: Gate, check: Context, fail?: () => Promise<void>) => {
+        if (gate.key === 'tests' && task.check_steps?.some(step => step.startsWith('Proof:')))
+          await host.save(check, current => recordProofStep(current));
+        return evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail);
+      };
       const results = parallel ? await verifyJobs(ctx, gates.map(gate => (check, fail) => run(gate, check, fail)), result => Boolean(result?.failure)) : [{ index: 0, value: await run(gates[0], ctx) }];
       for (const result of results) if ('cancelled' in result) await host.gateSave(ctx, gates[result.index].key, { status: 'pending' });
       const screenshotCommit = parallel && (await host.task(ctx)).snapshot_update?.commit;
@@ -256,7 +267,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         if ('error' in result) throw result.error;
         if (!('value' in result) || !result.value) continue;
 
-        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
+        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed, proofLine } = result.value;
         if (screenshotCommit && screenshotCommit !== task.snapshot_update?.commit && !log?.endsWith('-full.log')) {
           await host.gateSave(ctx, gate.key, { status: 'pending' }); continue;
         }
@@ -275,7 +286,14 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         const phase = task.arbitration?.[gate.key as ReviewGate]?.phase;
         if (reviewed && !failure && (phase === 'scoped' || phase === 'final'))
           await acceptRuling(host.reviewHost(), ctx, project, task, gate.key as ReviewGate, reviewed, detail);
-        else await host.gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : gate.key === 'launch' ? { log, command } : log ? { log } : {}) });
+        else {
+          const update = { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : gate.key === 'launch' ? { log, command } : log ? { log } : {}) } satisfies Partial<Gate>;
+          if (proofLine) await host.save(ctx, current => {
+            Object.assign(current.gates!.find(item => item.key === gate.key)!, update);
+            return recordProofStep(current, proofLine);
+          });
+          else await host.gateSave(ctx, gate.key, update);
+        }
         await host.event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
         const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
@@ -348,7 +366,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           throw new Interrupted('A required gate still fails.');
         }
         // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
-        let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await host.store.taskFile(ctx.id)), 'runs', log!)}`;
+        let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : !log ? failure : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await host.store.taskFile(ctx.id)), 'runs', log!)}`;
         extra += '\n' + (model ? 'Resolve only these findings. If you changed a test, include its file, name and reason in test_updates.' : sorted || sortedFix('', failure, []));
         if (gate.key === 'types') {
           extra += '\nAccount for every confirmed TypeScript diagnostic at its reported location. Inspect related uses of the same value or fixture, and read the full check log if a diagnostic message is clipped.';

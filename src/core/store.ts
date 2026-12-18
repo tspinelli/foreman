@@ -1,3 +1,4 @@
+import { attachFailures } from './failure-evidence.ts';
 import { updateRequirements } from './requirements.ts';
 import { learnedIsolation, recentIsolation, type IsolationEvidence } from './test-isolation.ts';
 import { featuresFor, featureFinish, featureMoveProblem, featureWaiters, checkFeatureMove, checkFeatureWaiters, moveToFeature, withWaiterLocks, saveFeatureMove } from './features.ts';
@@ -575,6 +576,7 @@ export class ForemanStore {
         task.landing = { checks_pending: true };
       }
       if (prepare) task = prepare(task);
+      if (!task.kind) await attachFailures(this, task, all, attachments);
       if (task.state === 'stuck') throw new ForemanError('A task can only be stopped through the stop sorter.');
       // Prepared children and chat hand-offs already have their own plan or workflow.
       if (!prepare && !task.kind && !task.reverts && !proposalId && !task.jira_key && task.source === 'direct') {

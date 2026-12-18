@@ -1002,3 +1002,117 @@ process.exitCode = !answer && mode === 'command-timeout' ? 124 : 1;
   assert.ok(await count() > before);
   assert.deepEqual((await readdir(cache)).sort(), saved);
 });
+
+for (const weak of [false, true]) test('scenario: regression proof ' + (weak ? 'sends a passing base case back for a fix' : 'accepts a failing base case'), async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case' + (weak ? ' weak-proof' : ''), true);
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.match(ready.result, /Proof: 1 new or changed test fails on the base and passes with the change/);
+  assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, Number(weak));
+});
+
+test('scenario: a bug fix with no changed test goes back to the agent for a reproducer', async t => {
+  const f = await fixture(t, 'The wrong value is shown. missing-proof-case', true);
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, 1);
+  assert.match(ready.check_steps[0], /^Proof: 1 new or changed test fails on the base and passes with the change/);
+});
+
+test('scenario: a changed test that fails with the change goes back to the agent', async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case failed-proof-replay', true);
+  // The regular check misses the new test. The selected proof replay runs it.
+  await writeFile(join(f.repo, 'playwright'), `#!/bin/sh
+case " $* " in
+  *" --grep "*) exec '${process.execPath}' --test --test-reporter=tap regression.test.js ;;
+  *) exec '${process.execPath}' --test --test-reporter=tap answer.test.js ;;
+esac
+`, { mode: 0o755 });
+  f.git('add', 'playwright'); f.git('commit', '-qm', 'Add fake browser check');
+  await f.store.saveProject({ checks: [], gates: { tests: './playwright test {files}' } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, 1);
+  assert.match(ready.check_steps[0], /^Proof: 1 new or changed test fails on the base and passes with the change/);
+});
+
+test('scenario: a test command that cannot select proof cases leaves a proof note and reaches Ready', async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case', true);
+  await f.store.saveProject({ checks: [], gates: { tests: 'true && node --test {files}' } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  const proof = 'Proof: could not be established - Foreman cannot run selected cases with the configured test command.';
+  assert.equal(ready.check_steps[0], proof);
+  assert.ok(ready.result.includes('How to check it:\n1. ' + proof));
+  assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, 0);
+});
+
+test('scenario: a documentation correction skips regression proof', async t => {
+  const f = await fixture(t, 'The guide is wrong. proof-docs', true);
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' } }, 'trial');
+  await f.start();
+  assert.match((await f.state('ready')).result, /Proof: skipped. Only documentation/);
+});
+
+test('scenario: a regression test that throws while loading on the base leaves a proof note and reaches Ready', async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case proof-load-error', true);
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  const proof = 'Proof: could not be established - No changed test failure could be identified on the base.';
+  assert.equal(ready.check_steps[0], proof);
+  assert.ok(ready.result.includes('How to check it:\n1. ' + proof));
+  assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, 0);
+});
+
+test('scenario: Playwright failure with a shell diagnostic still proves the fix', async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case', true);
+  await writeFile(join(f.repo, 'playwright'), `#!/bin/sh
+test -f regression.test.js || exit 2
+if grep -q 'answer = 42' answer.js; then
+  echo '✓  1 regression.test.js:2:1 › reproduces the wrong value (12ms)'
+else
+  echo '✘  1 regression.test.js:2:1 › reproduces the wrong value (12ms)'
+  echo 'sh: x: not found' >&2
+  exit 1
+fi
+`, { mode: 0o755 });
+  f.git('add', 'playwright'); f.git('commit', '-qm', 'Add fake browser check');
+  await f.store.saveProject({ checks: [], gates: { tests: './playwright test {files}' } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.check_steps[0], 'Proof: 1 new or changed test fails on the base and passes with the change.');
+});
+
+test('scenario: a task linked to a stuck check carries the original evidence', async t => {
+  const f = await fixture(t);
+  const runs = join(dirname(await f.store.taskFile(f.task.id)), 'runs', '1');
+  await mkdir(runs, { recursive: true });
+  await writeFile(join(runs, 'gate-tests-2.log'), 'not ok 1 - original failure\nExpected 42, got 0.');
+  await f.store.updateTask(f.task.id, task => ({ ...task, gates: [{ key: 'tests', name: 'Tests', status: 'failed', why: '', rounds: 2, detail: 'One failure.', log: '1/gate-tests-2.log' }] }));
+  assert.ok((await f.store.transition(f.task.id, 'stuck', 'Tests still fail.')).ok);
+  const child = await f.store.createTask('trial', { title: 'Repair', request: 'Reproduce this.', links: [f.task.id] });
+  const evidence = (await f.store.readAttachment(child.id, 'failure-' + f.task.id + '.txt')).toString();
+  assert.match(evidence, /FAIL original failure/);
+  assert.match(evidence, /Expected 42, got 0/);
+});
+
+test('scenario: proof requests a fixture, reports the unverified replay and reuses the same base comparison', async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case proof-evidence', true);
+  await f.store.writeAttachment(f.task.id, { name: 'original.log', base64: Buffer.from('Expected 42, got 0').toString('base64') });
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}', landing_limit: 0 } }, 'trial');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.match(ready.result, /Agent replay \(unverified\): original\.log, the view stayed in place.*Proof: 1 new or changed test fails on the base/);
+  const next = await f.store.createTask('trial', { title: 'Another answer', request: 'The wrong value is shown. proof-case', backlog: true });
+  await f.store.updateTask(next.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
+  const finished = await until(async () => {
+    const task = await f.store.getTask(next.id);
+    return task.state === 'ready' && task;
+  });
+  const reuse = finished.gates.find((gate: Gate) => gate.key === 'tests').base_reused;
+  assert.equal(reuse.task, f.task.id);
+  assert.match(reuse.log, /-proof-base\.log$/);
+});

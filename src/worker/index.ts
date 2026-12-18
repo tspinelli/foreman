@@ -1544,7 +1544,7 @@ export class Worker {
     if (Array.isArray(value.requirement_edits) && value.requirement_edits.length) await this.#save(ctx, t => refineRequirements(t, value.requirement_edits));
     const task = await this.#task(ctx);
     if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) result.summary = task.worker?.result?.summary ?? result.summary;
-    return { ...result, check_steps: ownerCheckSteps([...(task.check_steps?.filter(text => /^(?:On your screen|Needs a device check):/.test(text)) ?? []), ...result.check_steps]), watch_for: ownerWatchFor(result.watch_for) };
+    return { ...result, check_steps: ownerCheckSteps([...(task.check_steps?.filter(text => /^(?:On your screen|Needs a device check|Proof):/.test(text)) ?? []), ...result.check_steps]), watch_for: ownerWatchFor(result.watch_for) };
   }
   #verifyHost() {
     const worker = this;
