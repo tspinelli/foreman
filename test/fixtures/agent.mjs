@@ -218,6 +218,15 @@ if (prompt.startsWith('Probe background sleep')) {
       : request.includes('normal-risk-plan') ? { files: ['answer.js'] }
       : request.includes('plan-files') ? { files: ['planned.js'], category: 'data' } : {}), size: /approval-needed|normal-risk-plan/.test(request) ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
+  if (step === 'review' && request.includes('db-0008') && prompt.includes('Compare each updated screenshot')) {
+    for (const [, path] of prompt.matchAll(/^(?:Before|After): (.+\.png)$/gm)) {
+      if (readFileSync(path).subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('Unreadable picture');
+    }
+  }
+  if (step === 'review' && request.includes('db-0076') && !prompt.includes('Review code only.')) {
+    done({ sandbox_blocked: { what: 'Compare the Help PNGs in commit 9dd9efc... visually against its parent', why: 'Git returns PNG bytes as corrupted text and refuses binary diffs' } });
+    process.exit(0);
+  }
   if (step === 'review' && request.includes('review-trimmed') && (
     !prompt.includes('Diff against the base commit:\ndiff --git a/answer.js b/answer.js\n') ||
     !prompt.includes('-export const answer = 0;\n+export const answer = 42;\n')

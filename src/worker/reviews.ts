@@ -1,7 +1,7 @@
 import { isSelfRepo, postNotice } from '../core/task-notices.ts';
 import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
@@ -55,8 +55,44 @@ export function authorRun(runs: RunReceipt[], step: 'plan' | 'code') {
   return (step === 'code' ? candidates.findLast(run => run.commits.length > 0) : undefined) ?? candidates.at(-1);
 }
 
+const pictureNote = 'pictures not compared by the reviewer; owner checks them on Changes';
+const skipPictures = '\nSkip picture comparison. Do not use Git for pictures. Never return sandbox_blocked for pictures. Return your blocking and notes verdict on the remaining changes.';
+export const pictureUnavailable = Symbol('picture unavailable');
+
+function picturePath(task: Task, file: string) {
+  return join(task.worktree!, '.foreman', 'context', 'attachments', 'picture-' + file.replaceAll('/', '-'));
+}
+
 export function reviewUpdates(task: Task) {
-  return task.snapshot_update?.commit ? '\nCompare the PNGs at ' + task.snapshot_update.commit + ' with its parent and check for subsequent edits.' : '';
+  const files = task.snapshot_update?.files;
+  if (!files?.length || !task.worktree) return '';
+  return '\nCompare each updated screenshot using these image attachments. Do not use Git for pictures. If you cannot view them, continue the review and put "' + pictureNote + '" in notes. Never return sandbox_blocked for pictures.\n'
+    + files.map(f => [f.path, f.before ? 'Before: ' + picturePath(task, f.before) : 'New picture',
+      'After: ' + picturePath(task, f.after), f.current === null ? 'Removed since update' : f.current && 'Current: ' + picturePath(task, f.current)].filter(Boolean).join('\n')).join('\n');
+}
+
+export async function attachReviewPictures(store: ForemanStore, ctx: Context, task: Task, prompt: string) {
+  const evidence = reviewUpdates(task);
+  if (!evidence || !prompt.includes(evidence)) return prompt;
+  if (!ctx.skipPictures) {
+    try {
+      for (const file of task.snapshot_update!.files!) {
+        for (const image of [file.before, file.after, file.current]) {
+          if (!image) continue;
+          const bytes = await store.readRunImage(task.id, image);
+          const path = await safePath(task.worktree!, relative(task.worktree!, picturePath(task, image)));
+          await writeFile(path, bytes, { flag: 'wx' });
+        }
+      }
+      return prompt;
+    } catch { ctx.skipPictures = true; }
+  }
+  return prompt.replace(evidence, skipPictures);
+}
+
+export function pictureLimit(task: Task, what = '') {
+  return task.snapshot_update?.files?.length && !task.decision && /\b(?:pngs?|view_image)\b|\b(?:screenshots?|pictures?|images?)\b(?![-./]\w)/i.test(what)
+    && /\b(?:compar\w*|view\w*|read|open|inspect|see|diff|display|load|access|render|visual\w*|view_image)\b/i.test(what);
 }
 
 export function findingPaths(task: Task, project: Project, previous?: ReviewRecord) {
@@ -329,6 +365,7 @@ function reviewFormatFault(review: any, gate: 'report' | ReviewGate, previous?: 
 
 export async function runReview(host: ReviewHost, ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     const step = gate === 'security' ? 'security' : 'review';
+    if (gate === 'review') ctx.skipPictures = false;
     const materialFor = async (current: Task, fork: string) => {
       if (gate !== 'report') return reviewMaterial(host, ctx, project, current, step, await changedFilesFrom(current, fork, project.subdir, ctx.controller.signal), fork);
       const prompt = await promptFor(host.store, project, { ...current, base: fork }, step);
@@ -371,7 +408,16 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const ask = async () => {
       const fitted = reviewerContext();
       const run = () => host.agent(ctx, project, step, cwd, fitted.text);
-      return notedTrim ? run() : noteTrimOnStart(host, ctx, step, fitted, run, () => { notedTrim = true; });
+      let result = await (notedTrim ? run() : noteTrimOnStart(host, ctx, step, fitted, run, () => { notedTrim = true; }));
+      if (result === pictureUnavailable && !ctx.skipPictures) {
+        ctx.skipPictures = true;
+        result = await run();
+      }
+      if (result !== pictureUnavailable) return result;
+      // Even after an attachment failure we still need a verdict on the code.
+      result = await host.agent(ctx, project, step, cwd, fitted.text + '\nReview code only. The owner will check the pictures on Changes. Return blocking and notes for the code.');
+      if (result === pictureUnavailable) throw new Error('The reviewer gave no verdict on the code. Choose Try again to request a code review.');
+      return result;
     };
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
     const scanId = /^W-[0-9a-f]{6} /;
@@ -510,6 +556,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           const sha = reverted[0].excused!.slice(revertExcuse.length, -1);
           notes.push(reverted.length + ' test changes were added by the reverted change ' + sha + ' and removed with it: ' + reverted.map(f => f.key).join(', '));
         }
+        if (ctx.skipPictures) notes.push(pictureNote);
         for (const f of reviewedRisks) {
           if (reverted.includes(f)) continue;
           const item = reviewFinding(f);

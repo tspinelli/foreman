@@ -68,7 +68,7 @@ import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbi
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
-import { agentError, authorRun, fittedDiff, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
+import { agentError, attachReviewPictures, authorRun, fittedDiff, independenceText, pictureLimit, pictureUnavailable, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
 import { checkPages, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, batchWait, carry, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
@@ -133,6 +133,7 @@ export interface Context {
   id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean; tests: boolean };
   spent: number; testsSpent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
+  skipPictures?: boolean;
   reask?: { session: string; text: string }; teamTurn?: TeamTurn;
 }
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
@@ -1302,8 +1303,12 @@ export class Worker {
         if (independence !== 'fresh-session') await prepareTaskContext(this.store, project, task, task.worktree);
         else {
           const notes = await selectNotes(this.store, project, 'named', step === 'critic' ? { ...task, plan: extra } : task);
-          if (notes.length) await prepareTaskContext(this.store, project, task, task.worktree, notes);
+          if (notes.length || step === 'review' && task.snapshot_update?.files?.length) await prepareTaskContext(this.store, project, task, task.worktree, notes);
         }
+      }
+      if (step === 'review' && task.snapshot_update?.files?.length) {
+        prompt = await attachReviewPictures(this.store, ctx, task, prompt);
+        if (ctx.skipPictures) await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code' && !instructionsOnly) initialSnapshot = retrySnapshot ?? gitRetry?.snapshot ?? await snapshot(task, ctx.controller.signal);
@@ -1374,6 +1379,8 @@ export class Worker {
       }
       const answer = lastJson(outcome.parser.final);
       const explicitLimit = sandboxLimit(answer);
+      if (step === 'review' && !outcome.exit && !outcome.parser.pause && !outcome.parser.error &&
+          pictureLimit(task, explicitLimit ? answer.sandbox_blocked.what : answer ? undefined : outcome.parser.toolDenial)) return pictureUnavailable;
       if (restrictedHistory && !gitRetry && !outcome.exit && !outcome.parser.pause && !outcome.parser.error && explicitLimit && blockedGitRead(answer.sandbox_blocked.what, answer.sandbox_blocked.why)) {
         retryGitRead = true;
         throw new SandboxBlocked(explicitLimit, outcome.parser.final);

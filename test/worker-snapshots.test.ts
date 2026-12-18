@@ -8,7 +8,7 @@ import { transition } from '../src/core/transitions.ts';
 import { fixture, until } from './worker-fixture.ts';
 
 for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'untargeted project', 'wrapper passes', 'wrapper extra file', 'wrapper cleanup fails', 'wrapper interrupted', 'wrapper interrupted with owner file', 'wrapper retry note', 'wrapper restarted', 'new commit', 'same commit']) test('scenario: db-0008 screenshot update, ' + outcome, async t => {
-  const f = await fixture(t, 'db-0008', true);
+  const f = await fixture(t, outcome === 'wrapper passes' ? 'db-0008 db-0076' : 'db-0008', true);
   const automatic = outcome === 'new commit' || outcome === 'same commit';
   const wrapper = outcome.startsWith('wrapper');
   const wrongProject = outcome === 'untargeted project', confirmFails = outcome === 'confirmation fails';
@@ -244,9 +244,17 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
     assert.deepEqual(evidence.map(item => item.path).sort(), files);
     const review = (await f.store.readReviews(task.id)).findLast(record => record.gate === 'review')!;
     assert.equal(review.result, 'passed');
-    const run = (await f.store.readRuns(task.id)).findLast(run => run.step === 'review')!;
-    assert.ok((await f.store.readRunFiles(task.id, run.run)).prompt.includes('Compare the PNGs at ' + update.commit));
+    const runs = (await f.store.readRuns(task.id)).filter(run => run.step === 'review');
+    const prompt = (await f.store.readRunFiles(task.id, runs.at(outcome === 'wrapper passes' ? -3 : -1)!.run)).prompt;
+    assert.match(prompt, /Do not use Git for pictures/);
+    if (outcome === 'wrapper passes') {
+      assert.ok(review.notes.includes('pictures not compared by the reviewer; owner checks them on Changes'));
+      assert.match((await f.store.readRunFiles(task.id, runs.at(-2)!.run)).prompt, /Skip picture comparison.*Never return sandbox_blocked for pictures/);
+      assert.match((await f.store.readRunFiles(task.id, runs.at(-1)!.run)).prompt, /Review code only\./);
+    }
     for (const item of evidence) {
+      assert.ok(prompt.includes('Before: ' + join(task.worktree, '.foreman/context/attachments/picture-' + item.before!.replaceAll('/', '-'))));
+      assert.ok(prompt.includes('After: ' + join(task.worktree, '.foreman/context/attachments/picture-' + item.after.replaceAll('/', '-'))));
       assert.equal(item.test, titles[images.indexOf(item.path.slice('client/'.length))] ?? titles[1]);
       assert.equal(item.expected, item.path.endsWith('/overview-chromium.png'));
       assert.deepEqual(await f.store.readRunImage(task.id, item.before!), Buffer.from(oldPng, 'base64'));
