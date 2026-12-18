@@ -1,0 +1,121 @@
+## Plan
+
+## Outcome
+
+Code changes
+
+Bug fix: yes
+
+## Root cause
+
+- **Approval gap:** `src/core/transitions.ts:96` sets `autoPackagePlan` without looking at risk, and line 98 uses it to queue the plan. Line 174 then copies `plan_risk` into `plan_risk_approved`. The worker's own rule at `src/worker/index.ts:967` already refuses high risk, but `autoPackagePlan` bypasses it. The small-plan and same-scope rules on lines 98-100 would also queue a high-risk recovery plan.
+- **Lost answer:** the revision prompt at `src/worker/index.ts:927` never mentions `package_fact`. Line 929 then runs `checkPackagePlan` on the revised plan, which stops the task as missing a fact if both `npm` and `package_fact` were dropped.
+- **Wording too broad:** `src/core/package-requests.ts:5` matches any change verb followed anywhere in the sentence by "package" or "library". "Add a package size column" therefore counts as a dependency task.
+
+## Earlier attempts
+
+All seven came before this feedback was addressed, and the three faults are still in the current code.
+
+- foreman-0630 attempt 1: added the recovery and automatic queue, but with no risk check.
+- foreman-0630 attempt 2: changed only `src/worker/index.ts`, so the queue rule in `transitions.ts` was untouched.
+- foreman-0630 attempt 3: reworked the wording and recovery rules, but left out the risk condition and kept the broad match.
+- foreman-0630 attempt 4: changed only `src/worker/prompts.ts`. The separate revision prompt in `index.ts` was not updated.
+- foreman-0630 attempt 5: extended recovery and its tests, but the queue rule still ignored risk.
+- foreman-0630 attempt 6: changed only `src/worker/package-recovery.ts`, which does not decide approval.
+- foreman-0630 attempt 7: made full-process recoveries follow scope approval, but recovered quick changes still queued at any risk. Its test even expects a high-risk plan to queue.
+
+## Steps
+
+1. In `transitions.ts`, let a recovery plan queue by itself only when its risk estimate is low or normal. Use the worker's `planEstimate` when given, otherwise `plan_risk`, and treat a missing estimate as high.
+2. Make every high-risk recovery plan wait at plan-ready, whether it leads to code, stages or a report. This must also override the small-plan, same-scope and auto-plan rules. Because the plan is not queued, line 174 records no approved risk. Approving it records the risk as it does today.
+3. In the `index.ts` revision prompt, when a package fact is being recovered, tell the agent to keep `package_fact` and the `npm` records in the revised plan unless a finding corrects them.
+4. In `package-requests.ts`, replace the broad match. "Package" or "library" must sit next to a package name, not just "a" or "the", and must not describe another noun such as "size column". Keep the matches for manifest files, versions, and dependency, upgrade or bump wording. Every request in the current test list must keep its lane.
+5. Update the tests below and the README paragraph on quick changes: low and normal-risk recovered quick changes continue, and any high-risk recovery plan waits for approval.
+
+Expected lines:
+
+| File | Added | Removed |
+|---|---|---|
+| `src/core/transitions.ts` | about 5 | about 3 |
+| `src/core/package-requests.ts` | about 3 | about 1 |
+| `src/worker/index.ts` | about 2 | about 1 |
+| `README.md` | 1 | 1 |
+| `test/worker.test.ts` | about 26 | about 6 |
+| `test/fixtures/agent.mjs` | about 2 | about 1 |
+
+## Testing notes
+
+- Add `scenario: db-0080 registry recovery waits for approval when the plan is high risk`. The fake planner names `package.json`. The task must go from coding to planning to plan-ready with no stuck event and `plan_risk_approved` unset. Approving it must then record `high`.
+- Keep `scenario: an owner-chosen quick change can replan an npm registry block into a decision` under its name. Its report plan names no files, so Foreman rates it high risk. It must now wait at plan-ready with `plan_risk_approved` unset and no stuck or questions event, then reach the same decision after approval. This changes an assertion because you changed the behaviour.
+- Keep both existing db-0080 scenarios under their names. The normal-risk one must still queue by itself.
+- In `scenario: db-0080 registry recovery replans and delivers the tarball file`, the transition table now uses normal risk for the cases that queue and adds high-risk cases that wait. This also changes an assertion because you changed the behaviour.
+- Add "Add a package size column" to the quick list in `scenario: dependency bumps go through planning with quick changes enabled`.
+- The revision prompt change has no new test, because it is a single prompt instruction and you did not list a test for it. Review should check it.
+- The agent must not run `test/worker.test.ts`. Foreman's tests gate runs it.
+- No native rebuild is needed for Try it.
+
+## You will check
+
+1. On your screen: On a test copy (Try it), replay db-0080 as an automatic quick change with temporary demo data, the worker on, a scratch checkout and a spare port (never 4317 or the real data folder). It should move from coding to planning without going to stuck, then wait for your approval because it changes `package.json`.
+2. On your screen: Approve that plan. Coding should start with the fetched sqlite3 records.
+3. On a test copy (Try it), add a task titled "Add a package size column" with How to run it on Automatic. It should show Quick change.
+
+Also watch for:
+
+- "Move the sqlite3 package to a fixed version" should still show Full process.
+- Replans that have nothing to do with packages should queue or wait as before.
+
+## Decisions
+
+This carries out D46, which sent the work back for these three points. For high-risk plans, it replaces the original request's "no owner stop" with your approval. The task still never goes to stuck on the way to planning.
+
+## Rejected
+
+- Queuing every recovery plan regardless of risk: your feedback rules this out.
+- Letting high-risk report-only plans continue: your feedback says every high-risk recovery plan waits.
+- Checking risk only in `autoPackagePlan`: a small high-risk plan would still queue through the small-plan rule.
+
+## Left out
+
+## Done when
+
+- A low or normal-risk recovery plan queues by itself.
+- Every high-risk recovery plan, including a report-only one, waits at plan-ready with no risk recorded as approved until you approve.
+- The blocked coding run still moves to planning by itself, without going to stuck.
+- The plan-revision turn is told to keep `package_fact`.
+- "Add a package size column" is not treated as a dependency task.
+- The high-risk, low/normal, report-only and wording tests pass, and the README matches.
+
+## Files expected to change
+
+- `src/core/transitions.ts`
+- `src/core/package-requests.ts`
+- `src/worker/index.ts`
+- `README.md`
+- `test/worker.test.ts`
+- `test/fixtures/agent.mjs`
+
+## Done when
+
+The recovery replan skips the owner stop only when the plan's risk estimate is low or normal.
+Every high-risk recovery plan, including a report-only one, waits at plan-ready, and nothing records its risk as approved until the owner approves.
+The task still moves from the blocked coding run to planning by itself, with no stuck state.
+The plan-revision turn is told to keep package_fact.
+'Add a package size column' is not treated as a dependency task, and real dependency requests still take the full lane.
+The db-0080 high-risk variant ends at plan-ready with plan_risk_approved unset, and the low/normal variant still queues by itself.
+README.md describes the new approval rule.
+
+## Owner notes
+
+One safety point before landing; the rest is good.
+
+In src/core/transitions.ts the new autoPackagePlan branch queues a package recovery plan whenever there are no findings or approval concerns, regardless of the plan's risk estimate, and the queue records that risk as approved (plan_risk_approved). A dependency change is exactly the kind of plan the owner approves. Required:
+1. The recovery replan skips the owner stop only when the plan's risk estimate is LOW or NORMAL (the same rule as plan_auto_approved). A HIGH-risk recovery plan waits at plan-ready like any other high-risk plan, and nothing records its risk as approved until the owner approves. The no-stuck guarantee stays: the task moves from the blocked coding run to planning by itself; it just waits for plan approval when high risk.
+2. Tell the plan-revision turn to keep package_fact, so a revised plan does not lose the answer and stop as missing.
+3. Narrow the dependency wording so an ordinary UI request such as 'Add a package size column' is not treated as a dependency task (require a package manager file, a version, or the words dependency/library/upgrade/bump next to a package name).
+
+Tests: extend the db-0080 recovery scenario with a high-risk variant that ends at plan-ready with plan_risk_approved unset, keep the low/normal variant queuing by itself, and one case for the 'package size column' wording.
+
+Approved.
+
+Risk condition is in transitions.ts; the four db-0080 scenarios pass, including high risk waiting at plan-ready.

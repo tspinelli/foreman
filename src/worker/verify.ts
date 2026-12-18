@@ -213,7 +213,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       }
       const diffRisk = await taskDiffRisk(project, task, ctx.controller.signal);
       const risk = reviewRiskWithMinimum(task, diffRisk);
-      if (task.plan_risk && riskIncreased(task.plan_risk, diffRisk.level)) {
+      if (task.plan_risk && riskIncreased(task.plan_risk_approved ?? task.plan_risk, diffRisk.level)) {
         await host.save(ctx, current => ({ ...current, plan_risk_pending: diffRisk.level, review_risk: risk }));
         await host.move(ctx, 'stuck', `This turned out to touch higher-risk work (${diffRisk.reason}). Approve to continue.`);
         throw new Interrupted();

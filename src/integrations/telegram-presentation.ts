@@ -139,6 +139,7 @@ export const telegramBuild = (build: string) => build ? `Build ${telegramLine(bu
 
 export function actionLabel(task: Task, key: string): string {
   if (key === 'approve' && task.plan_stale) return 'Run as planned';
+  if (key === 'retry' && task.plan_risk_pending) return 'Approve to continue';
   if (key === 'retry' && task.landing && task.needs_you_reason.startsWith('The push was rejected:')) return 'Push again';
   return labels[key] ?? task.decision?.choices[Number(key.slice(7))]?.label ?? key;
 }

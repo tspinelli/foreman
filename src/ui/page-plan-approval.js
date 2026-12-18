@@ -43,6 +43,7 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls, mo
   const sectionText = heading => t.plan?.match(new RegExp("^## " + heading + "[ \\t]*\\r?\\n([\\s\\S]*?)(?=^#{1,2} |(?![\\s\\S]))", "m"))?.[1] || "";
   const items = heading => [...sectionText(heading).matchAll(/^\s*(?:[-*]|\d+[.)]) +(.+)$/gm)].map(match => match[1].trim());
   const steps = sectionText("Steps");
+  const operations = items("Sensitive operations");
   const testing = items("Testing notes");
   const omitted = items("Left out");
   const files = t.files || [];
@@ -65,6 +66,7 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls, mo
       <p class="hint">${author ? `Written by ${esc(author)}` : "Planner not recorded"}. ${planTime ? duration(planTime) + " of planning" : "Planning time unavailable"}.</p>
       <p>${esc(check)}</p>
       ${planFindings(t, esc)}
+      ${operations.length ? `<h3>Sensitive operations</h3><ul>${operations.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : ""}
       ${steps.trim() ? `<div class="prose">${md(steps)}</div>`
         : t.plan?.trim() ? `<details class="adv"><summary>Read the saved plan</summary><div class="prose">${md(t.plan)}</div></details>` : '<p class="empty">There is no saved plan to read.</p>'}
       <details class="adv"><summary>Expected files (${files.length}${shared ? `, ${shared} also changed by another open task` : ""})</summary>

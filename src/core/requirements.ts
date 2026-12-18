@@ -38,7 +38,8 @@ export function needsQuickRequirements(task: Task) {
 }
 
 function quickItems(request: string, supplied: unknown) {
-  const items = wholeItems(Array.isArray(supplied) ? supplied.filter(text => typeof text === 'string') : []);
+  const items = wholeItems(Array.isArray(supplied) ? supplied.filter(text => typeof text === 'string').map(text => text.replace(/\s+/g, ' ')) : [])
+    .slice(0, 30).map(text => text.slice(0, 300));
   const paragraphs = request.trim().split(/\n\s*\n|\n(?=\s*(?:[-*•+]|\d+[.)])\s+)/)
     .map(part => part.trim().replace(/\s*\n\s*/g, ' '));
   if (!items.length) return wholeItems(paragraphs);
@@ -53,7 +54,8 @@ function quickItems(request: string, supplied: unknown) {
     const terms = words(point);
     const covered = coverage.some(item => {
       const shared = terms.intersection(item).size;
-      return shared >= Math.min(2, terms.size) && shared >= 0.6 * Math.min(terms.size, item.size);
+      const shorter = Math.min(terms.size, item.size);
+      return shared >= Math.min(2, terms.size) && shared >= (shorter <= 5 ? shorter : 0.6 * shorter);
     });
     if (!covered) items.push(point);
   }
@@ -66,6 +68,9 @@ export function updateRequirements(task: Task, previous?: Task) {
   // A new task has no checklist until work on it starts; its request can still change.
   if (task.state === 'inbox' && !task.requirements) return;
   const items = task.requirements ?? [];
+  const approval = previous?.state === 'plan-ready' && task.state === 'queued' ||
+    task.state === 'landing' && (previous?.state === 'ready' ||
+      previous?.state === 'stuck' && previous.needs_you_reason === 'The agent finished without changing anything.');
   const add = (text: string, note: number) => {
     if (text && !items.some(item => item.text === text)) items.push({ text, note });
   };
@@ -82,7 +87,7 @@ export function updateRequirements(task: Task, previous?: Task) {
   }
   const before = previous?.requirements ? previous.owner_notes : '';
   let number = items.reduce((max, item) => Math.max(max, item.note), 0);
-  const notes = task.owner_notes.startsWith(before) ? task.owner_notes.slice(before.length) : task.owner_notes;
+  const notes = approval ? '' : task.owner_notes.startsWith(before) ? task.owner_notes.slice(before.length) : task.owner_notes;
   // Review buttons also write to owner_notes. They control the gate, not the product.
   const decision = previous?.decision;
   const choice = notes.trim().replace(/^For the (?:adversarial|security) review only: /, '');
@@ -101,12 +106,13 @@ export function updateRequirements(task: Task, previous?: Task) {
     }
     const paragraph = body.length >= 80 && !body.includes('\n') && !marker.test(body);
     for (const text of wholeItems(body.split(paragraph ? /(?<!\d\.)(?<=[.!?])\s+/ : /\n/))) {
+      if (/^(?:one|a|another|\d+) (?:safety )?(?:points?|notes?|things?|changes?)(?: before (?:landing|approval|merging))?(?:[;,] the rest (?:is|looks) good)?[.:]?$/i.test(text)) continue;
       // Explanations of the old layout are context for the fix.
       if (/^(?:(?:that|this|it) (?:worked|used to work|was working) (?:when|because|before)|(?:the )?(?:reason|cause|problem|issue) (?:is|was) that)\b/i.test(text)) continue;
       add(text, number);
     }
   }
-  if (items.length) task.requirements = items;
+  if (items.length || approval) task.requirements = items;
 }
 
 export function refineRequirements(task: Task, edits: unknown, supplied?: unknown) {

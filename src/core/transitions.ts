@@ -63,7 +63,7 @@ const copy: Record<Action, string> = {
 };
 
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
-export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string; auto?: boolean; requirePlanApproval?: boolean; planEstimate?: Task['plan_risk'] } = {}): TransitionResult {
+export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string; auto?: boolean; requirePlanApproval?: boolean; planEstimate?: Task['plan_risk']; autoPlanRisk?: Task['plan_risk'] } = {}): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
   if (action === 'package-replan' && (!note?.trim() || task.package_fact || task.package_plan_done || !supportsPackagePlanning(task))) state = undefined;
   const retryPackageFact = action === 'retry' && state && stuckReason(task.needs_you_reason).key === 'package-fact';
@@ -173,7 +173,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(['replan', 'plan-wrong'].includes(action) && task.package_fact ? { package_fact: undefined, package_plan_done: true } : {}),
     ...(action === 'retry' && state === 'planning' && task.package_fact ? { package_plan_done: undefined } : {}),
     ...(action === 'plan-ready' ? { replan: undefined, plan_auto_approved: state === 'queued' && task.plan_auto_approved } : {}),
-    ...(state === 'queued' && (action === 'plan-ready' || task.state === 'plan-ready') ? { plan_risk_approved: task.plan_risk } : {}),
+    ...(state === 'queued' && (action === 'plan-ready' || task.state === 'plan-ready') ? { plan_risk_approved: action === 'plan-ready' ? input.autoPlanRisk ?? task.plan_risk : task.plan_risk } : {}),
     ...(approveRisk ? { plan_risk: approveRisk, plan_risk_approved: approveRisk, plan_risk_pending: undefined } : {}),
     ...(stopAutoPlan ? { plan_auto_approved: undefined, plan_risk: task.started_at ? task.plan_risk : undefined, gates: undefined } : {}),
     ...(action === 'plan-stale' ? { plan_stale: true } : {}),

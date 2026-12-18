@@ -13,7 +13,7 @@ export async function taskButtons(store: ForemanStore, task: Task, project: Proj
   const end = ui.indexOf('// End of task actions (read by worker/chat-context.ts).', start);
   if (start < 0 || end < 0) throw new Error('Could not read the current task actions.');
   const actions: { key: string; label: string }[] = runInNewContext(ui.slice(start, end) + '\nactionsFor(task)', { task, planApprovalActions, planRiskActions, stopActions, retryNote, buildBox: () => ({}) });
-  const buttons = actions.map(({ key, label }) => ({ label, ownerOnly: ['accept', 'accept-anyway', 'approve', 'approve-later', 'use-resolution'].includes(key) || key === 'retry' && label === 'Push again' }));
+  const buttons = actions.map(({ key, label }) => ({ label, ownerOnly: ['accept', 'accept-anyway', 'approve', 'approve-later', 'use-resolution'].includes(key) || key === 'retry' && (!!task.plan_risk_pending || label === 'Push again') }));
   if (!['stuck', 'ready'].includes(task.state)) return buttons;
   if (task.worktree && !task.trying?.running) {
     const details = await buildDetails(store, task.id).catch(() => undefined);

@@ -86,6 +86,7 @@ if (request.includes('registry-recovery')) {
     else if (report) done({ outcome: 'decision', size: 'medium', steps: [], package_fact: packageFact + ' Source: release history in the project notes.',
       plan_markdown: 'Explain the available choices.', done_when: 'The owner knows why no release can be used yet.' });
     else done({ outcome: 'code', size: 'small', files: [request.includes('high-risk') ? 'package.json' : 'answer.js'], steps: ['code', 'check'], plan_markdown: 'Read the bundled SQLite version and update answer.js.',
+      ...(request.includes('sensitive-operation') ? { size: 'medium', sensitive_operations: ['Delete saved answers'] } : {}),
       done_when: 'The answer test passes.', npm: { packages: ['sqlite3@6.0.1'], files: ['sqlite3@6.0.1/deps/common-sqlite.gypi'] } });
     process.exit(0);
   }
@@ -258,6 +259,7 @@ if (prompt.startsWith('Probe background sleep')) {
     for (let i = 0; i < 600 && !existsSync('.fake-dependency-ready'); i++) await new Promise(resolve => setTimeout(resolve, 50));
   }
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}),
+    ...(request.includes('sensitive-operation') ? { files: ['answer.js'], sensitive_operations: ['Delete saved answers'] } : {}),
     ...(request.includes('plan-risk-escalates') ? { files: ['README.md'] }
       : request.includes('normal-risk-plan') ? { files: ['answer.js'] }
       : request.includes('plan-files') ? { files: ['planned.js'], category: 'data' } : {}), size: /approval-needed|normal-risk-plan/.test(request) ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
@@ -476,6 +478,7 @@ if (prompt.startsWith('Probe background sleep')) {
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && (request.includes('blocking-review') || request.includes('db-0076 checklist')) ? '// Reviewed edge case\n' : ''}`);
+    if (request.includes('sensitive-operation')) appendFileSync('answer.js', 'export const clear = "DELETE FROM answers";\n');
     if (request.includes('plan-risk-escalates') && prompt.includes('Clarify the README wording.'))
       writeFileSync('README.md', 'The answer is 42.\n');
     if (step === 'code' && request.includes('review-trimmed')) {

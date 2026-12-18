@@ -27,7 +27,7 @@ export async function attachFailures(store: ForemanStore, task: Task, all: Task[
     for (const gate of source.gates ?? []) {
       if (gate.status !== 'failed') continue;
       const log = gate.log ? await store.readRunLog(source.id, gate.log).catch(() => '') : '';
-      parts.push(gate.name, gate.detail, ...problemLines(log, []).slice(0, 20), log.slice(-12000));
+      parts.push(gate.name, gate.detail, ...problemLines(log, []).slice(0, 20), redact(log).slice(-12000));
     }
     add(prefix + '.txt', Buffer.from(redact(parts.filter(Boolean).join('\n')).slice(0, 29000)));
     for (const { name } of source.attachments) {

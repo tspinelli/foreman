@@ -841,7 +841,7 @@ export class ForemanStore {
       return this.getTask(id);
     }));
   }
-  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; requirePlanApproval?: boolean; planEstimate?: Task['plan_risk']; remove_after?: string[]; build?: string; land_first?: boolean; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; requirePlanApproval?: boolean; planEstimate?: Task['plan_risk']; autoPlanRisk?: Task['plan_risk']; remove_after?: string[]; build?: string; land_first?: boolean; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     const landingAction = ['accept', 'accept-anyway', 'use-resolution', 'retry', 'more-budget'].includes(action);

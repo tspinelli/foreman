@@ -154,3 +154,38 @@ test('a requirement stays waived or outside P1 scope when the reviewer changes e
   assert.equal(classify(next, first, new Map(), true, [first[0].id]).notes.length, 1);
   assert.equal(classify(next, first, new Map(), true, [], 'P1').notes.length, 1);
 });
+
+test('quick checklist items stay on one line and within the count and length limits', () => {
+  const task = { request: 'Show dates', plan: 'Quick change:' } as Task;
+  const supplied = Array.from({ length: 31 }, (_, i) => 'Show\n  ' + i + '\t' + 'x'.repeat(310));
+  const items = refineRequirements(task, [], supplied).requirements!;
+  assert.equal(items.length, 30);
+  assert.equal(items[0].text, 'Show 0 ' + 'x'.repeat(293));
+});
+
+test('a quick checklist item about the date does not cover the cost', () => {
+  const date = 'Show the date on the task page', cost = 'Show the cost on the task page';
+  const task = { request: '1. ' + date + '\n2. ' + cost, plan: 'Quick change:' } as Task;
+  assert.deepEqual(refineRequirements(task, [], [date]).requirements!.map(item => item.text), [date, cost]);
+});
+
+test('foreman-0630 keeps every send-back request and leaves approval, acceptance and framing lines off the list', async () => {
+  const fixture = await readFile(new URL('fixtures/foreman-0630.txt', import.meta.url), 'utf8');
+  const [plan, notes] = fixture.trim().split('\n\n## Owner notes\n\n');
+  const [feedback, approvals] = notes.split('\n\nApproved.\n\n');
+  const quick = { state: 'ready', plan: 'Quick change:', owner_notes: '', requirements: [{ text: 'Check dependency routing', note: 0 }] } as Task;
+  const sent = { ...quick, state: 'queued', owner_notes: feedback, replan: { plan: quick.plan, size: 'small' } } as Task;
+  updateRequirements(sent, quick);
+  assert.equal(sent.requirements!.length, 6);
+  const revised = { ...structuredClone(sent), state: 'planning', plan } as Task;
+  updateRequirements(revised, sent);
+  const approved = { ...revised, state: 'queued', owner_notes: feedback + '\n\nApproved.' } as Task;
+  updateRequirements(approved, { ...revised, state: 'plan-ready' });
+  const accepted = { ...approved, state: 'landing', owner_notes: approved.owner_notes + '\n\n' + approvals } as Task;
+  updateRequirements(accepted, { ...approved, state: 'ready' });
+  const active = accepted.requirements!.filter(item => !item.replacedBy).map(item => item.text);
+  assert.ok(!active.some(text => /^(?:Approved|Risk condition)|safety point/.test(text)));
+  const requests = feedback.split('\n').slice(1).filter(Boolean).map(line => line.replace(/^\d\. /, ''));
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests.filter(text => !active.includes(text)), []);
+});

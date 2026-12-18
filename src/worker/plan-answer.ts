@@ -16,6 +16,7 @@ export function validatePlan(value: any) {
   if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
   if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
   if (value.approval_concerns !== undefined && (!Array.isArray(value.approval_concerns) || !value.approval_concerns.every((item: unknown) => typeof item === 'string' && item.trim()))) throw new Error('The planner returned invalid approval concerns.');
+  if (value.sensitive_operations !== undefined && (!Array.isArray(value.sensitive_operations) || !value.sensitive_operations.every((item: unknown) => typeof item === 'string' && item.trim()))) throw new Error('The planner returned invalid sensitive operations.');
   if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error(invalidFiles);
   if (!plannedAreas(value.areas, value.files)) throw new Error('The planner returned invalid file areas.');
   if (!['code', 'decision', 'research', 'staged'].includes(value.outcome)) throw new Error('The planner must choose a task outcome.');

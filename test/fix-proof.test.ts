@@ -87,3 +87,12 @@ test('dynamic and escaped names match real cases and zero tests never prove a pa
   const names = ['scenario: x first', 'edit 2', "can't edit"];
   assert.deepEqual(proofFailures(names.map(n => 'not ok 1 - ' + n).join('\n'), run.proof.names), names);
 });
+
+test('failure evidence redacts a Bearer value before the log tail cuts through it', async () => {
+  const store: Pick<ForemanStore, 'readRunLog'> = { readRunLog: async () => 'Bearer synthetic-tailmarker\n' + 'x'.repeat(11989) };
+  const files: { name: string; bytes: Buffer }[] = [];
+  const source: Pick<Task, 'id' | 'attachments' | 'gates'> = { id: 'trial-0001', attachments: [],
+    gates: [{ key: 'tests', name: 'Tests', why: '', status: 'failed', detail: '', rounds: 1, log: 'tests.log' }] };
+  await attachFailures(store as ForemanStore, { title: 'Fix regression', links: [source.id] } as Task, [source as Task], files);
+  assert.doesNotMatch(files[0].bytes.toString(), /tailmarker/);
+});

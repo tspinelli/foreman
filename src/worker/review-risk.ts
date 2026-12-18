@@ -51,7 +51,7 @@ export function reviewRisk(project: Project, files: Change[], comments = new Set
 
 type Plan = {
   files?: string[]; areas?: Record<string, string[]>; lockfiles?: string[]; category?: string;
-  plan_markdown: string; done_when: string; approval_concerns?: string[]; size: string;
+  plan_markdown: string; done_when: string; approval_concerns?: string[]; sensitive_operations?: string[]; size: string;
 };
 
 export function planHasApprovalConcerns(plan: Plan): boolean {
@@ -60,6 +60,7 @@ export function planHasApprovalConcerns(plan: Plan): boolean {
 }
 
 export function estimatePlanRisk(project: Project, plan: Plan, concerns: boolean): Risk {
+  if (plan.sensitive_operations?.length) return { level: 'high', reason: 'The plan includes sensitive operations' };
   if (concerns || plan.size === 'large')
     return { level: 'high', reason: 'The plan needs a scope or safety decision' };
   if (['native', 'deps', 'data'].includes(plan.category ?? ''))

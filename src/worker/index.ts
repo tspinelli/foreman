@@ -947,6 +947,8 @@ export class Worker {
       const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
       const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
       const changes = replanChanges(task.replan, outcome, value.size, files, sameScope, value.plan_markdown);
+      const operations: string[] = value.sensitive_operations ?? [];
+      const opsSection = operations.length ? '\n\n## Sensitive operations\n\n' + operations.map(item => '- ' + item.replace(/\s+/g, ' ')).join('\n') : '';
       const fileSection = files?.length ? '\n\n## Files expected to change\n\n' + files.map(file => `- \`${file}\``).join('\n') : '';
       const lockfiles: string[] = value.lockfiles ?? [];
       const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
@@ -957,17 +959,21 @@ export class Worker {
       const all = task.after?.length ? [] : await this.store.listTasks(); const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project, all);
       const open = mentioned.length ? all.filter(other => other.id !== task.id && other.state !== 'done' && compatibleLandingTargets(task, other)) : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${factSection}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${opsSection}${factSection}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       const requirePlanApproval = keepPlanApproval || !(packageFact && !task.replan) && (project.approve_plans_automatically === false || changes.length > 0) ||
         Boolean(findings.length || hints.length || value.approval_concerns?.length);
       if (changes.length && requirePlanApproval) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
-      const risk = estimatePlanRisk(project, value, planHasApprovalConcerns(value) || Boolean(findings.length || changes.length || hints.length));
-      const planRisk = await planRiskForDiff(project, task, risk.level, ctx.controller.signal);
+      const hasConcerns = planHasApprovalConcerns(value) || Boolean(findings.length || changes.length || hints.length);
+      const risk = estimatePlanRisk(project, value, hasConcerns);
+      // Automatic queueing cannot approve an increase based solely on the planner's warning.
+      const baseline = operations.length ? estimatePlanRisk(project, { ...value, sensitive_operations: [] }, hasConcerns) : risk;
+      const autoPlanRisk = await planRiskForDiff(project, task, baseline.level, ctx.controller.signal);
+      const planRisk = operations.length ? risk.level : autoPlanRisk;
       task = await this.#save(ctx, current => ({ ...current, plan_risk: planRisk, plan_risk_pending: undefined,
         plan_auto_approved: outcome === 'code' && risk.level !== 'high' && !requirePlanApproval && !planCheckFailed &&
           !(current.lane === 'full' && current.lane_source === 'owner') }));
       const refreshed = refreshNote(task);
-      task = await this.#move(ctx, 'plan-ready', undefined, undefined, { requirePlanApproval, planEstimate: risk.level });
+      task = await this.#move(ctx, 'plan-ready', undefined, undefined, { requirePlanApproval, planEstimate: baseline.level, autoPlanRisk });
       if (refreshed && task.state === 'queued') await this.#event(ctx.id, 'plan-refreshed', refreshed);
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }

@@ -2318,7 +2318,7 @@ test('task checks collapse after passing and put failures and waiting work first
 test('plan approval shows steps, expected files, testing notes and separate follow-ups', () => {
   const task = {
     state: 'plan-ready', plan_findings: [{ problem: 'Contrast is low.', suggestion: 'Use a darker label.' }],
-    plan: '## Outcome\n\nCode changes\n\n## Steps\n\n1. Check **contrast**.\n   - Adjust `ink`.\n2. Update the legend.\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
+    plan: '## Outcome\n\nCode changes\n\n## Steps\n\n1. Check **contrast**.\n   - Adjust `ink`.\n2. Update the legend.\n\n## Sensitive operations\n\n- Delete saved answers\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
     files: ['ios/Map.swift'],
     stages: [
       { name: 'Plan', state: 'waiting on you', working_ms: 120000 },
@@ -2334,6 +2334,7 @@ test('plan approval shows steps, expected files, testing notes and separate foll
   assert.match(planFindings({ ...task, state: 'planning' }, esc), /class="card"><h3>Plan check findings<\/h3>[\s\S]*Foreman is updating the plan\./);
   assert.equal(planFindings({}, esc), '');
   assert.match(html, /Expected files \(1\)[\s\S]*?ios\/Map\.swift/);
+  assert.match(html, /Sensitive operations<\/h3><ul><li>Delete saved answers/);
   assert.match(html, /Affects testing<\/span> Try it needs a native rebuild/);
   assert.match(html, /Add range patterns\.[\s\S]*?Create follow-up task/);
   assert.match(html, /Plan ready for your approval[\s\S]*Approving starts Build, about 40 min\.[\s\S]*How to test it yourself[\s\S]*<h2>The plan/);

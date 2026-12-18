@@ -484,6 +484,15 @@ test('scenario: db-0080 registry recovery waits for approval when the plan is hi
   assert.equal(approved.task.plan_risk_approved, 'high');
 });
 
+test('scenario: db-0080 registry recovery with a sensitive operation still queues', async t => {
+  const f = await fixture(t, 'registry-recovery sensitive-operation', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, lane: 'fast', lane_source: 'auto' }));
+  await f.start();
+  const queued = async () => (await f.store.readEvents(f.task.id)).find(event => event.data.action === 'plan-ready');
+  assert.equal((await until(queued, 15000)).data.to, 'queued');
+  assert.equal((await f.store.getTask(f.task.id)).plan_risk, 'high');
+});
+
 test('scenario: an owner-chosen quick change can replan an npm registry block into a decision', async t => {
   const f = await fixture(t, 'registry-recovery release-decision', true);
   await f.store.writeProject({ ...await f.store.getProject('trial'), fast_lane: { off: false }, approve_plans_automatically: false });
@@ -1714,6 +1723,28 @@ test('scenario: project chat reports the test queue while a read-only question s
     assert.equal(await replies(editId), undefined);
   } finally { await release(); }
   assert.equal((await until(() => replies(editId), 15000)).state, 'answered');
+});
+
+test('scenario: a sensitive operation on a normal path waits for approval', async t => {
+  const f = await fixture(t, 'Fix answer.js normal-risk-plan sensitive-operation');
+  await f.start();
+  const task = await f.state('plan-ready');
+  assert.equal(task.plan_risk, 'high');
+  assert.match(task.plan, /## Sensitive operations\n\n- Delete saved answers/);
+});
+
+test('scenario: a small plan with a sensitive operation still queues', async t => {
+  const f = await fixture(t, 'Fix answer.js sensitive-operation');
+  await f.start();
+  const stopped = await f.state('stuck');
+  assert.equal(stopped.plan_risk, 'high');
+  assert.equal(stopped.plan_risk_approved, 'normal');
+  assert.equal(stopped.plan_risk_pending, 'high');
+  assert.match(stopped.needs_you_reason, /Approve to continue/);
+  const approved = transition(stopped, 'retry');
+  assert.ok(approved.ok);
+  assert.equal(approved.task.plan_risk_approved, 'high');
+  assert.ok((await f.store.readEvents(f.task.id)).some(event => event.type === 'queued' && event.data.action === 'plan-ready'));
 });
 
 test('scenario: normal plans queue automatically and a risk increase waits before review', async t => {
