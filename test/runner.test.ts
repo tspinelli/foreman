@@ -5,7 +5,7 @@ import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/wo
 
 import { codexReading } from '../src/worker/allowance.ts';
 import { escalationLadder, resolveEffort } from '../src/worker/config.ts';
-import type { Project, RunReceipt, Settings, Task } from '../src/core/index.ts';
+import type { Project, Settings, Task } from '../src/core/index.ts';
 
 test('allowance readings use the busiest reported window and its reset', () => {
   const primary = { used_percent: 10, window_minutes: 10080, resets_at: 1795485929 };
@@ -21,15 +21,16 @@ test('effort trials cover only the selected step on new small tasks', () => {
   const project = { effort_trial: { started, step: 'review', effort: 'low' } } as Project;
   const task = { size: 'small', created: started } as Task;
   const rule = { agent: 'claude', model: 'opus', effort: 'high' } as const;
-  for (const step of ['review', 'security'] as const) {
+  // A saved trial can no longer override even the formerly selected step.
+  for (const step of ['review', 'security', 'code'] as const) {
     const effort = resolveEffort(rule, project, task, step);
-    assert.equal(effort.source, 'trial');
-    assert.equal(effort.requested, 'low');
+    assert.equal(effort.source, 'owner');
+    assert.equal(effort.requested, 'high');
   }
   const planning = { ...project, effort_trial: { started, step: 'plan', effort: 'low' } } as Project;
-  assert.equal(resolveEffort(rule, planning, task, 'plan').source, 'trial');
-  assert.equal(resolveEffort(rule, planning, task, 'plan', [{ step: 'plan', effort_source: 'owner' } as RunReceipt]).source, 'owner');
-  assert.equal(resolveEffort(rule, project, task, 'code').source, 'owner');
+  assert.equal(resolveEffort(rule, planning, task, 'plan').source, 'owner');
+  assert.equal(resolveEffort(rule, planning, task, 'plan').requested, 'high');
+  assert.equal(resolveEffort({ ...rule, effort: 'auto' }, planning, task, 'plan').requested, 'medium');
   assert.equal(resolveEffort(rule, project, { ...task, size: 'medium' }, 'review').source, 'owner');
   assert.equal(resolveEffort(rule, project, { ...task, created: '2026-11-19' }, 'review').source, 'owner');
 });

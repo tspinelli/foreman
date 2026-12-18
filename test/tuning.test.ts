@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Project, Settings } from '../src/core/types.ts';
 import { modelRule, reviewRule } from '../src/worker/config.ts';
 import { usageInsights } from '../src/server/insights.ts';
-import { reviewProposals, reviewTuning, tuningJournal, tuningState } from '../src/server/tuning.ts';
+import { tuningJournal, tuningState } from '../src/server/tuning.ts';
 import { promptFor } from '../src/worker/prompts.ts';
 import { summary } from '../src/server/summary.ts';
 import { fixture } from './server-fixture.ts';
@@ -109,41 +109,46 @@ async function reported(store: Awaited<ReturnType<typeof fixture>>['store']) {
     claude: ['sonnet', 'opus'].map(id => ({ id, name: id, about: '', efforts: ['low', 'high'] })),
   } }));
 }
+// Retired actions must stay unavailable to old pages and saved journals.
 test('research produces owner-only sourced guidance with reported models and efforts', async t => {
-  const { store, json } = await fixture(t);
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
   await reported(store);
-  await store.writeNote('ibird-react', 'context.md', 'Native widgets.');
-  const good = { category: 'ui', step: 'plan', ...claude('sonnet'), effort: 'low', why: 'Suitable for interface planning.',
-    sources: [{ url: 'https://example.com/guide', title: 'Model guide', date: '2025-01-01' }] };
-  const result = await reviewTuning(store, 'ibird-react', async options => {
-    assert.equal(options.readonly, true); assert.equal(options.web, true);
-    assert.match(options.prompt, /Native widgets/); assert.doesNotMatch(options.prompt, /cached_share|by_size|fix_rounds/);
-    return { exit: 0, parser: { final: JSON.stringify({ reviewed: '2025-01-01', proposals: [good, { ...good, model: 'unknown' },
-      { ...good, effort: 'medium' }, { ...good, sources: [] }, { ...good, sources: [{ ...good.sources[0], url: 'javascript:alert(1)' }] }] }),
-      tokens: { input: 10, output: 2, cached: 1 }, sessionId: 'test' } } as any;
-  });
-  assert.equal(result.proposals.length, 1);
-  const endpoint = '/api/projects/ibird-react/tuning', key = result.proposals[0].key;
+  const endpoint = '/api/projects/ibird-react/tuning', key = 'guidance:old';
+  const proposal = { key, category: 'ui', step: 'plan', from: claude('opus'), to: { ...claude('sonnet'), effort: 'low' },
+    why: 'Suitable for interface planning.', sources: [{ url: 'https://example.com/guide', title: 'Model guide', date: '2025-01-01' }] };
+  await writeFile(await store.path('projects', 'ibird-react', 'tuning.json'), JSON.stringify({
+    history: [], remembered: [], guidance: { reviewed: '2025-01-01', proposals: [proposal] },
+  }));
+  assert.equal((await json(endpoint + '/review', 'POST', {})).status, 404);
+  const state = await json(endpoint);
+  assert.equal(state.status, 200);
+  assert.equal(state.data.guidance, undefined);
+  const row = state.data.rows.find((r: any) => r.category === proposal.category && r.step === proposal.step);
+  assert.deepEqual(row.current, proposal.from);
+  assert.equal(row.recommended, null);
+  assert.equal(row.key, null);
+  assert.equal((await json(endpoint + '/apply', 'POST', { key })).status, 409);
+  assert.equal((await json(endpoint + '/apply', 'POST', { keys: [key] })).status, 409);
+  assert.equal((await json(endpoint + '/dismiss', 'POST', { key })).status, 409);
   assert.equal((await store.getProject('ibird-react')).model_rules_by_category, undefined);
-  const applied = await json(endpoint + '/apply', 'POST', { key });
-  assert.equal(applied.status, 200); assert.equal(applied.data.applied.source, 'agent');
-  assert.equal(applied.data.applied.changes[0].before, 'inherited');
-  assert.equal((await json(endpoint + '/undo', 'POST', { id: applied.data.applied.id })).status, 200);
-  assert.equal((await json(endpoint + '/dismiss', 'POST', { key })).status, 200);
-  assert.deepEqual((await json(endpoint)).data.guidance.proposals, []);
+  const journal = await tuningJournal(store, 'ibird-react');
+  assert.deepEqual(journal.history, []);
+  assert.deepEqual(journal.remembered, []);
+  assert.equal(journal.dismissed, undefined);
 });
 
 test('evidence recommendations wait for scoped Apply and support Undo and Dismiss', async t => {
   const { store, json } = await fixture(t);
   await reported(store);
   const id = 'ibird-react', project = '/api/projects/' + id + '/tuning', global = '/api/tuning';
-  for (let i = 0; i < 10; i++) {
-    const task = await store.createTask(id, { title: 'UI edit', request: 'Change the sidebar.' });
+  for (let i = 0; i < 50; i++) {
+    const task = await store.createTask(id, { category: 'ui', title: 'UI edit', request: 'Change the sidebar.' });
     const at = new Date().toISOString();
-    await store.recordRun(task.id, { run: 1, ...claude(i < 5 ? 'opus' : 'sonnet'), step: 'plan', started: at, ended: at, exit: 0,
-      tokens: { input: i < 5 ? 1 : 5000, cached: 0, output: 1 }, commits: [], session_id: '' });
-    await store.updateTask(task.id, t => ({ ...t, state: i < 5 ? 'cancelled' : 'done' }));
-    if (i === 8) assert.ok(!(await tuningState(store, id)).rows.some(r => r.key));
+    await store.recordRun(task.id, { run: 1, ...claude(i < 25 ? 'opus' : 'sonnet'), step: 'plan', started: at, ended: at, exit: 0,
+      tokens: { input: i < 25 ? 1 : 5000, cached: 0, output: 1 }, commits: [], session_id: '' });
+    if (i < 25) await store.appendEvent(task.id, { t: at, type: 'request-changes', text: 'Change', data: {} });
+    await store.updateTask(task.id, t => ({ ...t, state: 'done' }));
+    if (i === 38) assert.ok(!(await tuningState(store, id)).rows.some(r => r.key));
   }
   const row = (state: any) => state.rows.find((r: any) => r.category === 'ui' && r.step === 'plan');
   const local = row((await json(project)).data), pooled = row((await json(global)).data);
@@ -172,13 +177,14 @@ test('Research Coding Apply changes routing in both scopes and never records rep
   const from = { ...codex('gpt-6.1-sol'), effort: 'auto' as const };
   const to = { ...codex('gpt-6.2-sol'), effort: 'auto' as const };
   await writeFile(await store.path('models.json'), JSON.stringify({ agents: { codex: [from, to].map(({ model }) => ({ id: model, name: model, about: '' })) } }));
-  await store.writeTuningSettings({ model_rules_by_category: { research: { execute: from } } });
-  for (let i = 0; i < 10; i++) {
+  await store.writeTuningSettings({ model_rules_by_category: { research: { execute: from, plan: from } } });
+  for (let i = 0; i < 30; i++) {
     const task = await store.createTask(id, { title: 'Compare report formats', request: 'Compare export formats.' },
-      task => ({ ...task, category: 'research', category_source: 'owner', state: i < 5 ? 'cancelled' : 'done' }));
+      task => ({ ...task, category: 'research', category_source: 'owner', state: 'done' }));
     const started = new Date().toISOString();
+    if (i < 15) await store.appendEvent(task.id, { t: started, type: 'request-changes', text: 'Change', data: {} });
     for (const [run, step] of [[1, 'plan'], [2, 'code']] as const) {
-      await store.recordRun(task.id, { run, ...(i < 5 ? from : to), step, started, ended: started, exit: 0,
+      await store.recordRun(task.id, { run, ...(i < 15 ? from : to), step, started, ended: started, exit: 0,
         effort_source: 'auto', effort_requested: 'medium', tokens: { input: 1, output: 1, cached: 0 }, commits: [], session_id: '' });
     }
   }
@@ -225,41 +231,27 @@ test('Research Coding Apply changes routing in both scopes and never records rep
 });
 
 test('agent settings review accepts JSON wrapped in prose and a code fence', async t => {
-  const { store } = await fixture(t); await evidence(store);
-  const result = await reviewTuning(store, 'ibird-react', async () => ({
-    exit: 0, parser: { final: 'Here is my review:\n```json\n{"proposals":[],"reviewed":"2025-01-01","notes":"ok"}\n```\nNo changes needed.', tokens: { input: 10, output: 2, cached: 1 }, sessionId: 'test' },
-  } as any));
-  assert.deepEqual(result.proposals, []);
-  assert.equal(result.notes, 'ok');
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  assert.equal((await json('/api/tuning/review', 'POST', { notes: 'Old review' })).status, 404);
+  assert.deepEqual((await tuningJournal(store)).history, []);
 });
 
 test('structured guidance keeps owner notes and records a shared Apply all reason once', async t => {
   const { store, json } = await fixture(t, undefined, { inMemory: true });
   await reported(store);
-  const reviewed = '2025-01-01', why = 'Suitable for short planning tasks.';
-  const proposals = ['ui', 'logic'].map(category => ({ category, step: 'plan', ...claude('sonnet'), effort: 'low', why,
-    sources: [{ url: 'https://example.com/models', title: 'Model guide', date: reviewed }] }));
-  const summary = 'Use Sonnet for interface and logic plans.';
-  const notes = {
-    sources: ['Read the model guide.', 'Anthropic tool use guide, read for this review.'],
-    vendor_changes: ['Codex sandbox modes changed on 2026-11-02.', 'The Codex sandbox now blocks network I/O (2026-11-02).',
-      'Claude Code plan mode stopped writing a plan file on 2026-11-02.'],
-    caveats: ['Benchmarks cover different tasks.'],
-  };
-  const reply = { reviewed, summary, proposals, notes: { ...notes, sources: [...notes.sources, 'I could not use the web tool during this review.'],
-    caveats: ['Plan mode stopped writing a plan file.', 'Plan mode was active, so nothing was edited.',
-      'The sandbox refused network access.', ...notes.caveats] } };
-  await reviewTuning(store, 'ibird-react', async () => ({
-    exit: 0, parser: { final: JSON.stringify(reply), tokens: { input: 10, output: 2, cached: 1 }, sessionId: 'test' },
-  } as any));
-  const guidance = (await tuningJournal(store, 'ibird-react')).guidance!;
-  assert.equal(guidance.summary, summary);
-  assert.deepEqual(guidance.notes, notes);
-  const applied = await json('/api/projects/ibird-react/tuning/apply', 'POST', { keys: guidance.proposals.map(p => p.key) });
-  assert.equal(applied.status, 200);
-  const [entry] = (await tuningJournal(store, 'ibird-react')).history;
-  assert.deepEqual(entry.changes.map(c => c.why), [why, why]);
-  assert.equal(entry.why, why);
+  const rules = { ui: { plan: claude('sonnet') }, logic: { plan: claude('sonnet') } };
+  await store.writeTuningSettings({ model_rules_by_category: rules });
+  const why = 'Suitable for short planning tasks.';
+  const changes = ['ui', 'logic'].map(category => ({ category, scope: 'all', step: 'plan', before: 'inherited', after: claude('sonnet'), why }));
+  const entry = { id: 'old', key: 'guidance:ui,guidance:logic', source: 'agent', by: 'you', why, changes };
+  await writeFile(await store.path('tuning.json'), JSON.stringify({ history: [entry], remembered: [], guidance: { notes: { sources: ['Old note'] } } }));
+  const state = await tuningState(store);
+  assert.deepEqual(state.history, [entry]);
+  assert.equal('guidance' in state, false);
+  assert.equal('guidance' in await tuningJournal(store), false);
+  assert.deepEqual((await store.readSettings()).model_rules_by_category, rules);
+  assert.equal((await json('/api/tuning/undo', 'POST', { id: entry.id })).status, 200);
+  assert.deepEqual((await store.readSettings()).model_rules_by_category, { ui: {}, logic: {} });
 });
 
 test('worker prompts keep rules before task text', async t => {
@@ -292,65 +284,57 @@ test('a failed history write restores project settings instead of leaving an unr
 });
 
 test('small-task trials retain sparse evidence, count all runs, and revert worse outcomes hourly', async t => {
-  const { store, json } = await fixture(t);
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
   const id = 'ibird-react', endpoint = '/api/projects/' + id + '/tuning/trial';
-  const rule = (await tuningState(store, id)).current.small.execute;
-  async function finishTasks(trial: boolean) {
-    for (let i = 0; i < 5; i++) {
-      const task = await store.createTask(id, { title: 'Small edit', request: 'Update the footer.' });
-      await store.updateTask(task.id, task => ({ ...task, size: 'small', state: 'done' }));
-      for (let run = 1; run <= (trial ? 3 : 1); run++) {
-        const at = new Date().toISOString();
-        if (run > 1) await store.appendEvent(task.id, { t: at, type: run === 2 ? 'retried' : 'check-failed', text: 'Another pass', data: {} });
-        await store.recordRun(task.id, { run, agent: rule.agent, model: rule.model, step: 'code', started: at, ended: at, exit: 0,
-          effort_requested: trial ? 'low' : 'high', effort_source: trial ? 'trial' : 'owner',
-          tokens: { input: 20, cached: 5, output: 10 }, commits: [], session_id: '' });
-      }
-    }
+  const before = (await tuningState(store, id)).current.small;
+  const task = await store.createTask(id, { category: 'ui', title: 'Small edit', request: 'Update the footer.' });
+  for (let run = 1; run <= 3; run++) {
+    const at = new Date(Date.now() - (4 - run) * 1000).toISOString();
+    if (run > 1) await store.appendEvent(task.id, { t: at, type: run === 2 ? 'retried' : 'check-failed', text: 'Another pass', data: {} });
+    await store.recordRun(task.id, { run, ...codex('gpt-6.1-sol'), step: 'code', started: at, ended: at, exit: 0,
+      effort_requested: 'low', effort_source: 'trial', tokens: { input: 20, cached: 5, output: 10 }, commits: [], session_id: '' });
   }
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  await finishTasks(false);
-  t.mock.timers.tick(1000);
-  const start = await json(endpoint, 'POST', { action: 'start', step: 'code', effort: 'low' });
-  assert.equal(start.status, 200);
-  assert.equal((await tuningState(store, id)).trial?.evaluation.verdict, 'not-enough');
-  assert.equal((await json(endpoint, 'POST', { action: 'keep' })).status, 409);
-  await finishTasks(true);
-  const evaluation = (await tuningState(store, id)).trial!.evaluation;
-  assert.deepEqual(evaluation.trial, { tasks: 5, enough: true, accepted: 0, fixes: 1, median_tokens: 75 });
-  assert.deepEqual(evaluation.normal, { tasks: 5, enough: true, accepted: 1, fixes: 0, median_tokens: 25 });
-  assert.deepEqual((await store.getProject(id)).effort_trial, { step: 'code', effort: 'low', started: start.data.trial.started });
-  assert.equal((await json(endpoint, 'POST', { action: 'stop' })).status, 200);
+  await store.updateTask(task.id, task => ({ ...task, size: 'small', state: 'done' }));
+  for (const action of ['start', 'keep', 'stop']) {
+    assert.equal((await json(endpoint, 'POST', { action, step: 'code', effort: 'low' })).status, 404);
+  }
   assert.equal((await store.getProject(id)).effort_trial, undefined);
-  const entry = (await tuningJournal(store, id)).history.at(-1);
-  assert.equal(entry?.trial?.action, 'stopped');
-  assert.equal(entry?.by, 'you');
+  const state = await tuningState(store, id);
+  assert.deepEqual(state.current.small, before);
+  assert.equal('trial' in state, false);
+  const row = state.rows.find(r => r.category === 'ui' && r.step === 'execute')!;
+  assert.equal(row.key, null);
+  assert.equal(row.groups[0].tasks, 1);
+  assert.equal(row.groups[0].accepted, 0);
+  assert.equal(row.groups[0].fixes, 1);
+  assert.equal(row.groups[0].median_tokens, 75);
+  assert.deepEqual((await tuningJournal(store, id)).history, []);
 });
 
 test('category comparisons freeze two valid settings and stop without changing defaults', async t => {
-  const { store, json } = await fixture(t); await reported(store);
-  const endpoint = '/api/projects/ibird-react/tuning/trial', control = { ...claude('opus'), effort: 'high' };
-  const candidate = { ...claude('sonnet'), effort: 'low' };
-  const start = { action: 'start', step: 'plan', category: 'ui', control, candidate };
-  assert.equal((await json(endpoint, 'POST', { ...start, candidate: control })).status, 400);
-  assert.equal((await json(endpoint, 'POST', { ...start, candidate: { ...candidate, effort: 'medium' } })).status, 400);
-  const started = await json(endpoint, 'POST', start);
-  assert.equal(started.status, 200);
-  assert.deepEqual(started.data.trial.arms, [control, candidate]);
-  assert.equal((await json(endpoint, 'POST', { action: 'keep' })).status, 409);
-  await json(endpoint, 'POST', { action: 'stop' });
-  const project = await store.getProject('ibird-react');
-  assert.equal(project.effort_trial, undefined); assert.equal(project.model_rules_by_category, undefined);
-  assert.deepEqual((await tuningJournal(store, project.id)).history.at(-1)?.trial?.arms, [control, candidate]);
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  await reported(store);
+  const arms = [claude('opus'), claude('sonnet')];
+  const trial = { category: 'ui', step: 'plan', arms, action: 'stopped' };
+  const id = 'ibird-react';
+  const endpoint = '/api/projects/ibird-react/tuning';
+  await writeFile(await store.path('projects', id, 'tuning.json'), JSON.stringify({ history: [{ id: 'old', trial, changes: [] }], remembered: [] }));
+  const result = await json(endpoint + '/trial', 'POST', { ...trial, action: 'start' });
+  assert.equal(result.status, 404);
+  assert.equal((await json(endpoint + '/trial', 'POST', { action: 'start', category: 'ui', step: 'plan', control: arms[0], candidate: arms[1] })).status, 404);
+  assert.equal((await json(endpoint + '/trial', 'POST', { action: 'keep' })).status, 404);
+  assert.equal((await json(endpoint + '/trial', 'POST', { action: 'stop' })).status, 404);
+  assert.equal((await json(endpoint + '/undo', 'POST', { id: 'old' })).status, 409);
+  const project = await store.getProject(id);
+  assert.equal(project.effort_trial, undefined);
+  assert.equal(project.model_rules_by_category, undefined);
+  assert.deepEqual((await tuningState(store, id)).history[0].trial, trial);
 });
 
-test('guidance dates, cost rationales and duplicate step proposals are validated', () => {
-  const settings = { model_rules: {} } as Settings, project = {} as Project;
-  const available = { codex: [], claude: [{ id: 'sonnet', name: 'Sonnet', about: '' }] };
-  const source = { url: 'https://example.com/model', date: '2025-01-01', title: 'Guide' };
-  const good = { category: 'ui', step: 'plan', ...claude('sonnet'), why: 'Interface reasoning.', sources: [source] };
-  const parse = (reviewed: string | undefined, proposals: unknown[]) => reviewProposals({ reviewed, proposals }, project, settings, available);
-  for (const date of [undefined, '2025-02-30', '9999-01-01']) assert.deepEqual(parse(date, [good]), []);
-  assert.equal(parse('2025-01-02', [good, good]).length, 1);
-  assert.deepEqual(parse('2025-01-02', [{ ...good, why: 'Cheaper usage.' }, { ...good, sources: [{ ...source, date: '9999-01-01' }] }]), []);
+test('guidance dates, cost rationales and duplicate step proposals are validated', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const keys = ['guidance:old', 'guidance:other'];
+  assert.equal((await json('/api/tuning/apply', 'POST', { keys })).status, 409);
+  assert.equal((await json('/api/tuning/apply', 'POST', { keys: [keys[0], keys[0]] })).status, 400);
+  assert.deepEqual((await tuningJournal(store)).history, []);
 });

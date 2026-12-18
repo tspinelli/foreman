@@ -2,7 +2,13 @@
 
 Foreman runs a local board for coding work. Give it a request or import a Jira ticket. It sends work to the signed-in Claude and Codex CLIs, runs your project's checks, and shows you the result. When you accept a change, Foreman queues it to land. You can also use the board to ask research questions and cut releases.
 
-Foreman checks daily for Claude and Codex CLI updates. Choose Update in Settings to install and verify a version. Model recommendations support manual Apply and Undo.
+Foreman checks daily for Claude and Codex CLI updates. Choose Update in Settings to install and verify a version.
+
+**Settings → Agents and models → Models by kind of task** uses local results only. Apply or dismiss a proposal yourself, or undo a change in history. Previously applied settings and history remain available. Published guidance reviews and new effort or model trials have been removed.
+
+Foreman compares first runs for the same kind and step in the last 30 days. Each rule needs 15 completed tasks with a confirmed kind. Open and cancelled tasks, guessed kinds, recorded environment failures, provider pauses and fallbacks are excluded. The proposal shows both sets of results and exclusion counts. A shortfall appears under the task kind.
+
+Any lead in unchanged acceptance wins, then a lower stuck rate, then fewer fix rounds per task. Median duration and then median new tokens only separate alternatives that already beat the current settings. A lower model in the retry order, an unfamiliar model change or lower effort requires 25 tasks per side and at least 15 percentage points more unchanged acceptance. The stricter rule also applies if switching to or from automatic could lower effort. Automatic can reach high on every step and can go as low as medium for planning or low for coding. Default effort counts as medium.
 
 ## Install and open the board
 

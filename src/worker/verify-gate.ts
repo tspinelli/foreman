@@ -66,6 +66,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   await host.gateSave(ctx, gate.key, { status: 'running', command });
   await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
   let testFields: Partial<Gate> = {};
+  let environment = false;
   let passedOutput = '';
   let baseReused: Gate['base_reused'];
   let detail = ''; let failure = ''; let sorted = ''; let headline: string | undefined; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
@@ -91,6 +92,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     if (result.status === 'failed') {
       failure = result.failure; log = output;
       projectProblem = failure.startsWith("The check itself couldn't run:");
+      environment = projectProblem;
     }
     if (result.status === 'skipped') command = undefined;
   }
@@ -118,6 +120,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       const startup = serverFailure(result.output);
       if (startup) {
         projectProblem = true;
+        environment = true;
         detail = failure = environmentReport((await checkEnvironment(host.store, startup)).message, namedFailures(result.output, [cwd]));
       } else {
         const { errors, diagnoses } = buildProblems(result.output, command);
@@ -170,6 +173,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     ctx.controller.signal.throwIfAborted();
     loadRelated = output.load_related;
     if (output.environment) {
+      environment = true;
       const problems = namedFailures(output.output, [cwd, task.worktree!]);
       const baseline = problems.length ? await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check',
         landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined)
@@ -211,6 +215,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
             ? environmentReport(baseline.unusable, namedFailures(output.output, roots), baseline)
             : unknownBaseline(problems.length, baseline.unusable);
           projectProblem = baseline.unusable.startsWith("The check itself couldn't run:");
+          environment = projectProblem;
           failure = projectProblem ? detail : detail + '\n' + problems.join('\n');
           if (!projectProblem) {
             sorted = sortedFix(output.output, failure, []);
@@ -234,10 +239,13 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           if (rerun.flaky.length) detail += ` ${rerun.flaky.length} flaky, passed on re-run: ${firstLine(rerun.flaky[0])}.`;
           if (rerun.busy) detail += busyTestDetail;
           if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
-          if (rerun.environment) detail = failure = rerun.environment;
-          else if (projectProblem) detail = "The check itself couldn't run: " + failure;
+          if (rerun.environment) {
+            environment = true;
+            detail = failure = rerun.environment;
+          } else if (projectProblem) detail = "The check itself couldn't run: " + failure;
           if (failure && !projectProblem && baseline.environment) {
             projectProblem = true;
+            environment = true;
             headline = baseline.environment;
             detail = `${headline}\n${rerun.confirmed.length} more failed only with this change: ${firstLine(failure)}`;
           }
@@ -342,5 +350,6 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     detail = proof.detail + ' ' + detail;
   }
   if (gate.key === 'tests') testFields.tests_result = undefined;
+  if (environment) Object.assign(event, { outcome: 'environment' });
   return { gate, model, landingFix, command, event, testFields: { ...testFields, base_reused: baseReused, run_base_again: undefined }, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed, proofLine };
 }

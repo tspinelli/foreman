@@ -1,4 +1,4 @@
-import { view, store, patch, bind, trail, projectName, loadOverview, mountDiff, setupModule, insightsModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
+import { view, store, patch, bind, trail, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
 import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
@@ -225,33 +225,9 @@ async function mountProjectTuning(project) {
   function paint() {
     if (!host.isConnected) return;
     void refreshKinds?.(data);
-    const trialStep = host.querySelector("#trial-step")?.value || "plan";
-    const trialEffort = host.querySelector("#trial-effort")?.value || "low";
     patch(host, `<div class="card form" id="project-routing">${routingRows(providerInfo)}</div>
-      ${data.trial?.category ? "" : `<section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks.</p>
-        <details class="adv"><summary>How the trial works</summary><p class="hint">Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Review the results here to decide when to stop the trial.</p></details>
-      ${data.trial ? `<strong>${esc(data.trial.step)}, ${esc(data.trial.effort)} effort</strong>
-        <ul class="rows"><li>Trial: ${insightsModule.outcomeText(data.trial.evaluation.trial)}</li><li>Normal: ${insightsModule.outcomeText(data.trial.evaluation.normal)}</li></ul>
-        <p class="hint">Normal counts comparable small tasks whose first run for this step used the regular setting during the trial.</p>
-        <p class="hint">${data.trial.evaluation.verdict === "not-enough" ? "Not enough evidence yet (needs 5 finished tasks each); the current setting stays." : data.trial.evaluation.verdict === "worse" ? "Quality fell outside the margin. Choose Stop trial to restore the normal setting." : "Quality is within the margin. Keep this effort to use it for small tasks."} Stop trial returns new runs to the normal setting.</p>
-        <div class="actions"><button type="button" data-trial="stop">Stop trial</button>${data.trial.evaluation.verdict === "ok" ? '<button type="button" data-trial="keep">Keep this effort</button>' : ""}</div>` :
-        `<label for="trial-step">Step to try</label><select id="trial-step"><option value="plan">Planning</option><option value="code">Coding</option><option value="review">Review</option></select>
-        <label for="trial-effort">Effort to try</label><select id="trial-effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><button type="button" data-trial="start">Start trial</button>`}</section>`}
       ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}`);
     layoutSettingRows(host);
-    if (!data.trial) {
-      host.querySelector("#trial-step").value = trialStep;
-      host.querySelector("#trial-effort").value = trialEffort;
-    }
-    host.querySelectorAll("[data-trial]").forEach(button => bind(button, "click", async () => {
-      button.disabled = true; error = "";
-      const action = button.dataset.trial;
-      try {
-        const next = await api(`/api/projects/${encodeURIComponent(p)}/tuning/trial`, { method: "POST", body: { action, step: host.querySelector("#trial-step")?.value, effort: host.querySelector("#trial-effort")?.value } });
-        await refresh(next);
-      } catch (e) { error = e.message; paint(); }
-    }));
-
   }
   paint();
   async function refresh(state) {

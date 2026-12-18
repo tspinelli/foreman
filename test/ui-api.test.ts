@@ -136,7 +136,7 @@ function uiRoutes(file: string, source: string, waiting: string) {
     else if (address === 'routingUrl') routes = bound('routingUrl');
     else if (file === 'page-models.js' && address.startsWith('base'))
       routes = bound('base').flatMap(path => address === 'base' ? [path] : address === 'base + "/auto"' ? [path + '/auto']
-        : ['apply', 'dismiss', 'undo', 'review', ...(path === '/api/tuning' ? [] : ['trial'])].map(action => path + '/' + action));
+        : ['apply', 'dismiss', 'undo'].map(action => path + '/' + action));
     else if (address === 'base' && samples.base) routes = samples.base;
     else if (address === 'projectPath') routes = samples.projectPath;
     else if (file === 'decisions.js' && /^decisionsUrl\((?:project|task\.project)\)(?: \+ "\?task=" \+ encodeURIComponent\(task\.id\))?$/.test(address)) {

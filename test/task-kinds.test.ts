@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { fixture } from './context-fixture.ts';
 import { guessCategory, plannedCategory, taskCategory } from '../src/core/task-kinds.ts';
-import { assignTrialArm, modelRule, resolveEffort } from '../src/worker/config.ts';
+import { modelRule, resolveEffort } from '../src/worker/config.ts';
 import type { ModelRule } from '../src/core/types.ts';
 
 test('deep review stores the strongest model reported by an enabled provider', async t => {
@@ -74,21 +74,20 @@ test('historical categories use the request, plan or files until the planner or 
 test('matching tasks alternate frozen model rules and retain their assignments after the trial ends', async t => {
   const { store } = await fixture(t);
   const arms: [ModelRule, ModelRule] = [{ agent: 'claude', model: 'opus', effort: 'auto' }, { agent: 'claude', model: 'sonnet', effort: 'low' }];
-  await writeFile(await store.path('models.json'), JSON.stringify({ agents: { claude: [{ id: 'opus' }, { id: 'sonnet', efforts: ['low'] }] } }));
-  const project = await store.writeProject({ ...await store.getProject('trial'), model_rules_by_category: { research: { plan: arms[1] } },
-    effort_trial: { id: 'one', category: 'research', step: 'plan', arms, started: new Date().toISOString() } });
+  const project = await store.writeProject({ ...await store.getProject('trial'), model_rules_by_category: { research: { plan: arms[1] } } });
   const create = () => store.createTask(project.id, { title: 'Compare options', request: '', kind: 'research' });
-  const tasks = [await create(), await create()];
-  const assigned = await Promise.all(tasks.map(task => assignTrialArm(store, project, task, 'plan')));
-  assert.deepEqual(assigned.map(task => task.trial_arm?.arm).sort(), [0, 1]);
-  assert.deepEqual(modelRule(await store.readSettings(), project, 'research', 'small', 'research'), arms[1]);
-  delete project.effort_trial;
-  await store.writeProject(project);
-  for (const task of assigned) {
-    const arm = task.trial_arm!;
-    assert.deepEqual(arm.rule, arms[arm.arm]);
-    assert.deepEqual((await assignTrialArm(store, project, await store.getTask(task.id), 'plan')).trial_arm, arm);
-    assert.equal(resolveEffort(arm.rule, project, task, 'research').requested, arm.arm ? 'low' : 'medium');
+  // Only assignments saved before trials were retired survive.
+  for (const arm of [0, 1] as const) {
+    const assignment = { trial: 'one', arm, step: 'plan' as const, rule: arms[arm] };
+    const task = await create();
+    await store.updateTask(task.id, current => ({ ...current, trial_arm: assignment }));
+    const saved = await store.getTask(task.id);
+    assert.deepEqual(saved.trial_arm, assignment);
+    const effort = resolveEffort(saved.trial_arm!.rule, project, saved, 'research');
+    assert.equal(effort.requested, arm ? 'low' : 'medium');
+    assert.equal(effort.source, arm ? 'trial' : 'auto');
+    assert.equal(resolveEffort(arms[1], project, saved, 'code').source, 'owner');
   }
-  assert.equal((await assignTrialArm(store, project, await create(), 'plan')).trial_arm, undefined);
+  assert.deepEqual(modelRule(await store.readSettings(), project, 'research', 'small', 'research'), arms[1]);
+  assert.equal((await create()).trial_arm, undefined);
 });

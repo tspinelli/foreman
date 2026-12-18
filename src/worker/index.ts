@@ -67,7 +67,7 @@ import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
 import { estimatePlanRisk, planCheckNeeded, planHasApprovalConcerns, planRiskForDiff } from './review-risk.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
+import { allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
@@ -730,6 +730,7 @@ export class Worker {
           task.worker!.environment = { ...error.issue, until: Date.now() + 30_000 };
           return task;
         });
+        await this.#event(ctx.id, error.kind, error.message);
         await this.store.activity(ctx.id, error.message, true, 'machine');
         return;
       }
@@ -1194,7 +1195,6 @@ export class Worker {
     const judging = step === 'arbiter' || step === 'critic';
     const configuredStep = step === 'arbiter' || step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
     const trialStep = configuredStep === 'security' ? 'review' : configuredStep === 'research' ? 'plan' : configuredStep;
-    if (!ctx.teamTurn && !task.deep_review && !judging && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
     const category = taskCategory(task).category;
     const trialRule = !judging && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
@@ -1320,7 +1320,7 @@ export class Worker {
     const effort = step === 'review' && task.review_risk?.level === 'low'
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Lightweight review for a low-risk diff.' } : escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
-      : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
+      : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
     const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, independence_reason: pauseDetail, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: 0, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };

@@ -7,7 +7,7 @@ import { batchPlan, InvalidResearchReport, object } from '../core/validation.ts'
 import { withLock } from '../core/files.ts';
 import { modelCatalog } from '../core/models.ts';
 import type { Agent, ModelRule, ResearchPart, ResearchReport, ResearchTeam, RunReceipt, Task } from '../core/types.ts';
-import { assignTrialArm, deepReviewRule, modelRule } from './config.ts';
+import { deepReviewRule, modelRule } from './config.ts';
 import { latestTaskBase } from './check-base.ts';
 import { git, workdir } from './git.ts';
 import type { Context } from './index.ts';
@@ -176,7 +176,6 @@ async function runParts(host: Host, ctx: Context, project: Project, task: Task, 
   if (why) return single(why);
   if (overloaded(await readMachine())) return single('The Mac was busy, so Foreman used one agent.');
   const settings = await host.store.readSettings();
-  if (!task.deep_review) task = await assignTrialArm(host.store, project, task, 'plan');
   const rule = task.deep_review ?? (task.trial_arm?.step === 'plan' ? task.trial_arm.rule : undefined)
     ?? modelRule(settings, project, 'research', task.size, taskCategory(task).category);
   const provider = (await routingState(host.store, settings, rule))[rule.agent];

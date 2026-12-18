@@ -52,7 +52,7 @@ import { selectionAfter, selectionFeature, suggestedTasks } from './suggested-ta
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
-import { changeTrial, tuningState, applyTuning, undoTuning, reviewTuning, dismissTuning, ContextTrials } from './tuning.ts';
+import { tuningState, applyTuning, undoTuning, dismissTuning, ContextTrials } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { proposeReviewRule } from './review-suggestions.ts';
@@ -419,14 +419,12 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       return send(res, await reviewRules(store, input.project));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/review-rule$/)) && method === 'POST') return send(res, await proposeReviewRule(store, match[1], (await body(req)).key));
-    if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|review|dismiss|trial))?$/))) {
+    if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|dismiss))?$/))) {
       const id = match[1], action = match[2];
       if (!action && method === 'GET') return send(res, await tuningState(store, id));
-      if (method === 'POST' && action === 'trial' && id) { await changeTrial(store, id, await body(req)); return send(res, await tuningState(store, id)); }
       if (method === 'POST' && action === 'apply') return send(res, await applyTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'dismiss') return send(res, await dismissTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'undo') return send(res, await undoTuning(store, id, await body(req)));
-      if (method === 'POST' && action === 'review') { await body(req); return send(res, await reviewTuning(store, id)); }
       throw new ForemanError('That request method is not supported here.', 405);
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/graph$/))) { if (method !== 'GET') throw new ForemanError('Use GET to read the graph.', 405); return send(res, await projectGraph(store, match[1])); }

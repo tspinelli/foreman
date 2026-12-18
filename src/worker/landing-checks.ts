@@ -138,7 +138,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + outcome + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
     if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
     if (recorded && (!tests || exit || task.gates?.find(g => g.key === gate.key)?.status === 'failed')) await host.gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
-    await host.event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { ...event, status });
+    await host.event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { ...event, status, ...(stopped && { outcome: 'environment' }) });
     if (strict && exit) break;
   }
   return results;

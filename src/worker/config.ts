@@ -1,11 +1,9 @@
 import { blocks } from './test-weakening.ts';
 import { posix } from 'node:path';
 import { buildGatePatterns, isNative } from './build-copy.ts';
-import { taskCategory, type Category } from '../core/task-kinds.ts';
+import type { Category } from '../core/task-kinds.ts';
 import { circling, stuckReason } from '../core/stuck-reasons.ts';
 import type { ForemanStore } from '../core/store.ts';
-import { withLock } from '../core/files.ts';
-import { supportedRule } from '../core/validation.ts';
 import { modelCatalog, type ModelCatalog } from '../core/models.ts';
 import { storedTable } from '../core/model-table-load.ts';
 import { tableFallback, tableLadder, tableRule } from '../core/model-table.ts';
@@ -157,40 +155,11 @@ export function chooseEffort(project: Project, task: Task, step: Step): { level:
   return { level: 'medium', reason: 'Planning and research use medium effort for small routine tasks.' };
 }
 
-export async function assignTrialArm(store: ForemanStore, project: Project, task: Task, step: 'plan' | 'code' | 'review') {
-  if (task.trial_arm || !project.effort_trial?.arms || project.effort_trial.step !== step) return task;
-  return withLock(store.root + '/project-input', async () => {
-    const trial = (await store.getProject(project.id)).effort_trial;
-    if (!trial?.arms || trial.step !== step || task.created < trial.started) return task;
-    const current = await store.getTask(task.id);
-    if (current.trial_arm || trial.category && trial.category !== taskCategory(current).category) return current;
-    const runs = await store.readRuns(task.id);
-    if (runs.some(run => {
-      const actual = run.chat_step ?? run.step;
-      return (actual === 'research' ? 'plan' : actual === 'security' ? 'review' : actual) === step;
-    })) return current;
-    const catalog = await modelCatalog(store, false, true);
-    if (!trial.arms.every(rule => supportedRule(rule, catalog))) return current;
-    const id = trial.id ?? trial.started;
-    const count = (await store.listTasks(project.id)).filter(t => t.trial_arm?.trial === id).length;
-    const arm = count % 2 as 0 | 1;
-    const assignment = { trial: id, arm, step, rule: trial.arms[arm] };
-    return store.updateTask(task.id, latest => latest.trial_arm || latest.worker?.epoch !== task.worker?.epoch ||
-      trial.category && trial.category !== taskCategory(latest).category ? latest : { ...latest, trial_arm: assignment });
-  });
-}
-
-export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step | 'critic' | 'arbiter', receipts: RunReceipt[] = []) {
+export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step | 'critic' | 'arbiter') {
   if (step === 'arbiter') return { requested: 'high', source: 'auto', reason: 'High effort to resolve the open review findings.' } as const;
   if (step === 'critic') return { requested: 'low', source: 'auto', reason: 'Low effort for the plan check.' } as const;
-  const trial = project.effort_trial;
   if (task.trial_arm?.step === (step === 'security' ? 'review' : step === 'research' ? 'plan' : step)) {
     if (rule.effort !== 'auto') return { requested: rule.effort ?? null, source: 'trial', reason: 'Assigned model trial arm ' + (task.trial_arm.arm + 1) + '.' } as const;
-  } else if (trial?.effort && !trial.arms && task.size === 'small' && task.created >= trial.started && trial.step === (step === 'security' ? 'review' : step)) {
-    // A replan must stay in the cohort established by its first planning run.
-    const firstPlan = step === 'plan' ? receipts.find(r => r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan') : undefined;
-    if (!firstPlan || firstPlan.effort_source === 'trial' && firstPlan.effort_requested === trial.effort && firstPlan.started >= trial.started)
-      return { requested: trial.effort, source: 'trial', reason: 'Effort trial for small tasks in this project.' } as const;
   }
   if (rule.effort === 'auto') {
     const { level, reason } = chooseEffort(project, task, step);

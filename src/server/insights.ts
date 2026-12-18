@@ -7,10 +7,7 @@ import { taskCategory } from '../core/task-kinds.ts';
 import type { Category } from '../core/task-kinds.ts';
 import { usagePeriod, type ForemanStore } from '../core/store.ts';
 import { newTokens as tokens, usageHeadlines } from './usage-summary.ts';
-import { modelCatalog } from '../core/models.ts';
-import { providerState, usableRule } from '../worker/providers.ts';
-import { modelRule, reviewRule } from '../worker/config.ts';
-import type { ModelRule, Project, RunReceipt, Task, TaskEvent, ReviewRecord, Usage } from '../core/types.ts';
+import type { ModelRule, RunReceipt, Task, TaskEvent, ReviewRecord, Usage } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
 
 export type TuningChange = { category?: Category; scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
@@ -128,7 +125,7 @@ function landingMinutes(history: { events: TaskEvent[] }[], since: number, until
 
 const ownerChange = (e: TaskEvent) => e.type === 'request-changes' || e.data.from === 'ready' && e.data.to === 'queued';
 const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'gate-finished' && e.data.status === 'failed';
-const MIN_RUNS = 5, MARGIN = 0.1;
+const MIN_RUNS = 5;
 export function* flaggedRuns<R extends RunReceipt>(runs: R[], events: TaskEvent[]) {
   events.sort((a, b) => a.t.localeCompare(b.t));
   let cursor = 0, owner = false, retry = false, pending: TaskEvent | undefined;
@@ -184,7 +181,6 @@ function metrics(samples: Sample[]) {
   return { tasks, enough: tasks >= MIN_RUNS, accepted: tasks ? samples.filter(s => s.accepted).length / tasks : 0,
     fixes: tasks ? samples.reduce((sum, s) => sum + s.fixes, 0) / tasks : 0, median_tokens: median(samples.map(s => s.total)) };
 }
-type Metrics = ReturnType<typeof metrics>;
 export async function contextTrialReports(store: ForemanStore, project: string, projectTasks?: Task[], usage?: Usage[]) {
   const state = await contextTrialState(store, project);
   const tasks = (projectTasks ?? await store.listTasks(project)).filter(task => task.context_trial && task.state === 'done');
@@ -223,50 +219,6 @@ export async function contextTrialReports(store: ForemanStore, project: string, 
     };
   }))).filter(sample => sample !== null);
   return contextLists.map(list => ({ list, phase: state[list]?.phase ?? 'trial', ...contextTrialReport(list, samples) }));
-}
-
-const worse = (trial: Metrics, normal: Metrics) => trial.accepted + MARGIN + Number.EPSILON < normal.accepted || trial.fixes > normal.fixes + MARGIN + Number.EPSILON;
-
-export async function trialEvaluation(store: ForemanStore, project: Project) {
-  const active = project.effort_trial!;
-  if (active.id && active.arms) {
-    const { bestOutcomes, outcomeGroup, ruleEffort } = await import('./model-choice.ts');
-    const sides: [Sample[], Sample[]] = [[], []];
-    const tasks = (await store.listTasks(project.id)).filter(t =>
-      t.trial_arm?.trial === active.id && ['done', 'cancelled'].includes(t.state));
-    for (const task of tasks) {
-      const assignment = task.trial_arm!;
-      const [runs, events, records] = await Promise.all([store.readRuns(task.id), store.readEvents(task.id), store.readReviews(task.id)]);
-      const samples = taskSamples(task, runs, events, records);
-      const sample = samples.find(s => s.step === active.step) ?? (active.step === 'plan' ? samples.find(s => s.step === 'research') : undefined);
-      if (sample && !sample.fallback && sample.agent === assignment.rule.agent && sample.model === assignment.rule.model &&
-        ruleEffort(sample) === assignment.rule.effort) sides[assignment.arm].push(sample);
-    }
-    const [normal, trial] = sides.map(metrics);
-    const result = sides.every(samples => samples.length)
-      ? bestOutcomes(sides.map((samples, index) => outcomeGroup(samples, active.arms![index]))) : null;
-    const complete = normal.enough && trial.enough;
-    // Before five per side, stop only for unanimous first-pass success against unanimous failure.
-    const clear = Math.min(normal.tasks, trial.tasks) >= 3 && Math.abs(normal.accepted - trial.accepted) === 1;
-    return { trial, normal, verdict: complete ? 'complete' : clear ? 'worse' : 'not-enough',
-      reason: result?.reason || (complete ? 'The measured outcomes are indistinguishable.' : 'Waiting for finished tasks on both sides.') };
-  }
-  const tasks = (await store.listTasks(project.id)).filter(t => t.size === 'small' && ['done', 'cancelled'].includes(t.state));
-  const samples = (await Promise.all(tasks.map(async t => {
-    const sample = taskSamples(t, await store.readRuns(t.id), await store.readEvents(t.id)).find(s => s.step === active.step);
-    return sample && (sample.source !== 'trial' || sample.started >= active.started && t.created >= active.started && sample.effort === active.effort) ? [sample] : [];
-  }))).flat();
-  const settings = await store.readSettings();
-  const configured = modelRule(settings, project, active.step, 'small');
-  const state = await providerState(store, settings);
-  const coder = modelRule(settings, project, 'code', 'small');
-  const coding = usableRule(settings, project, 'code', 'small', coder, state, Infinity);
-  const candidate = active.step === 'review' ? reviewRule(configured, 'use' in coding ? coding.use : coder, state, await modelCatalog(store, false, true)) : configured;
-  const routed = usableRule(settings, project, active.step, 'small', candidate, state, Infinity);
-  const rule = 'use' in routed ? routed.use : configured;
-  const comparable = samples.filter(s => s.agent === rule.agent && s.model === rule.model);
-  const trial = metrics(comparable.filter(s => s.source === 'trial')), normal = metrics(comparable.filter(s => s.source !== 'trial'));
-  return { trial, normal, verdict: !trial.enough || !normal.enough ? 'not-enough' : worse(trial, normal) ? 'worse' : 'ok' };
 }
 
 /**
