@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import { classify, normalizeReview } from '../src/core/review-rounds.ts';
+import type { Task } from '../src/core/types.ts';
+import { checkRequirements, checklist, refineRequirements, updateRequirements } from '../src/core/requirements.ts';
+
+test('later owner instructions can replace a contradiction without removing or renumbering requirements', () => {
+  const task = { plan: '## Done when\n1. Show arrows\n2. Save the setting', owner_notes: '' } as Task;
+  updateRequirements(task);
+  const next = { ...structuredClone(task), owner_notes: 'Hide arrows and align boxes' };
+  updateRequirements(next, task);
+  refineRequirements(next, [
+    { id: 1, replaces: 2, reason: 'Not a later note' },
+    { id: 3, parts: ['Hide', 'arrows'] },
+    { id: 3, replaces: 1, reason: 'Hide instead of show' },
+  ]);
+  assert.match(checklist(next, false), /1\. Show arrows \[replaced by #3\]\n2\. Save the setting\n3\. Hide arrows and align boxes/);
+  const answers = [
+    { id: 2, verdict: 'met', kind: 'behaviour', evidence: 'settings.ts:12', test: 'none' },
+    { id: 3, verdict: 'cannot tell', kind: 'visual', evidence: 'No picture of the boxes' },
+  ];
+  const checks = checkRequirements(next.requirements!, answers);
+  assert.deepEqual(checks.visual, [next.owner_notes]);
+  assert.equal(checks.blocking.length, 1);
+  assert.match(checks.blocking[0], /#2 .*covering test/);
+  answers[0].test = 'restores saved settings';
+  assert.deepEqual(checkRequirements(next.requirements!, answers).blocking, []);
+  answers[1].evidence = ' ';
+  assert.match(checkRequirements(next.requirements!, answers).blocking[0], /#3 .*evidence/);
+});
+
+test('a revised plan retires old criteria and preserves owner answers without importing review or attachment instructions', () => {
+  const task = { plan: '## Done when\nShow arrows\nSave locally', owner_notes: [
+    'Question: Which colour?\nAnswer: Blue. Keep it dark.',
+    'Line comments:\n- view.js:1: Hide arrows. align boxes.\nSee the attached images: a.png, b.png',
+    'That worked when `.main-content` was the scrolling element.',
+    'Foreman owns builds. Do not build or launch the app. Finish with Needs a device check and exact owner steps.',
+    'For the adversarial review only: Fix only the P1s',
+  ].join('\n\n') } as Task;
+  updateRequirements(task);
+  assert.deepEqual(task.requirements!.map(i => i.text), ['Show arrows', 'Save locally',
+    'Question: Which colour? Answer: Blue. Keep it dark.', 'view.js:1: Hide arrows.', 'align boxes.']);
+  refineRequirements(task, [{ id: 4, replaces: 1, reason: 'Hide arrows' }]);
+  const plan = '## Done when\nShow arrows\nSave online';
+  const plan_problem = { reason: 'Local storage unavailable', corrected_plan: plan };
+  const next = { ...structuredClone(task), plan, plan_problem, auto_plan: true };
+  updateRequirements(next, task);
+  assert.deepEqual(next.requirements!.map(i => i.replacedBy), [4, 'plan', undefined, undefined, undefined, undefined]);
+  assert.equal(next.requirements!.at(-1)!.text, 'Save online');
+  assert.equal(checkRequirements(next.requirements!, []).blocking.length, 4);
+  const prior = { plan: task.plan, size: 'small' as const, files: ['local.js', 'view.js'] };
+  const refreshed = { ...structuredClone(task), plan, replan: { ...prior, refresh: true, same_scope: true }, files: ['view.js'] };
+  updateRequirements(refreshed, task);
+  assert.deepEqual(refreshed.requirements, next.requirements);
+
+  // Request changes records the prior plan. Change the plan goes straight to planning.
+  for (const replan of [prior, undefined]) {
+    const revised = { ...structuredClone(task), replan, plan_problem, plan: '## Done when\nAlign boxes in replace mode' };
+    updateRequirements(revised, task);
+    assert.match(checklist(revised, false), /2\. Save locally\n/);
+    assert.equal(revised.requirements!.at(-1)!.text, 'Align boxes in replace mode');
+    assert.match(checkRequirements(revised.requirements!, []).blocking[0], /#2 .*needs a reviewer verdict/);
+  }
+});
+
+test('retry findings stay out of owner instructions and the reviewer can explain db-0076 background', () => {
+  const background = ['The file shrank from 52 KB to 36 KB because…', 'Cause to confirm: client/src/App.css pads…',
+    "With this task's layout the toolbar is fixed… so the padding now sits outside the scroller…"];
+  const task = { plan: '## Done when\nFixed flush bar with no gaps', owner_notes: [
+    'Fix these:\n[P2] Requirement #3 (Align boxes) is not met.\nKeep whole pixels.\n[P1] view.js:1 — Broken layout.',
+    'Leave these for a follow-up:\n[P3] view.js:2 — Quieter arrows.\nNo blank band above My Bar.',
+    background.join('\n'),
+  ].join('\n\n') } as Task;
+  updateRequirements(task);
+  const items = task.requirements!;
+  assert.deepEqual(items.map(i => i.text), ['Fixed flush bar with no gaps', 'Keep whole pixels.', 'No blank band above My Bar.', ...background]);
+  assert.match(checklist(task, true), /verdict "context"/);
+  const answers = items.map((_, i) => i < 3 ? { id: i + 1, kind: 'visual', verdict: 'met', evidence: 'bar.png' }
+    : { id: i + 1, kind: 'other', verdict: 'context', evidence: 'Explains the previous layout.' });
+  assert.deepEqual(checkRequirements(items, answers), { blocking: [], visual: [] });
+  assert.equal(items[3].review?.verdict, 'context');
+  answers[0] = { ...answers[3], id: 1 };
+  answers[4].evidence = '';
+  assert.deepEqual(checkRequirements(items, answers).blocking.map(line => line.split(' (')[0]), ['Requirement #1', 'Requirement #5']);
+});
+
+test('no paragraph of a multi-line finding in the retry draft becomes a requirement', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function act(');
+  const text = 'Findings leak.\n1. Join the lines.\n2. Add a test.\n\nThis closing paragraph explains why.\n\nLeave these for a follow-up:\nQuieter arrows.';
+  const finding = { id: 'f', line: '[P2] view.js:1 — ' + text };
+  const task = { id: 't', gates: [{ key: 'review', status: 'failed' }] };
+  const store = { drafts: new Map(), errors: new Map() };
+  const act = runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 2) + '\nact', {
+    store, knownTasks: new Map([['t', task]]), actionsFor: () => [{ key: 'retry-note', note: 'What to change' }], reviewOmissions: new Map(),
+    current: { data: { task, review_rounds: { review: [{ findings: [finding], notes: [finding] }] } }, paint() {} },
+    document: { getElementById: () => null },
+  });
+  await act('t', 'retry-note');
+  const next = { plan: '## Done when\nFixed flush bar', owner_notes: store.drafts.get('t').text } as Task;
+  updateRequirements(next);
+  assert.deepEqual(next.requirements!.map(i => i.text), ['Fixed flush bar']);
+});
+
+test('a requirement stays waived or outside P1 scope when the reviewer changes evidence', () => {
+  const findings = (evidence: string) => normalizeReview({ notes: [], ...checkRequirements([{ text: 'Align boxes', note: 1 }],
+    [{ id: 1, kind: 'visual', verdict: 'not met', evidence }]) }).blocking;
+  const first = findings('before.png'), next = findings('after.png');
+  assert.equal(next[0].id, first[0].id);
+  assert.equal(classify(next, first, new Map(), true, [first[0].id]).notes.length, 1);
+  assert.equal(classify(next, first, new Map(), true, [], 'P1').notes.length, 1);
+});

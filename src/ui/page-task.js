@@ -340,6 +340,12 @@ export const task = {
         mountConversation();
         if (conversation.open) this.chatView?.repaint();
       };
+      const requirements = t.requirements?.length ? `<details class="adv card" open><summary>Requirements (${t.requirements.length})</summary>
+        <div class="prose"><ol>${t.requirements.map(({ text, replacedBy, review }) => {
+          if (replacedBy) return `<li class="hint"><s>${esc(text)}</s> Replaced by ${replacedBy === "plan" ? "the revised plan" : "#" + esc(replacedBy)}</li>`;
+          const detail = review ? `<strong class="${review.verdict === "not met" ? "inline-error" : ""}">${esc(review.verdict)}</strong> — ${esc(review.evidence)}${review.test ? ` (Test: ${esc(review.test)})` : ""}` : "Not reviewed";
+          return `<li>${esc(text)} <span class="hint">${detail}</span></li>`;
+        }).join("")}</ol></div></details>` : "";
       const howTo = t.check_steps?.length ? section("How to test it yourself", null, checkInstructions(t)) : "";
       if (t.kind === "research") {
         const running = !stop && LIVE.has(t.state) && t.stages?.some(stage => stage.name === t.current_stage && stage.state === "in progress");
@@ -487,7 +493,7 @@ export const task = {
         return !shown || (latest.reused_from ?? latest.id) !== record.id;
       });
       const pages = {
-        overview: () => `${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
+        overview: () => `${requirements}${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${reviewNotes(this.data.review_notes)}
           ${t.state !== "decision" && !t.result?.trim() && !t.owner_notes?.trim() && !Object.values(this.data.review_notes || {}).some(notes => notes.length) ? '<p class="empty">The result appears here when the work is done.</p>' : ""}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,

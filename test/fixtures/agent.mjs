@@ -15,6 +15,19 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ? args[args.indexOf('resume') + 1] : `codex-${Date.now()}` });
 const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };
 const done = value => {
+  const checklist = prompt.match(/Requirements checklist:\n([\s\S]*?)\n\n/)?.[1] ?? '';
+  if (step === 'review' && value.blocking && checklist) {
+    value.requirements = [...checklist.matchAll(/^(\d+)\. (.+)$/gm)].filter(([, , text]) => !text.includes('[replaced by '))
+      .map(([, id]) => ({ id: Number(id), kind: 'behaviour', verdict: 'met', evidence: 'answer.js:1', test: 'answer' }));
+    if (request.includes('db-0076 checklist')) {
+      Object.assign(value.requirements.at(-1), { kind: 'visual', verdict: 'cannot tell', test: '' });
+      if (!prompt.includes('This is a fix review.')) {
+        value.requirements.splice(1, 1);
+        value.requirements[1].verdict = 'not met';
+        value.requirements[2].test = '';
+      }
+    }
+  }
   if (step === 'plan' && value.outcome === 'code') {
     const attempts = [...prompt.matchAll(/^Attempt: (.+)$/gm)];
     const quickUI = request === 'Quick fixture ui';
@@ -51,7 +64,8 @@ if (claude && args.includes('--resume') && !step && prompt.includes('You describ
   process.exit(0);
 }
 if (claude && args.includes('--resume') && !step && prompt.includes('fix only the result') && existsSync('.fake-bad-owner-check')) {
-  done(readFileSync('.fake-bad-owner-check', 'utf8') === 'twice' ? { blocking: [], notes: [], owner_checks: ['  '] } : { blocking: [], notes: [] });
+  const { requirements } = JSON.parse(prompt.split('Rejected JSON:\n')[1].split('\n')[0]);
+  done(readFileSync('.fake-bad-owner-check', 'utf8') === 'twice' ? { blocking: [], notes: [], owner_checks: ['  '] } : { blocking: [], notes: [], requirements });
   process.exit(0);
 }
 if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-image')) {
@@ -223,7 +237,7 @@ if (prompt.startsWith('Probe background sleep')) {
       if (readFileSync(path).subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('Unreadable picture');
     }
   }
-  if (step === 'review' && request.includes('db-0076') && !prompt.includes('Review code only.')) {
+  if (step === 'review' && request.includes('db-0076') && !request.includes('db-0076 checklist') && !prompt.includes('Review code only.')) {
     done({ sandbox_blocked: { what: 'Compare the Help PNGs in commit 9dd9efc... visually against its parent', why: 'Git returns PNG bytes as corrupted text and refuses binary diffs' } });
     process.exit(0);
   }
@@ -410,7 +424,7 @@ if (prompt.startsWith('Probe background sleep')) {
     if (step === 'code' && request.includes('db-0008')) writeFileSync('client/screen.css', '.screen { display: grid; }\n' + (prompt.includes('Add the owner-requested grid comment.') ? '/* owner-requested grid */\n' : ''));
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
-    writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
+    writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && (request.includes('blocking-review') || request.includes('db-0076 checklist')) ? '// Reviewed edge case\n' : ''}`);
     if (request.includes('plan-risk-escalates') && prompt.includes('Clarify the README wording.'))
       writeFileSync('README.md', 'The answer is 42.\n');
     if (step === 'code' && request.includes('review-trimmed')) {

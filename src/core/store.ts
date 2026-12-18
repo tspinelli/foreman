@@ -1,3 +1,4 @@
+import { updateRequirements } from './requirements.ts';
 import { learnedIsolation, recentIsolation, type IsolationEvidence } from './test-isolation.ts';
 import { featuresFor, featureFinish, featureMoveProblem, featureWaiters, checkFeatureMove, checkFeatureWaiters, moveToFeature, withWaiterLocks, saveFeatureMove } from './features.ts';
 import { looksSecret } from './secrets.ts';
@@ -508,7 +509,8 @@ export class ForemanStore {
     for (let i = 0; i < dirs.length; i += 32) tasks.push(...await Promise.all(dirs.slice(i, i + 32).map(read)));
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
   }
-  async #saveTask(path: string, task: Task): Promise<void> {
+  async #saveTask(path: string, task: Task, previous?: Task): Promise<void> {
+    updateRequirements(task, previous);
     dropStaleSnooze(task);
     validateTask(task);
     const { request, plan, result, owner_notes, attachments, ...header } = task;
@@ -814,8 +816,8 @@ export class ForemanStore {
       if (next.id !== task.id || next.project !== task.project) throw new ForemanError('A task cannot change its id or project.');
       if (task.state !== 'stuck' && next.state === 'stuck') throw new ForemanError('A task can only be stopped through the stop sorter.');
       next.updated = options?.preserveUpdated ? task.updated : new Date().toISOString();
-      if (move?.waiters.size) await saveFeatureMove(this, task, next, move.waiters, (path, record) => this.#saveTask(path, record));
-      else await this.#saveTask(await this.taskFile(id), next);
+      if (move?.waiters.size) await saveFeatureMove(this, task, next, move.waiters, (path, record, previous) => this.#saveTask(path, record, previous));
+      else await this.#saveTask(await this.taskFile(id), next, task);
       return this.getTask(id);
     }));
   }
@@ -930,7 +932,7 @@ export class ForemanStore {
       await guard?.beforeSave?.(task);
       await this.#appendEvent(id, result.event);
       if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
-      await this.#saveTask(await this.taskFile(id), result.task);
+      await this.#saveTask(await this.taskFile(id), result.task, task);
       const saved = await this.getTask(id);
       this.changes.emit('transition', saved, result.event);
       return { ...result, task: saved };

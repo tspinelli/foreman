@@ -90,18 +90,18 @@ export async function checkFeatureWaiters(store: ForemanStore, task: Task, featu
 }
 
 export async function saveFeatureMove(store: ForemanStore, task: Task, next: Task, waiters: Map<Task, Task>,
-  save: (path: string, task: Task) => Promise<void>) {
+  save: (path: string, task: Task, previous: Task) => Promise<void>) {
   const changes = await Promise.all([...waiters, [task, next] as const].map(async ([before, after]) => ({
     path: await store.taskFile(before.id), before, after: { ...after, updated: next.updated },
   })));
   const written: typeof changes = [];
   try {
     for (const change of changes) {
-      await save(change.path, change.after);
+      await save(change.path, change.after, change.before);
       written.push(change);
     }
   } catch (error) {
-    const reverted = await Promise.allSettled(written.map(change => save(change.path, change.before)));
+    const reverted = await Promise.allSettled(written.map(change => save(change.path, change.before, change.before)));
     const failures = reverted.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError([error, ...failures], 'Could not save or restore the feature move.');
     throw error;

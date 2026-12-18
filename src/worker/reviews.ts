@@ -1,3 +1,4 @@
+import { checkRequirements } from '../core/requirements.ts';
 import { isSelfRepo, postNotice } from '../core/task-notices.ts';
 import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -484,7 +485,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if ('independence_reason' in receipt) record.independence_reason = receipt.independence_reason;
     if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
       throw new Error('Each owner check must say what the owner should check.');
-    const ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));
+    let ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));
     if (review?.plan_wrong) {
       const problem = review.plan_wrong;
       if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
@@ -531,7 +532,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       if (fixReview && !reused) {
         const closed = [...(Array.isArray(review.resolved) ? review.resolved : []), ...(Array.isArray(review.withdrawn) ? review.withdrawn : [])];
         const stillOpen = open.flatMap((finding, i) =>
-          previous?.findings[i]?.correction || legacy(finding.text) || scanId.test(finding.text) || (onTestFile(finding) && !describedDefect(finding)) || closed.includes(i + 1)
+          previous?.findings[i]?.correction || /^Requirement #\d+ \(/.test(finding.text) || legacy(finding.text) || scanId.test(finding.text) || (onTestFile(finding) && !describedDefect(finding)) || closed.includes(i + 1)
             || classified.blocking.some(f => f.id === finding.id) ? [] : [{ ...finding, previous: i + 1 }]);
         const remaining = classify(stillOpen, open, lines, false, waived, scope?.block_only, worktreeRoots, true);
         classified.blocking.push(...remaining.blocking, ...remaining.notes.filter(canBlockOnNote));
@@ -593,6 +594,14 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         classified.blocking.push(...confirmed);
         classified.notes = classified.notes.filter(f => !confirmed.includes(f));
       }
+      if (gate === 'review' && task.requirements?.length && !reused) {
+        const checks = checkRequirements(task.requirements, review.requirements);
+        const findings = normalizeReview({ blocking: checks.blocking, notes: [] }).blocking;
+        const scoped = classify(findings, open, lines, true, waived, scope?.block_only);
+        classified.blocking.push(...scoped.blocking);
+        classified.notes.push(...scoped.notes);
+        if (checks.visual.length) ownerChecks = new Set(['Check on screen — ' + checks.visual.join(' / '), ...ownerChecks]);
+      }
       record.classified = classified;
       review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
     } else if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) {
@@ -602,7 +611,14 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const latest = await host.task(ctx);
     if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
         (await materialFor(latest, after.fork)).hash !== material.hash) return;
-    if (reviewedRisks !== currentRisks) await host.save(ctx, current => ({ ...current, test_weakening: reviewedRisks }));
+    if (gate === 'review' && !review.plan_wrong && task.requirements?.length) record.requirements = reused?.requirements ?? task.requirements;
+    if (reviewedRisks !== currentRisks || record.requirements) await host.save(ctx, current => {
+      if (record.requirements) current.requirements?.forEach((item, i) => {
+        if (record.requirements?.[i]?.text === item.text) item.review = record.requirements[i].review;
+      });
+      // An empty list where there was none would change the review's fingerprint and run it again.
+      return reviewedRisks === currentRisks ? current : { ...current, test_weakening: reviewedRisks };
+    });
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
       : [...ownerChecks].map(text => 'Needs a device check: ' + text);

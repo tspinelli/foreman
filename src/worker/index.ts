@@ -22,6 +22,7 @@ import { answerApprovedDecision } from './approved-decision.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
 import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, usableChoices, wellFormedDecision } from '../core/decision.ts';
+import { refineRequirements } from '../core/requirements.ts';
 import { agentResult, codeResult, hasCheckSteps } from './change-report.ts';
 import { runScreenProof } from './screen-proof.ts';
 import { storyProject } from '../core/types.ts';
@@ -1540,6 +1541,7 @@ export class Worker {
       value = { ...value, check_steps: supplied?.check_steps, watch_for: supplied?.watch_for };
     }
     const result = codeResult(value);
+    if (Array.isArray(value.requirement_edits) && value.requirement_edits.length) await this.#save(ctx, t => refineRequirements(t, value.requirement_edits));
     const task = await this.#task(ctx);
     if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) result.summary = task.worker?.result?.summary ?? result.summary;
     return { ...result, check_steps: ownerCheckSteps([...(task.check_steps?.filter(text => /^(?:On your screen|Needs a device check):/.test(text)) ?? []), ...result.check_steps]), watch_for: ownerWatchFor(result.watch_for) };

@@ -70,6 +70,7 @@ export interface Finding {
   correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' | 'arbiter' };
 }
 export interface ReviewRecord {
+  requirements?: Task['requirements'];
   classified?: ReturnType<typeof import('./review-rounds.ts').classify>;
   independence?: Independence;
   independence_reason?: string;
@@ -233,6 +234,7 @@ export interface Task {
   trial_arm?: { trial: string; step: 'plan' | 'code' | 'review'; arm: 0 | 1; rule: ModelRule };
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];
   agent: Agent; model: string; budget: Budget; created: string; updated: string;
+  requirements?: import('./requirements.ts').Requirement[];
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; merged_base?: string; worktree?: string;

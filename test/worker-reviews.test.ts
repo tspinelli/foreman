@@ -206,7 +206,7 @@ test('scenario: an invalid owner check is re-asked once in the reviewer session 
   assert.equal(runs.length, 2);
   const { prompt } = await f.store.readRunFiles(f.task.id, runs[1].run);
   assert.match(prompt, /FOREMAN_STEP: review[\s\S]*Each owner check must say what the owner should check\./);
-  assert.match(prompt, /"owner_checks":\["  "\]\}\nKeep the code as is; fix only the result\. Return the same JSON with only that fixed\.$/);
+  assert.match(prompt, /"owner_checks":\["  "\],"requirements":\[[^\n]*\]\}\nKeep the code as is; fix only the result\. Return the same JSON with only that fixed\.$/);
 });
 
 test('scenario: two invalid owner checks stop with a result-format reason', async t => {
@@ -368,4 +368,32 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
   assert.match(security, /security problems only/); assert.doesNotMatch(security, /Corrected the answer|ES modules/);
   const started = (await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate);
   assert.deepEqual([started.slice(0, 4).sort(), started.slice(4)], [['lint', 'review', 'tests', 'types'], ['security']]);
+});
+
+test('scenario: db-0076 keeps all five notes through a fix and requires a verdict and coverage per item', async t => {
+  const f = await fixture(t, 'db-0076 checklist review-needed', true);
+  const controls = ['no change status outside edit mode.', "The search 'button' should be next to the find box.",
+    "use the label 'Jump to section'.", 'toggle search/replace.', 'make the arrows quieter and take up a little less room.',
+    'outline the bottom box.'];
+  const notes = ['fixed flush bar with no gaps', 'whole-pixel.',
+    controls.join(' '), 'no blank band above My Bar. That worked when `.main-content` was the scrolling element.\nSee the attached image: bar.png',
+    'line up the text boxes in replace mode'];
+  await f.store.updateTask(f.task.id, task => ({ ...task, size: 'medium', steps: ['code', 'check', 'review'] }));
+  for (const note of notes) await f.store.updateTask(f.task.id, task => ({
+    ...task, owner_notes: [task.owner_notes, note].filter(Boolean).join('\n\n'),
+  }));
+  await f.start();
+  const ready = await f.state('ready');
+  const [failed, passed] = await f.store.readReviews(ready.id);
+  assert.equal(failed.result, 'failed');
+  assert.match(failed.findings[0].text, /Requirement #2 .*needs a reviewer verdict/);
+  assert.match(failed.findings[1].text, /Requirement #3 .*not met/);
+  assert.match(failed.findings[2].text, /Requirement #4 .*covering test/);
+  assert.equal(passed.result, 'passed');
+  const fix = (await f.store.readRuns(ready.id)).filter(run => run.step === 'code')[1];
+  const list = (await f.store.readRunFiles(ready.id, fix.run)).prompt.split('Requirements checklist:\n')[1].split('\n\n')[0];
+  const expected = ['The test passes.', notes[0], notes[1], ...controls, 'no blank band above My Bar.', notes[4]];
+  assert.deepEqual(ready.requirements.map((item: { text: string }) => item.text), expected);
+  assert.equal(list, expected.map((text, i) => (i + 1) + '. ' + text).join('\n'));
+  assert.ok(ready.check_steps.some((step: string) => step.includes(notes[4])));
 });

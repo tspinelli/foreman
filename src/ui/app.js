@@ -952,7 +952,8 @@ async function act(taskId, key, note, trigger = document.activeElement) {
       if (round) {
         const keep = round.findings.filter(f => !reviewOmissions.get(taskId)?.has(f.id));
         const move = round.findings.filter(f => reviewOmissions.get(taskId)?.has(f.id));
-        selection = { keep, move, round, note: "Fix these:\n" + keep.map(f => f.line).join("\n") + "\n\nLeave these for a follow-up:\n" + [...move, ...round.notes].map(f => f.line).join("\n") };
+        const oneLine = f => f.line.replace(/\s*\n\s*/g, " ");
+        selection = { keep, move, round, note: "Fix these:\n" + keep.map(oneLine).join("\n") + "\n\nLeave these for a follow-up:\n" + [...move, ...round.notes].map(oneLine).join("\n") };
       }
     } catch (error) { store.errors.set(taskId, error.message); current.paint(); return; }
   }
