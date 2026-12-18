@@ -6,6 +6,48 @@ import { classify, normalizeReview } from '../src/core/review-rounds.ts';
 import type { Task } from '../src/core/types.ts';
 import { checkRequirements, checklist, refineRequirements, updateRequirements } from '../src/core/requirements.ts';
 
+test('foreman-0621 lists only the six whole Done when bullets', async () => {
+  const request = await readFile(new URL('fixtures/foreman-0621.txt', import.meta.url), 'utf8');
+  const criteria = [
+    'Run changed tests on the base. Exclude source changes.',
+    'At least one test fails on the base; otherwise send the fix back.',
+    'Attach the real evidence and report the outcome.',
+    'Reuse the base worktree and cache.',
+    'Explain skipped checks.',
+    'Show proof on the task.',
+  ];
+  const task = { request, plan: '## Done when\n- ' + criteria.join('\n- '), owner_notes: '' } as Task;
+  updateRequirements(task);
+  assert.deepEqual(task.requirements!.map(item => item.text), criteria);
+});
+
+test('quick changes keep five coder items, restore missing points and fall back to whole paragraphs', () => {
+  const points = ['Show arrows.', 'Save locally; remember the colour.', 'Align boxes.', 'Hide labels.', 'Add tests.'];
+  const request = 'Old layout. It jumped.\n\n' + points.map((text, i) => (i < 3 ? (i + 1) + '. ' : '- ') + text).join('\n');
+  const task = { request, plan: 'Quick change: no separate plan.', owner_notes: '' } as Task;
+  updateRequirements(task);
+  assert.match(checklist(task, false), /"requirements"/);
+  const supplied = points.map(text => 'In edit mode, ' + text);
+  supplied[1] = 'Save locally and remember the colour.';
+  const list = (result?: string[]) => refineRequirements({ ...task }, [], result).requirements!.map(item => item.text);
+  assert.deepEqual(list(supplied), supplied);
+  const separate = [supplied[0], 'Save locally.', 'Remember the colour.', ...supplied.slice(2)];
+  assert.deepEqual(list(separate), separate);
+  assert.deepEqual(list(supplied.slice(0, 4)), [...supplied.slice(0, 4), points[4]]);
+  assert.deepEqual(list(), ['Old layout. It jumped.', ...points]);
+});
+
+test('notes keep whole lines and join lowercase continuations within a long paragraph', () => {
+  const task = { plan: '## Done when\nShow proof', owner_notes:
+    'Save it. Keep it.\n- Show evidence; include logs, and screenshots.\nthe arrows look too loud\nthe page jumped.\n\n' +
+    'Describe the evidence. and the outcome. Show a reason for skipping. or when the tests cannot compile against the base.' } as Task;
+  updateRequirements(task);
+  assert.deepEqual(task.requirements!.map(item => item.text), ['Show proof', 'Save it. Keep it.',
+    'Show evidence; include logs, and screenshots.', 'the arrows look too loud', 'the page jumped.',
+    'Describe the evidence. and the outcome.',
+    'Show a reason for skipping. or when the tests cannot compile against the base.']);
+});
+
 test('later owner instructions can replace a contradiction without removing or renumbering requirements', () => {
   const task = { plan: '## Done when\n1. Show arrows\n2. Save the setting', owner_notes: '' } as Task;
   updateRequirements(task);
@@ -13,7 +55,7 @@ test('later owner instructions can replace a contradiction without removing or r
   updateRequirements(next, task);
   refineRequirements(next, [
     { id: 1, replaces: 2, reason: 'Not a later note' },
-    { id: 3, parts: ['Hide', 'arrows'] },
+    { id: 3, parts: ['Hide', 'arrows and align boxes'] },
     { id: 3, replaces: 1, reason: 'Hide instead of show' },
   ]);
   assert.match(checklist(next, false), /1\. Show arrows \[replaced by #3\]\n2\. Save the setting\n3\. Hide arrows and align boxes/);
@@ -41,15 +83,15 @@ test('a revised plan retires old criteria and preserves owner answers without im
   ].join('\n\n') } as Task;
   updateRequirements(task);
   assert.deepEqual(task.requirements!.map(i => i.text), ['Show arrows', 'Save locally',
-    'Question: Which colour? Answer: Blue. Keep it dark.', 'view.js:1: Hide arrows.', 'align boxes.']);
+    'Question: Which colour? Answer: Blue. Keep it dark.', 'view.js:1: Hide arrows. align boxes.']);
   refineRequirements(task, [{ id: 4, replaces: 1, reason: 'Hide arrows' }]);
   const plan = '## Done when\nShow arrows\nSave online';
   const plan_problem = { reason: 'Local storage unavailable', corrected_plan: plan };
   const next = { ...structuredClone(task), plan, plan_problem, auto_plan: true };
   updateRequirements(next, task);
-  assert.deepEqual(next.requirements!.map(i => i.replacedBy), [4, 'plan', undefined, undefined, undefined, undefined]);
+  assert.deepEqual(next.requirements!.map(i => i.replacedBy), [4, 'plan', undefined, undefined, undefined]);
   assert.equal(next.requirements!.at(-1)!.text, 'Save online');
-  assert.equal(checkRequirements(next.requirements!, []).blocking.length, 4);
+  assert.equal(checkRequirements(next.requirements!, []).blocking.length, 3);
   const prior = { plan: task.plan, size: 'small' as const, files: ['local.js', 'view.js'] };
   const refreshed = { ...structuredClone(task), plan, replan: { ...prior, refresh: true, same_scope: true }, files: ['view.js'] };
   updateRequirements(refreshed, task);

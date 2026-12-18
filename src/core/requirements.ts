@@ -16,8 +16,52 @@ export function doneCriteria(plan: string) {
   return section.split(/^#{1,6}[ \t]+|^Files: /m)[0].trim();
 }
 
+const marker = /^(?:[-*•+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
+
+function wholeItems(lines: string[]) {
+  const result: string[] = [];
+  for (const line of lines) {
+    const text = line.trim().replace(marker, '').trim();
+    if (!text) continue;
+    const fragment = /^(?:and|or|then|when|if|with|to)\b/.test(text)
+      || (/^(?:a|the)\b/.test(text) && text.split(/\s+/).length <= 3
+        && !/\b(?:is|are|was|were|has|have|had|must|should|can|will|needs?|found|shows?|passes|fails?|works?|saves?|runs?|remains?|stays?|looks?|jumps?|moves?|\w+ed)\b/.test(text));
+    if (fragment && result.length) result[result.length - 1] += ' ' + text;
+    else result.push(text);
+  }
+  return result;
+}
+
+export function needsQuickRequirements(task: Task) {
+  return isCodeTask(task) && !task.proposal_id && !task.reverts && !task.requirements?.some(item => !item.note)
+    && (task.plan?.startsWith('Quick change:') || (!task.plan && task.lane === 'fast'));
+}
+
+function quickItems(request: string, supplied: unknown) {
+  const items = wholeItems(Array.isArray(supplied) ? supplied.filter(text => typeof text === 'string') : []);
+  const paragraphs = request.trim().split(/\n\s*\n|\n(?=\s*(?:[-*•+]|\d+[.)])\s+)/)
+    .map(part => part.trim().replace(/\s*\n\s*/g, ' '));
+  if (!items.length) return wholeItems(paragraphs);
+  // Compare the shorter wording so a coder can omit background or separate whole requirements.
+  const words = (text: string) => {
+    const tokens = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const meaningful = tokens.filter(word => !/^(?:a|an|the|and|or|to|of|in|on|for|with|is|it)$/.test(word));
+    return new Set(meaningful.length ? meaningful : tokens);
+  };
+  const coverage = items.map(words);
+  for (const point of wholeItems(paragraphs.filter(part => marker.test(part)))) {
+    const terms = words(point);
+    const covered = coverage.some(item => {
+      const shared = terms.intersection(item).size;
+      return shared >= Math.min(2, terms.size) && shared >= 0.6 * Math.min(terms.size, item.size);
+    });
+    if (!covered) items.push(point);
+  }
+  return items;
+}
+
 export function updateRequirements(task: Task, previous?: Task) {
-  if (!isCodeTask(task) || (!task.plan && !task.requirements) || task.proposal_id || task.reverts) return;
+  if (!isCodeTask(task) || (!task.plan && task.lane !== 'fast' && !task.requirements) || task.proposal_id || task.reverts) return;
   if (previous?.state === 'inbox' && task.request !== previous.request && !task.owner_notes) delete task.requirements;
   // A new task has no checklist until work on it starts; its request can still change.
   if (task.state === 'inbox' && !task.requirements) return;
@@ -25,10 +69,8 @@ export function updateRequirements(task: Task, previous?: Task) {
   const add = (text: string, note: number) => {
     if (text && !items.some(item => item.text === text)) items.push({ text, note });
   };
-  const parts = (source: string) => source.split(/\n+|;\s+|(?<!\d\.)(?<=[.!?])\s+/)
-    .map(line => line.trim().replace(/^(?:[-*•]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/, ''));
   if (task.plan && (!items.length || task.plan !== previous?.plan)) {
-    const criteria = parts(doneCriteria(task.plan) || task.request);
+    const criteria = wholeItems(doneCriteria(task.plan).split('\n'));
     // A plan problem stays on the task after correction. Later owner replans are additive.
     const correction = task.plan_problem && !task.replan && (task.auto_plan || task.state === 'checking' && task.plan === task.plan_problem.corrected_plan);
     const droppedWork = task.replan?.refresh && task.replan.same_scope && task.replan.files?.some(file => !task.files?.includes(file));
@@ -57,7 +99,8 @@ export function updateRequirements(task: Task, previous?: Task) {
       add(body.replace(/\s*\n\s*/g, ' '), number);
       continue;
     }
-    for (const text of parts(body)) {
+    const paragraph = body.length >= 80 && !body.includes('\n') && !marker.test(body);
+    for (const text of wholeItems(body.split(paragraph ? /(?<!\d\.)(?<=[.!?])\s+/ : /\n/))) {
       // Explanations of the old layout are context for the fix.
       if (/^(?:(?:that|this|it) (?:worked|used to work|was working) (?:when|because|before)|(?:the )?(?:reason|cause|problem|issue) (?:is|was) that)\b/i.test(text)) continue;
       add(text, number);
@@ -66,22 +109,19 @@ export function updateRequirements(task: Task, previous?: Task) {
   if (items.length) task.requirements = items;
 }
 
-// The coder can separate compound instructions, but cannot discard any of their words.
-export function refineRequirements(task: Task, edits: any[]) {
+export function refineRequirements(task: Task, edits: unknown, supplied?: unknown) {
   const items = task.requirements ?? [];
-  for (const edit of edits) {
+  for (const edit of Array.isArray(edits) ? edits : []) {
     if (!Number.isInteger(edit?.id)) continue;
     const item = items[edit.id - 1];
     if (!item || item.replacedBy) continue;
-    const parts = edit.parts;
-    if (Array.isArray(parts) && parts.length > 1 && parts.every(p => typeof p === 'string' && p.trim()) && parts.join(' ') === item.text) {
-      if (!item.note) item.source ??= item.text;
-      item.text = parts[0];
-      for (const text of parts.slice(1)) items.push({ text, note: item.note, source: item.source });
-    }
     if (!Number.isInteger(edit.replaces) || typeof edit.reason !== 'string' || !edit.reason.trim()) continue;
     const older = items[edit.replaces - 1];
     if (older && !older.replacedBy && older.note < item.note) older.replacedBy = edit.id;
+  }
+  if (needsQuickRequirements(task)) {
+    for (const text of quickItems(task.request, supplied)) items.push({ text, note: 0 });
+    task.requirements = items;
   }
   return task;
 }
@@ -89,7 +129,9 @@ export function refineRequirements(task: Task, edits: any[]) {
 const canBeContext = (item: Requirement) => item.note > 0 && !item.text.startsWith('Question: ');
 
 export function checklist(task: Task, review: boolean) {
-  if (!task.requirements?.length) return '';
+  const quick = !review && needsQuickRequirements(task)
+    ? '\nReturn "requirements":["..."] in the result. Give complete, self-contained requirements in the owner’s words. Keep the wording of every numbered point or bullet in at least one item. Leave out background and separately listed owner notes.\n' : '';
+  if (!task.requirements?.length) return quick;
   const rows = task.requirements.map((item, i) => (i + 1) + '. ' + item.text + (item.replacedBy === 'plan' ? ' [replaced by revised plan]' : item.replacedBy ? ' [replaced by #' + item.replacedBy + ']' : ''));
   const notes = task.requirements.flatMap((item, i) => !item.replacedBy && canBeContext(item) ? [i + 1] : []);
   const rule = review
@@ -97,8 +139,8 @@ export function checklist(task: Task, review: boolean) {
       + 'Logic, data and saved values are behaviour and require a named test. Leave test empty if uncovered. Use cannot tell for visuals needing owner inspection. Omission, not met and uncovered behaviour block. Recheck earlier checklist findings using these verdicts.'
       + (notes.length ? ' For owner note items ' + notes.join(', ') + ' only, use kind "other" and verdict "context" for pure explanations of past behaviour or causes. Explain why in evidence. Never use context for a request, reported defect or desired outcome.' : '')
     : 'Implement all active requirements. Treat explanations of past behaviour or causes as background. On retries preserve requirements while fixing only the requested findings. '
-      + 'In the result include "requirement_edits" for compound items as {"id":1,"parts":["exact first clause,","exact second clause"]} entries (split only at spaces, preserve punctuation). Only for a direct contradiction by a later owner note include {"id":3,"replaces":1,"reason":"why both cannot hold"}. Return an empty array if none.';
-  return '\nRequirements checklist:\n' + rows.join('\n') + '\n\n' + rule + '\n';
+      + 'Only for a direct contradiction by a later owner note include "requirement_edits":[{"id":3,"replaces":1,"reason":"why both cannot hold"}] in the result.';
+  return quick + '\nRequirements checklist:\n' + rows.join('\n') + '\n\n' + rule + '\n';
 }
 
 export function checkRequirements(items: Requirement[], answers: unknown) {
