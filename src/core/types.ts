@@ -277,7 +277,7 @@ export interface Task {
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   test_updates?: (TestUpdate & { key: string })[];
-  snapshot_update?: { gate: string; state: 'started' | 'done' | 'stopped'; at: string; head?: string; commit?: string; compared_at?: string; prior_files?: number; inspect?: boolean; files?: Screenshot[] };
+  snapshot_update?: { gate: string; state: 'started' | 'done' | 'stopped'; at: string; head?: string; commit?: string; compared_at?: string; prior_files?: number; targets?: { file: string; project?: string; images?: string[] }[]; folder?: string; inspect?: boolean; files?: Screenshot[] };
   test_weakening?: import('../worker/test-weakening.ts').Finding[];
   build_runs?: { at: string; ms: number; ok: boolean }[];
   gates?: Gate[]; requested_gates?: string[];

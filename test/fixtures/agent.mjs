@@ -398,7 +398,7 @@ if (prompt.startsWith('Probe background sleep')) {
     }
     if (step === 'code' && request.includes('feature-second-story')) writeFileSync('feature.txt', 'Second story.\n');
     if (step === 'code' && request === 'Secrets send-back fixture' && prompt.includes('Remove the flagged values')) unlinkSync('keys.txt');
-    if (step === 'code' && request.includes('db-0008')) writeFileSync('client/screen.css', '.screen { display: grid; }\n');
+    if (step === 'code' && request.includes('db-0008')) writeFileSync('client/screen.css', '.screen { display: grid; }\n' + (prompt.includes('Add the owner-requested grid comment.') ? '/* owner-requested grid */\n' : ''));
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);

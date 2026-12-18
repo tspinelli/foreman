@@ -45,12 +45,66 @@ export async function refreshScreenshotEvidence(host: ScreenshotHost, ctx: Conte
     }
     return host.save(ctx, current => ({ ...current, snapshot_update: { ...update, compared_at: head } }));
 }
+function matchesPicture(t: { file: string; images?: string[]; project?: string }, root: string, folder: string, file: string, knownPaths: string[]) {
+  return t.images?.some(image => {
+    if (isAbsolute(image)) return resolve(image) === join(root, file);
+    const path = relative(folder, join(root, file));
+    if (image.includes('/')) {
+      if (path === image) return true;
+      // A wrapper can run Playwright in a subdirectory, such as client/.
+      const prefix = path.slice(0, -image.length);
+      return prefix.endsWith('/') && path.endsWith(image) && t.file.startsWith(prefix) &&
+        !knownPaths.some(other => other !== path && (other === image || other.endsWith('/' + image)));
+    }
+    const directory = t.file + '-snapshots';
+    if (dirname(path) !== directory) return false;
+    const stem = basename(image, '.png');
+    const suffixes = t.project ? ['', t.project, process.platform, t.project + '-' + process.platform] : ['', process.platform];
+    const names = suffixes.map(suffix => stem + (suffix ? '-' + suffix : '') + '.png');
+    return names.includes(basename(path)) && !knownPaths.some(other =>
+      other !== path && dirname(other) === directory && names.includes(basename(other)));
+  });
+}
+
+export async function recoverScreenshotUpdate(host: ScreenshotHost, ctx: Context, task: Task): Promise<Task> {
+  const attempt = task.snapshot_update!;
+  const run = (...args: string[]) => git(task.worktree!, ['--literal-pathspecs', ...args], ctx.controller.signal);
+  const [head, parent, subject] = (await run('log', '-1', '--format=%H%n%P%n%s')).split('\n');
+  const commit = attempt.commit ?? (parent === attempt.head && subject === 'Update screenshots for the intended change' ? head : undefined);
+  const pictures = new Set((attempt.files ?? []).slice(attempt.prior_files ?? 0).map(file => file.path));
+  const entries = (await run('status', '--porcelain', '--no-renames', '--untracked-files=all', '-z')).split('\0').filter(Boolean);
+  const root = await realpath(task.worktree!);
+  const folder = join(root, attempt.folder ?? '.');
+  const tracked = attempt.targets ? (await git(folder, ['ls-files', '-z'], ctx.controller.signal)).split('\0') : [];
+  const knownPaths = [...tracked, ...entries.map(entry => relative(folder, join(root, entry.slice(3))))];
+  const others = entries.filter(entry => {
+    const file = entry.slice(3);
+    return head !== attempt.head || !file.endsWith('.png') || !(pictures.has(file) ||
+      attempt.targets?.some(target => matchesPicture(target, root, folder, file, knownPaths)));
+  });
+  for (const entry of entries) {
+    if (others.includes(entry)) continue;
+    const path = entry.slice(3);
+    if (entry.startsWith('?? ')) await rm(join(task.worktree!, path));
+    else await run('restore', '--source=HEAD', '--staged', '--worktree', '--', path);
+  }
+  if (others.length) {
+    await host.save(ctx, current => ({ ...current, snapshot_update: commit
+      ? { ...attempt, commit }
+      : { ...attempt, targets: undefined, files: attempt.files?.slice(0, attempt.prior_files ?? 0) } }));
+    await stopScreenshots(host, ctx, attempt.gate, 'Save or discard your changes to ' + others.map(entry => entry.slice(3)).join(', ') + ' and choose Try again.', undefined, true);
+  }
+  return host.save(ctx, current => ({ ...current, snapshot_update: commit
+    ? { ...attempt, state: 'done', commit, inspect: undefined }
+    : { ...attempt, state: 'stopped', inspect: undefined, head: undefined, files: attempt.files?.slice(0, attempt.prior_files ?? 0) } }));
+}
 export async function stopScreenshots(host: ScreenshotHost, ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> {
     let detail = reason.startsWith("The check itself couldn't run:") ? reason : 'Screenshot update stopped: ' + reason;
     await host.save(ctx, task => {
       if (task.snapshot_update) {
         task.snapshot_update.state = 'stopped';
-        if (!task.snapshot_update.commit && detail.startsWith('Screenshot update stopped:')) {
+        if (inspect && task.owner_notes && !task.worker?.result) detail += ' Your note is saved and will be used once this is cleared.';
+        if (!inspect && !task.snapshot_update.commit && detail.startsWith('Screenshot update stopped:')) {
           if (!/[.!?]$/.test(detail)) detail += '.';
           detail += ' Commit the correction to the task copy and choose Try again.';
         }
@@ -100,6 +154,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       const commands = updateCommands(command, { ...failures, snapshots: targets }, cwd, configured);
       if (!commands) throw new Error('could not target just the failing tests');
       if ((await status()).length) throw new Error('the task copy already has unsaved changes');
+      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, targets, folder: relative(root, folder) } }));
       restore = true;
       await run('update', commands.update, 'the update command failed');
       if (await gitRun('rev-parse', 'HEAD') !== attempt.head) throw new Error('the update command changed the task branch directly. Inspect its changes.');
@@ -111,24 +166,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       await mkdir(await safePath(runs, artifactDir), { recursive: true });
       for (const entry of changes) {
         const file = entry.slice(3);
-        const matching = targets.filter(t => t.images?.some(image => {
-          if (isAbsolute(image)) return resolve(image) === join(root, file);
-          const path = relative(folder, join(root, file));
-          if (image.includes('/')) {
-            if (path === image) return true;
-            // A wrapper can run Playwright in a subdirectory, such as client/.
-            const prefix = path.slice(0, -image.length);
-            return prefix.endsWith('/') && path.endsWith(image) && t.file.startsWith(prefix) &&
-              !knownPaths.some(other => other !== path && (other === image || other.endsWith('/' + image)));
-          }
-          const directory = t.file + '-snapshots';
-          if (dirname(path) !== directory) return false;
-          const stem = basename(image, '.png');
-          const suffixes = t.project ? ['', t.project, process.platform, t.project + '-' + process.platform] : ['', process.platform];
-          const names = suffixes.map(suffix => stem + (suffix ? '-' + suffix : '') + '.png');
-          return names.includes(basename(path)) && !knownPaths.some(other =>
-            other !== path && dirname(other) === directory && names.includes(basename(other)));
-        }));
+        const matching = targets.filter(t => matchesPicture(t, root, folder, file, knownPaths));
         const target = matching[0];
         if (!target || !file.endsWith('.png') || ![' M', 'M ', 'A ', '??'].includes(entry.slice(0, 2)) ||
             !(await lstat(join(root, file))).isFile() || await realpath(join(root, file)) !== join(root, file)) {
@@ -150,6 +188,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
           before: newFile ? undefined : before, after, expected: expectedByPlan(task.plan, title, file) });
       }
       const paths = files.map(f => f.path);
+      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, files: [...previousFiles, ...files] } }));
       await gitRun('add', '--', ...paths);
       const staged = await gitRun('write-tree');
       const checkChanges = async () => {
@@ -163,12 +202,9 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       }
       const output = await run('full', command, 'the full check still fails after the update');
       await checkChanges();
-      // Persist the evidence first so a restart immediately after git commits cannot hide the update.
-      await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, files: [...previousFiles, ...files] } }));
       try {
         await gitRun('commit', '--only', '-m', 'Update screenshots for the intended change', '--', ...paths);
       } catch (error) {
-        await host.save(ctx, current => ({ ...current, snapshot_update: attempt }));
         throw new Error('the commit failed: ' + firstLine(error));
       }
       const commit = await gitRun('rev-parse', 'HEAD');
@@ -190,7 +226,14 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
             await gitRun('restore', '--source=HEAD', '--staged', '--worktree', '--', file);
           }
         }
-      } catch (cleanup) { inspect = true; reason += '. Could not restore the task copy: ' + firstLine(cleanup); }
+        await host.save(ctx, current => ({ ...current, snapshot_update: attempt }));
+      } catch (cleanup) {
+        signal.throwIfAborted();
+        inspect = true;
+        reason += '. Could not restore the task copy: ' + firstLine(cleanup) + '. Commit or discard the changes in the task copy and choose Try again.';
+        // The owner may now edit these pictures, so a retry must not treat them as unfinished output.
+        await host.save(ctx, current => ({ ...current, snapshot_update: attempt }));
+      }
       if (error instanceof Environment && !inspect) {
         await host.save(ctx, current => ({ ...current, snapshot_update: undefined }));
         throw error;

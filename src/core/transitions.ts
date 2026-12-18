@@ -216,7 +216,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? retryLandingCheck(landingFix) : {}),
     // These stops need another check run on the existing work.
-    ...(action === 'retry' && (task.needs_you_reason.startsWith(checkSetupStop) || task.needs_you_reason.startsWith("The check itself couldn't run:")
+    ...(action === 'retry' && !ownerNote && (task.needs_you_reason.startsWith(checkSetupStop) || task.needs_you_reason.startsWith("The check itself couldn't run:")
       || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange || approveRisk
       || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result
       ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),

@@ -10,7 +10,7 @@ import { shell, runCheck, confirmProblems, baselineProblems } from './check-runn
 import { startupShutdown, xcrunSimulator, type SimulatorRunner } from './launch-simulator.ts';
 import type { LaunchShell } from './launch-gate.ts';
 import { landingChecks } from './landing-checks.ts';
-import { refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
+import { recoverScreenshotUpdate, refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
 import { providerQueued } from './provider-levels.ts';
 import { capacityFallback } from './capacity-fallback.ts';
 import { arbitrationChoice } from '../core/arbitration.ts';
@@ -836,23 +836,8 @@ export class Worker {
     const project = storyProject(await this.store.getProject(task.project), task);
     await preflight(this.store.root);
     await taskFolder(project, task, ctx.controller.signal, this.store);
-    const attempt = task.snapshot_update;
-    if (attempt?.state === 'started') {
-      // The artifact list is written immediately before commit. Recover that commit or drop the uncommitted evidence.
-      if (attempt.files?.length && !attempt.commit) {
-        const head = await git(task.worktree!, ['log', '-1', '--format=%H%n%P%n%s'], ctx.controller.signal);
-        const [commit, parent, subject] = head.split('\n');
-        const saved = parent === attempt.head && subject === 'Update screenshots for the intended change';
-        await this.#save(ctx, current => ({ ...current, snapshot_update: { ...attempt,
-          commit: saved ? commit : undefined, files: saved ? attempt.files : attempt.files?.slice(0, attempt.prior_files ?? 0) } }));
-      }
-      await this.#stopScreenshots(ctx, attempt.gate, 'the worker was interrupted. Inspect the task copy and restore unfinished changes before trying again.', undefined, true);
-    }
-    if (attempt?.inspect && ['queued', 'running', 'checking'].includes(task.state)) {
-      if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
-        await this.#stopScreenshots(ctx, attempt.gate, 'the task copy has unsaved changes. Inspect and resolve them before trying again.', undefined, true);
-      }
-      task = await this.#save(ctx, current => { delete current.snapshot_update!.inspect; return current; });
+    if (task.snapshot_update?.state === 'started' || task.snapshot_update?.inspect) {
+      task = await recoverScreenshotUpdate(this.#screenshotHost(), ctx, task);
     }
     if (task.kind) { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') { await this.#ship(ctx, project, task); return; }

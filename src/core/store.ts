@@ -853,7 +853,7 @@ export class ForemanStore {
       let result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
       if (!result.ok) return result;
       // Older picture failures exhausted fix rounds before Foreman could update them.
-      if (action === 'retry' && result.task.state === 'queued' && !result.task.worker && task.worker?.result) {
+      if (action === 'retry' && !note?.trim() && result.task.state === 'queued' && !result.task.worker && task.worker?.result) {
         const failed = task.gates?.filter(g => g.status === 'failed') ?? [];
         const pictures = await Promise.all(failed.map(async g =>
           !!g.log && picturesOnly(sortFailures(await this.readRunLog(id, g.log, true).catch(() => '')))));

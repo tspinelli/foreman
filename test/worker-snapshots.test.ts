@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, realpath, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { writeFile, readFile, realpath, mkdir, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import type { Screenshot } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
-import { fixture } from './worker-fixture.ts';
+import { fixture, until } from './worker-fixture.ts';
 
-for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'untargeted project', 'wrapper passes', 'wrapper extra file', 'new commit', 'same commit']) test('scenario: db-0008 screenshot update, ' + outcome, async t => {
+for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'untargeted project', 'wrapper passes', 'wrapper extra file', 'wrapper cleanup fails', 'wrapper interrupted', 'wrapper interrupted with owner file', 'wrapper retry note', 'wrapper restarted', 'new commit', 'same commit']) test('scenario: db-0008 screenshot update, ' + outcome, async t => {
   const f = await fixture(t, 'db-0008', true);
   const automatic = outcome === 'new commit' || outcome === 'same commit';
   const wrapper = outcome.startsWith('wrapper');
@@ -25,14 +25,31 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
   await writeFile(join(client, spec), '\n'.repeat(7) + titles.map(title => 'test("' + title + '", async () => {});\n').join(''));
   await writeFile(join(client, 'package.json'), JSON.stringify({ scripts: { 'test:ui': 'node runner.mjs' } }));
   await writeFile(join(client, 'runner.mjs'), `
-    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+    import { execFileSync } from 'node:child_process';
     const args = process.argv.slice(2);
     appendFileSync('.fake-invocations', JSON.stringify(args) + '\\n');
     const images = ${JSON.stringify(images)};
     const updated = Buffer.from(readFileSync('screen.css', 'utf8').includes('gap: 2px') ? ${JSON.stringify(oldPng)} : ${JSON.stringify(newPng)}, 'base64');
     if (args.includes('--update-snapshots')) {
+      if (${outcome === 'wrapper restarted'}) {
+        const first = images.slice(0, 2);
+        if (!existsSync('.fake-restarted')) {
+          for (const image of first) writeFileSync(image, updated);
+          execFileSync('git', ['add', '--', ...first]);
+          writeFileSync('.fake-restarted', '');
+          await new Promise(() => setInterval(() => {}, 1000));
+        }
+        // The restarted update must find both pictures already restored.
+        if (!first.every(image => readFileSync(image).equals(Buffer.from(${JSON.stringify(oldPng)}, 'base64'))) ||
+            execFileSync('git', ['status', '--porcelain', '--', ...first], { encoding: 'utf8' })) process.exit(1);
+      }
       for (const image of images) writeFileSync(image, updated);
       if (${outcome === 'wrapper extra file'}) writeFileSync('other.txt', 'unexpected');
+      if (${outcome === 'wrapper cleanup fails'}) {
+        writeFileSync(execFileSync('git', ['rev-parse', '--git-path', 'index.lock'], { encoding: 'utf8' }).trim(), '');
+        process.exit(1);
+      }
     } else if (${outcome === 'full check fails'} && !args.length && images.every(image => readFileSync(image).equals(updated))) {
       console.log('FAIL another test reached in the full suite');
       process.exit(1);
@@ -54,20 +71,97 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
   f.git('add', '.'); f.git('commit', '-qm', 'Add client screenshot fixture');
   const project = await f.store.getProject('trial');
   const checks = wrapper ? ['sh -c "cd client && node runner.mjs"'] : ['cd client && npm run test:ui'];
-  await f.store.writeProject({ ...project, checks });
+  const gates = { ...project.gates, picture_update: 'cd client && node runner.mjs --update-snapshots' };
+  await f.store.writeProject({ ...project, checks, ...(outcome === 'wrapper restarted' ? { gates } : {}) });
   await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Change the overview to a grid.' }));
-  await f.start();
+  const worker = await f.start();
+  if (outcome === 'wrapper restarted') {
+    const interrupted = await until(async () => {
+      const task = await f.store.getTask(f.task.id);
+      return task.worktree && existsSync(join(task.worktree, 'client/.fake-restarted')) && task;
+    });
+    await worker.stop();
+    const stopped = await f.store.getTask(interrupted.id);
+    assert.equal(stopped.state, 'checking');
+    assert.ok(stopped.worktree && stopped.snapshot_update);
+    assert.equal(stopped.snapshot_update.state, 'started');
+    assert.ok(stopped.snapshot_update.targets?.length);
+    assert.deepEqual(f.git('-C', stopped.worktree, 'diff', '--cached', '--name-only').split('\n').sort(), images.slice(0, 2).map(path => 'client/' + path).sort());
+    await f.start();
+    const ready = await f.state('ready');
+    const events = await f.store.readEvents(ready.id);
+    assert.ok(events.some(event => event.type === 'recovered'));
+    assert.ok(!events.some(event => event.data.to === 'stuck'));
+    const invoked = (await readFile(join(ready.worktree, 'client/.fake-invocations'), 'utf8')).trim().split('\n');
+    assert.equal(invoked.filter(line => line.includes('--update-snapshots')).length, 2);
+    assert.equal(f.git('-C', ready.worktree, 'status', '--porcelain'), '');
+    const committed = f.git('-C', ready.worktree, 'diff-tree', '--no-commit-id', '--name-only', '-r', ready.snapshot_update.commit).split('\n');
+    assert.deepEqual(committed.sort(), images.map(path => 'client/' + path).sort());
+    return;
+  }
   if (wrapper) {
     const stopped = await f.state('stuck');
     assert.match(stopped.needs_you_reason, /overview-chromium.png.*Picture update command/);
-    await f.store.writeProject({ ...project, checks, gates: { ...project.gates, picture_update: 'cd client && node runner.mjs --update-snapshots' } });
+    await f.store.writeProject({ ...project, checks, gates });
     if (outcome === 'wrapper passes') {
       // Reproduce a pre-setting stop so retry has to recognize the saved check log.
       await f.store.updateTask(stopped.id, task => ({ ...task, needs_you_reason: 'Project check 1 still fails after two fix attempts: 1 new problem.' }));
     }
+    if (outcome.startsWith('wrapper interrupted') || outcome === 'wrapper retry note') {
+      const paths = images.slice(0, 2).map(image => 'client/' + image);
+      for (const path of paths) await writeFile(join(stopped.worktree, path), Buffer.from(newPng, 'base64'));
+      f.git('-C', stopped.worktree, 'add', '--', ...paths);
+      const fresh = 'client/' + spec + '-snapshots/fresh-chromium-' + process.platform + '.png';
+      await mkdir(dirname(join(stopped.worktree, fresh)), { recursive: true });
+      await writeFile(join(stopped.worktree, fresh), Buffer.from(newPng, 'base64'));
+      const blocked = outcome !== 'wrapper interrupted';
+      const extra = join(stopped.worktree, 'owner.txt');
+      if (blocked) await writeFile(extra, 'keep this');
+      await f.store.updateTask(stopped.id, current => ({ ...current, needs_you_reason: 'Screenshot update stopped: interrupted.',
+        snapshot_update: { gate: current.gates!.find(g => g.status === 'failed')!.key, state: 'started', at: new Date().toISOString(),
+          head: f.git('-C', stopped.worktree, 'rev-parse', 'HEAD'), folder: 'client', targets: [{ file: spec, project: 'chromium', images: [...images, 'fresh.png'] }] } }));
+      const note = outcome === 'wrapper retry note' ? 'Add the owner-requested grid comment.' : undefined;
+      assert.ok((await f.store.transition(stopped.id, 'retry', note)).ok);
+      if (blocked) {
+        const dirty = await f.state('stuck');
+        assert.match(dirty.needs_you_reason, /owner\.txt/);
+        assert.equal(await readFile(extra, 'utf8'), 'keep this');
+        assert.equal(f.git('-C', stopped.worktree, 'status', '--porcelain', '--', ...paths, fresh), '');
+        f.git('-C', stopped.worktree, 'clean', '-f', '--', 'owner.txt');
+        if (!note) {
+          const picture = join(stopped.worktree, paths[0]);
+          const ownerPicture = Buffer.from(newPng, 'base64');
+          await writeFile(picture, ownerPicture);
+          assert.ok((await f.store.transition(stopped.id, 'retry')).ok);
+          const blockedAgain = await f.state('stuck');
+          assert.ok(blockedAgain.needs_you_reason.includes(paths[0]));
+          assert.deepEqual(await readFile(picture), ownerPicture);
+          return;
+        }
+        assert.match(dirty.needs_you_reason, /Your note is saved/);
+        assert.ok((await f.store.transition(stopped.id, 'retry')).ok);
+      }
+      const ready = await f.state('ready');
+      assert.ok(ready.snapshot_update.commit);
+      assert.ok(!existsSync(join(stopped.worktree, fresh)));
+      if (note) assert.match(await readFile(join(stopped.worktree, 'client/screen.css'), 'utf8'), /owner-requested grid/);
+      return;
+    }
     assert.ok((await f.store.transition(stopped.id, 'retry')).ok);
   }
   const task = await f.state(outcome.endsWith('passes') ? 'ready' : 'stuck');
+  if (confirmFails || outcome === 'full check fails') assert.deepEqual(task.snapshot_update.files, []);
+  if (outcome === 'wrapper cleanup fails') {
+    assert.match(task.needs_you_reason, /Could not restore the task copy.*Commit or discard the changes in the task copy and choose Try again\.$/);
+    await rm(resolve(task.worktree, f.git('-C', task.worktree, 'rev-parse', '--git-path', 'index.lock')));
+    const picture = join(task.worktree, 'client', images[0]);
+    await writeFile(picture, 'owner correction');
+    assert.ok((await f.store.transition(task.id, 'retry')).ok);
+    const blocked = await f.state('stuck');
+    assert.ok(blocked.needs_you_reason.includes('client/' + images[0]));
+    assert.equal(await readFile(picture, 'utf8'), 'owner correction');
+    return;
+  }
   const calls = async (): Promise<string[][]> => (await readFile(join(task.worktree, 'client/.fake-invocations'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const invoked = await calls();
   const index = invoked.findIndex(args => args.includes('--update-snapshots'));
@@ -161,6 +255,22 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
     }
   }
   assert.ok(!(await f.store.readRuns(task.id)).some(run => run.fix_round !== undefined));
+  if (outcome === 'wrapper passes') {
+    const update = task.snapshot_update;
+    await writeFile(join(task.worktree, 'owner.txt'), 'keep this');
+    await f.store.updateTask(task.id, current => ({ ...current, state: 'stuck', needs_you_reason: 'Screenshot update stopped: interrupted.',
+      snapshot_update: { ...update, state: 'started', commit: undefined } }));
+    assert.ok((await f.store.transition(task.id, 'retry')).ok);
+    const blocked = await f.state('stuck');
+    assert.match(blocked.needs_you_reason, /owner\.txt/);
+    assert.equal(blocked.snapshot_update.commit, update.commit);
+    f.git('-C', task.worktree, 'add', 'owner.txt');
+    f.git('-C', task.worktree, 'commit', '-qm', 'Save owner changes');
+    assert.ok((await f.store.transition(task.id, 'retry')).ok);
+    const recovered = await f.state('ready');
+    assert.equal(recovered.snapshot_update.commit, update.commit);
+    assert.deepEqual(recovered.snapshot_update.files.map((file: Screenshot) => file.path), update.files.map((file: Screenshot) => file.path));
+  }
 });
 
 test('scenario: a missing Playwright text snapshot reaches the sorted fix round', async t => {
