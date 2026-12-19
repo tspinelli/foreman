@@ -837,6 +837,7 @@ test('scenario: checks waiting for the test lane leave task slots and time budge
 
 test('scenario: waiting for the Mac after check admission spends no task time', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  const previous = await readMachine();
   const idle = { cores: 8, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
   const { promise: reading, resolve: releaseReading } = Promise.withResolvers<typeof idle>();
   let checking = false, waiting = false;
@@ -850,7 +851,7 @@ test('scenario: waiting for the Mac after check admission spends no task time', 
     waiting = true;
     return reading;
   });
-  t.after(() => setMachineReader());
+  t.after(() => setMachineReader(() => previous));
   try {
     await f.start();
     await until(async () => waiting);
@@ -929,10 +930,11 @@ test('project check suites wait for one another when enabled', async t => {
 });
 
 test('scenario: base check results are reused across tasks only for matching usable checks', async t => {
+  const previous = await readMachine();
   let busy = false;
   // Change the cached load reading while keeping check execution itself idle.
   setMachineReader(fresh => ({ cores: 8, memory: 16 * 1024 ** 3, load: [0, 0, 0], cpuPercent: busy && !fresh ? 95 : 0 }));
-  t.after(() => setMachineReader());
+  t.after(() => setMachineReader(() => previous));
   const f = await fixture(t, 'Fix answer.js', true);
   const marker = join(f.root, 'base-checks');
   await writeFile(marker, '');

@@ -1,3 +1,4 @@
+import { MachineStillBusy } from './machine.ts';
 import { Environment } from './environment.ts';
 import { suggestFeatureMessage } from './feature-message.ts';
 import { landingCheckStop, movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
@@ -239,7 +240,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
         return { checked: checks.length > 0, test_ms: Date.now() - start, failure };
       } catch (error) {
         if (signal.aborted && !(signal.reason instanceof BudgetStop)) throw signal.reason;
-        if (error instanceof Interrupted || error instanceof Environment) throw error;
+        if (error instanceof Interrupted || error instanceof Environment || error instanceof MachineStillBusy) throw error;
       }
     };
     await showBatch();
@@ -312,7 +313,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     return members.some(member => member.task.id === first.id);
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof Environment) throw error;
+    if (error instanceof Environment || error instanceof MachineStillBusy) throw error;
     if (error instanceof Interrupted && !pushing) {
       if (receiptTip) for (const task of running) await host.store.updateTask(task.id, current =>
         sameAcceptance(current, task) && current.landing?.batch?.tip === receiptTip ? { ...current, landing: task.landing } : current);
@@ -784,7 +785,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       return;
     }
     if (signal.aborted) throw signal.reason;
-    if (host.isControlError(error) || error instanceof Interrupted) throw error;
+    if (host.isControlError(error) || error instanceof MachineStillBusy || error instanceof Interrupted) throw error;
     const network = landingNetworkLine(error);
     await stop(network ? `Couldn't merge: ${firstLine(network)}.` : `Couldn't merge: Git stopped while merging with the latest ${base || 'base branch'} (${firstLine(error)}).`);
   }

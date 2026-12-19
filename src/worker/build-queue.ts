@@ -10,7 +10,7 @@ import { ownsCommand, stopCommand } from './command.ts';
 import { registerJob } from './scheduler-admission.ts';
 import { schedulerWaitMessage } from './machine-jobs.ts';
 import { declaredNeeds, processUsage, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
-import { MachineStillBusy, maxMachineWait, memoryPressureBusy, readMachine, type HeavyKind } from './machine.ts';
+import { MachineStillBusy, memoryPressureBusy, readMachine, type HeavyKind } from './machine.ts';
 import type { SchedulerJob } from './scheduler.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
@@ -236,6 +236,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     state.pending.push(job);
   }, signal);
   const ownerTry = kind(job) === 'try-owner';
+  const startWaitMinutes = 60;
   let laneIdleSince: number | undefined, pressureSince: number | undefined;
   const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
   // Remember the overlap even if Try it finishes before the landing check does.
@@ -318,8 +319,8 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         if (pressure) {
           pressureSince ??= performance.now();
-          if (performance.now() - pressureSince >= maxMachineWait)
-            throw new MachineStillBusy(`The Mac was still busy after 10 minutes (${pressure}). The tests did not start.`);
+          if (performance.now() - pressureSince >= startWaitMinutes * 60_000)
+            throw new MachineStillBusy(`The Mac stayed busy for ${startWaitMinutes} minutes (${pressure}). The tests did not start. Choose Try again when the Mac is quieter.`);
           const reason = `Waiting for the Mac to calm down before starting tests (${pressure})`;
           scheduled.block(reason);
           return { testWait: { reason } };

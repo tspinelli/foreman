@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { attemptStart, busyStop, movedLandingStop, nextTry, operatorHiccup, restartStop, taskStop } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
-import { ForemanError, ownerActions, type Task, type TaskEvent } from '../src/core/types.ts';
+import { ForemanError, ownerActions, type CodeResult, type Task, type TaskEvent } from '../src/core/types.ts';
 import { fixture } from './context-fixture.ts';
 
 test('only the transition table directly sets the stuck state, and stuck is not an owner action', async () => {
@@ -244,4 +244,17 @@ test('updateTask refuses to save a newly stuck state', async t => {
     message: 'A task can only be stopped through the stop sorter.',
   });
   assert.equal(await readFile(path, 'utf8'), before);
+});
+
+test('Try again after a long busy wait reruns only the check on the finished work', () => {
+  const result: CodeResult = { summary: 'Done.', how_to_test: '', check_steps: [], watch_for: [], learned: [] };
+  const task = { state: 'stuck', needs_you_reason: 'The Mac stayed busy for 60 minutes (load 65.3 on 10 cores). The tests did not start. Choose Try again when the Mac is quieter.',
+    worker: { epoch: 'run', spent_ms: 10, tokens: 5, result }, budget: { minutes: 10, tokens: 100 } } as Task;
+  const retried = transition(task, 'retry');
+  assert.ok(retried.ok);
+  assert.equal(retried.task.state, 'queued');
+  assert.deepEqual(retried.task.worker?.result, result);
+  assert.notEqual(retried.task.worker?.epoch, 'run');
+  assert.equal(retried.task.worker?.spent_ms, 0);
+  assert.equal(retried.task.worker?.tokens, 0);
 });

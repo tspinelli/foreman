@@ -8,10 +8,10 @@ import { fixture } from './context-fixture.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, setHeavyLaneStallMs, slotUsage } from '../src/worker/build-queue.ts';
 import { processUsage, trackJob } from '../src/worker/job-needs.ts';
-import { shell } from '../src/worker/check-runner.ts';
+import { runCheck, shell } from '../src/worker/check-runner.ts';
 import { checkpointTestsTime } from '../src/worker/task-budget.ts';
 import type { Context } from '../src/worker/index.ts';
-import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
+import { MachineStillBusy, observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
 const idleReading = () => idle;
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
@@ -133,6 +133,86 @@ test('Tests gate spends its budget only after the landing and machine waits', { 
   reading = idle;
   assert.equal((await result).exit, 0);
   assert.ok(ctx.testsSpent > 0 && ctx.testsSpent < 60_000);
+});
+
+test('react-0278 waits past ten minutes before starting landing tests and reports a prolonged hold separately', async t => {
+  const { store, repo, root } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const task = await store.createTask('trial', { title: 'Update Background Assets', request: 'Check' });
+  const ctx: Context = { id: task.id, epoch: 'queue-test', controller: new AbortController(), spent: 0, testsSpent: 0, tokens: 0, lastSave: 0, promise: Promise.resolve() };
+  const host = { store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false };
+  // Recorded gate output from react-0278, with 0 of 217 files run.
+  const recorded = "The check itself couldn't run: The Mac was still busy after (load 65.3 on 10 cores). The tests did not start.";
+  const [, load, cores] = /load ([\d.]+) on (\d+) cores/.exec(recorded)!;
+  const busy = { ...idle, cores: Number(cores), load: [Number(load), 0, 0] };
+  const now = performance.now.bind(performance);
+  let skipped = 0, minutes = 11;
+  const readings = [busy, busy];
+  t.mock.method(performance, 'now', () => now() + skipped);
+  t.mock.method(store, 'activity', async (_id: string, reason: string) => {
+    if (reason === 'Waiting for the Mac to calm down before starting tests (load 65.3 on 10 cores)') {
+      skipped += minutes * 60_000;
+    }
+  });
+  setMachineReader(() => readings.shift() ?? idle);
+  t.after(() => setMachineReader(idleReading));
+  const check = () => runCheck(host, ctx, 'echo started', repo, join(root, 'landing-tests.log'), 'landing-check', undefined, undefined, false, undefined, true);
+  const result = await check();
+  assert.equal(result.exit, 0);
+  assert.equal(result.output.trim(), 'started');
+  assert.equal(skipped, 11 * 60_000);
+  readings.push(busy, busy);
+  minutes = 60;
+  await assert.rejects(check(), /The Mac stayed busy for 60 minutes .*The tests did not start. Choose Try again/);
+});
+
+test('a landing retry reports the 60-minute start limit and preserves a real rerun failure', async t => {
+  const { store, repo, root } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const task = await store.createTask('trial', { title: 'Update Background Assets', request: 'Check' });
+  const ctx: Context = { id: task.id, epoch: 'queue-test', controller: new AbortController(), spent: 0, testsSpent: 0, tokens: 0, lastSave: 0, promise: Promise.resolve() };
+  const host = { store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false };
+  const busy = { ...idle, cores: 10, load: [65.3, 0, 0], cpuPercent: 100 };
+  const now = performance.now.bind(performance);
+  let skipped = 0, failures = 0, holdRetry = true;
+  t.mock.method(performance, 'now', () => now() + skipped);
+  t.mock.method(store, 'activity', async (_id: string, reason: string) => {
+    if (reason.startsWith('Waiting for the Mac to calm down')) skipped += 60 * 60_000;
+  });
+  setMachineReader(fresh => (failures ? holdRetry : fresh) ? busy : idle);
+  t.after(() => setMachineReader(idleReading));
+  const check = () => runCheck(host, ctx, 'echo failed && exit 1', repo, join(root, 'landing-tests.log'), 'landing-check',
+    undefined, undefined, false, async () => { failures++; }, true);
+  await assert.rejects(check(), error => error instanceof MachineStillBusy &&
+    error.message === 'The Mac stayed busy for 60 minutes (load 65.3 on 10 cores). The tests did not start. Choose Try again when the Mac is quieter.');
+  assert.equal(failures, 1);
+  failures = 0;
+  holdRetry = false;
+  const result = await check();
+  assert.equal(failures, 2);
+  assert.equal(result.exit, 1);
+  assert.deepEqual(result.load_related, { retried: true, passed: false });
+});
+
+test('a landing check that fails after the Mac calms down keeps its failure without a retry', async t => {
+  const { store, repo, root } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const task = await store.createTask('trial', { title: 'Check', request: 'Check' });
+  const ctx: Context = { id: task.id, epoch: 'queue-test', controller: new AbortController(), spent: 0, testsSpent: 0, tokens: 0, lastSave: 0, promise: Promise.resolve() };
+  const host = { store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false };
+  let waited = false;
+  const readings = [{ ...idle, load: [100, 0, 0] }];
+  setMachineReader(() => readings.shift() ?? idle);
+  t.after(() => setMachineReader(idleReading));
+  t.mock.method(store, 'activity', async (_id: string, reason: string) => {
+    if (reason.startsWith('Waiting for the Mac to calm down')) waited = true;
+  });
+  const result = await runCheck(host, ctx, 'echo "Assertion failed" && exit 1', repo, join(root, 'landing-tests.log'),
+    'landing-check', undefined, undefined, false, undefined, true);
+  assert.equal(waited, true);
+  assert.equal(result.exit, 1);
+  assert.equal(result.output.trim(), 'Assertion failed');
+  assert.equal(result.load_related, undefined);
 });
 
 test('a held build slot reads usage from its marked process', async t => {

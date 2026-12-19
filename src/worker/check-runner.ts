@@ -173,7 +173,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       parent[field] -= charged;
       throw error;
     }
-    if (error instanceof MachineStillBusy && origin === 'task-check') throw error;
+    if (error instanceof MachineStillBusy) throw error;
     const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
     if (error instanceof ReferenceError) throw error;
     result = { exit: 1, output: outputText, busy: false, incomplete: true, ...(afterBuild ? { setupFailure: outputText } : {}) };
@@ -387,7 +387,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
     return { problems, environment };
   } catch (error) {
     ctx.controller.signal.throwIfAborted();
-    if (error instanceof TestsTimeout || error instanceof Interrupted || error instanceof Environment) throw error;
+    if (error instanceof TestsTimeout || error instanceof Interrupted || error instanceof MachineStillBusy || error instanceof Environment) throw error;
     return { problems: [], unusable: firstLine(error) };
   } finally {
     await removeCopy(host.store, project, { worktree: path, force: true });

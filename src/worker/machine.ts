@@ -187,11 +187,11 @@ export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => 
   if (result.exit && result.busy && retryWholeCheck(result.output)) {
     const clearBy = Date.now() + maxMachineWait;
     const ready = await changed?.() ? { changed: true, cleared: false } : await waitForMachine(signal, { onWait, changed });
-    if (ready.changed || ready.cleared) try {
+    if (ready.changed || ready.cleared) {
       const next = await run(true, ready.changed ? undefined : clearBy);
       load_related = { retried: true, passed: next.exit === 0 };
       return { ...next, load_related };
-    } catch (error) { if (!(error instanceof MachineStillBusy)) throw error; }
+    }
     load_related = { retried: false, reason: 'still busy after 10 minutes' };
   }
   return { ...result, load_related };

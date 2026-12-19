@@ -794,7 +794,7 @@ export class Worker {
           const summary = (error.value as Partial<CodeResult>)?.summary;
           await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
         }
-        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof MachineStillBusy ? busyStop : error instanceof BudgetStop || error instanceof NoChanges || error instanceof TaskRangeError ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
+        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof MachineStillBusy ? error.message || busyStop : error instanceof BudgetStop || error instanceof NoChanges || error instanceof TaskRangeError ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
