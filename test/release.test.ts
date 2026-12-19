@@ -1,3 +1,4 @@
+import { waitingForBase } from '../src/core/features.ts';
 import { createFeature } from '../src/server/features.ts';
 import './process-fixture.ts';
 import test from 'node:test';
@@ -481,9 +482,8 @@ test('the next successful cut resets to fresh base and uses the recorded sent bu
   const persisted = JSON.parse(await readFile(await f.store.path('projects', 'trial', 'release.json'), 'utf8'));
   assert.deepEqual(persisted.history.map((entry: { build: string }) => entry.build), ['2', '3']);
   assert.deepEqual(state.carried, [task.id]);
-  assert.deepEqual(state.skipped?.map(task => [task.id, task.reason]).sort(), [
-    [missing.id, 'no-commit'], [outside.id, 'not-in-release'],
-  ].sort());
+  assert.ok(!state.tasks.includes(missing.id));
+  assert.deepEqual(state.skipped, [{ id: outside.id, reason: 'not-in-release' }]);
 });
 
 test('release rebases its version commit when the base advances during upload', async t => {
@@ -505,10 +505,14 @@ test('tester notes use result, check steps and project style, account for tasks 
   const visible = await store.createTask(id, { title: 'Fix search', request: '', jira_key: 'TEST-1' });
   const internal = await store.createTask(id, { title: 'Build tools', request: '' });
   const result = 'Search remembers the selected filter.', check = 'Reopen Search and check the filter.';
-  await store.updateTask(visible.id, task => ({ ...task, state: 'done', result, check_steps: [check] }));
-  await store.updateTask(internal.id, task => ({ ...task, state: 'done' }));
+  await store.updateTask(visible.id, task => ({ ...task, state: 'done', landed_commit: 'abc1234', result, check_steps: [check] }));
+  await store.updateTask(internal.id, task => ({ ...task, state: 'done', landed_commit: 'def5678' }));
+  const missing = await store.createTask(id, { title: 'Small UI changes', request: '' },
+    task => ({ ...task, state: 'done', outcome: 'code' }));
+  assert.deepEqual(waitingForBase(await store.listTasks(id)).map(task => task.id).sort(), [visible.id, internal.id].sort());
   const answer = { lines: [{ text: 'Search keeps your filter.', tasks: [visible.id] }], left_out: [{ task: internal.id, why: 'Only the build tools changed.' }] };
   await writeFile(fake, `let prompt = ''; for await (const c of process.stdin) prompt += c;
+    if (prompt.includes('${missing.id}')) process.exit(2);
     if (!process.argv.includes('model_reasoning_effort="low"')) process.exit(2);
     if (!${JSON.stringify([style, result, check, "changes users can see or feel", "Leave out tests, refactors", "all Foreman work", "one short sentence per item", "Never include task IDs, ticket keys, file names", "most noticeable changes first", "maximum of six", "return an empty lines array"])}.every(s => prompt.includes(s))) process.exit(2);
     console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:${JSON.stringify(JSON.stringify(answer))}}}));`);

@@ -85,7 +85,7 @@ Use a project's **Context** page to manage notes, rules, agents and skills. You 
 
 ## Releases
 
-Configure the release command and any release checks in **Project settings**. Open **Release** to see landed tasks waiting for a build and the checks before you cut. Foreman can draft tester-facing notes from those tasks. Review and edit the notes before choosing **Cut**.
+Configure the release command and any release checks in **Project settings**. Open **Release** to see landed tasks waiting for a build and the checks before you cut. For base-branch releases, finished tasks without a recorded landing commit stay out of the list, count and draft notes. Foreman can draft tester-facing notes from the listed tasks. Review and edit the notes before choosing **Cut**.
 
 Foreman runs the configured command in a separate release copy. It passes the notes file, branch and build number as `FOREMAN_NOTES`, `FOREMAN_BRANCH` and `FOREMAN_BUILD`. The command performs the project's build or upload. If it makes a version commit, Foreman pushes that commit. For a base-branch release, Foreman records the build against landed tasks whose commits are included and updates eligible Jira tickets.
 

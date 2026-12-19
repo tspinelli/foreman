@@ -31,7 +31,7 @@ export function waitingForBase(tasks: Task[]) {
     task.landed_commit && !task.undone && !tasks.some(undo => undo.reverts?.task === task.id && undo.state === 'done'))
     .map(task => [task.feature_work!.branch, task.landed_commit!]));
   return tasks.filter(task => !task.kind && !task.feature_work && task.state === 'done' && !task.build && !task.undone && !task.reverts &&
-    (!task.feature || finished.has(task.feature) && task.landed_commit))
+    task.landed_commit && (!task.feature || finished.has(task.feature)))
     .map(task => task.feature ? { ...task, landed_commit: finished.get(task.feature) } : task);
 }
 

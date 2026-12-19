@@ -86,9 +86,17 @@ async function writeDemo(destination: string) {
       }
     }
     const owner = { agent: 'codex' as const, rules: '' };
+    const ibird = await mkdtemp(join(store.root, 'demo-ibird-react-'));
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Foreman Demo',
+      '-c', 'user.email=demo@example.invalid', ...args], { cwd: ibird, encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'main');
+    await writeFile(join(ibird, 'filters.js'), 'export const retainedFilters = ["region", "season"];\n');
+    git('add', 'filters.js');
+    const landed = git('commit-tree', git('write-tree'), '-m', 'Keep filter choices when returning to results');
+    git('update-ref', 'refs/heads/main', landed);
     await store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',
       checks: ['npx tsc --noEmit'],
-      repo: '/private/tmp/foreman-demo-ibird-react', base: 'main', release: 'true' });
+      repo: ibird, base: 'main', release: 'true' });
     const speciesFeature = 'feature/species-navigation';
     const finishFeatures = [
       { name: 'iCloud fixes', branch: 'feature/icloud-fixes' },
@@ -145,7 +153,7 @@ async function writeDemo(destination: string) {
       reply_to: 'demo-chat', text: 'The Saved screen is a good place to show which guides are ready to read offline.',
       suggestions: [{ type: 'task', title: 'Show download status on saved guides', request: 'Show a short download status on each saved guide. Check that it remains visible offline.' }] });
     const bird = await store.getProject('ibird-react');
-    await store.writeProject({ ...bird, model_rules_by_category: { logic: { plan: sonnet } }, repo: '/private/tmp/foreman-demo-ibird-react', release_launch_check: true, try: [
+    await store.writeProject({ ...bird, model_rules_by_category: { logic: { plan: sonnet } }, release_launch_check: true, try: [
       { name: 'iPhone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' },
       { name: 'iPad', full: 'just sim-ipad', fast: 'npx expo start --dev-client' },
       { name: 'iPhone Duo', full: 'just sim-duo', fast: 'npx expo start --dev-client' },
@@ -220,7 +228,8 @@ async function writeDemo(destination: string) {
           why: 'Check the offline guide', rounds: 2, detail: 'The last complete download disappears when its replacement loses the connection.' }] } : {}),
       }));
       for (const action of paths[state]) {
-        const result = await store.transition(task.id, action, action === 'stuck' ? "The offline guide disappears when a download is interrupted." : undefined);
+        const result = await store.transition(task.id, action, action === 'stuck' ? "The offline guide disappears when a download is interrupted." : undefined,
+          undefined, action === 'landed' ? { landed: { commit: landed, text: title, members: [task.id], test_ms: 0 } } : undefined);
         if (!result.ok) throw new Error(result.error.message);
       }
       const deviceRun = project === 'ibird-react' && deviceRuns[state];
