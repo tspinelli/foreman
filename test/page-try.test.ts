@@ -273,7 +273,7 @@ test('Try it shows Android only when offered and gives a picker, a disabled reas
   const task = { id: 'android-picker', state: 'ready', worktree: '/copy', trying: undefined };
   const render = () => tryHtml(task, project, context);
   assert.doesNotMatch(render(), /Android emulator/);
-  const status = { android: true, emulators: [{ name: 'Pixel_9_Pro', running: true }, { name: 'Tablet', running: false }], reason: '' };
+  const status = { android: true, phones: [{ serial: 'usb1', name: 'Pixel 8', connection: 'USB', state: 'unauthorized' }], emulators: [{ name: 'Pixel_9_Pro', running: true }, { name: 'Tablet', running: false }], reason: '' };
   const load = async () => {
     const paint = Promise.withResolvers<void>();
     loadTryTargets(task, project, { api: async () => ({ targets: [structuredClone(status)] }), paint: paint.resolve }, false);
@@ -281,6 +281,7 @@ test('Try it shows Android only when offered and gives a picker, a disabled reas
   };
   await load();
   assert.match(render(), /<label[^>]+><strong>Android emulator/);
+  assert.match(render(), /data-try-phone="usb1"[^>]*disabled[\s\S]*accept the USB debugging prompt/);
   assert.match(render(), /Pixel_9_Pro \(open\)[\s\S]*Tablet/);
   assert.match(render(), /class="primary" data-try-android\s*>Build and try/);
   task.worktree = '/updated-copy';

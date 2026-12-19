@@ -11,7 +11,9 @@ import type { TaskEvent } from '../src/core/types.ts';
 import { baseTryState } from '../src/server/features.ts';
 import { projectPreparation } from '../src/server/setup.ts';
 import { acquireBuildSlot, buildBlockerKind, heavyLane, queueBuild, type BuildRelease } from '../src/worker/build-queue.ts';
-import { androidCommand, androidProject, androidTools, bootAndroid, checkAndroidBuild, parseAndroidDevices, stopAndroid } from '../src/worker/try-android.ts';
+import { androidCommand, androidProject, androidTools, bootAndroid, checkAndroidBuild, parseAndroidDevices, phoneProgress, stopAndroid } from '../src/worker/try-android.ts';
+import { debugApk, inspectApk, openDevices, phoneCommand } from '../src/worker/android-install.ts';
+import { readFile, realpath } from 'node:fs/promises';
 import { ps } from '../src/worker/command.ts';
 import { buildDirectory } from '../src/worker/preparation.ts';
 import { buildIssueCounter } from '../src/worker/try-progress.ts';
@@ -29,7 +31,7 @@ async function program(path: string, commands: string) {
 }
 
 const fakeAdb = `case "$*" in
-  devices) printf 'List of devices attached\\nemulator-5554\\tdevice\\nphone\\tdevice\\nemulator-5556\\toffline\\n' ;;
+  'devices -l') printf 'List of devices attached\\nemulator-5554\\tdevice\\nusb1\\tdevice usb:1 model:Pixel_8\\nwireless:5555\\tdevice model:Pixel_8\\nemulator-5556\\toffline\\n' ;;
   '-s emulator-5554 emu avd name') printf 'Pixel_9_Pro\\nOK\\n' ;;
   '-s emulator-5556 emu avd name') printf 'Tablet\\nOK\\n' ;;
   '-s emulator-5554 shell getprop sys.boot_completed') printf '1\\n' ;;
@@ -54,6 +56,8 @@ test('Android tools use the configured SDK order and identify open AVDs without 
   assert.equal(tools.env?.API_KEY, undefined);
   assert.deepEqual(tools.devices, [{ name: 'Pixel_9_Pro', serial: 'emulator-5554' },
     { name: 'Tablet', serial: 'emulator-5556' }, { name: 'Fold', serial: undefined }]);
+  assert.deepEqual(tools.phones, [{ name: 'Pixel 8', serial: 'usb1', state: 'device', connection: 'USB' },
+    { name: 'Pixel 8', serial: 'wireless:5555', state: 'device', connection: 'Wireless' }]);
   const attached: Parameters<typeof stopAndroid>[0][] = [];
   assert.equal(await bootAndroid(tools, 'Pixel_9_Pro', home, join(home, 'try.log'),
     AbortSignal.timeout(3000), async run => { attached.push(run); }, async () => {}), 'emulator-5554');
@@ -71,7 +75,7 @@ test('Android availability explains missing SDK, adb, emulator, Java and virtual
   for (const [reason, setup] of [
     [/Install the Android SDK/, async () => {}],
     [/Install Android SDK Platform-Tools/, () => mkdir(sdk, { recursive: true })],
-    [/Install Android Emulator/, () => program(join(sdk, 'platform-tools/adb'), fakeAdb)],
+    [/Install Android Emulator/, () => program(join(sdk, 'platform-tools/adb'), 'echo "List of devices attached"')],
     [/Install a Java 17 JDK/, () => program(emulator, 'exit 0')],
     [/Add an Android virtual device/, () => program(join(java, 'bin/java'), 'exit 0')],
   ] as const) {
@@ -134,6 +138,11 @@ test('Android-only projects offer main-branch Try it and save or clear the detec
   await store.saveProject({ android_command: '  ./test-build {port} {device}  ' }, project.id);
   const saved = await store.getProject(project.id);
   assert.equal(saved.android_command, './test-build {port} {device}');
+  const manager = new TryManager(store);
+  const task = await store.createTask(project.id, { title: 'Try phones', request: '' }, task => ({ ...task, state: 'ready', worktree: repo }));
+  try {
+    await assert.rejects(manager.start(task.id, { android: '', phones: ['usb1'] }), /change the Android command/);
+  } finally { await manager.close(); }
   assert.equal((await androidProject(repo, saved.android_command))?.command, saved.android_command);
   assert.equal((await projectPreparation(store, project.id)).android_command, 'expo run:android --variant demoDebug');
   await assert.rejects(store.saveProject({ android_command: 'first\nsecond' }, project.id), /Enter the Android command on one line/);
@@ -245,4 +254,44 @@ test('Android build progress counts split Kotlin warning and error lines', () =>
   count.feed('.kt:24:9 Warning\ne: file:///app/other.kt:42:8 Error');
   count.flush();
   assert.deepEqual(count.issues, { warnings: 1, errors: 1 });
+});
+
+test('Phone installs share one debug artifact and target each serial separately', async t => {
+  const root = await realpath(await folder(t));
+  const log = join(root, 'calls');
+  await program(join(root, 'platform-tools/adb'), `echo "$*" >> '${log}'`);
+  const artifact = join(root, 'app-debug.apk');
+  await writeFile(artifact, '');
+  assert.throws(() => debugApk(root, 'debug'), /combined debug APK/);
+  const record = { variantName: 'release', artifactType: { type: 'APK' }, elements: [{ outputFile: 'app-debug.apk', filters: [] }] };
+  const metadata = join(root, 'output-metadata.json');
+  await writeFile(metadata, JSON.stringify(record));
+  assert.throws(() => debugApk(root, 'debug'), /combined debug APK/);
+  await writeFile(metadata, JSON.stringify({ ...record, variantName: 'debug' }));
+  const aapt = join(root, 'build-tools/35/aapt2');
+  const badging = "package: name='org.example'\nlaunchable-activity: name='.Main'";
+  await program(aapt, `echo "${badging}"`);
+  assert.throws(() => inspectApk(root, artifact), /must be debuggable/);
+  await program(aapt, `echo "${badging}\napplication-debuggable"`);
+  const { pkg, activity } = inspectApk(root, artifact);
+  openDevices(root, ['usb1', 'wireless:5555'], debugApk(root, 'debug'), '12345', pkg, activity);
+  const calls = (await readFile(log, 'utf8')).split('\n').filter(line => line.includes('install -r'));
+  assert.deepEqual(calls, ['-s usb1 install -r ' + artifact, '-s wireless:5555 install -r ' + artifact]);
+  assert.throws(() => phoneCommand({ kind: 'custom', command: 'run' }, 12345, ['usb1']), /plain Expo/);
+});
+
+test('Android phone runs show per-device progress and plain errors while Metro stays running', async t => {
+  const root = await folder(t);
+  await program(join(root, 'platform-tools/adb'), `case "$*" in
+    '-s usb1 install -r app.apk') echo INSTALL_FAILED_INSUFFICIENT_STORAGE; exit 1 ;;
+  esac`);
+  const phones = ['usb1', 'usb2'].map(serial => ({ serial, name: 'Pixel', progress: 'Waiting for the build' }));
+  const steps: string[] = [];
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'log', (line: string) => {
+    steps.push(phoneProgress({ name: '', phones }, steps.at(-1) ?? 'Building', line));
+  });
+  openDevices(root, ['usb1', 'usb2'], 'app.apk', '12345', 'org.example', '.Main');
+  assert.deepEqual(steps, ['Installing the app', 'Installing the app', 'Installing the app', 'Opening the app', 'Metro is running']);
+  assert.deepEqual(phones.map(phone => phone.progress), ['Free up space on this device and try again.', 'App opened']);
 });

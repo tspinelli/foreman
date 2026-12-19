@@ -14,6 +14,8 @@ import { resolveCommand } from './try-simulator.ts';
 export const androidTarget = 'Android emulator';
 export interface AndroidRun {
   name: string;
+  phones?: { serial: string; name: string; progress: string }[];
+  emulatorProgress?: string;
   serial?: string;
   started?: { pid: number; identity: string };
   released?: true;
@@ -27,7 +29,7 @@ const json = (source: string) => { try { return JSON.parse(source); } catch { re
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const deviceFlag = /^(?:--device(?:Id|-id)?|-d)$/;
 const portFlag = /^(?:--port|-p)$/;
-type AndroidCommand = { command: string; kind: 'expo' | 'react-native' | 'custom'; reason?: string };
+type AndroidCommand = { command: string; kind: 'expo' | 'react-native' | 'custom'; reason?: string; phoneReason?: string };
 
 function plainCommand(command: string): AndroidCommand | undefined {
   const match = command.match(/^(?:npx(?: --no-install)? |\.\/node_modules\/\.bin\/)?(expo run:android|react-native run-android)((?: +(?:[\w./=:{},-]+|"[\w .-]+"|'[\w .-]+'))*)$/);
@@ -75,15 +77,17 @@ export async function androidProject(cwd: string, override?: string): Promise<(A
   }
   const plain = plainCommand(resolved);
   if (plain) return { ...plain, native, reason: plain.kind === 'expo' ? remoteCacheReason(app, config) : undefined };
-  if (override?.trim()) return {
+  const phoneReason = 'Clear or change the Android command in Project settings to install on phones.';
+  if (override?.trim()) return { phoneReason,
     kind: 'custom', command: resolved, native,
     reason: resolved.includes('{port}') && resolved.includes('{device}') ? undefined
       : 'Use a full Expo or React Native Android command, or add {port} and {device} to your Android command in Project settings.',
   };
   const pkg = json(await setupSource(cwd, 'package.json'));
+  const restriction = pkg?.scripts?.android ? { phoneReason } : {};
   return app || config || pkg?.dependencies?.expo || pkg?.devDependencies?.expo
-    ? { kind: 'expo', command: 'expo run:android', native, reason: remoteCacheReason(app, config) }
-    : { kind: 'react-native', command: 'react-native run-android', native };
+    ? { ...restriction, kind: 'expo', command: 'expo run:android', native, reason: remoteCacheReason(app, config) }
+    : { ...restriction, kind: 'react-native', command: 'react-native run-android', native };
 }
 
 function remoteCacheReason(app: any, config: string) {
@@ -128,29 +132,35 @@ export async function androidTools(source = process.env, home = homedir(), signa
   if (!sdk) return { reason: 'Install the Android SDK in Android Studio or set ANDROID_HOME to your SDK folder.' };
   const adb = join(sdk, 'platform-tools/adb'), emulator = join(sdk, 'emulator/emulator');
   if (!await executable(adb)) return { reason: 'Install Android SDK Platform-Tools in Android Studio to add adb.' };
-  if (!await executable(emulator)) return { reason: 'Install Android Emulator in Android Studio’s SDK Manager.' };
+  const devices = await run(adb, ['devices', '-l']).catch(() => undefined);
+  if (devices === undefined) return { reason: 'Check that adb can list devices, then press Check again.' };
+  const phones = [...devices.matchAll(/^(\S+)\s+(device|unauthorized|offline)\b([^\r\n]*)/gm)]
+    .filter(([, serial]) => !/^emulator-\d+$/.test(serial))
+    .map(([, serial, state, details]) => ({
+      serial, state, name: details.match(/\bmodel:(\S+)/)?.[1].replaceAll('_', ' ') || serial,
+      connection: /:|_adb-tls-connect/.test(serial) ? 'Wireless' : 'USB',
+    }));
+  if (!phones.length && !await executable(emulator)) return { reason: 'Install Android Emulator in Android Studio’s SDK Manager.' };
   const javaWorks = async (java?: string) => Boolean(java && await run(join(java, 'bin/java'), ['-version']).then(() => true, () => false));
   let java = env.JAVA_HOME;
   if (!await javaWorks(java)) {
     java = await run(javaHome, ['-F', '-v', '17']).catch(() => undefined);
     if (!await javaWorks(java)) {
       java = await run(javaHome, ['-F']).catch(() => undefined);
-      if (!await javaWorks(java)) return { reason: 'Install a Java 17 JDK or set JAVA_HOME to your installed JDK.' };
+      if (!await javaWorks(java)) return { phones, reason: 'Install a Java 17 JDK or set JAVA_HOME to your installed JDK.' };
     }
   }
   Object.assign(env, { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, JAVA_HOME: java,
     PATH: [join(java!, 'bin'), join(sdk, 'platform-tools'), join(sdk, 'emulator'), env.PATH].filter(Boolean).join(delimiter) });
   const list = await run(emulator, ['-list-avds']).catch(() => undefined);
-  if (list === undefined) return { reason: 'Open Android Studio’s Device Manager and check that Android Emulator can list your virtual devices.' };
-  const names = list.split(/\r?\n/).map(name => name.trim()).filter(name => /^[\w.-]+$/.test(name));
-  if (!names.length) return { reason: 'Add an Android virtual device in Android Studio’s Device Manager.' };
-  const devices = await run(adb, ['devices']).catch(() => undefined);
-  if (devices === undefined) return { reason: 'Open Android Studio and check that adb can see your virtual devices.' };
+  if (list === undefined && !phones.length) return { reason: 'Open Android Studio’s Device Manager and check that Android Emulator can list your virtual devices.' };
+  const names = (list ?? '').split(/\r?\n/).map(name => name.trim()).filter(name => /^[\w.-]+$/.test(name));
+  if (!names.length && !phones.length) return { reason: 'Add an Android virtual device in Android Studio’s Device Manager.' };
   const adbRun = (args: string[], abort?: AbortSignal) => run(adb, args, abort);
   const running = await Promise.all(parseAndroidDevices(devices).map(async serial => ({
     serial, name: (await adbRun(['-s', serial, 'emu', 'avd', 'name']).catch(() => '')).split(/\r?\n/)[0].trim(),
   })));
-  return { emulator, env, adb: adbRun, devices: [...new Set(names)].map(name => ({
+  return { phones, emulator, env, adb: adbRun, devices: [...new Set(names)].map(name => ({
     name, serial: running.find(device => device.name === name)?.serial,
   })), running };
 }
@@ -172,6 +182,28 @@ async function emulatorPort(occupied: string[], signal: AbortSignal) {
     if (adb) { await new Promise<void>(resolve => adb.close(() => resolve())); return port; }
   }
   throw new Error('No Android emulator port is free. Close an unused emulator and try again.');
+}
+
+const pendingAndroid = (step?: string) => ['Waiting for the build', 'Installing the app', 'Opening the app'].includes(step ?? '');
+
+export function phoneProgress(run: AndroidRun, step: string, line: string) {
+  const match = line.trimEnd().match(/^FOREMAN_ANDROID (\S+) (.+)$/);
+  if (!match) return step;
+  const [, serial, progress] = match;
+  const phone = run.phones?.find(phone => phone.serial === serial);
+  if (phone) phone.progress = progress;
+  else if (run.serial === serial) run.emulatorProgress = progress;
+  else return step;
+  if (pendingAndroid(progress)) return progress;
+  const results = (run.phones ?? []).map(phone => phone.progress);
+  if (run.emulatorProgress) results.push(run.emulatorProgress);
+  if (results.some(pendingAndroid)) return step;
+  return results.includes('App opened') ? 'Metro is running' : 'No device opened the app';
+}
+
+export function finishAndroid(run: AndroidRun | undefined, message: string) {
+  for (const phone of run?.phones ?? []) if (pendingAndroid(phone.progress)) phone.progress = message;
+  if (run && pendingAndroid(run.emulatorProgress)) run.emulatorProgress = message;
 }
 
 export async function stopAndroid(run?: AndroidRun) {

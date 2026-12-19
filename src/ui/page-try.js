@@ -10,7 +10,7 @@ const statusWords = {
 const visible = task => task && !task.kind && !["done", "cancelled"].includes(task.state) && (["ready", "stuck"].includes(task.state) || task.trying?.running);
 
 function session(id) {
-  if (!state.has(id)) state.set(id, { checked: new Set(), devices: new Set() });
+  if (!state.has(id)) state.set(id, { checked: new Set(), devices: new Set(), phones: new Set() });
   return state.get(id);
 }
 
@@ -36,6 +36,8 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
       local.targets = targets;
       local.copy = copy;
       delete local.statusError;
+      const phones = targets.find(target => target.android && !target.phoneReason)?.phones || [];
+      for (const serial of local.phones) if (!phones.some(phone => phone.serial === serial && phone.state === "device")) local.phones.delete(serial);
       for (const id of local.devices) if (!targets.some(d => d.device && d.pickable && d.id === id)) local.devices.delete(id);
     }
   }, () => {
@@ -169,14 +171,26 @@ function androidRow(info, run, id, local, disabled, esc, startStyle) {
   const active = android && run.running;
   const emulators = info?.emulators || [];
   const reason = info?.reason || local.statusError || (!info && "Checking for Android emulators…");
-  const blocked = disabled || run?.running || reason || !emulators.length;
-  return `<li data-key="target-android"><div><label for="try-android-${id}"><strong>Android emulator</strong></label>
+  const phones = info?.phones || [];
+  const blocked = disabled || run?.running || reason || (!emulators.length && !phones.some(phone => phone.state === "device" && !info.phoneReason));
+  const deviceRows = phones.map(phone => {
+    const help = phone.state === "unauthorized" ? "Unlock the phone and accept the USB debugging prompt." :
+      phone.state === "offline" ? "Turn on Developer options and debugging on the phone, then reconnect it." : "";
+    return `<label class="pick"><input type="checkbox" data-try-phone="${esc(phone.serial)}" ${local.phones.has(phone.serial) ? "checked" : ""} ${disabled || run?.running || reason || help || info.phoneReason ? "disabled" : ""}> ${esc(phone.name)} (${esc(phone.connection)}, ${esc(phone.serial)})</label>${help ? `<p class="hint">${help}</p>` : ""}`;
+  }).join("");
+  const results = [...(android?.phones || []), ...(android?.emulatorProgress ? [{ name: android.name, serial: android.serial, progress: android.emulatorProgress }] : [])];
+  return `<li data-key="target-android"><div><label for="try-android-${id}"><strong>Android emulator and connected devices</strong></label>
     <select id="try-android-${id}" data-keep="try-android-${id}" ${blocked ? "disabled" : ""}>
-      ${emulators.length && !active ? emulators.map(device => `<option value="${esc(device.name)}" ${device.name === android?.name ? "selected" : ""}>${esc(device.name)}${device.running ? " (open)" : ""}</option>`).join("")
-        : `<option>${esc(active ? android.name : "No emulator available")}</option>`}
-    </select></div>
+      ${!active && emulators.length ? emulators.map(device => `<option value="${esc(device.name)}" ${device.name === android?.name ? "selected" : ""}>${esc(device.name)}${device.running ? " (open)" : ""}</option>`).join("")
+        : ""}
+      <option value="" ${active && !android.name || !emulators.length ? "selected" : ""}>No emulator</option>
+      ${active && android.name ? `<option selected>${esc(android.name)}</option>` : ""}
+    </select>
+    ${deviceRows ? `<details class="adv" data-live open><summary>Connected phones and tablets</summary><div class="prose">${deviceRows}</div></details>` : ""}
+    ${phones.length && info.phoneReason ? `<p class="hint">${esc(info.phoneReason)}</p>` : !phones.length && !active ? '<p class="hint">To add a phone, turn on Developer options and USB or wireless debugging, connect it, then press Check again.</p>' : ""}
+    ${results.map(phone => `<p class="hint prose">${esc(phone.name)} (${esc(phone.serial)}): ${esc(phone.progress)}</p>`).join("")}</div>
     <div class="hint" role="status">${active ? `<strong>${esc(run.step || run.reason)}</strong> ${elapsedSpan(run.since, esc)}`
-      : esc(reason || (android && run.step ? run.step : "Builds and opens the app on the emulator you pick."))}</div>
+      : esc(reason || (android && run.step ? run.step : "Pick phones, an emulator, or both to build and open the app."))}</div>
     <div class="row-actions">${active ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>`
       : `<button class="${blocked ? "quiet" : startStyle()}" data-try-android ${blocked ? "disabled" : ""}>Build and try</button>
          <button class="quiet" data-try-recheck ${disabled || local.loading ? "disabled" : ""}>Check again</button>`}</div></li>`;
@@ -293,12 +307,15 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
 }
 
 export function handleTryClick(event, { api, current, refreshAll, act, go }) {
-  const button = event.target.closest("[data-try-device], [data-try-install], [data-try-recheck], [data-try-refresh], [data-try-check], [data-try-start], [data-try-android], [data-try-stop], [data-try-run], [data-try-send]");
+  const button = event.target.closest("[data-try-phone], [data-try-device], [data-try-install], [data-try-recheck], [data-try-refresh], [data-try-check], [data-try-start], [data-try-android], [data-try-stop], [data-try-run], [data-try-send]");
   if (!button) return false;
   const id = button.closest("[data-try-task]").dataset.tryTask;
   const local = session(id), task = current.data.task;
   if (button.hasAttribute("data-try-recheck")) {
     loadTryTargets(task, current.project, { api, paint: () => { if (current.data?.task?.id === id) current.paint(); } }, true);
+  } else if (button.hasAttribute("data-try-phone")) {
+    if (button.checked) local.phones.add(button.dataset.tryPhone);
+    else local.phones.delete(button.dataset.tryPhone);
   } else if (button.hasAttribute("data-try-device")) {
     delete local.installError;
     if (button.checked) local.devices.add(button.dataset.tryDevice);
@@ -327,9 +344,10 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     }
     const android = button.hasAttribute("data-try-android");
     const emulator = android && document.getElementById("try-android-" + id).value;
-    if (android && !emulator) { local.error = "Pick an Android emulator before building."; current.paint(); return true; }
+    const phones = android ? (local.targets?.find(target => target.android && !target.phoneReason)?.phones || []).filter(phone => phone.state === "device" && local.phones.has(phone.serial)).map(phone => phone.serial) : [];
+    if (android && !emulator && !phones.length) { local.error = "Pick a phone or an emulator before building."; current.paint(); return true; }
     const clean = button.dataset.tryInstall === "clean";
-    const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : android ? { android: emulator } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : android ? { android: emulator, phones } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     if (body.devices) local.install = {
       previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Waiting to start", commit: task.base, clean,
       devices: body.devices.map(id => ({ id, name: local.targets?.find(d => d.id === id)?.name || id, status: "waiting" })),

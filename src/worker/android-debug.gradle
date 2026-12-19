@@ -1,0 +1,12 @@
+// Keep project-specific release signing out of phone builds, including flavored variants.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                android.buildTypes.findAll { it.name.toLowerCase().endsWith('debug') }.each {
+                    it.signingConfig = android.signingConfigs.debug
+                }
+            }
+        }
+    }
+}

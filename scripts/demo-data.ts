@@ -466,8 +466,11 @@ async function writeDemo(destination: string) {
     execFileSync('git', ['worktree', 'add', '-qb', baseTry.branch!, androidCopy, androidBase], { cwd: fieldGuide });
     await store.createTask('field-guide', { title: 'Check the Android guide', request: 'Open the guide on an Android emulator.' }, task => ({
       ...task, state: 'ready', needs_you: true, needs_you_reason: readyReason, worktree: androidCopy,
-      trying: { demo: true, android: { name: 'Pixel_9_Pro', serial: 'emulator-5554' }, target: 'Android emulator', mode: 'full',
-        since: now, running: true, step: 'Building', reason: 'Building and installing on Pixel_9_Pro.',
+      trying: { demo: true, android: { name: 'Pixel_9_Pro', serial: 'emulator-5554', phones: [
+        { name: 'Pixel 8', serial: 'demo-usb', progress: 'App opened' },
+        { name: 'Pixel Tablet', serial: 'demo-wireless', progress: 'Installing the app' },
+      ] }, target: 'Android emulator', mode: 'full',
+        since: now, running: true, step: 'Installing the app', reason: 'Installing the debug build on the selected devices.',
         output: 'Waiting for Pixel_9_Pro to finish booting.\nBuilding and installing the app on Pixel_9_Pro.', issues: { warnings: 2, errors: 0 } },
     }));
     await seedSuggestions(store, skill, now);

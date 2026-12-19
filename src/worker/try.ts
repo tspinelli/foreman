@@ -26,7 +26,9 @@ import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts'
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
 import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
-import { androidTarget, androidProject, androidTools, androidCommand, bootAndroid, checkAndroidBuild, stopAndroid, androidProgress } from './try-android.ts';
+import { phoneCommand } from './android-install.ts';
+import type { AndroidRun } from './try-android.ts';
+import { androidTarget, androidProject, androidTools, androidCommand, bootAndroid, checkAndroidBuild, finishAndroid, phoneProgress, stopAndroid, androidProgress } from './try-android.ts';
 import { tryPhase, otherWork, waitPhase, prepareStep, buildIssueCounter } from './try-progress.ts';
 import { installEvidence, launchRequiresFullBuild, needsLaunchInstall, newSimulatorRelease, recordLaunchInstall, recordUnknownInstall } from './launch-check.ts';
 export { nativeDefaults } from './build-copy.ts';
@@ -88,8 +90,9 @@ export class TryManager {
       if (value.demo && value.pid === undefined) continue;
       if (value.queued) {
         if (value.android?.started) await this.#cleanAndroid(task.id, value.android);
+        finishAndroid(value.android, 'The queued run was cancelled when Foreman restarted. Try again.');
         finishDevices(value.devices, 'The queued run was cancelled when Foreman restarted. Try again.');
-        await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the run started.', running: false, queued: false, waiting_for: undefined, reason: 'The waiting command was cancelled when Foreman restarted. Press Try again.' } }));
+        await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, android: value.android, devices: value.devices, step: 'Failed: Foreman restarted before the run started.', running: false, queued: false, waiting_for: undefined, reason: 'The waiting command was cancelled when Foreman restarted. Press Try again.' } }));
         continue;
       }
       const log = async (line: string) => {
@@ -120,6 +123,7 @@ export class TryManager {
             ctx.buffer = value.output;
             ctx.value.running = false;
             ctx.value.step = 'Failed: Foreman restarted before the result could be confirmed.';
+            finishAndroid(ctx.value.android, 'Foreman restarted. Check the device and try again if needed.');
             finishDevices(ctx.value.devices, 'Foreman restarted. Check the device and try again if needed.');
             ctx.buffer += '\nThe command stopped after Foreman restarted. Press Try again if needed.';
             await this.#save(ctx);
@@ -130,8 +134,9 @@ export class TryManager {
       } else {
         await recovered?.stop();
         if (value.android?.started) await this.#cleanAndroid(task.id, value.android);
+        finishAndroid(value.android, 'Foreman restarted. Check the device and try again if needed.');
         finishDevices(value.devices, 'Foreman restarted. Check the device and try again if needed.');
-        await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the result could be confirmed.',
+        await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, android: value.android, devices: value.devices, step: 'Failed: Foreman restarted before the result could be confirmed.',
           running: false, verification: value.verification === 'waiting' ? 'failed' : value.verification, output: value.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
       }
     }
@@ -222,9 +227,10 @@ export class TryManager {
       return { name: target.name, status: result.status, installed: result.installed, reason: result.reason, testCopy: 'testCopy' in result };
     }));
     const android = cwd && await androidProject(cwd, project.android_command);
-    const tools = android && !android.reason ? await androidTools() : undefined;
+    const tools = android ? await androidTools() : undefined;
     return [...targets, ...await devices, ...(android ? [{
       android: true, name: androidTarget, reason: android.reason ?? tools?.reason,
+      phones: tools?.phones ?? [], phoneReason: android.phoneReason,
       emulators: tools?.devices?.map(device => ({ name: device.name, running: Boolean(device.serial) })) ?? [],
     }] : [])];
   }
@@ -238,7 +244,7 @@ export class TryManager {
       let task = await this.store.getTask(id);
       const project = await this.store.getProject(task.project);
       const own = typeof input.command === 'string' ? input.command.trim() : ''; // a command the owner typed, run in this task's copy
-      const android = input.android === undefined ? undefined : { name: input.android };
+      const android: AndroidRun | undefined = input.android === undefined ? undefined : { name: input.android };
       if (android && (!owner || own || input.devices !== undefined || input.target || input.mode === 'fast' || typeof android.name !== 'string'))
         throw new ForemanError('Choose an Android emulator in Try it to start a full build.', 409);
       if (!android && !own && !project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
@@ -262,13 +268,25 @@ export class TryManager {
       const devices = deviceRun ? await this.#devices.select(input.devices) : undefined;
       const background = Boolean(devices || android);
       if (android) {
-        if ([...this.#commands.values()].some(ctx => ctx.id !== id && ctx.value.android?.name === android.name))
-          throw new ForemanError('That emulator is in use by another Try it run. Stop that run or choose a different emulator.', 409);
+        const selected = input.phones ?? [];
+        if (!Array.isArray(selected) || selected.some(serial => typeof serial !== 'string'))
+          throw new ForemanError('Pick phones from the current list.', 409);
+        if ([...this.#commands.values()].some(ctx => ctx.id !== id && (android.name && ctx.value.android?.name === android.name || ctx.value.android?.phones?.some(phone => selected.includes(phone.serial)))))
+          throw new ForemanError('A selected device is in use by another Try it run. Stop that run or choose another device.', 409);
         const cwd = await workdir(task.worktree, project.subdir);
         const build = await androidProject(cwd, project.android_command);
         if (!build || build.reason) throw new ForemanError(build?.reason ?? 'This copy has no Android app to build.', 409);
+        if (selected.length && build.phoneReason) throw new ForemanError(build.phoneReason, 409);
         const tools = await androidTools();
-        if (!tools.devices?.some(device => device.name === android.name))
+        if (selected.length) {
+          if (tools.reason) throw new ForemanError(tools.reason, 409);
+          android.phones = [...new Set<string>(selected)].map(serial => {
+            const phone = tools.phones?.find(phone => phone.serial === serial && phone.state === 'device');
+            if (!phone) throw new ForemanError('Reconnect and authorize the selected phone, then press Check again.', 409);
+            return { name: phone.name, serial, progress: 'Waiting for the build' };
+          });
+        }
+        if ((android.name || !selected.length) && !tools.devices?.some(device => device.name === android.name))
           throw new ForemanError(tools.reason ?? 'Pick an Android emulator from the current list.', 409);
       }
       const preparedTree: Pick<Trying, 'dispose'> = {};
@@ -308,7 +326,7 @@ export class TryManager {
         const preview = full || launchBuild ? undefined : await this.#targetStatus(project, task, cwd, target);
         const mode = preview && (preview.status === 'ready' || preview.status === 'test') ? 'fast' : 'full';
         const testCopy = preview ? 'testCopy' in preview : !background && !own && !await simulatorTarget(target, cwd);
-        const reason = android ? 'Building and installing on ' + android.name + '.' : devices ? 'Building once and installing on the selected devices.' : own ? "Running your command in this task's copy of the code." :
+        const reason = android ? 'Building and installing on ' + (android.name || 'the selected phones') + '.' : devices ? 'Building once and installing on the selected devices.' : own ? "Running your command in this task's copy of the code." :
           launchBuild ? 'Building the full release app for this install.' :
           testCopy && mode === 'fast' ? 'Starting the test copy' : preview?.reason || 'Building the app because you asked for a full build.';
         const simulator = preview && 'simulator' in preview ? preview.simulator : undefined;
@@ -470,19 +488,25 @@ export class TryManager {
       if (android) {
         androidBuild = await androidProject(cwd, project.android_command) ?? sourceAndroid;
         if (!androidBuild || androidBuild.reason) throw new Error(androidBuild?.reason ?? 'This copy has no Android app to build.');
+        if (android.phones?.length && androidBuild.phoneReason) throw new Error(androidBuild.phoneReason);
         await checkAndroidBuild(cwd, { ...androidBuild, native: androidBuild.native || Boolean(sourceAndroid?.native) });
         const tools = await androidTools(process.env, undefined, signal);
         if (!tools.devices) throw new Error(tools.reason);
-        const serial = await bootAndroid(tools, android.name, cwd, ctx.value.log!, signal, async run => {
-          ctx.value.android = run;
+        const serial = android.name ? await bootAndroid(tools, android.name, cwd, ctx.value.log!, signal, async run => {
+          Object.assign(android, run);
           await this.#save(ctx);
-        }, phase);
+        }, phase) : '';
         const port = await tryPort();
-        command = androidCommand(androidBuild, port, android.name, serial);
-        env = { ...tools.env, ANDROID_SERIAL: serial, FOREMAN_TRY_PORT: String(port), RCT_METRO_PORT: String(port),
+        if (android.phones?.length && !snapshot) throw new Error('A phone build needs Foreman’s build copy.');
+        if (android.phones?.length && serial) android.emulatorProgress = 'Waiting for the build';
+        command = android.phones?.length
+          ? phoneCommand(androidBuild, port, [...android.phones.map(phone => phone.serial), ...(serial ? [serial] : [])])
+          : androidCommand(androidBuild, port, android.name, serial);
+        env = { ...tools.env, ...(serial && !android.phones ? { ANDROID_SERIAL: serial } : {}), FOREMAN_TRY_PORT: String(port), RCT_METRO_PORT: String(port),
           EXPO_NO_DEPLOY: '1', EXPO_NO_TELEMETRY: '1', EXPO_UNSTABLE_DEPLOY_SERVER: '0',
           GRADLE_OPTS: [tools.env.GRADLE_OPTS, '-Dorg.gradle.daemon=false'].filter(Boolean).join(' ') };
-        await phase('Building', 'Building and installing the app on ' + android.name + '.');
+        if (android.phones?.length) delete env.ANDROID_SERIAL;
+        await phase('Building', 'Building and installing the app on ' + (android.name || 'the selected phones') + '.');
       }
       ctx.value.command = command;
       if (ctx.value.mode === 'fast') {
@@ -525,9 +549,14 @@ export class TryManager {
       const attemptedDevices = ctx.value.devices?.filter(d => d.status === 'waiting');
       const progress = ctx.value.devices && deviceProgress(ctx.value.devices, step => { ctx.value.step = step; });
       const counter = (ctx.value.devices || android) && buildIssueCounter(Boolean(android));
+      let phoneLine = '';
       const output = (chunk: string) => {
+        if (android?.phones) {
+          const lines = (phoneLine + chunk).split('\n');
+          phoneLine = lines.pop()!.slice(-4096);
+          for (const line of lines) ctx.value.step = phoneProgress(android, ctx.value.step ?? 'Building', line);
+        } else if (android) ctx.value.step = androidProgress(ctx.value.step ?? 'Building', chunk);
         progress?.(chunk);
-        if (android) ctx.value.step = androidProgress(ctx.value.step ?? 'Building', chunk);
         counter?.feed(chunk);
         if (counter) ctx.value.issues = counter.issues;
         if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed') {
@@ -559,6 +588,7 @@ export class TryManager {
           ctx.value.step = issue.message;
           ctx.buffer += '\n' + issue.message;
         }
+        finishAndroid(ctx.value.android, ctx.stopping ? 'The run was stopped.' : 'Open Watch the build for details.');
         finishDevices(ctx.value.devices, ctx.stopping ? 'The run was stopped.' : 'Open Watch the build for details.');
         ctx.value.duration_ms = Math.max(0, (ended ?? Date.now()) - (tracker?.retriedAt ?? started));
         if (ctx.value.verification === 'waiting') ctx.value.verification = ctx.stopping ? undefined : 'failed';
@@ -637,6 +667,7 @@ export class TryManager {
           ctx.value.step = error instanceof Environment ? message : 'Failed: ' + (message.trim().split('\n').find(Boolean) || 'Preparation failed.').slice(0, 500);
           ctx.buffer += (ctx.buffer ? '\n' : '') + message;
           ctx.value.running = false; ctx.value.exit = 1;
+          finishAndroid(ctx.value.android, 'Open Watch the build for details.');
           finishDevices(ctx.value.devices, 'Open Watch the build for details.');
           if (ctx.value.verification === 'waiting') ctx.value.verification = 'failed';
           if (!ctx.stopping) await this.#recordBuild(ctx, 'failed');
@@ -656,6 +687,7 @@ export class TryManager {
     await ctx.done;
     ctx.value.running = false; ctx.value.queued = false; delete ctx.value.waiting_for;
     ctx.value.reason = text; ctx.value.step = text;
+    finishAndroid(ctx.value.android, text);
     finishDevices(ctx.value.devices, text);
     await this.#recordBuild(ctx, 'stopped');
     await this.#save(ctx, text);

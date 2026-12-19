@@ -148,7 +148,7 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
       return next;
     }
     if (beforeAutomaticRepair) throw new ForemanError('The failed check is no longer available.', 409);
-    if (task.trying?.android) return trying.start(id, { android: task.trying.android.name, mode: 'full' });
+    if (task.trying?.android) return trying.start(id, { android: task.trying.android.name, phones: task.trying.android.phones?.map(phone => phone.serial), mode: 'full' });
     const previous = task.trying?.target;
     const deviceRun = task.trying?.devices || project.try?.some(t => t.name === previous && t.full.includes('{device}'));
     const target = previous && !deviceRun ? previous : repairTarget(project)?.name;
