@@ -128,7 +128,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const resumeHiccupCheck = ['retry', 'more-budget'].includes(action) && state === 'queued' &&
     task.worker?.result && (hiccup(task.needs_you_reason) === 'base-moved' || task.needs_you_reason.startsWith('The Mac stayed busy for ') ||
       task.needs_you_reason.includes('This happened again after Foreman tried once on its own.') && hiccup(task.needs_you_reason));
-  if (resumeCheckMerge) state = 'checking';
+  if (resumeCheckMerge) state = task.pending_base_dependencies?.length ? 'queued' : 'checking';
   if (secretsStopped && action === 'retry') state = task.feature_work ? 'landing' : 'queued';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);

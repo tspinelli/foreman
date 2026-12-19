@@ -1,7 +1,9 @@
+import { realpath } from 'node:fs/promises';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
-import { git, preparationGit, resolveBase } from './git.ts';
+import { ensureWorktree, git, preparationGit, resolveBase } from './git.ts';
 import type { Context } from './index.ts';
-import { firstLine, resumeMerge, type MergeHost } from './landing.ts';
+import { Paused } from './verify-jobs.ts';
+import { firstLine, Interrupted, resumeMerge, type MergeHost } from './landing.ts';
 
 export async function projectTaskBranches(store: ForemanStore, projectId: string, taskId: string) {
   return (await store.listTasks(projectId)).flatMap(task => task.id !== taskId && task.branch ? [task.branch] : []);
@@ -116,7 +118,8 @@ type CheckMergeHost = MergeHost & { saveRemainingChanges(ctx: Context, task: Tas
 async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task): Promise<string | undefined> {
   const resuming = task.check_merge;
   let previousStop: string | undefined;
-  if (!resuming) {
+  const dependencies = task.pending_base_dependencies;
+  if (!resuming && !dependencies?.length) {
     const events = await host.store.readEvents(ctx.id);
     // An explicit Try again can refresh once, including when the task copy is already current.
     const requestIndex = events.findLastIndex(event => event.data.to === 'queued' || event.data.to === 'ready' ||
@@ -129,18 +132,35 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
   const signal = ctx.controller.signal, cwd = task.worktree!;
   const taskBranches = previousStop ? await projectTaskBranches(host.store, project.id, task.id) : [];
   const latest = await latestTaskBase(project, task, signal, cwd, previousStop, taskBranches);
-  if (!resuming && latest.commit === task.base) {
-    await host.event(ctx.id, 'check-base-current', `The task copy is already based on the latest ${latest.name}.`);
-    return latest.commit;
+  if (dependencies?.length) {
+    const tasks = await host.store.listTasks();
+    for (const id of dependencies) {
+      const dependency = tasks.find(other => other.id === id);
+      if (!dependency) throw new Error(`Couldn't find the dependency ${id}.`);
+      if (dependency.project !== task.project || !dependency.landed_commit) continue;
+      try { await git(cwd, ['merge-base', '--is-ancestor', dependency.landed_commit, latest.commit], signal); }
+      catch { signal.throwIfAborted(); throw new Error(`${latest.name} does not include ${id} yet.`); }
+    }
   }
   const run = (args: string[]) => git(cwd, args, signal);
+  if (!resuming && latest.commit === task.base) {
+    if (!dependencies?.length) {
+      await host.event(ctx.id, 'check-base-current', `The task copy is already based on the latest ${latest.name}.`);
+      return latest.commit;
+    }
+    if (await run(['merge-base', 'HEAD', latest.commit]) === latest.commit) {
+      await host.save(ctx, current => ({ ...current, pending_base_dependencies: undefined }));
+      return latest.commit;
+    }
+  }
   const resumed = resuming ? await resumeMerge(host, ctx, task, latest.name) : task;
   if (!resumed) return undefined;
   await host.saveRemainingChanges(ctx, resumed);
   const merging = await host.save(ctx, current => ({ ...current, check_merge: true, merged_base: latest.commit }));
   await host.event(ctx.id, 'check-merge', `Bringing the task copy up to date with ${latest.name} before checking.`);
   try {
-    await run(['merge', '--no-edit', latest.commit]);
+    const cleanBase = dependencies?.length && await run(['rev-parse', 'HEAD']) === task.base;
+    await run(['merge', cleanBase ? '--ff-only' : '--no-edit', latest.commit]);
   } catch (error) {
     signal.throwIfAborted();
     const files = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
@@ -150,10 +170,28 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
     }
     if (!await host.resolveConflict(ctx, project, merging, latest.name, files)) return undefined;
   }
-  await host.save(ctx, current => ({ ...current, base: latest.commit, merged_base: undefined, check_merge: undefined, landing: undefined,
+  await host.save(ctx, current => ({ ...current, base: latest.commit, pending_base_dependencies: undefined, merged_base: undefined, check_merge: undefined, landing: undefined,
     gates: current.gates?.map(gate => ({ key: gate.key, name: gate.name, why: gate.why, rounds: gate.rounds,
       status: 'pending', detail: '' })) }));
   return latest.commit;
+}
+
+export async function refreshDependencyBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task) {
+  try {
+    const copy = await realpath(task.worktree!).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (copy === await realpath(project.repo)) {
+      throw new Error('The task copy points to the project checkout.');
+    }
+    await ensureWorktree(project, task, ctx.controller.signal, host.store);
+    if (!await updateCheckBase(host, ctx, project, task)) return;
+    return await host.store.getTask(task.id);
+  } catch (error) {
+    if (error instanceof Paused || error instanceof Interrupted) throw error;
+    ctx.controller.signal.throwIfAborted();
+    await host.move(ctx, 'stuck', `Couldn't update the task copy with ${task.pending_base_dependencies?.join(', ')}. ${firstLine(error)}`);
+  }
 }
 
 export async function verifyCurrentBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task, verify: () => Promise<void>) {

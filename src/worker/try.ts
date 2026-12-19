@@ -223,6 +223,9 @@ export class TryManager {
       const own = typeof input.command === 'string' ? input.command.trim() : ''; // a command the owner typed, run in this task's copy
       if (!own && !project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
       if (!['ready', 'stuck'].includes(task.state)) throw new ForemanError('Try it is available when this task is ready or stuck.', 409);
+      if (task.after?.length || task.pending_base_dependencies?.length || task.overlap) {
+        throw new ForemanError('Try it is available after the task copy has been updated with the work it was waiting for.', 409);
+      }
       if (!task.worktree) throw new ForemanError('This task needs a worktree before you can try it.', 409);
       const deviceRun = input.devices !== undefined;
       if (deviceRun && (!owner || own || input.target)) throw new ForemanError('Only the owner can start a device install by picking connected devices in Try it.', 409);

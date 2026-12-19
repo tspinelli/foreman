@@ -1,10 +1,24 @@
 import type { ForemanStore, Task } from '../core/index.ts';
 import { isCodeTask } from '../core/decision.ts';
 import { sharedFiles } from '../core/hot-files.ts';
+import { dependencyState } from '../core/suggested-tasks.ts';
+import { landedDependencies } from './check-base.ts';
 import { landingKey } from './landing.ts';
 import { needsFreshBase, staleNamedFiles } from './plan-freshness.ts';
 
 export async function buildHold(store: ForemanStore, task: Task, tasks: Task[], earlier: Task[], active: ReadonlyMap<string, unknown>, wake: () => void) {
+  const previous = task.overlap && tasks.find(other => other.id === task.overlap?.task);
+  if (task.state === 'queued' && previous && !task.overlap_ok &&
+      dependencyState(previous) === 'done' && task.worktree && task.base) {
+    const landed = await landedDependencies(store, await store.getProject(task.project), task, [previous], wake);
+    if (!landed.length) return `Waiting for ${previous.id} to reach the base branch.`;
+    await store.updateTask(task.id, current => current.overlap?.task === previous.id ? {
+      ...current, overlap: undefined,
+      pending_base_dependencies: [...new Set([...(current.pending_base_dependencies ?? []), previous.id])],
+    } : current);
+    wake();
+    return `Preparing to update the task copy with ${previous.id}.`;
+  }
   if (task.state === 'queued' && !task.backlog && isCodeTask(task) && (task.files?.length || task.change_report?.file_reasons.length)) {
     if (needsFreshBase(task)) {
       const reason = await staleNamedFiles(store, await store.getProject(task.project), task, wake);
@@ -28,7 +42,7 @@ export async function buildHold(store: ForemanStore, task: Task, tasks: Task[], 
       }
     }
   }
-  if (task.overlap) {
+  if (task.overlap && task.state !== 'checking') {
     await store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
     await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'overlap-clear', text: 'The shared files no longer require a wait.', data: {} });
   }

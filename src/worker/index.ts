@@ -57,7 +57,7 @@ import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, proces
 import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { buildHold } from './build-hold.ts';
 import { buildStartBase, refreshNote, replanChanges } from './plan-freshness.ts';
-import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
+import { freshStart, landedDependencies, latestTaskBase, refreshDependencyBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
 import { type Confirmation } from './test-isolation.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState, MissingProvider, runAvailableAgent } from './providers.ts';
@@ -388,6 +388,9 @@ export class Worker {
           if (landed.length) {
             await this.store.updateTask(task.id, current => {
               const remaining = current.after?.filter(id => !landed.includes(id));
+              if (!current.kind && current.worktree && current.base) {
+                current.pending_base_dependencies = [...new Set([...(current.pending_base_dependencies ?? []), ...landed])];
+              }
               current.after = remaining?.length ? remaining : undefined;
               if (!current.after && current.state === 'queued' && current.lane !== 'fast' && !current.kind && current.plan.trim()) {
                 current.replan ??= { outcome: current.outcome, size: current.size, files: current.files, plan: current.plan };
@@ -852,9 +855,19 @@ export class Worker {
       await this.#event(ctx.id, 'dependency-found', `The agent found this needs ${open.join(', ')} first. They are in Starts after. It will run again once they land.`);
       throw new Interrupted();
     }
-    if (canRetry && named.length && named.every(other => dependencyState(other) === 'done') && (await this.#freshStart(ctx, project, task)).base !== task.base) {
-      await this.#event(ctx.id, 'dependency-retry', `${named.map(other => other.id).join(', ')} landed since this copy was made; running again on the latest code.`);
-      return true;
+    if (canRetry && named.length && named.every(other => dependencyState(other) === 'done')) {
+      let updated: Task | undefined;
+      if (task.state === 'running') {
+        const pending = await this.#save(ctx, current => ({
+          ...current, pending_base_dependencies: named.map(other => other.id),
+        }));
+        updated = await refreshDependencyBase(this.#landingHost(), ctx, project, pending);
+        if (!updated) throw new Interrupted();
+      } else updated = await this.#freshStart(ctx, project, task);
+      if (updated.base !== task.base) {
+        await this.#event(ctx.id, 'dependency-retry', `${named.map(other => other.id).join(', ')} landed since this copy was made; running again on the latest code.`);
+        return true;
+      }
     }
     return false;
   }
@@ -885,8 +898,12 @@ export class Worker {
         const base = task.base ?? (await latestTaskBase(project, task, ctx.controller.signal)).commit;
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
-      await ensureWorktree(project, task, ctx.controller.signal, this.store);
-      task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
+      if (!task.pending_base_dependencies?.length) await ensureWorktree(project, task, ctx.controller.signal, this.store);
+      if (task.pending_base_dependencies?.length) {
+        const updated = await refreshDependencyBase(this.#landingHost(), ctx, project, task);
+        if (!updated) return;
+        task = updated;
+      } else task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
       task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
       const plan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
@@ -1006,7 +1023,7 @@ export class Worker {
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       try {
-        await ensureWorktree(project, task, ctx.controller.signal, this.store);
+        if (!task.pending_base_dependencies?.length) await ensureWorktree(project, task, ctx.controller.signal, this.store);
         if (task.stopping) {
           const base = task.landed_commit ?? await taskBase(project, task, ctx.controller.signal);
           if (!await unlandedFiles(project.repo, base, task, ctx.controller.signal)) {
@@ -1015,7 +1032,11 @@ export class Worker {
           }
           task = await this.#save(ctx, current => ({ ...current, stopping: undefined }));
         }
-        if (!task.worker?.result) task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
+        if (task.pending_base_dependencies?.length) {
+          const updated = await refreshDependencyBase(this.#landingHost(), ctx, project, task);
+          if (!updated) return;
+          task = updated;
+        } else if (!task.worker?.result) task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
         task = await this.#copyFromBranch(ctx, task);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await this.#prepareTaskCopy(ctx, project, task);
@@ -1096,6 +1117,10 @@ export class Worker {
       task = await this.#move(ctx, 'check');
     }
     if (task.state !== 'checking') return;
+    if (task.after?.length || task.pending_base_dependencies?.length || task.overlap) {
+      await this.#move(ctx, 'stuck', 'The task copy must include its dependencies before it can be Ready. Choose Try again to update it.');
+      return;
+    }
     const cwd = await workdir(task.worktree!, project.subdir);
     await this.#saveRemainingChanges(ctx, task);
     await shareFiles(project, task.worktree!, oncePerRun(ctx, this.#event.bind(this, ctx.id, 'share')), false, this.store);

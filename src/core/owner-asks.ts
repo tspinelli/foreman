@@ -6,6 +6,7 @@ export const defaults = {
   ask: 're-plan-with-answers', decide: 'checks', 'plan-ready': 'queue',
   'plan-stale': 'replan', 'plan-wrong': 'circling', stuck: {
     prepare: 'adopt-generated', proposals: 'circling', 'no-change': 'circling', push: 'circling',
+    'dependency-base': 'circling',
     'merge-sensitive': 'circling', merge: 'circling', 'landing-git': 'circling',
     secrets: 'circling', 'secrets-scan': 'circling',
     'absorbed-work': 'circling', 'fork-point': 'circling', 'arbiter-final': 'circling',

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
+import { buildHold } from '../src/worker/build-hold.ts';
+import { TryManager } from '../src/worker/try.ts';
 import { fixture, until } from './worker-fixture.ts';
 
 test('backlog tasks wait until released and attached links reach the prompt', async t => {
@@ -159,6 +161,91 @@ for (const changed of [false, true]) test(`scenario: replan after landing with c
   assert.equal(task.replan, undefined);
   assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'plan').length, 1);
   if (changed) assert.ok((await f.store.readEvents(task.id)).some(event => event.text.includes('files were old.js, now unspecified')));
+});
+
+for (const wait of ['starts after', 'starts after with commits', 'overlapping files']) test(`scenario: coding resumes on the landed dependency after ${wait}`, async t => {
+  const ownWork = wait === 'starts after with commits';
+  const f = await fixture(t, 'Fix answer.js', true);
+  const dependency = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  await f.store.updateTask(f.task.id, task => ({
+    ...task, request: 'code-waits-for ' + dependency.id, lane: 'fast', lane_source: 'owner', outcome: 'code',
+  }));
+  const worker = await f.start();
+  const waiting = await until(async () => {
+    const task = await f.store.getTask(f.task.id);
+    return task.state === 'queued' && task.after?.includes(dependency.id) && task;
+  });
+  if (ownWork) {
+    await writeFile(join(waiting.worktree!, 'saved.js'), 'export const saved = true;\n');
+    f.git('-C', waiting.worktree!, 'add', 'saved.js');
+    f.git('-C', waiting.worktree!, 'commit', '-qm', 'Save earlier task work');
+  }
+  if (wait === 'overlapping files') {
+    await until(() => worker.pauseWhenIdle());
+    const first = await f.store.updateTask(dependency.id, task => ({
+      ...task, state: 'ready', outcome: 'code', files: ['answer.js'],
+    }));
+    const overlapping = await f.store.updateTask(f.task.id, task => ({
+      ...task, after: undefined, files: ['answer.js'],
+      overlap: { task: dependency.id, files: ['answer.js'], since: new Date().toISOString() },
+    }));
+    assert.equal(await buildHold(f.store, overlapping, [first], [], new Map(), () => {}), undefined);
+    const released = await f.store.getTask(f.task.id);
+    assert.equal(released.overlap, undefined);
+    const landing = await f.store.updateTask(dependency.id, task => ({ ...task, state: 'landing' }));
+    assert.match(await buildHold(f.store, released, [landing], [], new Map(), () => {}) ?? '', /Waiting for .*both change answer.js/);
+  }
+  await writeFile(join(f.repo, 'landed.txt'), 'landed');
+  f.git('add', 'landed.txt'); f.git('commit', '-qm', 'Land dependency');
+  const landed = f.git('rev-parse', 'HEAD');
+  assert.notEqual(waiting.base, landed);
+  await f.store.updateTask(dependency.id, task => ({ ...task, state: 'done', landed_commit: landed }));
+  if (wait === 'overlapping files') worker.resume();
+  const ready = await f.state('ready');
+  assert.equal(ready.base, landed);
+  assert.equal(ready.pending_base_dependencies, undefined);
+  assert.equal(f.git('-C', ready.worktree!, 'show', 'HEAD:landed.txt'), 'landed');
+  if (ownWork) assert.equal(f.git('-C', ready.worktree!, 'show', 'HEAD:saved.js'), 'export const saved = true;');
+  assert.equal((await f.store.readRuns(ready.id)).filter(run => run.step === 'code').length, 2);
+});
+
+test('scenario: a failed dependency refresh blocks Ready and Try it and protects the project checkout', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const dependency = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  await f.store.updateTask(f.task.id, task => ({
+    ...task, request: 'code-waits-for ' + dependency.id, lane: 'fast', lane_source: 'owner', outcome: 'code',
+  }));
+  await f.start();
+  const waiting = await until(async () => {
+    const task = await f.store.getTask(f.task.id);
+    return task.state === 'queued' && task.after?.includes(dependency.id) && task;
+  });
+  await f.store.updateTask(f.task.id, task => ({ ...task, worktree: f.repo }));
+  await writeFile(join(f.repo, 'landed.txt'), 'landed');
+  f.git('add', 'landed.txt'); f.git('commit', '-qm', 'Land dependency');
+  const landed = f.git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, 'owner.txt'), 'local work');
+  await f.store.updateTask(dependency.id, task => ({ ...task, state: 'done', landed_commit: landed }));
+
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /Couldn't update the task copy.*points to the project checkout/);
+  assert.equal(stuck.base, waiting.base);
+  assert.deepEqual(stuck.pending_base_dependencies, [dependency.id]);
+  assert.equal(f.git('rev-parse', 'HEAD'), landed);
+  assert.equal(f.git('status', '--porcelain'), '?? owner.txt');
+  assert.equal((await f.store.readRuns(stuck.id)).filter(run => run.step === 'code').length, 1);
+
+  const trying = new TryManager(f.store);
+  try {
+    await assert.rejects(trying.start(stuck.id, { command: 'true' }), /after the task copy has been updated/);
+  } finally {
+    await trying.close();
+  }
+  await f.store.updateTask(stuck.id, task => ({ ...task, state: 'checking', worktree: waiting.worktree }));
+  await until(async () => {
+    const task = await f.store.getTask(stuck.id);
+    return task.state === 'stuck' && /must include its dependencies before it can be Ready/.test(task.needs_you_reason);
+  });
 });
 
 test('scenario: waiting research reads the landed code in its existing copy', async t => {

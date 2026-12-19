@@ -106,6 +106,12 @@ if (request.includes('registry-recovery')) {
 if (request.includes('sandbox-blocked-' + step)) {
   done({ sandbox_blocked: { what: 'read git history', why: 'the sandbox denies access to .git/objects' } }); process.exit(0);
 }
+const codeDependency = step === 'code' && request.match(/code-waits-for ([a-z0-9]+-\d{4})/);
+if (codeDependency && !existsSync('landed.txt')) {
+  done({ depends_on: [codeDependency[1]] });
+  process.exit(0);
+}
+
 if (step === 'code' && request.includes('restricted-git-retry')) {
   if (!args.some(arg => arg.includes('.git/objects') && arg.includes('deny'))) throw new Error('Git history must stay restricted.');
   if (!prompt.includes('Foreman is retrying because the previous attempt reported a blocked Git read.') || request.includes('still-blocked')) {
