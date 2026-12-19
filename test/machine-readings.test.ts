@@ -29,7 +29,7 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   const probes = {
     pid: 10,
     now: () => at,
-    readMachine: async () => ({ cores: 8, memory, load: [0, 0, 0], cpuPercent: 25, pressure, freePercent }),
+    readMachine: async () => ({ cores: 8, memory, load: [180, 0, 0], cpuPercent: 25, pressure, freePercent }),
     freeDisk: async (path: string) => { assert.equal(path, root); return 123_456; },
     command: async (path: string, _args: string[], probePids: Set<number>) => {
       commands++;
@@ -50,6 +50,7 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   ]);
   assert.equal(active, concurrent);
   assert.equal(active.logicalCores, 8);
+  assert.equal(active.load1, 180);
   assert.deepEqual(active.cores, { jobs: 0.5, server: 0.1, other: 1.4, total: 2 });
   assert.deepEqual(active.memory, { jobs: 327680, server: 102400, other: 208896, total: 638976 });
   assert.equal(active.freeDiskBytes, 123_456);

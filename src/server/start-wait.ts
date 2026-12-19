@@ -1,0 +1,66 @@
+import type { ForemanStore, Task } from '../core/index.ts';
+import { waitingForFeatureUpdate } from '../worker/feature-updates.ts';
+import { isLandingLimitWait, onTheWay } from '../worker/landing-limit.ts';
+import type { machineJobs } from '../worker/machine-jobs.ts';
+import { cachedMachineReading } from '../worker/machine-readings.ts';
+
+export const awaitingStart = (task: Readonly<Task>) => !task.needs_you && ['inbox', 'queued'].includes(task.state);
+const name = (task: Readonly<Task>) => task.title + ' (' + task.id + ')';
+
+export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs: ReturnType<typeof machineJobs>,
+  activity: (task: Readonly<Task>) => Promise<string | undefined>) {
+  const byId = new Map(records.map(task => [task.id, task]));
+  const named = (id: string) => byId.has(id) ? name(byId.get(id)!) : id;
+  return async (task: Readonly<Task>, worker: string | undefined, pressure?: string) => {
+    if (task.backlog) return 'In the backlog until you start it.';
+    if (worker) return worker;
+    if (task.worker?.environment) return task.worker.environment.message;
+    if (task.after?.length) {
+      const dependencies = task.after.map(id => {
+        const other = byId.get(id);
+        return named(id) + (other?.backlog ? ' leaves the backlog and' : '') +
+          (other?.kind === 'research' ? ' has a ready report' : ' lands');
+      });
+      return 'Starts after ' + dependencies.join(' and ') + '.';
+    }
+    const update = waitingForFeatureUpdate(task, records);
+    if (update) return 'Waiting for ' + name(update) + ' to update the feature branch.';
+    const reason = jobs.find(job => job.waiting && job.task === task.id)?.reason;
+    if (isLandingLimitWait(reason)) {
+      const candidates = records.filter(other => other.project === task.project && onTheWay(other)).sort((a, b) => a.updated.localeCompare(b.updated));
+      const landing = candidates.find(other => other.state === 'landing' && jobs.some(job => job.task === other.id && !job.waiting))
+        ?? candidates.find(other => other.state === 'landing');
+      if (landing) {
+        const step = await activity(landing);
+        return 'Waiting for ' + name(landing) + ' to land' + (step ? ': ' + step.replace(/[.!]$/, '') : '') + '.';
+      }
+      const ready = candidates.find(other => other.state === 'ready');
+      return ready ? reason!.replace('a task at Ready', () => name(ready) + ' at Ready') : reason;
+    }
+    if (pressure) return pressure;
+    if (task.overlap) return 'Waiting for ' + named(task.overlap.task) + ': both change ' + task.overlap.files.join(', ') + '.';
+    if (/^Waiting for (a free core|free memory)|free heavy slot/i.test(reason ?? '')) {
+      const running = jobs.filter(job => !job.waiting && job.task !== task.id);
+      const job = running.find(job => ['test', 'typecheck', 'build'].includes(job.kind)) ?? running[0];
+      if (job) {
+        const what = ['test', 'typecheck'].includes(job.kind) ? 'a check' : 'a ' + job.kind + ' job';
+        return 'Waiting for a free heavy slot: ' + what + (job.task ? ' for ' + named(job.task) : ' (' + job.label + ')') + ' is running.';
+      }
+      const load = cachedMachineReading(store)?.load1;
+      return 'Waiting because the Mac is busy' + (load === undefined ? '' : ' (load ' + Math.round(load) + ')') + '.';
+    }
+    if (task.worker?.pause && task.worker.pause.until > Date.now() && task.worker.pause.reason) return task.worker.pause.reason;
+    if (reason && reason !== 'Waiting for available resources.' && reason !== 'The job fits the available resources and is waiting to start.') {
+      const reservation = reason.match(/^saving (?:cores|memory) for a (.+) \(([^)]+)\)$/);
+      if (reservation) {
+        const ahead = jobs.find(job => job.id === reservation[2]);
+        const blocker = ahead?.task ? named(ahead.task) : ahead?.label ?? 'the ' + reservation[1];
+        return 'Waiting for ' + blocker + ' to start first.';
+      }
+      const holder = jobs.find(job => reason.endsWith(' is in use by ' + job.id));
+      if (holder) return 'Waiting for ' + (holder.task ? named(holder.task) : holder.label) + ' to finish using the shared resource.';
+      return reason.replace(/\b[\w-]+-\d{4,}\b/g, named);
+    }
+    return 'Starts within the next few seconds.';
+  };
+}

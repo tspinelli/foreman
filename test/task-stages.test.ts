@@ -59,7 +59,7 @@ test('summary stages identify Foreman as the holder of checks and landing comman
 
 test('a queued task shows its memory hold and elapsed wait in its stages and on the board', async t => {
   const row = { ...task, state: 'queued' as const };
-  const store = { getProject: async () => project, readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
+  const store = { listTaskSummaries: async () => [row], getProject: async () => project, readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
   const view = new TaskStages(store, () => false);
   let now = 10 * minute;
   t.mock.method(Date, 'now', () => now);
@@ -71,7 +71,51 @@ test('a queued task shows its memory hold and elapsed wait in its stages and on 
   assert.equal((await view.board({ needs_you: [], recent: [] }, task => task, [row], 0)).running[0].stages[1].waiting_reason, reason);
   assert.equal((await view.detail(row)).staged.stages[1].waiting_reason, reason);
   observe('finish', 'Done.');
-  assert.equal((await view.detail(row)).staged.stages[1].label, 'Waiting to start.');
+  assert.equal((await view.detail(row)).staged.stages[1].label, 'Starts within the next few seconds.');
+});
+
+test('an inbox card and its page name the landing task and its current activity', async () => {
+  const blocker = { ...task, id: 'trial-0002', title: 'Update Background Assets', state: 'landing' as const };
+  const records = [task, blocker];
+  const store = { getProject: async () => project, listTaskSummaries: async () => records, readRuns: async () => [],
+    readEvents: async (id: string) => id === blocker.id ? [event(1, 'activity', {}, 'Installing CocoaPods in ios.'), event(2, 'activity', {}, '$ pod install')] : [] } as unknown as ForemanStore;
+  const view = new TaskStages(store, () => false);
+  const observe = watchAdmission(store, 'Task ' + task.id, task.project, 'code', () => {});
+  observe('wait', 'Waiting: 4 tasks are built and not yet landed, and the limit is 4. Accept or send back a task at Ready to free a slot.');
+  const expected = 'Waiting for Update Background Assets (trial-0002) to land: Installing CocoaPods in ios.';
+  const board = await view.board({ needs_you: [], recent: [] }, row => ({ id: row.id }), records, 0);
+  assert.equal(board.running.find(row => row.id === task.id)?.stages.find(stage => stage.current)?.label, expected);
+  assert.equal((await view.detail(task)).staged.stages[0].waiting_reason, expected);
+});
+
+test('a capacity wait names the running check and clears when the waiting task starts', async () => {
+  const other = { ...task, id: 'trial-0002', title: 'Update search' };
+  const store = { getProject: async () => project, listTaskSummaries: async () => [task, other],
+    readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
+  const view = new TaskStages(store, () => false);
+  watchAdmission(store, 'Check ' + other.id, other.project, 'test', () => {})('start', 'Running');
+  watchAdmission(store, 'Task ' + task.id, task.project, 'plan', () => {})('wait', 'needs 2 cores, 0 free');
+  assert.equal((await view.detail(task)).staged.stages[0].waiting_reason, 'Waiting for a free heavy slot: a check for Update search (trial-0002) is running.');
+  assert.equal((await view.detail({ ...task, state: 'planning', updated: at(12) })).staged.stages[0].waiting_reason, undefined);
+});
+
+test('scheduler placeholders promise a start soon and reservations name the job ahead', async () => {
+  const store = { getProject: async () => project, listTaskSummaries: async () => [task],
+    readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
+  const view = new TaskStages(store, () => false);
+  const observe = watchAdmission(store, 'Task ' + task.id, task.project, 'plan', () => {});
+  const ahead = watchAdmission(store, 'Try it on iPhone', task.project, 'try', () => {});
+  ahead('wait', 'Waiting for available resources.');
+  for (const [reason, expected] of [
+    ['Waiting for available resources.', 'Starts within the next few seconds.'],
+    ['The job fits the available resources and is waiting to start.', 'Starts within the next few seconds.'],
+    [`saving cores for a Try it or release job (${ahead.id})`, 'Waiting for Try it on iPhone to start first.'],
+  ]) {
+    observe('wait', reason);
+    const board = await view.board({ needs_you: [], recent: [] }, row => row, [task], 0);
+    assert.equal(board.running[0].stages[0].waiting_reason, expected);
+    assert.equal((await view.detail(task)).staged.stages[0].waiting_reason, expected);
+  }
 });
 
 test('Build shows the capacity fallback wait until the replacement process starts', () => {

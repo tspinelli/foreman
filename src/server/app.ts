@@ -135,7 +135,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const live = options.worker?.live();
     return Boolean(live?.active.includes(id) || live?.chats.includes(`task:${id}`));
   };
-  const stages = new TaskStages(store, taskStepRunning);
+  const stages = new TaskStages(store, taskStepRunning, id => {
+    const live = options.worker?.live();
+    if (live?.active.includes(id)) return;
+    if (live?.chats.includes('task:' + id)) return 'Waiting for the task chat to finish.';
+    if (options.workerEnabled === false || live?.closed) return 'Waiting because the worker is off.';
+    if (live?.paused) return 'Waiting because the worker is paused.';
+  });
   const cleanup = new CleanupSweep(store);
   const tuning = new ContextTrials(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));

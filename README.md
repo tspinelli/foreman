@@ -63,7 +63,7 @@ The built-but-not-landed limit defaults to four per project. Checking, ready and
 
 In **Project settings**, **Low-risk landing** can accept eligible work automatically after its gates pass. It starts off. Choose repository folders that hold no screens. Foreman limits automatic acceptance to small, verified changes and excludes sensitive, native, data and screen changes. Those tasks still go through landing checks.
 
-Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`.
+Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`. Inbox and queued tasks on the board and task page say what they are waiting for. When nothing blocks a start, the line says it starts within the next few seconds.
 
 After a CLI upgrade, Foreman checks subscription access up to three times. If those checks fail,
 Foreman pauses that provider and tests it again every 15 minutes when no work is running. The board

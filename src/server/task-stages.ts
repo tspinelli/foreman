@@ -1,3 +1,4 @@
+import { awaitingStart, startWaits } from './start-wait.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { textFile } from '../core/files.ts';
 import type { Change, Project, RunReceipt, Task, TaskEvent } from '../core/types.ts';
@@ -346,7 +347,7 @@ function stageLabel(name: Stage, state: StageState, reason: string | undefined, 
 
 const unfinished = (state: StageState) => state !== 'done' && state !== 'skipped';
 
-export function stageSummary(task: Readonly<Task>, live = false, ahead?: number, expected?: Expectations, machineWait?: string) {
+export function stageSummary(task: Readonly<Task>, live = false, ahead?: number, expected?: Expectations, machineWait?: string, startWait?: string) {
   const names: readonly Stage[] = task.kind === 'research' ? researchStages : codeStages;
   const quick = quickLane(task);
   const current = quick && task.kind !== 'research' && task.state === 'inbox' ? 'Build'
@@ -357,7 +358,7 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
   return { stages: names.map((name, index) => {
     const state = stageState(task, name, current, index < currentIndex, true, quick);
     const active = name === current;
-    const reason = active ? waitingReason(task, state) ?? queueReason(task, ahead, live, stageMachineWait(state, machineWait)) : undefined;
+    const reason = active ? startWait ?? waitingReason(task, state) ?? queueReason(task, ahead, live, stageMachineWait(state, machineWait)) : undefined;
     const holder = state === 'waiting on you' || name === 'You' ? 'you'
       : active && state === 'in progress' && agentRunning && !reason ? { agent: task.agent, model: task.model } : 'foreman';
     const activity = name === 'Verify' ? check?.name : undefined;
@@ -367,8 +368,8 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
 }
 
 export function taskStages(task: Readonly<Task>, project: Project, history: History, {
-  now = Date.now(), live = false, expected = noExpectations(), queueAhead, release, machineWait,
-}: { now?: number; live?: boolean; expected?: Expectations; queueAhead?: number; release?: ReleaseState; machineWait?: string } = {}) {
+  now = Date.now(), live = false, expected = noExpectations(), queueAhead, release, machineWait, startWait,
+}: { now?: number; live?: boolean; expected?: Expectations; queueAhead?: number; release?: ReleaseState; machineWait?: string; startWait?: string } = {}) {
   const names = task.kind === 'research' ? researchStages : codeStages;
   const time = times(task, history, now, live, release);
   const ship = task.kind !== 'research' ? shipChecks(task, project, history, expected, release, now) : [];
@@ -391,7 +392,7 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
     const activityReason = state === 'in progress' && activity && (activity.data.wait_kind || /^(?:waiting|paused)\b/i.test(activity.text)) &&
       !history.runs.some(run => run.process_started && run.process_started >= activity.t) ? oneLine(activity.text) : undefined;
     const queued = queueReason(task, queueAhead, live);
-    const reason = name === current ? waitingReason(task, state) ?? stageMachineWait(state, machineWait) ??
+    const reason = name === current ? startWait ?? waitingReason(task, state) ?? stageMachineWait(state, machineWait) ??
       (name === 'Verify' && !activity?.data.wait_kind ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
     const run = history.runs.findLast(run => {
       const at = timestamp(run.process_started ?? run.started);
@@ -433,7 +434,9 @@ export class TaskStages {
   #started = false;
   #store: ForemanStore;
   #live: (id: string) => boolean;
-  constructor(store: ForemanStore, live: (id: string) => boolean) {
+  #workerWait: (id: string) => string | undefined;
+  constructor(store: ForemanStore, live: (id: string) => boolean, workerWait: (id: string) => string | undefined = () => undefined) {
+    this.#workerWait = workerWait;
     this.#store = store;
     this.#live = live;
   }
@@ -568,12 +571,21 @@ export class TaskStages {
     });
   }
 
+  #waits(records: Readonly<Task>[], jobs: ReturnType<typeof machineJobs>) {
+    return startWaits(this.#store, records, jobs, async task => {
+      const { history, events } = await this.history(task);
+      const event = events.findLast(event => timestamp(event.t) >= history.current.from && event.type === 'activity' &&
+        !event.data.command && !/^\s*[$>]/.test(event.text));
+      if (event) return oneLine(event.text);
+    });
+  }
+
   async board<T>(overview: { needs_you: Readonly<Task>[]; recent: Readonly<Task>[] }, base: (task: Readonly<Task>) => T, records: Readonly<Task>[], today: number, now = Date.now()) {
     const jobs = machineJobs(this.#store);
-    const held = new Set(jobs.filter(job => job.waiting && isLandingLimitWait(job.reason)).map(job => job.task));
+    const waitFor = this.#waits(records, jobs);
     const moving = records.filter(task => !task.needs_you && !task.backlog &&
-      (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state) ||
-        task.kind === 'research' && task.state === 'ready' || task.state === 'inbox' && task.lane === 'fast' && held.has(task.id)));
+      (['inbox', 'planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state) ||
+        task.kind === 'research' && task.state === 'ready'));
     const finished = records.filter(task => task.state === 'done' && !task.declined && !task.unlanded && timestamp(task.updated) >= today);
     const queued = queuedBuildsAhead(new Set(moving.filter(task => this.#live(task.id)).map(task => task.id)));
     const projects = new Map<string, Promise<Project>>();
@@ -582,9 +594,11 @@ export class TaskStages {
       const expected = this.#expected.get(task.project)?.get(estimateKey(task));
       const queueAhead = this.#queueAhead(task, records, queued, live);
       const machineWait = pressureWait(jobs, task.id, now);
-      if (task.state === 'queued' && !live) {
-        const { stages } = stageSummary(task, live, queueAhead, expected, machineWait);
-        return { ...base(task), stages: stages.map(stage => ({ ...stage, current: stage.state === 'in progress', is_testing: false })),
+      const worker = awaitingStart(task) ? this.#workerWait(task.id) : undefined;
+      const startWait = awaitingStart(task) && (!live || worker) ? await waitFor(task, worker, machineWait) : undefined;
+      if (startWait || task.state === 'queued' && !live) {
+        const { stages } = stageSummary(task, live, queueAhead, expected, machineWait, startWait);
+        return { ...base(task), stages: stages.map(stage => ({ ...stage, current: stage.state === 'in progress' || Boolean(startWait && stage.waiting_reason), is_testing: false })),
           stage_since: task.updated, landed_at: undefined };
       }
       let project = projects.get(task.project);
@@ -621,17 +635,20 @@ export class TaskStages {
     const live = this.#live(task.id);
     const [project, { history, events, runs }, records] = await Promise.all([
       this.#store.getProject(task.project), this.history(task),
-      task.state === 'landing' && !live ? this.#store.listTaskSummaries(task.project, row => row) : [],
+      awaitingStart(task) ? this.#store.listTaskSummaries(undefined, row => row) : task.state === 'landing' && !live ? this.#store.listTaskSummaries(task.project, row => row) : [],
     ]);
     const release = task.state === 'done' && task.landed_commit ? await this.#release(project, Boolean(task.feature)) : undefined;
     const currentRelease = release?.tasks.includes(task.id) &&
       (!release.commits?.[task.id] || release.commits[task.id] === task.landed_commit) ? release : undefined;
-    const line = records.length ? baseCheckLandingQueue(records, { has: id => this.#live(id) }).line(task) : [];
+    const line = task.state === 'landing' && records.length ? baseCheckLandingQueue(records, { has: id => this.#live(id) }).line(task) : [];
     const index = line.findIndex(other => other.id === task.id);
     const landing_position = index < 0 ? undefined : { place: index + 1, behind: line[index - 1]?.title };
     const queueAhead = landing_position ? index : this.#queueAhead(task, records, queuedBuildsAhead(new Set(live ? [task.id] : [])), live);
     const expected = this.#expected.get(task.project)?.get(estimateKey(task));
-    const machineWait = pressureWait(machineJobs(this.#store), task.id, now);
-    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait }), events, runs, landing_position };
+    const jobs = machineJobs(this.#store);
+    const machineWait = pressureWait(jobs, task.id, now);
+    const worker = awaitingStart(task) ? this.#workerWait(task.id) : undefined;
+    const startWait = awaitingStart(task) && (!live || worker) ? await this.#waits(records, jobs)(task, worker, machineWait) : undefined;
+    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait, startWait }), events, runs, landing_position };
   }
 }

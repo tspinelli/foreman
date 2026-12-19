@@ -2,10 +2,12 @@ import type { ForemanStore, Task } from '../core/index.ts';
 import { declaredNeeds, shadowJobNeeds, type Job } from './job-needs.ts';
 import { isLandingLimitWait, landingLimitHolds } from './landing-limit.ts';
 import { landingKey } from './landing.ts';
-import { machineJobs } from './machine-jobs.ts';
+import { join } from 'node:path';
+import { schedulerWaitMessage } from './machine-jobs.ts';
 import { registerJob } from './scheduler-admission.ts';
 
 const tasks = new WeakMap<ForemanStore, Map<string, ReturnType<typeof shadowJobNeeds>>>();
+const waits = new WeakMap<ForemanStore, Map<string, string>>();
 export function taskShadow(store: ForemanStore, task: Task, action: 'wait' | 'start' | 'finish' | 'withdraw', reason: string) {
   if (!tasks.has(store)) tasks.set(store, new Map());
   const jobs = tasks.get(store)!;
@@ -16,6 +18,14 @@ export function taskShadow(store: ForemanStore, task: Task, action: 'wait' | 'st
     jobs.set(task.id, job);
   }
   job?.(action, reason);
+  const reasons = waits.get(store) ?? new Map<string, string>();
+  waits.set(store, reasons);
+  const next = action === 'wait' ? schedulerWaitMessage(reason) : undefined;
+  if (reasons.get(task.id) !== next) {
+    if (next) reasons.set(task.id, next);
+    else reasons.delete(task.id);
+    store.changes.emit('change', { path: join(store.root, 'projects', task.project, 'tasks'), taskId: task.id, project: task.project });
+  }
   if (action === 'finish' || action === 'withdraw') { jobs.delete(task.id); finishTaskStart(store, task.id); }
   return job;
 }
@@ -26,6 +36,7 @@ export function pruneShadowTasks(store: ForemanStore, eligible: Set<string>, oth
     if (eligible.has(id) || otherHolds.has(id) || active.has(id)) continue;
     job('withdraw', 'The task is no longer waiting for admission.');
     jobs!.delete(id);
+    waits.get(store)?.delete(id);
   }
   for (const id of admissions.get(store)?.keys() ?? []) {
     if (!eligible.has(id) && !active.has(id)) finishTaskStart(store, id);
@@ -66,7 +77,7 @@ export function taskStartOrder(tasks: Task[]) {
 
 export async function admitTaskStarts(store: ForemanStore, candidates: Task[], launch: (task: Task) => Promise<void>) {
   const held = await landingLimitHolds(store, candidates);
-  const previous = new Map(machineJobs(store).filter(job => job.waiting && isLandingLimitWait(job.reason)).map(job => [job.task, job.reason]));
+  const previous = waits.get(store);
   for (const id of held.keys()) finishTaskStart(store, id);
   const entries = candidates.flatMap(task => {
     const line = held.get(task.id);
@@ -74,14 +85,9 @@ export async function admitTaskStarts(store: ForemanStore, candidates: Task[], l
       taskShadow(store, task, 'wait', line);
       return [];
     }
-    if (previous.has(task.id)) taskShadow(store, task, 'wait', 'Waiting for available resources.');
+    if (isLandingLimitWait(previous?.get(task.id))) taskShadow(store, task, 'wait', 'Waiting for available resources.');
     return [{ task, admission: taskStart(store, task) }];
   });
-  // A change in this wait can happen without a change to the task record.
-  const changed = candidates.filter(task => held.get(task.id) !== previous.get(task.id));
-  await Promise.all(changed.map(async task => {
-    store.changes.emit('change', { path: await store.taskFile(task.id), taskId: task.id, project: task.project });
-  }));
   await Promise.all(entries.map(({ admission }) => admission.measure()));
   for (const { task, admission } of entries) {
     if (await admission.poll() !== 'new') return;

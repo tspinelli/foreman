@@ -69,6 +69,10 @@ const stateWord = (t) => t.state === "done" && t.unlanded ? "Done (code not land
 installSuggestionLists(api, stateWord);
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you || t.state === "done" && t.unlanded ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
+  if (current === views.task && t === current.data?.task && ["inbox", "queued"].includes(t.state)) {
+    const reason = t.stages?.find(stage => stage.waiting_reason)?.waiting_reason;
+    if (reason) return reason;
+  }
   if (t.state === "done" && t.unlanded) return `Code not landed: ${t.unlanded} changed ${t.unlanded === 1 ? "file remains" : "files remain"} on branch ${t.branch} or in the task copy. Land it now checks the changes and gets them ready to accept.`;
   const waits = backlogWaits(t);
   if (waits.length) return waits.map(id => `Waits for ${id}, which is in the backlog.`).join(" ");
@@ -1773,7 +1777,7 @@ function refreshSoon() {
         await page.refresh();
       } else if (page === views.task) {
         if (reconnect || projects.has(page.data?.task?.project) || changes.some(({ id, project }) => !id && project === page.data?.task?.project ||
-          id === page.id || page.data?.task?.state === "landing" && project === page.data.task.project || page.data?.task?.after?.includes(id) ||
+          id === page.id || ["inbox", "queued"].includes(page.data?.task?.state) || page.data?.task?.state === "landing" && project === page.data.task.project || page.data?.task?.after?.includes(id) ||
           page.data?.task?.batch?.items.includes(id) || page.data?.task?.research?.created?.includes(id))) {
           const related = changes.some(({ id }) => id !== page.id);
           await page.refresh(!reconnect && !related && !projects.has(page.data?.task?.project));
@@ -1804,6 +1808,8 @@ function connect() {
     try {
       const change = JSON.parse(e.data);
       if (change.id) refreshSuggestionState(change.id);
+      if (change.detail_only && store.overview.running?.some(task => task.state === "landing" && task.id === change.id) &&
+        store.overview.running.some(task => ["inbox", "queued"].includes(task.state) && task.project === change.project)) change.detail_only = false;
       if (!change.detail_only) overviewDirty = true;
       else if (current !== views.task || current.id !== change.id) return;
       const key = change.id || change.project;

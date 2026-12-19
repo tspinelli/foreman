@@ -52,7 +52,7 @@ export class FeatureUpdates {
 }
 
 export function waitingForFeatureUpdate(task: Task, tasks: Task[]) {
-  return task.feature && !task.worktree && tasks.some(update => update.project === task.project &&
+  return task.feature && !task.worktree && tasks.find(update => update.project === task.project &&
     update.feature_work?.action === 'sync' && update.feature_work.branch === task.feature &&
     ['landing', 'stuck'].includes(update.state));
 }

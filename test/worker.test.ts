@@ -1014,6 +1014,7 @@ test('scenario: a full landing queue holds new builds while planning continues',
   await until(async () => (await store.readRuns(plan.id)).some(run => run.step === 'plan'), 15000);
   const stages = new TaskStages(store, id => worker.live().active.includes(id));
   const line = 'Waiting: 2 tasks are built and not yet landed, and the limit is 2. Accept or send back a task at Ready to free a slot.';
+  const named = line.replace('a task at Ready', ready[0].title + ' (' + ready[0].id + ') at Ready');
   const records = await store.listTasks(project.id);
   const board = await stages.board({ needs_you: ready, recent: [] }, task => ({ id: task.id }), records, 0);
   for (const task of [build, fast]) {
@@ -1022,8 +1023,8 @@ test('scenario: a full landing queue holds new builds while planning continues',
     assert.ok(!worker.live().active.includes(task.id));
     assert.ok(!liveScheduler(store).waitingTasks().includes(task.id));
     assert.equal(machineJobs(store).find(job => job.task === task.id && job.waiting)?.reason, line);
-    assert.equal(board.running.find(row => row.id === task.id)?.stages.find(stage => stage.current)?.waiting_reason, line);
-    assert.equal((await stages.detail(current)).staged.stages.find(stage => stage.name === 'Build')?.waiting_reason, line);
+    assert.equal(board.running.find(row => row.id === task.id)?.stages.find(stage => stage.current)?.waiting_reason, named);
+    assert.equal((await stages.detail(current)).staged.stages.find(stage => stage.name === 'Build')?.waiting_reason, named);
   }
 
   await store.updateTask(ready[0].id, current => ({ ...current, state: 'done', needs_you: false, needs_you_reason: '' }));

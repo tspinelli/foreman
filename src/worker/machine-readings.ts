@@ -11,6 +11,7 @@ type Pressure = 'normal' | 'warn' | 'critical';
 type Reading = {
   at: number;
   logicalCores: number;
+  load1?: number;
   totalMemoryBytes?: number;
   cores: Usage;
   memory: Usage;
@@ -131,7 +132,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const share = ownerActive ? settings?.cores_share_while_active ?? defaultCoresShareWhileActive : 0.9;
     const coresForJobs = Math.max(0, logicalCores * share - cores.other - cores.server);
     const reading: Reading = {
-      at, logicalCores, totalMemoryBytes: machine.memory, cores, memory, pressure, freePercent: machine.freePercent, freeDiskBytes, ownerActive,
+      at, logicalCores, load1: machine.load[0], totalMemoryBytes: machine.memory, cores, memory, pressure, freePercent: machine.freePercent, freeDiskBytes, ownerActive,
       waiting: [...new Set(machineJobs(store).filter(job => job.waiting).map(job => job.reason))],
       ...(settings && { limits: { test_files_at_once: settings.test_files_at_once ?? null } }),
       allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },

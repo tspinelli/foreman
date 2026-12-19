@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import type { ForemanStore, Task } from '../src/core/index.ts';
+import { taskShadow } from '../src/worker/task-shadow.ts';
 import { test } from 'node:test';
 import { scheduleJobs, type SchedulerJob } from '../src/worker/scheduler.ts';
 import { budgetFromReading, SchedulerAdmission } from '../src/worker/scheduler-admission.ts';
@@ -6,6 +9,19 @@ import { budgetFromReading, SchedulerAdmission } from '../src/worker/scheduler-a
 const budget = { cores: 8, memory: 16 };
 const job = (id: string, fields: Partial<SchedulerJob> = {}): SchedulerJob =>
   ({ id, cores: 1, memory: 1, rank: 3, queuedAt: 0, ...fields });
+
+test('a changed task wait refreshes the task once and an unchanged wait stays quiet', () => {
+  const changes = new EventEmitter();
+  const store = { root: '/trial', changes } as ForemanStore;
+  const task = { id: 'trial-0001', project: 'trial', state: 'queued' } as Task;
+  const refreshed: string[] = [];
+  changes.on('change', change => refreshed.push(change.taskId));
+  taskShadow(store, task, 'wait', 'needs 0.5 cores, 0.2371 free');
+  taskShadow(store, task, 'wait', 'needs 0.5 cores, 0.241 free');
+  assert.deepEqual(refreshed, [task.id]);
+  taskShadow(store, task, 'wait', 'Waiting for available resources.');
+  assert.deepEqual(refreshed, [task.id, task.id]);
+});
 
 const releaseExclusive = 'release-and-signing:machine';
 const releaseWait = 'Waiting for the release to free cores';
