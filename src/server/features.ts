@@ -1,3 +1,4 @@
+import { androidProject, androidTarget } from '../worker/try-android.ts';
 import type { TryManager } from '../worker/try.ts';
 import { join } from 'node:path';
 import { atomicWrite, withLock } from '../core/files.ts';
@@ -280,6 +281,7 @@ export async function refreshTryCopy(store: ForemanStore, project: Project, task
 
 export async function baseTryState(store: ForemanStore, project: Project) {
   const targets = project.try?.map(target => target.name) ?? [];
+  if (await androidProject(join(project.repo, project.subdir))) targets.push(androidTarget);
   if (!targets.length) return { targets };
   const branch = await baseTryBranch(project, AbortSignal.timeout(5000));
   const [{ commit, remote }, tasks] = await Promise.all([latestTryCommit(project, branch), store.listTasks(project.id)]);
@@ -296,7 +298,7 @@ export async function baseTryState(store: ForemanStore, project: Project) {
 }
 
 export async function baseTry(store: ForemanStore, project: Project, step: unknown, commit?: unknown) {
-  if (!project.try?.length) throw new ForemanError('No targets are set up. Add a Try it command in Project settings.', 409);
+  if (!project.try?.length && !await androidProject(join(project.repo, project.subdir))) throw new ForemanError('No targets are set up. Add a Try it command in Project settings.', 409);
   if (step !== 'fetch' && step !== 'prepare') throw new ForemanError('Refresh the page and try the branch again.');
   return withLock(await featureFile(store, project), async () => {
     const signal = AbortSignal.timeout(60_000);

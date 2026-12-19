@@ -17,10 +17,14 @@ function session(id) {
 const deviceTarget = project => project?.try?.find(t => t.full?.includes("{device}"));
 const retryStatuses = new Set(["locked", "not reachable", "not trusted", "could not check"]);
 
+export function hasTryTarget(task, project) {
+  return Boolean(project?.try?.length || task.trying?.android || state.get(task.id)?.targets?.some(target => target.android));
+}
+
 export function loadTryTargets(task, project, { api, paint }, reload) {
-  if (!visible(task) || !project?.try?.length || (task.trying?.running && task.feature_work?.action !== "try" && !deviceTarget(project))) return;
+  if (!visible(task) || (!project?.try?.length && !task.worktree && !task.trying?.android) || (task.trying?.running && task.feature_work?.action !== "try" && !deviceTarget(project) && !task.trying?.android)) return;
   const local = session(task.id);
-  const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try]);
+  const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try, task.trying?.android && task.trying.running]);
   if (!reload && local.key === key) return;
   const previous = JSON.stringify([local.targets, local.copy, local.statusError]);
   clearTimeout(local.deviceRefresh);
@@ -124,7 +128,7 @@ function trySteps(target, run) {
 
 function targetRow(target, info, run, project, local, disabled, esc, startStyle) {
   const { name } = target;
-  const active = !run?.devices && run?.target === name ? run : undefined;
+  const active = !run?.android && !run?.devices && run?.target === name ? run : undefined;
   const web = active?.testCopy ?? info?.testCopy;
   const address = web && active?.output?.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s<>"']*)?(?=\s|$)/i)?.[0];
   const failed = active?.verification === "failed" || (Boolean(active?.exit) && active.step?.startsWith("Failed:"));
@@ -157,6 +161,25 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle)
     <div><span class="state tone-${tone}">${label}</span></div><div class="hint"${active?.running ? ' role="status"' : ""}>${detail}</div>
     <div class="row-actions">${actions}</div>
     ${details ? `<div class="sub">${details}</div>` : ""}</li>`;
+}
+
+function androidRow(info, run, id, local, disabled, esc, startStyle) {
+  const android = run?.android;
+  if (!info && !android) return "";
+  const active = android && run.running;
+  const emulators = info?.emulators || [];
+  const reason = info?.reason || local.statusError || (!info && "Checking for Android emulators…");
+  const blocked = disabled || run?.running || reason || !emulators.length;
+  return `<li data-key="target-android"><div><label for="try-android-${id}"><strong>Android emulator</strong></label>
+    <select id="try-android-${id}" data-keep="try-android-${id}" ${blocked ? "disabled" : ""}>
+      ${emulators.length && !active ? emulators.map(device => `<option value="${esc(device.name)}" ${device.name === android?.name ? "selected" : ""}>${esc(device.name)}${device.running ? " (open)" : ""}</option>`).join("")
+        : `<option>${esc(active ? android.name : "No emulator available")}</option>`}
+    </select></div>
+    <div class="hint" role="status">${active ? `<strong>${esc(run.step || run.reason)}</strong> ${elapsedSpan(run.since, esc)}`
+      : esc(reason || (android && run.step ? run.step : "Builds and opens the app on the emulator you pick."))}</div>
+    <div class="row-actions">${active ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>`
+      : `<button class="${blocked ? "quiet" : startStyle()}" data-try-android ${blocked ? "disabled" : ""}>Build and try</button>
+         <button class="quiet" data-try-recheck ${disabled || local.loading ? "disabled" : ""}>Check again</button>`}</div></li>`;
 }
 
 function connectedDevices(local, run, project, projectId, esc, disabled, launchCheck, installStyle) {
@@ -226,7 +249,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const local = session(task.id);
   const id = esc(task.id), run = local.install && task.trying?.since === local.install.previous ? local.install : task.trying;
   const targets = (project?.try || []).filter(t => !t.full?.includes("{device}"));
-  const statuses = new Map((local.targets || []).filter(t => !t.device).map(target => [target.name, target]));
+  const statuses = new Map((local.targets || []).filter(t => !t.device && !t.android).map(target => [target.name, target]));
   const disabled = local.busy || pending ? "disabled" : "";
   const check = task.launch_check;
   const deviceFirst = task.state === "ready" && check?.target && check.target === deviceTarget(project)?.name;
@@ -236,7 +259,8 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
     primaryAvailable = false;
     return "primary";
   };
-  const rows = targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc, startStyle)).join("");
+  const rows = targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc, startStyle)).join("")
+    + androidRow(local.targets?.find(target => target.android), run, id, local, disabled, esc, startStyle);
   const devices = connectedDevices(local, run, project, task.project, esc, disabled, deviceFirst, deviceFirst || primaryAvailable ? "primary" : "quiet");
   const steps = task.check_steps || [];
   const prefix = /^(On your screen:\s*)?(On a test copy \(Try it\)\s*[:,]\s*)?/;
@@ -251,9 +275,9 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
       <p class="hint">Refresh to open a Try it copy at the latest commit.</p><button class="quiet" data-try-refresh ${disabled}>Refresh the copy</button></div>` : ""}
     ${deviceFirst ? devices : ""}
     ${deviceFirst && targets.length ? '<p class="hint">Simulator builds here do not install the release build on your phone.</p>' : ""}
-    ${targets.length ? `<div class="card">${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
+    ${rows ? `<div class="card">${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
       <ul class="rows flat cols">${rows}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
-    ${run?.running && (run.devices || !targets.some(t => t.name === run.target)) ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
+    ${run?.running && !run.android && (run.devices || !targets.some(t => t.name === run.target)) ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
     ${deviceFirst ? "" : devices}
     ${buildLog(local, run, id, esc, webLinks)}
     ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
@@ -269,7 +293,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
 }
 
 export function handleTryClick(event, { api, current, refreshAll, act, go }) {
-  const button = event.target.closest("[data-try-device], [data-try-install], [data-try-recheck], [data-try-refresh], [data-try-check], [data-try-start], [data-try-stop], [data-try-run], [data-try-send]");
+  const button = event.target.closest("[data-try-device], [data-try-install], [data-try-recheck], [data-try-refresh], [data-try-check], [data-try-start], [data-try-android], [data-try-stop], [data-try-run], [data-try-send]");
   if (!button) return false;
   const id = button.closest("[data-try-task]").dataset.tryTask;
   const local = session(id), task = current.data.task;
@@ -301,8 +325,11 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
       local.installError = !button.dataset.tryOne && !local.devices.size ? "Pick at least one connected device before installing." : "";
       if (local.installError) { current.paint(); return true; }
     }
+    const android = button.hasAttribute("data-try-android");
+    const emulator = android && document.getElementById("try-android-" + id).value;
+    if (android && !emulator) { local.error = "Pick an Android emulator before building."; current.paint(); return true; }
     const clean = button.dataset.tryInstall === "clean";
-    const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : android ? { android: emulator } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     if (body.devices) local.install = {
       previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Waiting to start", commit: task.base, clean,
       devices: body.devices.map(id => ({ id, name: local.targets?.find(d => d.id === id)?.name || id, status: "waiting" })),
@@ -314,7 +341,7 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body })
       .then(({ task: updated }) => {
         if (refresh) go("/t/" + encodeURIComponent(updated.id));
-        else if (body.devices && current.data?.task === task) task.trying = updated.trying;
+        else if ((body.devices || android) && current.data?.task === task) task.trying = updated.trying;
       })
       .catch(error => {
         local[install ? "installError" : "error"] = error.message || "Try it could not start. Try again.";

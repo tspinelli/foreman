@@ -821,7 +821,8 @@ async function sendAnswers(taskId) {
 
 function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, quiet = false, areaNotes, optionRows, stop, move } = {}) {
   if (stagePart === "merge" && t.merge_review?.checks?.failed?.length) stop = undefined;
-  const quietPrimary = !areaNotes && stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
+  const quietPrimary = !areaNotes && stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) &&
+    (Boolean(current?.project?.try?.length) || typeof tryPage !== "undefined" && tryPage?.hasTryTarget(t, current?.project));
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const side = a => a.key === "cancel" || a.key === "finish-unlanded" && Boolean(areaNotes);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&

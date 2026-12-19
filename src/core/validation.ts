@@ -172,6 +172,13 @@ export function validateProjectInput(candidate: Project) {
   if (candidate.release_notes_file === '') delete candidate.release_notes_file;
   if (candidate.release_notes_file !== undefined && !releaseNotesPath(candidate.release_notes_file))
     throw new ForemanError('Enter the release notes file as a path inside the project, for example release-notes/builds.json.');
+  if (candidate.android_command !== undefined) {
+    string(candidate.android_command, 'Android command');
+    candidate.android_command = candidate.android_command.trim();
+    if (!candidate.android_command) delete candidate.android_command;
+    else if (candidate.android_command.length > 2000 || /[\r\n\0]/.test(candidate.android_command))
+      throw new ForemanError('Enter the Android command on one line, using at most 2,000 characters.');
+  }
   if (candidate.release_target === '') delete candidate.release_target;
   if (candidate.release_target !== undefined && (!tryTargets(candidate.try) || !candidate.try?.some(target => target.name === candidate.release_target)))
     throw new ForemanError('Choose a release build target from the Try it list.');
@@ -199,6 +206,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.research_budget === undefined || budget(value.research_budget) && value.research_budget.minutes > 0 && value.research_budget.tokens > 0, 'research budget');
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
+  validFile(value.android_command === undefined || typeof value.android_command === 'string', 'Android command');
   validFile(value.release_target === undefined || typeof value.release_target === 'string', 'release build target');
   validFile(value.release_notes_file === undefined || value.release_notes_file === '' || releaseNotesPath(value.release_notes_file), 'repo release notes path');
   validFile(value.release_launch_check === undefined || typeof value.release_launch_check === 'boolean', 'release build launch check');

@@ -266,3 +266,31 @@ test('a device launch check puts the install controls ahead of the simulator row
   assert.match(html, /id="try-devices"[^]*?Simulator builds here do not install the release build on your phone[^]*?data-key="target-Simulator"/);
   assert.match(tryHtml({ ...task, launch_check: undefined }, project, helpers), /data-key="target-Simulator"[^]*?id="try-devices"/);
 });
+
+test('Try it shows Android only when offered and gives a picker, a disabled reason or Stop', async () => {
+  const context = { esc: String, webLinks, folderPath: String, pending: false };
+  const project = { try: [] };
+  const task = { id: 'android-picker', state: 'ready', worktree: '/copy', trying: undefined };
+  const render = () => tryHtml(task, project, context);
+  assert.doesNotMatch(render(), /Android emulator/);
+  const status = { android: true, emulators: [{ name: 'Pixel_9_Pro', running: true }, { name: 'Tablet', running: false }], reason: '' };
+  const load = async () => {
+    const paint = Promise.withResolvers<void>();
+    loadTryTargets(task, project, { api: async () => ({ targets: [structuredClone(status)] }), paint: paint.resolve }, false);
+    await paint.promise;
+  };
+  await load();
+  assert.match(render(), /<label[^>]+><strong>Android emulator/);
+  assert.match(render(), /Pixel_9_Pro \(open\)[\s\S]*Tablet/);
+  assert.match(render(), /class="primary" data-try-android\s*>Build and try/);
+  task.worktree = '/updated-copy';
+  status.emulators = [];
+  status.reason = 'Install Android SDK Platform-Tools in Android Studio to add adb.';
+  await load();
+  assert.match(render(), /data-try-android disabled/);
+  assert.match(render(), /Install Android SDK Platform-Tools/);
+  Object.assign(task, { trying: { android: { name: 'Pixel_9_Pro' }, running: true, step: 'Waiting for Android to boot', issues: { warnings: 2, errors: 0 } } });
+  assert.match(render(), /Waiting for Android to boot[\s\S]*data-try-stop/);
+  assert.match(render(), /2 warnings, 0 errors/);
+  assert.equal(render().match(/data-try-stop/g)?.length, 1);
+});

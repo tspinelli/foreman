@@ -26,6 +26,7 @@ import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts'
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
 import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
+import { androidTarget, androidProject, androidTools, androidCommand, bootAndroid, checkAndroidBuild, stopAndroid, androidProgress } from './try-android.ts';
 import { tryPhase, otherWork, waitPhase, prepareStep, buildIssueCounter } from './try-progress.ts';
 import { installEvidence, launchRequiresFullBuild, needsLaunchInstall, newSimulatorRelease, recordLaunchInstall, recordUnknownInstall } from './launch-check.ts';
 export { nativeDefaults } from './build-copy.ts';
@@ -77,10 +78,16 @@ export class TryManager {
   constructor(store: ForemanStore, devices = new TryDevices()) { this.#devices = devices; this.store = store; registerCleanupStop(store, id => this.stop(id)); store.changes.on('before-transition', this.#action); }
   /** Adopt a surviving command only after checking its persisted ownership. */
   async recover(): Promise<void> {
-    for (const task of await this.store.listTasks()) if (task.trying?.running) {
+    for (const task of await this.store.listTasks()) {
       const value = task.trying;
+      if (!value) continue;
+      if (!value.running) {
+        if (value.android?.started) await this.#cleanAndroid(task.id, value.android);
+        continue;
+      }
       if (value.demo && value.pid === undefined) continue;
       if (value.queued) {
+        if (value.android?.started) await this.#cleanAndroid(task.id, value.android);
         finishDevices(value.devices, 'The queued run was cancelled when Foreman restarted. Try again.');
         await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the run started.', running: false, queued: false, waiting_for: undefined, reason: 'The waiting command was cancelled when Foreman restarted. Press Try again.' } }));
         continue;
@@ -122,6 +129,7 @@ export class TryManager {
         throw new ForemanError('Foreman could not verify the Try-it command. It may still be running.', 409);
       } else {
         await recovered?.stop();
+        if (value.android?.started) await this.#cleanAndroid(task.id, value.android);
         finishDevices(value.devices, 'Foreman restarted. Check the device and try again if needed.');
         await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, devices: value.devices, step: 'Failed: Foreman restarted before the result could be confirmed.',
           running: false, verification: value.verification === 'waiting' ? 'failed' : value.verification, output: value.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
@@ -129,8 +137,12 @@ export class TryManager {
     }
   }
   get alive() { return Boolean(this.#starting || this.#commands.size); }
+  async #cleanAndroid(id: string, run: NonNullable<Trying['value']['android']>) {
+    await stopAndroid(run).catch(() => this.#event(id, 'Foreman could not close the Android emulator. Close it in Android Studio.').catch(() => {}));
+  }
   async #finish(ctx: Trying) {
     ctx.releaseCache?.(); ctx.releaseCache = undefined;
+    if (ctx.value.android?.started) await this.#cleanAndroid(ctx.id, ctx.value.android);
     const dispose = ctx.dispose; ctx.dispose = undefined;
     await dispose?.();
     ctx.release?.();
@@ -209,19 +221,27 @@ export class TryManager {
         : simulatorStatus('unknown', 'This task needs a working copy before you can try it.');
       return { name: target.name, status: result.status, installed: result.installed, reason: result.reason, testCopy: 'testCopy' in result };
     }));
-    return [...targets, ...await devices];
+    const android = cwd && await androidProject(cwd, project.android_command);
+    const tools = android && !android.reason ? await androidTools() : undefined;
+    return [...targets, ...await devices, ...(android ? [{
+      android: true, name: androidTarget, reason: android.reason ?? tools?.reason,
+      emulators: tools?.devices?.map(device => ({ name: device.name, running: Boolean(device.serial) })) ?? [],
+    }] : [])];
   }
   async start(id: string, input: any, owner = true): Promise<Task> {
     let releaseStart = owner ? reserveTryStart(id) : undefined;
     this.#starting++;
-    const simulatorStart = reserveSimulatorTry();
+    const simulatorStart = input.android === undefined ? reserveSimulatorTry() : undefined;
     return this.#serial(async () => {
-      await simulatorStart.ready;
+      await simulatorStart?.ready;
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
       let task = await this.store.getTask(id);
       const project = await this.store.getProject(task.project);
       const own = typeof input.command === 'string' ? input.command.trim() : ''; // a command the owner typed, run in this task's copy
-      if (!own && !project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
+      const android = input.android === undefined ? undefined : { name: input.android };
+      if (android && (!owner || own || input.devices !== undefined || input.target || input.mode === 'fast' || typeof android.name !== 'string'))
+        throw new ForemanError('Choose an Android emulator in Try it to start a full build.', 409);
+      if (!android && !own && !project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
       if (!['ready', 'stuck'].includes(task.state)) throw new ForemanError('Try it is available when this task is ready or stuck.', 409);
       if (task.after?.length || task.pending_base_dependencies?.length || task.overlap) {
         throw new ForemanError('Try it is available after the task copy has been updated with the work it was waiting for.', 409);
@@ -235,11 +255,22 @@ export class TryManager {
       if (clean && !deviceRun) throw new ForemanError('Clean builds are available when installing on connected devices.', 409);
       if (clean && !cleanFlag) throw new ForemanError('Set a clean build flag for the device target in Project settings first.', 409);
       // Typed commands run in the owner’s login shell.
-      const target = own ? { name: 'your command', full: `exec /bin/zsh -lic '${own.replaceAll("'", `'\\''`)}'` } : configured;
+      const target = android ? { name: androidTarget, full: '' } : own ? { name: 'your command', full: `exec /bin/zsh -lic '${own.replaceAll("'", `'\\''`)}'` } : configured;
       if (!target) throw new ForemanError('Choose a Try-it target from Project settings.', 409);
       if (input.mode !== undefined && !['fast', 'full'].includes(input.mode)) throw new ForemanError('Choose fast or full for the Try-it mode.');
       if (input.mode === 'fast' && !target.fast) throw new ForemanError('This target has no fast command. Choose a full build.', 409);
       const devices = deviceRun ? await this.#devices.select(input.devices) : undefined;
+      const background = Boolean(devices || android);
+      if (android) {
+        if ([...this.#commands.values()].some(ctx => ctx.id !== id && ctx.value.android?.name === android.name))
+          throw new ForemanError('That emulator is in use by another Try it run. Stop that run or choose a different emulator.', 409);
+        const cwd = await workdir(task.worktree, project.subdir);
+        const build = await androidProject(cwd, project.android_command);
+        if (!build || build.reason) throw new ForemanError(build?.reason ?? 'This copy has no Android app to build.', 409);
+        const tools = await androidTools();
+        if (!tools.devices?.some(device => device.name === android.name))
+          throw new ForemanError(tools.reason ?? 'Pick an Android emulator from the current list.', 409);
+      }
       const preparedTree: Pick<Trying, 'dispose'> = {};
       try {
         const prepareTree = async (holder: Pick<Trying, 'dispose'>, phase?: ReportPhase) => {
@@ -271,13 +302,13 @@ export class TryManager {
           await shareFiles(project, tree, text => this.#event(id, text), false, this.store);
           return { task, cwd };
         };
-        const cwd = devices ? task.worktree : (await prepareTree(preparedTree)).cwd;
-        const full = devices || own || input.force === true || input.mode === 'full';
+        const cwd = background ? task.worktree : (await prepareTree(preparedTree)).cwd;
+        const full = background || own || input.force === true || input.mode === 'full';
         const launchBuild = !full && launchRequiresFullBuild(task, target.name);
         const preview = full || launchBuild ? undefined : await this.#targetStatus(project, task, cwd, target);
         const mode = preview && (preview.status === 'ready' || preview.status === 'test') ? 'fast' : 'full';
-        const testCopy = preview ? 'testCopy' in preview : !devices && !own && !await simulatorTarget(target, cwd);
-        const reason = devices ? 'Building once and installing on the selected devices.' : own ? "Running your command in this task's copy of the code." :
+        const testCopy = preview ? 'testCopy' in preview : !background && !own && !await simulatorTarget(target, cwd);
+        const reason = android ? 'Building and installing on ' + android.name + '.' : devices ? 'Building once and installing on the selected devices.' : own ? "Running your command in this task's copy of the code." :
           launchBuild ? 'Building the full release app for this install.' :
           testCopy && mode === 'fast' ? 'Starting the test copy' : preview?.reason || 'Building the app because you asked for a full build.';
         const simulator = preview && 'simulator' in preview ? preview.simulator : undefined;
@@ -295,31 +326,31 @@ export class TryManager {
         else if (clean) command += ' ' + cleanFlag;
         if (command.includes('{port}')) command = command.replaceAll('{port}', String(verification?.port ?? await tryPort()));
         const log = join(dirname(await this.store.taskFile(id)), 'try.log');
-        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, devices, testCopy, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
+        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, android, devices, testCopy, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
         ctx.value.commit = task.base;
         if (mode === 'full' && !own) {
           ctx.build = { project, tree: task.worktree! };
           ctx.value.clean = clean;
         }
         ctx.value.step = 'Waiting to start';
-        // Return the initial device run before the background launch reports progress.
-        if (devices) await this.#save(ctx);
-        const started = devices ? await this.store.getTask(id) : undefined;
+        // Return the initial run before the background launch reports progress.
+        if (background) await this.#save(ctx);
+        const started = background ? await this.store.getTask(id) : undefined;
         ctx.dispose = preparedTree.dispose; delete preparedTree.dispose;
         this.#commands.set(id, ctx);
         const waiting = Promise.withResolvers<void>();
         const startReservation = releaseStart;
-        ctx.launching = devices
+        ctx.launching = background
           ? nextTurn().then(() => this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, startReservation, phase => prepareTree(ctx, phase)))
           : this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, startReservation);
-        if (devices) void ctx.launching.catch(() => {});
+        if (background) void ctx.launching.catch(() => {});
         releaseStart = undefined;
         // Return the first persisted wait or the started command, outside the manager lock.
-        return { started, response: devices ? undefined : Promise.race([waiting.promise, ctx.launching]) };
+        return { started, response: background ? undefined : Promise.race([waiting.promise, ctx.launching]) };
       } finally { await preparedTree.dispose?.(); }
-    }).then(async ({ started, response }) => { await response; return started ?? this.store.getTask(id); }).finally(() => { simulatorStart.release(); releaseStart?.(); this.#starting--; });
+    }).then(async ({ started, response }) => { await response; return started ?? this.store.getTask(id); }).finally(() => { simulatorStart?.release(); releaseStart?.(); this.#starting--; });
   }
-  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void, prepareDevice?: (phase: ReportPhase) => Promise<{ task: Task; cwd: string }>) {
+  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void, prepareTree?: (phase: ReportPhase) => Promise<{ task: Task; cwd: string }>) {
     const reason = ctx.value.reason, signal = ctx.controller.signal;
     const phase: ReportPhase = async (step, line) => {
       signal.throwIfAborted();
@@ -330,7 +361,7 @@ export class TryManager {
     const onWait = async (text: string, holder = 'the Mac') => {
       if (!acceptingWait || signal.aborted || this.#commands.get(ctx.id) !== ctx) return;
       ctx.value.queued = true; ctx.value.waiting_for = holder; ctx.value.reason = text;
-      if (ctx.value.devices) {
+      if (ctx.value.devices || ctx.value.android) {
         const notice = waitPhase(text, otherWork(this.store, ctx.id));
         ctx.value.reason = notice.line;
         await phase(notice.step, notice.line);
@@ -343,8 +374,8 @@ export class TryManager {
     };
     try {
       await writeFile(ctx.value.log!, '');
-      if (prepareDevice) {
-        ({ task, cwd } = await prepareDevice(phase));
+      if (prepareTree && !ctx.value.android) {
+        ({ task, cwd } = await prepareTree(phase));
         ctx.build!.tree = task.worktree!;
       }
       const folder = await buildDirectory(this.store, project);
@@ -357,9 +388,14 @@ export class TryManager {
       }
       signal.throwIfAborted();
       resume();
-      if (!ctx.value.devices) ctx.value.since = new Date().toISOString();
+      const android = ctx.value.android;
+      if (android && prepareTree) {
+        ({ task, cwd } = await prepareTree(phase));
+        ctx.build!.tree = task.worktree!;
+      }
+      if (!ctx.value.devices && !android) ctx.value.since = new Date().toISOString();
       await this.#save(ctx, reason);
-      if (ctx.value.devices) {
+      if (ctx.value.devices || android) {
         const exists = await lstat(await buildCopyPath(this.store, project)).catch(error => { if (!missing(error)) throw error; });
         await phase('Preparing the copy', exists ? "Updating Foreman's build copy to this task's code." : "Making Foreman's build copy (first time, slower).");
       }
@@ -377,6 +413,7 @@ export class TryManager {
           throw new Error(`A leftover build is using this project's build folder. Stop it before building again.\n${unknown.map(build => `${build.pid}: ${build.command}`).join('\n')}`);
         }
       }
+      const sourceAndroid = android ? await androidProject(cwd, project.android_command) : undefined;
       let copy = task.worktree!;
       const requestedClean = ctx.value.clean === true;
       let snapshot: Awaited<ReturnType<typeof syncBuildCopy>> | undefined;
@@ -388,7 +425,7 @@ export class TryManager {
         ctx.value.clean ||= snapshot.created;
         cwd = await workdir(copy, project.subdir); ctx.value.cwd = cwd;
       }
-      if (ctx.value.devices) await phase('Preparing the copy', 'Checking whether the copy needs repairs.');
+      if (ctx.value.devices || android) await phase('Preparing the copy', 'Checking whether the copy needs repairs.');
       const prepared = await prepareCopy(this.store, project, copy, {
         slotHeld: Boolean(ctx.release), slot: ctx.release, kind: owner ? 'try-owner' : 'prepare', base: copy === task.worktree ? task.base : undefined,
         signal, taskId: ctx.id, onWait, log: async text => {
@@ -396,7 +433,7 @@ export class TryManager {
           resume();
           ctx.value.reason = text;
           const step = prepareStep(text, ctx.value.step);
-          if (ctx.value.devices) await phase(step, text);
+          if (ctx.value.devices || android) await phase(step, text);
           else { ctx.value.step = step; await this.#save(ctx, text); }
         },
       });
@@ -408,7 +445,7 @@ export class TryManager {
         ctx.buffer += summary;
         await appendFile(ctx.value.log!, summary);
       }
-      const target = project.try?.find(target => target.name === ctx.value.target && !target.full.includes('{device}'));
+      const target = android ? undefined : project.try?.find(target => target.name === ctx.value.target && !target.full.includes('{device}'));
       const gate = task.gates?.find(gate => gate.key === 'build' && gate.status === 'passed');
       if (snapshot && target && gate?.commit === snapshot.commit && gate.command && gate.built_at
           && (await nativeBuilds(this.store, project))['build gate']
@@ -420,13 +457,32 @@ export class TryManager {
       }
       const fingerprint = ctx.value.mode === 'full' && !ctx.own && target ? await nativeFingerprint(project, target, copy, signal) : undefined;
       await mkdir(folder, { recursive: true });
-      if (ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
+      if (!android && ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       if (ctx.value.devices) {
         const waitingIds = ctx.value.devices.filter(d => d.status === 'waiting').map(d => d.id);
         const current = await this.#devices.select(waitingIds, false);
         ctx.value.devices = ctx.value.devices.map(d => current.find(device => device.id === d.id) ?? d);
         if (current.every(d => d.status === 'failed')) throw new ForemanError(current.map(d => d.message).join(' '), 409);
         command = deviceScript(command, ctx.value.devices, this.#devices.xcrun);
+      }
+      let androidBuild: Awaited<ReturnType<typeof androidProject>>;
+      let env = subscriptionEnvironment();
+      if (android) {
+        androidBuild = await androidProject(cwd, project.android_command) ?? sourceAndroid;
+        if (!androidBuild || androidBuild.reason) throw new Error(androidBuild?.reason ?? 'This copy has no Android app to build.');
+        await checkAndroidBuild(cwd, { ...androidBuild, native: androidBuild.native || Boolean(sourceAndroid?.native) });
+        const tools = await androidTools(process.env, undefined, signal);
+        if (!tools.devices) throw new Error(tools.reason);
+        const serial = await bootAndroid(tools, android.name, cwd, ctx.value.log!, signal, async run => {
+          ctx.value.android = run;
+          await this.#save(ctx);
+        }, phase);
+        const port = await tryPort();
+        command = androidCommand(androidBuild, port, android.name, serial);
+        env = { ...tools.env, ANDROID_SERIAL: serial, FOREMAN_TRY_PORT: String(port), RCT_METRO_PORT: String(port),
+          EXPO_NO_DEPLOY: '1', EXPO_NO_TELEMETRY: '1', EXPO_UNSTABLE_DEPLOY_SERVER: '0',
+          GRADLE_OPTS: [tools.env.GRADLE_OPTS, '-Dorg.gradle.daemon=false'].filter(Boolean).join(' ') };
+        await phase('Building', 'Building and installing the app on ' + android.name + '.');
       }
       ctx.value.command = command;
       if (ctx.value.mode === 'fast') {
@@ -436,13 +492,14 @@ export class TryManager {
       }
       signal.throwIfAborted();
       const simulatorBuild = ctx.value.mode === 'full' && !ctx.own && !ctx.value.devices && ctx.value.testCopy === false;
-      const cache = await xcodeCacheRun(this.store, project, command, subscriptionEnvironment(), simulatorBuild, cwd);
+      const cache = android ? { command, env, release: undefined, reason: undefined }
+        : await xcodeCacheRun(this.store, project, command, env, simulatorBuild, cwd);
       ctx.releaseCache = cache.release;
       const tracker = cache.release && cacheRetryTracker(this.store, project.id, text => this.#event(ctx.id, text));
       if (cache.reason) await this.#event(ctx.id, cache.reason);
       signal.throwIfAborted();
       const references = await startReferenceGuard(project);
-      const launchTree = snapshot && needsLaunchInstall(task, ctx.value.target) ? snapshot.tree : undefined;
+      const launchTree = !android && snapshot && needsLaunchInstall(task, ctx.value.target) ? snapshot.tree : undefined;
       const previousInstall = launchTree && target ? await simulatorTarget(target, cwd) : undefined;
       signal.throwIfAborted();
       await preflight(cwd, cache.command, [], cache.env, undefined, { store: this.store, root: copy, log: line => this.store.changes.emit('warning', line) });
@@ -467,9 +524,10 @@ export class TryManager {
       ctx.value.step = 'Building';
       const attemptedDevices = ctx.value.devices?.filter(d => d.status === 'waiting');
       const progress = ctx.value.devices && deviceProgress(ctx.value.devices, step => { ctx.value.step = step; });
-      const counter = ctx.value.devices && buildIssueCounter();
+      const counter = (ctx.value.devices || android) && buildIssueCounter(Boolean(android));
       const output = (chunk: string) => {
         progress?.(chunk);
+        if (android) ctx.value.step = androidProgress(ctx.value.step ?? 'Building', chunk);
         counter?.feed(chunk);
         if (counter) ctx.value.issues = counter.issues;
         if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed') {
@@ -524,6 +582,8 @@ export class TryManager {
           const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
           if (!ctx.stopping && !issue) ctx.value.step = ctx.value.exit === 0 ? 'Done'
             : ctx.value.build_failure && !failure ? 'Build failed' : 'Failed: ' + reason;
+          if (ctx.value.android && !ctx.stopping && ctx.value.exit === 0 && androidBuild?.kind === 'custom')
+            ctx.value.android = { ...ctx.value.android, released: true };
           await this.#save(ctx);
           if (launchTree && !ctx.stopping && !failure) {
             const installedApp = target && await simulatorTarget(target, cwd);

@@ -4,6 +4,8 @@ import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
 import { api } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
 
+import { hasTryTarget } from "./page-try.js";
+
 export const mergeReadyHeadline = "Merge ready for your review";
 export const mergeReady = task => task?.state === "stuck" && Boolean(task.merge_review?.checks?.passed) && !task.merge_review.checks.failed?.length;
 
@@ -379,7 +381,7 @@ export function taskTop(page, {
     && !(turn && event.type === "share" && missingShareEvents.some(share => share.text === event.text && share.t === event.t))
     && !(reviewingMerge && event.type === "operator-repair" && event.data?.action === "may-be-fixed"));
   const controls = stageControls + (areaNotes?.join("") || "") + `<div class="stage-side">${stageSide}</div>`;
-  const hasTarget = Boolean(page.project?.try?.length);
+  const hasTarget = hasTryTarget(t, page.project);
   const tryLink = !tryArea ? "" : hasTarget ? '<a class="btn board-primary" href="#try-it">Choose a target</a>'
     : `<a class="btn board-primary" href="/p/${encodeURIComponent(t.project)}/settings?section=release">Set up a Try it target</a>`;
   const mergeLink = reviewingMerge ? '<a class="btn board-primary" href="#merge-review">Merge review</a>' : "";

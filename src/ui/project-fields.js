@@ -77,6 +77,9 @@ export function projectFieldGroups(pr, branches) {
       <p id="pf-try-hint" class="hint">Use one line per target with these fields in order. Name | full command | optional faster command that loads code into an installed app | optional comma-separated native paths | optional clean build flag. Leave native paths empty to use detected defaults.
       Foreman fills {port} with a free local port. Use {device} in one full command and leave the faster command empty to build once and install on all selected devices.
       To offer a clean build, add its flag in the fifth field. Foreman puts the flag at {clean}, if present, or at the end of the command.</p></div>
+      ${pr.id ? `<div data-android-command ${pr.android_command ? "" : "hidden"}><label for="pf-android-command">Android command</label>
+        <input id="pf-android-command" class="path" maxlength="2000" value="${esc(pr.android_command || "")}" aria-describedby="pf-android-command-hint">
+        <p id="pf-android-command-hint" class="hint"><span data-android-detected></span> Leave this empty to use the detected command. For your own script, include {port} for Metro and {device} for the selected emulator.</p></div>` : ""}
       ${pr.id ? `<div><label for="pf-release-target">Release build target</label>
         <select id="pf-release-target" aria-describedby="pf-release-target-hint">${releaseTargetOptions(pr.try || [], pr.release_target)}</select>
         <p class="hint" id="pf-release-target-hint">Choose the Try it target that builds and installs a release app. Find it automatically uses the first device or simulator command Foreman recognises as a release build.</p></div>` : ""}
@@ -134,6 +137,7 @@ export function syncReleaseTargets(form, selected) {
 export function readTryFields(v) {
   return {
     try: tryTargets(v("pf-try")),
+    android_command: document.getElementById("pf-android-command")?.value.trim(),
     release_target: document.getElementById("pf-release-target")?.value,
     release_launch_check: document.getElementById("pf-release-launch-check")?.checked,
     release_launch_command: document.getElementById("pf-release-launch-command")?.value.trim(),

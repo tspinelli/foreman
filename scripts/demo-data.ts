@@ -112,6 +112,8 @@ async function writeDemo(destination: string) {
       build: '239', ok: true, running: false, since: releasedAt, finished: releasedAt, tasks: [],
     }));
     const fieldGuide = await mkdtemp(join(store.root, 'demo-field-guide-'));
+    await mkdir(join(fieldGuide, 'android'));
+    await writeFile(join(fieldGuide, 'android/.gitkeep'), '');
     await mkdir(join(fieldGuide, 'client'));
     await writeFile(join(fieldGuide, 'client/package.json'), JSON.stringify({ scripts: { 'test:visual:update': 'playwright test --update-snapshots' } }));
     await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: fieldGuide,
@@ -455,7 +457,19 @@ async function writeDemo(destination: string) {
           devices: [{ id: device.toLowerCase().replace(' ', '-'), name: device, status: 'installed' }] },
       }));
     }
-    await seedLowRisk(store, fieldGuide);
+    const androidBase = await seedLowRisk(store, fieldGuide);
+    const androidCopy = await mkdtemp(join(await store.path('cache'), 'demo-android-'));
+    const baseTry = await store.createTask('field-guide', { title: 'Try main as it is now', request: 'Open the project’s base branch in Try it.' }, task => ({
+      ...task, state: 'ready', worktree: androidCopy, branch: 'foreman/' + task.id, base: androidBase,
+      feature_work: { action: 'try', branch: 'main', tip: androidBase },
+    }));
+    execFileSync('git', ['worktree', 'add', '-qb', baseTry.branch!, androidCopy, androidBase], { cwd: fieldGuide });
+    await store.createTask('field-guide', { title: 'Check the Android guide', request: 'Open the guide on an Android emulator.' }, task => ({
+      ...task, state: 'ready', needs_you: true, needs_you_reason: readyReason, worktree: androidCopy,
+      trying: { demo: true, android: { name: 'Pixel_9_Pro', serial: 'emulator-5554' }, target: 'Android emulator', mode: 'full',
+        since: now, running: true, step: 'Building', reason: 'Building and installing on Pixel_9_Pro.',
+        output: 'Waiting for Pixel_9_Pro to finish booting.\nBuilding and installing the app on Pixel_9_Pro.', issues: { warnings: 2, errors: 0 } },
+    }));
     await seedSuggestions(store, skill, now);
     if (large) await seedAtlas(store);
     if (updateCount) {
@@ -533,6 +547,7 @@ async function seedLowRisk(store: ForemanStore, repo: string) {
     change_report: { plain_words: 'The importer now processes 30 observations at a time. It used to process 20.',
       file_reasons: [{ file, reason: 'Increase the import batch size.' }], tests_added: 0, outside_request: '' },
   }));
+  return landed_commit;
 }
 
 function demoOptions(args: string[]) {

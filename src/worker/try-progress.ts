@@ -24,7 +24,7 @@ export function waitPhase(text: string, others: string[]) {
   };
 }
 
-export function buildIssueCounter() {
+export function buildIssueCounter(android = false) {
   const issues = { warnings: 0, errors: 0 };
   let partial = '';
   let reported = false;
@@ -42,8 +42,8 @@ export function buildIssueCounter() {
         if (/^\s*⚠️?\s/.test(line)) issues.warnings++;
         else if (/^\s*❌\s/.test(line)) issues.errors++;
         else {
-          if (/\bwarning:/i.test(line)) issues.warnings++;
-          if (/\berror:/i.test(line)) issues.errors++;
+          if ((/\bwarning:/i.test(line) || android && /^\s*w:\s/.test(line))) issues.warnings++;
+          if ((/\berror:/i.test(line) || android && /^\s*e:\s/.test(line))) issues.errors++;
         }
       }
     }

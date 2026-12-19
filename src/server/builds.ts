@@ -97,7 +97,7 @@ export async function buildDetails(store: ForemanStore, id: string) {
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
   const problems = buildProblems(source === 'preparation' && task.preparation?.error ? task.preparation.error : log, reproduce, source !== 'check' || /^Foreman's check failed at /.test(task.needs_you_reason));
   for (const diagnosis of problems.diagnoses) {
-    if (!target && project.try?.length && !(task.state === 'stuck' && source === 'check')) {
+    if (!target && !task.trying?.android && project.try?.length && !(task.state === 'stuck' && source === 'check')) {
       diagnosis.fixes = diagnosis.fixes.filter(fix => fix !== 'build');
     }
     if (may_be_fixed?.drop.some(fix => diagnosis.fixes.includes(fix))) {
@@ -148,6 +148,7 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
       return next;
     }
     if (beforeAutomaticRepair) throw new ForemanError('The failed check is no longer available.', 409);
+    if (task.trying?.android) return trying.start(id, { android: task.trying.android.name, mode: 'full' });
     const previous = task.trying?.target;
     const deviceRun = task.trying?.devices || project.try?.some(t => t.name === previous && t.full.includes('{device}'));
     const target = previous && !deviceRun ? previous : repairTarget(project)?.name;

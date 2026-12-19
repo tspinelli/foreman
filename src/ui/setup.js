@@ -67,6 +67,12 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
     const { folderPath } = await import("./app.js");
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
     testPickers(info.test_files);
+    const android = host.closest('form')?.querySelector('[data-android-command]');
+    if (android && info.android_command) {
+      android.hidden = false;
+      android.querySelector('input').placeholder = info.android_command;
+      android.querySelector('[data-android-detected]').textContent = 'Detected command: ' + info.android_command + '.';
+    }
     const gate = host.closest('form')?.querySelector('[data-build-gate]');
     if (gate) {
       const detected = info.build_gate_suggestion?.command;

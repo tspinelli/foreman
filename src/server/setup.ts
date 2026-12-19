@@ -1,3 +1,4 @@
+import { androidProject } from '../worker/try-android.ts';
 import { mkdtemp, rm, realpath, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, relative, basename, isAbsolute } from 'node:path';
@@ -23,6 +24,7 @@ export async function projectPreparation(store: ForemanStore, id: string) {
   const latest = (await store.listTasks(project.id)).flatMap(task => task.build_runs ?? []).sort((a, b) => b.at.localeCompare(a.at))[0];
   const release_launch = await releaseLaunchBuild({ ...project, release_launch_command: undefined }, cwd);
   return {
+    android_command: (await androidProject(cwd))?.command,
     build_gate_suggestion: suggestion?.build_gate, test_files: suggestion?.test_files, build_gate_ms: latest?.ms, release_launch,
     ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project),
     try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms,
