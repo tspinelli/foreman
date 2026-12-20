@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { postNotice, taskNotices } from '../src/core/task-notices.ts';
 import { fixture } from './server-fixture.ts';
 
 test('a waiting task can snooze until a deadline, Wake or a change in what needs review', async t => {
@@ -35,4 +36,21 @@ test('a waiting task can snooze until a deadline, Wake or a change in what needs
   await post('reopen');
   await store.updateTask(id, task => ({ ...task, needs_you_reason: 'Review the revised report.' }));
   assert.equal(await saved(), undefined);
+});
+
+test('the suggestion snooze route accepts day and wake and rejects invalid durations and unknown ids', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  await postNotice(store, 'ibird-react', { title: 'Review a follow-up', request: '' });
+  const [{ id }] = await taskNotices(store);
+  const post = (duration: string, notice = id) => json('/api/task-notices/' + notice + '/snooze', 'POST', { for: duration });
+  const day = await post('day');
+  assert.equal(day.status, 200);
+  assert.ok(day.data.snooze.until);
+  const wake = await post('wake');
+  assert.equal(wake.status, 200);
+  assert.equal(wake.data.snooze, undefined);
+  const invalid = await post('soon');
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.data.error, 'Choose how long to snooze this suggestion, or press Wake.');
+  assert.equal((await post('day', 'unknown')).status, 404);
 });
