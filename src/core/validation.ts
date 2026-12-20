@@ -211,6 +211,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.release_notes_file === undefined || value.release_notes_file === '' || releaseNotesPath(value.release_notes_file), 'repo release notes path');
   validFile(value.release_launch_check === undefined || typeof value.release_launch_check === 'boolean', 'release build launch check');
   validFile(value.release_launch_command === undefined || typeof value.release_launch_command === 'string', 'release simulator build command');
+  validFile(value.docs_folders === undefined || fileList(value.docs_folders), 'documentation folders');
   validFile(value.reference === undefined || strings(value.reference), 'reference paths');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   validFile(value.test_isolation === undefined || Array.isArray(value.test_isolation) && value.test_isolation.every((entry: any) =>

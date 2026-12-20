@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { mountDiff } from '../src/ui/diff.js';
-import { changeActionsBelowDiff } from '../src/ui/page-task-changes.js';
+import { changeActionsBelowDiff, mountSinceAccepted, sinceAcceptedCard } from '../src/ui/page-task-changes.js';
 
 const patch = [
   'diff --git a/photo.js b/photo.js',
@@ -91,4 +91,25 @@ test('Changes keeps stuck and decision actions in the stage rail', () => {
   assert.equal(changeActionsBelowDiff('changes', { state: 'stuck' }), false);
   assert.equal(changeActionsBelowDiff('changes', { state: 'decision' }), false);
   assert.equal(changeActionsBelowDiff('overview', { state: 'ready' }), false);
+});
+
+test('A finished task shows the saved documentation comparison when opened', () => {
+  const resolved = { before: '# Usage\nTask instructions\n', after: '# Usage\nTask instructions\nMain instructions\n' };
+  const comparison = [{ file: 'README.md', removed: [], added: [], resolved }];
+  const task = { state: 'done', landing: { docs_resolved: ['README.md'] }, since_accepted: comparison };
+  const html = sinceAcceptedCard(task, String);
+  assert.match(html, /id="since-accepted"><summary>How the documentation conflict was resolved/);
+  assert.match(html, /data-since-diff="0"/);
+  assert.equal(sinceAcceptedCard({ ...task, since_accepted: undefined }, String), '');
+  assert.equal(sinceAcceptedCard({ ...task, landing: undefined }, String), '');
+
+  const panel = { open: true, ontoggle() {} };
+  const slot = { parentElement: panel, dataset: { sinceDiff: '0' }, hasAttribute: () => false, setAttribute() {} };
+  const card = { open: false, querySelectorAll: () => [slot], ontoggle() {} };
+  const mounted: object[] = [];
+  mountSinceAccepted({ querySelector: () => card }, task, (host: object, diff: object) => mounted.push({ host, diff }));
+  assert.deepEqual(mounted, []);
+  card.open = true;
+  card.ontoggle();
+  assert.deepEqual(mounted, [{ host: slot, diff: { name: 'README.md', ...resolved } }]);
 });

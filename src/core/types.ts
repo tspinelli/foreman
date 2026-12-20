@@ -97,6 +97,7 @@ export interface Project {
   test_isolation?: IsolationRecord[];
   load_flaky?: { test: string; count: number; last: number; task: string }[];
   reference?: string[];
+  docs_folders?: string[]; // project-relative folders containing Markdown documentation
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
   android_command?: string;
   release_target?: string;
@@ -243,7 +244,7 @@ export interface Task {
   accepted_change?: Task['reviewed_change'];
   carry_acceptance?: boolean;
   low_risk?: { at: string; files: number; lines: number; fixed: boolean; why: string };
-  since_accepted?: { file: string; notes?: string[]; removed: string[]; added: string[] }[];
+  since_accepted?: { file: string; notes?: string[]; removed: string[]; added: string[]; resolved?: { before: string; after: string } }[];
   feature?: string;
   feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string; commit_message?: string;
     suggested_message?: string; suggestion_tried?: string; checked_at?: string; checks?: { name: string; passed: boolean }[] };
@@ -297,7 +298,7 @@ export interface Task {
   base_check_priority?: string;
   build?: string; land_first?: boolean; landing_queued_at?: string;
   landing?: {
-    review_head?: string; lock_merge_pending?: boolean; resolved_files?: string[]; isolate?: boolean; conflict?: boolean;
+    review_head?: string; lock_merge_pending?: boolean; resolved_files?: string[]; docs_resolved?: string[]; docs_resolution_tree?: string; isolate?: boolean; conflict?: boolean;
     checks_pending: boolean;
     batch_with?: string[];
     failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string; batch_with?: string[] };

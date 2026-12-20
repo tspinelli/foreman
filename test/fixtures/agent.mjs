@@ -344,7 +344,15 @@ if (prompt.startsWith('Probe background sleep')) {
     done({ sandbox_blocked: { what: 'read the inputs for the merge', why: 'permission was denied' } });
     process.exit(0);
   }
-  if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
+  if (request.includes('merge-docs-fixture')) {
+    const files = execFileSync('git', ['diff', '--name-only', '--diff-filter=U', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+    for (const file of files) {
+      const merged = readFileSync(file, 'utf8').replace(
+        /^<<<<<<< .*\n([\s\S]*?)(?:^\|{7} .*\n[\s\S]*?)?^=======\n([\s\S]*?)^>>>>>>> .*\n/gm, '$1$2',
+      );
+      writeFileSync(file, merged);
+    }
+  } else if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
     const failure = request.includes('merge-check-fails') ? '// duplicate event\n' : '';
     writeFileSync('answer.js', 'export const answer = 42;\n' + failure);
     if (request.includes('merge-touched-edit')) appendFileSync('analyticsEvents.ts', '// merged fix\n');

@@ -48,15 +48,16 @@ export function changeActionsBelowDiff(tab, task) {
 }
 
 export function sinceAcceptedCard(task, esc) {
-  if (task.state !== "ready" || !task.since_accepted) return "";
+  const finished = task.state === "done" && task.landing?.docs_resolved?.length && task.since_accepted?.length;
+  if (!finished && (task.state !== "ready" || !task.since_accepted)) return "";
   const files = task.since_accepted;
-  return `<details class="adv card" id="since-accepted" open><summary>What changed since you accepted</summary>
-    <p class="hint">After merging newer work, Foreman found differences in this task's changes. Review them below, then accept again if they look right or send the task back.</p>
-    ${files.length ? `<div class="stack">${files.map(({ file, notes, added, removed }, i) => `
+  return `<details class="adv card" id="since-accepted"${finished ? "" : " open"}><summary>${finished ? "How the documentation conflict was resolved" : "What changed since you accepted"}</summary>
+    <p class="hint">${finished ? "Compare each file as you accepted it with the version that landed." : "After merging newer work, Foreman found differences in this task's changes. Review them below, then accept again if they look right or send the task back."}</p>
+    ${files.length ? `<div class="stack">${files.map(({ file, notes, added, removed, resolved }, i) => `
       <details class="adv" data-key="${esc(task.reviewed_change?.id)}:${esc(file)}" ${i < 3 ? "open" : ""}>
         <summary class="prose"><code>${esc(file)}</code></summary>
         ${(notes ?? []).map(note => `<p class="hint prose">${esc(note)}</p>`).join("")}
-        ${added.length || removed.length ? `<div data-diff-host data-since-diff="${i}"></div>` : ""}
+        ${(finished && resolved) || added.length || removed.length ? `<div data-diff-host data-since-diff="${i}"></div>` : ""}
       </details>`).join("")}</div>` :
       '<p class="hint">Foreman found a difference it cannot show line by line. Review the whole change below before you accept.</p>'}
     </details>`;
@@ -64,15 +65,16 @@ export function sinceAcceptedCard(task, esc) {
 
 export function mountSinceAccepted(root, task, mountDiff) {
   const card = root.querySelector("#since-accepted");
-  if (!card || task.state !== "ready" || !task.since_accepted) return;
+  if (!card) return;
   const openFiles = [];
   for (const slot of card.querySelectorAll("[data-since-diff]")) {
     const panel = slot.parentElement;
     const mount = () => {
       if (!card.open || !panel.open || slot.hasAttribute("data-mounted")) return;
-      const { file, removed, added } = task.since_accepted[slot.dataset.sinceDiff];
+      const { file, removed, added, resolved } = task.since_accepted[slot.dataset.sinceDiff];
       slot.setAttribute("data-mounted", "");
-      mountDiff(slot, { name: file, before: removed.join("\n"), after: added.join("\n") });
+      const versions = (task.state === "done" && resolved) || { before: removed.join("\n"), after: added.join("\n") };
+      mountDiff(slot, { name: file, ...versions });
     };
     panel.ontoggle = mount;
     openFiles.push(mount);

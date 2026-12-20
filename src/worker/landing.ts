@@ -4,7 +4,7 @@ import { suggestFeatureMessage } from './feature-message.ts';
 import { landingCheckStop, movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, extname, join, relative } from 'node:path';
 import { safePath, withLock } from '../core/files.ts';
 import type { ForemanStore, Gate, Project, Task } from '../core/index.ts';
 import { prunePrepared, removeCopy, temporaryCopy } from './cleanup.ts';
@@ -24,7 +24,7 @@ import { abortMergeSafely, mergeHead, mergeRetryAdvice, preparedResolution } fro
 import { BudgetStop } from './task-budget.ts';
 import { SecretScanError, scanCommits, secretsFindingText, secretsGate, secretsPassed, secretsSkipped, secretsStopText, withSecretsGate } from './secret-scan.ts';
 import { batchFailureContext, batchWait, clearBatch, markBatch, narrowBatch, type BatchCheck } from './landing-bisect.ts';
-import { keepAcceptance } from './acceptance.ts';
+import { keepAcceptance, refreshResolvedDocs } from './acceptance.ts';
 
 export { batchWait };
 export { carry } from './acceptance.ts';
@@ -87,6 +87,15 @@ export function baseCheckLandingQueue(tasks: readonly Readonly<Task>[], active: 
   } };
 }
 
+function landingDoc(project: Project, file: string) {
+  const name = basename(file);
+  const extension = extname(name).toLowerCase();
+  const path = relative(project.subdir || '.', file);
+  return (/^(README|CHANGELOG)/i.test(name) && ['', '.md', '.markdown', '.txt', '.rst', '.adoc'].includes(extension)) ||
+    (/\.md$/i.test(file) && (file.startsWith('docs/') || path.startsWith('docs/') ||
+      (project.docs_folders ?? []).some(folder => path.startsWith(folder + '/'))));
+}
+
 export async function revertLandingProblem(store: ForemanStore, reverts: NonNullable<Task['reverts']>) {
   const original = await store.getTask(reverts.task);
   if (original.build && original.feature_work?.action !== 'finish' || original.undone || original.landed_commit !== reverts.commit) {
@@ -96,7 +105,7 @@ export async function revertLandingProblem(store: ForemanStore, reverts: NonNull
 
 // A batch lands on the project base, so feature stories and feature work land one by one.
 const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.feature_work && !task.proposal_id && !task.merge_review &&
-  !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch && !task.landing?.resolved_files &&
+  !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch && !task.landing?.docs_resolved && !task.landing?.resolved_files &&
   !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running && !task.secrets?.sent_back &&
   Boolean(task.base && task.branch && task.worktree);
 
@@ -545,6 +554,8 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
       const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}\nFix this task's code or the affected tests so that both this task's change and the merged work hold.`;
       await host.save(ctx, current => ({ ...current, landing: { checks_pending: true, isolate, batch_with,
+        docs_resolved: current.landing?.docs_resolved,
+        resolved_files: current.landing?.docs_resolved?.length ? current.landing.resolved_files : undefined,
         failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit, command: check.command, batch_with } } }));
     }
     const name = task.gates?.find(gate => gate.key === check.gate)?.name ??
@@ -576,11 +587,21 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         await landingCommand(host.store, ctx.id, 'fetch', () => run(['fetch', '--no-tags', remote, `refs/heads/${base}`]));
         return run(['rev-parse', 'FETCH_HEAD']);
       })();
+      const clearDocsResolution = () => host.save(ctx, current => {
+        const { docs_resolved, resolved_files, ...landing } = current.landing!;
+        return { ...current, landing: { ...landing, docs_resolution_tree: undefined,
+          resolved_files: [...new Set([...(resolved_files ?? []), ...(docs_resolved ?? [])])] } };
+      });
       const incoming = await mergeHead(task.worktree!, signal);
       let prepared: string[] | undefined;
+      let stagedByAgent = false;
       if (incoming) {
         const fetched = await fetchTip();
         prepared = await preparedResolution(task, project, fetched, signal);
+        // A restart can find the agent's staged resolution before its merge commit.
+        stagedByAgent = Boolean(prepared?.length === 0 && incoming === task.merged_base && !task.merge_review && task.landing?.docs_resolution_tree &&
+          await run(['write-tree']) === task.landing.docs_resolution_tree);
+        if (task.landing?.docs_resolved?.length && !stagedByAgent) task = await clearDocsResolution();
         const approvalChanged = task.merge_review?.approved && fetched === incoming &&
           (!prepared || prepared.some(file => !task.merge_review!.files.includes(file)));
         if (!prepared || approvalChanged) {
@@ -635,7 +656,11 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         let changes = false;
         try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
         // Persist before merging: checks must still run after a conflict or a restart.
-        if (changes) task = await host.save(ctx, task => ({ ...task, merged_base: fetched, landing: { ...task.landing, checks_pending: true, isolate } }));
+        if (changes) {
+          task = await host.save(ctx, task => ({ ...task, merged_base: fetched, landing: {
+            ...task.landing, checks_pending: true, isolate, docs_resolution_tree: stagedByAgent ? task.landing?.docs_resolution_tree : undefined
+          } }));
+        }
         const continuing = Boolean(prepared?.length && !approved);
         let files = continuing ? prepared! : [];
         if (!prepared) {
@@ -645,9 +670,12 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             if (error instanceof Environment) throw error;
             files = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
             if (!files.length) throw error;
+            if (task.landing?.docs_resolved?.length && !files.every(file => landingDoc(project, file))) {
+              task = await clearDocsResolution();
+            }
           }
         } else if (!prepared.length) {
-          // "Mark resolved" may have already staged every resolution.
+          // The agent or "Mark resolved" may have already staged every resolution.
           await run(['commit', '--no-edit']);
         }
         if (files.length) {
@@ -656,13 +684,21 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           const beforeCommit = async (resolved = files) => {
             resolvedFiles = resolved;
             if (feature || !resolved.length) return;
+            const docs = task.landing?.docs_resolved ?? [];
+            const prior = task.landing?.resolved_files ?? [];
+            const docs_resolved = !continuing && !task.low_risk && task.accepted_change &&
+              files.every(file => landingDoc(project, file)) && prior.every(file => docs.includes(file))
+              ? [...new Set([...docs, ...files])] : undefined;
+            const docs_resolution_tree = docs_resolved ? await run(['write-tree']) : undefined;
             task = await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true,
-              resolved_files: [...new Set([...(current.landing?.resolved_files ?? []), ...resolved])] } }));
+              resolved_files: [...new Set([...prior, ...docs, ...resolved])], docs_resolved, docs_resolution_tree } }));
           };
           if (!await host.resolveConflict(ctx, project, task, base, files, beforeCommit, { resume: continuing })) return;
           const resolution = !resolvedFiles.length ? 'Foreman regenerated the conflicted lockfiles.' : continuing ? 'Foreman finished the prepared merge.' : 'An agent merged both changes.';
           const next = feature || !resolvedFiles.length ? 'Checks are running again.'
-            : "After checks pass, Foreman lands it if this task's own change is unchanged, or returns it to Ready for you to review.";
+            : task.landing?.docs_resolved?.length
+              ? "After checks pass, Foreman lands it if this task's own change outside the resolved documents is unchanged, or returns it to Ready for you to review."
+              : "After checks pass, Foreman lands it if this task's own change is unchanged, or returns it to Ready for you to review.";
           await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). ${resolution} ${next}`);
         }
         let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
@@ -686,16 +722,18 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             }));
           }
           if (failed) { await checkStopped(failed, fetched); return; }
-          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate, batch_with, resolved_files: task.landing?.resolved_files } }));
+          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate, batch_with, resolved_files: task.landing?.resolved_files, docs_resolved: task.landing?.docs_resolved } }));
         }
-        await host.task(ctx);
+        task = await host.task(ctx);
+        const docs = task.landing?.docs_resolved;
         if (task.landing?.resolved_files?.length) {
-          const kept = await keepAcceptance(host, ctx, fetched);
+          const kept = await keepAcceptance(host, ctx, fetched, base, docs);
           task = await host.save(ctx, current => ({ ...current, base: fetched, merged_base: undefined,
-            ...(kept && current.landing && { landing: { ...current.landing, resolved_files: undefined } }),
+            landing: { ...current.landing, checks_pending: false, docs_resolved: kept ? docs : undefined,
+              resolved_files: kept ? undefined : current.landing?.resolved_files ?? docs },
           }));
           if (!kept) { await host.move(ctx, 'ready'); return; }
-        }
+        } else if (docs?.length && task.base !== fetched) await refreshResolvedDocs(host, ctx, task);
         if (finishing) {
           const tree = await run(['rev-parse', 'HEAD^{tree}']);
           if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');

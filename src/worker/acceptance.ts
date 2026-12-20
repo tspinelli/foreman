@@ -12,7 +12,7 @@ type Hunk = { key: string; lines: string[] };
 type FileChange = { file: string; oldPath?: string; status: string; oldMode: string; newMode: string; binary?: string; hunks: Hunk[] };
 type Snapshot = NonNullable<Task['reviewed_change']> & { files: FileChange[] };
 type Host = {
-  store: Pick<ForemanStore, 'taskFile' | 'path' | 'getProject'>;
+  store: Pick<ForemanStore, 'taskFile' | 'path' | 'getProject' | 'readEvents'>;
   task(ctx: Context): Promise<Task>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready', note?: string): Promise<Task>;
@@ -112,31 +112,79 @@ export function sinceAccepted(before: Snapshot, after: Snapshot): NonNullable<Ta
   });
 }
 
-async function saveSnapshot(host: Host, ctx: Context, task: Task, snapshot?: Snapshot) {
-  const path = await safePath(dirname(await host.store.taskFile(ctx.id)), 'reviewed-change.json');
-  const accepted = task.accepted_change?.id;
-  let previous: Snapshot | undefined;
+async function acceptedSnapshot(path: string, accepted?: string): Promise<Snapshot | undefined> {
   if (accepted) try {
-    previous = JSON.parse(await readFile(path, 'utf8'))?.[accepted];
+    const snapshot = JSON.parse(await readFile(path, 'utf8'))?.[accepted];
+    if (Array.isArray(snapshot?.files) && snapshot.id === accepted && hash(snapshot.files) === accepted) return snapshot;
   } catch (error) {
     if (!missing(error) && !(error instanceof SyntaxError)) throw error;
   }
+}
+
+async function resolvedDocText(repo: string, head: string, file: string, signal: AbortSignal) {
+  const object = `${head}:${file}`;
+  // Batch mode preserves the whole blob, including whitespace, and reports a deleted path separately.
+  const output = await git(repo, ['cat-file', '--batch', '-z'], signal, 20000, object + '\0');
+  if (output === `${object} missing\n`) {
+    await git(repo, ['rev-parse', '--verify', '--end-of-options', `${head}^{commit}`], signal);
+    return '';
+  }
+  const header = output.indexOf('\n');
+  const text = output.slice(header + 1, -1);
+  if (!/^[a-f0-9]+ blob \d+$/.test(output.slice(0, header)) || /[\0\uFFFD]/.test(text)) {
+    throw new Error(`Could not read ${file} as documentation text.`);
+  }
+  return text;
+}
+
+async function saveSnapshot(host: Host, ctx: Context, task: Task, snapshot?: Snapshot, docs?: string[]) {
+  const path = await safePath(dirname(await host.store.taskFile(ctx.id)), 'reviewed-change.json');
+  const accepted = task.accepted_change?.id;
+  const previous = await acceptedSnapshot(path, accepted).catch(error => {
+    if (!docs?.length) throw error;
+  });
   const reviewed_change = snapshot && { id: snapshot.id, head: snapshot.head };
   const since_accepted = accepted && accepted !== snapshot?.id ? previous && snapshot ? sinceAccepted(previous, snapshot) : [] : undefined;
   if (snapshot) await atomicWrite(path, JSON.stringify({ ...(previous && { [previous.id]: previous }), [snapshot.id]: snapshot }));
   await host.save(ctx, current => ({ ...current, reviewed_change, since_accepted, carry_acceptance: undefined }));
 }
 
-async function reviewChange(host: Host, ctx: Context, base?: string) {
+async function reviewChange(host: Host, ctx: Context, base?: string, docs?: string[]) {
   const task = await host.task(ctx);
   if (task.kind || task.feature_work) return { kept: false };
   base ??= task.merged_base ?? task.base;
   const signal = ctx.controller.signal;
   const snapshot = task.worktree && base ? await ownChange(task.worktree, base, signal).catch(() => undefined) : undefined;
   signal.throwIfAborted();
-  const kept = !!snapshot && task.accepted_change?.id === snapshot.id && canCarryAcceptance(task);
-  if (!kept) await saveSnapshot(host, ctx, task, snapshot);
-  return { kept, snapshot };
+  if (snapshot && canCarryAcceptance(task)) {
+    if (!docs?.length && task.accepted_change?.id === snapshot.id) return { kept: true, snapshot };
+    if (docs?.length && !task.low_risk && task.worktree && task.accepted_change) try {
+      const { worktree, accepted_change } = task;
+      const path = await safePath(dirname(await host.store.taskFile(ctx.id)), 'reviewed-change.json');
+      const before = await acceptedSnapshot(path, accepted_change.id);
+      const outsideDocs = ({ file }: FileChange) => !docs.includes(file);
+      const crossesDocs = ({ file, oldPath }: FileChange) => oldPath && docs.includes(file) !== docs.includes(oldPath);
+      if (before &&
+          !before.files.some(crossesDocs) && !snapshot.files.some(crossesDocs) &&
+          hash(before.files.filter(outsideDocs)) === hash(snapshot.files.filter(outsideDocs))) {
+        const comparison = new Map(sinceAccepted(before, snapshot).map(file => [file.file, file]));
+        const since_accepted = await Promise.all(docs.map(async file => {
+          const [acceptedText, landedText] = await Promise.all([resolvedDocText(worktree, accepted_change.head, file, signal),
+            resolvedDocText(worktree, snapshot.head, file, signal)]);
+          return {
+            ...(comparison.get(file) ?? { file, notes: ["The task's edit to this file is the same as when you accepted it."], removed: [], added: [] }),
+            resolved: { before: acceptedText, after: landedText },
+          };
+        }));
+        await host.save(ctx, current => ({ ...current, since_accepted }));
+        return { kept: true, snapshot };
+      }
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+  await saveSnapshot(host, ctx, task, snapshot, docs);
+  return { kept: false, snapshot };
 }
 
 export async function carry(host: Host, ctx: Context, stop?: string) {
@@ -158,8 +206,30 @@ export async function carry(host: Host, ctx: Context, stop?: string) {
   await host.move(ctx, 'ready');
 }
 
-export async function keepAcceptance(host: Host, ctx: Context, base: string) {
-  if (!(await reviewChange(host, ctx, base)).kept) return false;
-  await host.event(ctx.id, 'acceptance-kept', acceptanceKept);
+export async function keepAcceptance(host: Host, ctx: Context, base: string, branch: string, docs?: string[]) {
+  if (!(await reviewChange(host, ctx, base, docs)).kept) return false;
+  if (docs?.length) {
+    const text = `${docs.join(', ')} also changed on ${branch}; the conflict was resolved and your accept was kept.`;
+    const events = await host.store.readEvents(ctx.id);
+    const accepted = events.findLastIndex(event => event.data.action === 'accept');
+    if (!events.slice(accepted + 1).some(event => event.type === 'acceptance-kept' && event.text === text)) {
+      await host.event(ctx.id, 'acceptance-kept', text);
+    }
+  } else await host.event(ctx.id, 'acceptance-kept', acceptanceKept);
   return true;
+}
+
+export async function refreshResolvedDocs(host: Host, ctx: Context, task: Task) {
+  const { worktree, since_accepted } = task;
+  if (!worktree || !since_accepted?.some(entry => entry.resolved)) return;
+  const signal = ctx.controller.signal;
+  const head = await git(worktree, ['rev-parse', 'HEAD'], signal);
+  const comparison = await Promise.all(since_accepted.map(async entry => {
+    if (!entry.resolved) return entry;
+    const after = await resolvedDocText(worktree, head, entry.file, signal);
+    return after === entry.resolved.after ? entry : { ...entry, resolved: { ...entry.resolved, after } };
+  }));
+  if (comparison.some((entry, i) => entry !== since_accepted[i])) {
+    await host.save(ctx, current => ({ ...current, since_accepted: comparison }));
+  }
 }

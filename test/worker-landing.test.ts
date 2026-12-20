@@ -16,6 +16,7 @@ import { buildDetails } from '../src/server/builds.ts';
 import { reworkReport } from '../src/server/rework.ts';
 import { taskSummary } from '../src/server/task-summary.ts';
 import { stopActions } from '../src/ui/stop-actions.js';
+import { ownChange } from '../src/worker/acceptance.ts';
 import { fixture, until } from './worker-fixture.ts';
 
 for (const message of [
@@ -496,6 +497,89 @@ test('scenario: an accepted task whose own change is unchanged after a merge kee
   assert.ok(!afterAccept.some(event => event.data.to === 'ready'));
   assert.deepEqual(done.accepted_change, ready.reviewed_change);
   assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;');
+});
+
+for (const [name, file, conflict, expected, docs_folders, retryWithCodeChange, adjacentInsertions] of [
+  ['README', 'README.md', false, 'done', undefined],
+  ['configured documentation', 'guide/help.md', true, 'done', ['guide']],
+  ['code', 'answer.js', false, 'done', undefined],
+  ['conflicting README', 'README.md', true, 'done', undefined],
+  ['conflicting README insertions at the same spot', 'README.md', true, 'done', undefined, false, true],
+  ['conflicting README followed by a clean code merge on push retry', 'README.md', true, 'done', undefined, true],
+  ['conflicting README and code', 'README.md', true, 'ready', undefined],
+  ['conflicting README with failing checks', 'README.md', true, 'stuck', undefined],
+] as const) test(`scenario: landing with newer changes in the same file: ${name}`, async t => {
+  const f = await fixture(t, 'Keep both changes merge-docs-fixture');
+  if (conflict) f.git('config', 'merge.conflictStyle', 'zdiff3');
+  const remote = join(f.root, 'remote.git');
+  const original = ['// Task section', ...Array.from({ length: 8 }, (_, i) => '// Context ' + i), '// Base section'].join('\n') + '\n';
+  const mixed = expected === 'ready';
+  await mkdir(dirname(join(f.repo, file)), { recursive: true });
+  await writeFile(join(f.repo, file), original);
+  if (retryWithCodeChange) await writeFile(join(f.repo, 'answer.js'), original);
+  if (mixed) await writeFile(join(f.repo, 'changelog.ts'), original);
+  f.git('add', '.'); f.git('commit', '-qm', 'Add sections');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  const combined = `grep -q "Changed by task" "${file}" && grep -q "Changed on main" "${file}"`;
+  const checks = retryWithCodeChange ? `${combined} && git -C "${f.repo}" push -q origin main` : combined;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), docs_folders: docs_folders && [...docs_folders],
+    checks: [expected === 'stuck' ? `if ${combined}; then echo "FAIL ${file}"; exit 1; fi` : checks] });
+  const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  const acceptedText = original.replace('Task section', adjacentInsertions ? 'Task section\n// Changed by task' : 'Changed by task');
+  await writeFile(join(worktree, file), acceptedText);
+  if (mixed) await writeFile(join(worktree, 'changelog.ts'), original.replace('Task section', 'Changed by task'));
+  const taskCode = retryWithCodeChange ? original.replace('Task section', 'Changed by task') : 'export const answer = 42;\n';
+  if (file !== 'answer.js') await writeFile(join(worktree, 'answer.js'), taskCode);
+  f.git('-C', worktree, 'commit', '-qam', 'Task edits its section');
+  const snapshot = await ownChange(worktree, base, new AbortController().signal);
+  const { id, head } = snapshot;
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id, head } }));
+  await writeFile(join(dirname(await f.store.taskFile(f.task.id)), 'reviewed-change.json'), JSON.stringify({ [id]: snapshot }));
+  await writeFile(join(f.repo, file), original.replace(conflict ? 'Task section' : 'Base section',
+    adjacentInsertions ? 'Task section\n// Changed on main' : 'Changed on main'));
+  if (mixed) await writeFile(join(f.repo, 'changelog.ts'), original.replace('Task section', 'Changed on main'));
+  f.git('commit', '-qam', 'Newer work on main'); f.git('push', '-q');
+  const upstream = f.git('rev-parse', 'HEAD');
+  // Like the task edit, this is on answer.js, inside the three-line diff context but on a different line.
+  if (retryWithCodeChange) {
+    await writeFile(join(f.repo, 'answer.js'), original.replace('Context 2', 'Changed on main'));
+    await writeFile(join(f.repo, file), original.replace('Task section', 'Changed on main').replace('Base section', 'Edited during push retry'));
+    f.git('commit', '-qam', 'Concurrent code and documentation edits');
+  }
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  const result = await f.state(expected, 15000);
+  const events = await f.store.readEvents(f.task.id);
+  const kept = events.filter(event => event.type === 'acceptance-kept');
+  if (expected === 'done') {
+    assert.deepEqual(result.accepted_change, { id, head });
+    assert.ok(!events.some(event => event.data.to === 'ready'));
+    const landed = f.git('--git-dir', remote, 'show', `main:${file}`);
+    assert.match(landed, /Changed by task/);
+    assert.match(landed, /Changed on main/);
+    if (conflict) {
+      assert.ok(events.some(event => event.type === 'check-passed'));
+      assert.deepEqual(kept.map(event => event.text), [`${file} also changed on main; the conflict was resolved and your accept was kept.`]);
+      assert.deepEqual(result.landing?.docs_resolved, [file]);
+      assert.deepEqual(result.since_accepted, [{ file,
+        ...(adjacentInsertions ? { notes: ["The task's edited lines are the same. Their surrounding lines or location changed."], removed: [], added: [] }
+          : { removed: ['-// Task section', '+// Changed by task'], added: ['+// Changed by task'] }),
+        resolved: { before: acceptedText, after: landed + '\n' },
+      }]);
+      assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'),
+        (retryWithCodeChange ? taskCode.replace('Context 2', 'Changed on main') : taskCode).trimEnd());
+      if (retryWithCodeChange) {
+        assert.match(landed, /Edited during push retry/);
+        assert.deepEqual(events.filter(event => event.type === 'landing-retry').map(event => event.data.hiccup), ['push-moved']);
+      }
+    } else assert.deepEqual(kept, []);
+  } else {
+    assert.deepEqual(kept, []);
+    assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
+    assert.match(result.needs_you_reason, expected === 'ready' ? /accept again to land it/ : /checks failed/i);
+  }
 });
 
 test('scenario: a Jest failure after a merge gets a landing fix and names the test if the fix fails', async t => {
