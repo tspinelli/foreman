@@ -1,8 +1,9 @@
+import { boardNotices } from "./notice-row.js";
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, boardStopAdvice, paintNav, finishedRow, bind, go } from "./app.js";
 import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
 import { needsRow, snoozed } from "./needs-row.js";
-import { api, esc, friendlyTime, md, section, deepReviewLabel } from "./view-helpers.js";
+import { api, esc, section, deepReviewLabel } from "./view-helpers.js";
 import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
@@ -137,15 +138,19 @@ export const home = {
         finally { this.recentBusy = false; this.paint(); }
       };
       document.querySelectorAll("[data-dismiss-task-notice]").forEach(b => bind(b, "click", async () => {
+        const status = b.closest(".needs-row").querySelector("[role=alert]");
+        status.textContent = "";
         try {
           await api(`/api/task-notices/${b.dataset.dismissTaskNotice}/dismiss`, { method: "POST" });
           store.overview = await api("/api/overview");
-          this.paint();
-        } catch (error) { alert(error.message); }
+          this.paint(true);
+        } catch (error) { status.textContent = error.message; }
       }));
       document.querySelectorAll("[data-create-notice]").forEach(b => bind(b, "click", async () => {
+        const status = b.closest(".needs-row").querySelector("[role=alert]");
+        status.textContent = "";
         try { const result = await api(`/api/task-notices/${b.dataset.createNotice}`, { method: "POST" }); go("/t/" + result.task); }
-        catch (error) { alert(error.message); }
+        catch (error) { status.textContent = error.message; }
       }));
       host.querySelectorAll("[data-upgrade-test]").forEach(button => bind(button, "click", () => testUpgrade(button)));
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
@@ -199,16 +204,6 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
-function noticeHistory(notices, esc) {
-  if (!notices.length) return "";
-  const sorted = [...notices].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  const rows = items => `<ul class="rows">${items.map(n => `<li><details class="adv" data-key="${esc(n.id)}">
-    <summary>${esc(n.input.title)} <span class="state">${n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
-    <div class="prose">${md(n.input.request)}</div>${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</details></li>`).join("")}</ul>`;
-  return `<details class="adv card"><summary>Notice history</summary>${rows(sorted.slice(0, 10))}
-    ${sorted.length > 10 ? `<details class="adv"><summary>Show older</summary>${rows(sorted.slice(10))}</details>` : ""}</details>`;
-}
-
 export function boardSections(o, { esc, pdot, projectName, activity }, now = Date.now()) {
   const href = t => esc(t.href || "/t/" + encodeURIComponent(t.id));
   const project = id => pdot(id) + esc(projectName(id));
@@ -248,14 +243,13 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
       <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
+  const notices = boardNotices(o.task_notices || []);
   return `<h1>Board</h1>
     <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
-      ${(o.task_notices || []).filter(n => !n.task && !n.dismissed).map(n => `<details class="adv">
-        <summary>${esc(n.input.title)}</summary><div class="prose">${md(n.input.request)}</div><p class="hint">${n.sync ? "Create a task starts the feature update." : "Create a task files this in the backlog."} Nothing starts until you choose Create a task.</p>
-        <button class="quiet" data-create-notice="${esc(n.id)}">Create a task</button> <button class="quiet" data-dismiss-task-notice="${esc(n.id)}">Dismiss</button></details>`).join("")}
-      ${awake.length ? grouped : o.task_notices?.some(n => !n.task && !n.dismissed) ? ""
-        : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</section>
-    ${noticeHistory(o.task_notices || [], esc)}
+      <div class="stack">${notices.waiting}
+      ${awake.length ? grouped : notices.waiting ? ""
+        : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</div></section>
+    ${notices.suggestions}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}

@@ -175,7 +175,14 @@ class Element extends EventTarget {
   }
   focus = noop;
   getBoundingClientRect() { return { top: 0, bottom: 0, width: 0, height: 0 }; }
-  getContext() { return { fillStyle: '#000000', fillRect: noop, createRadialGradient: () => ({ addColorStop: noop }) }; }
+  getContext() {
+    return {
+      fillStyle: '#000000', fillRect: noop, createRadialGradient: () => ({ addColorStop: noop }),
+      setTransform: noop, clearRect: noop, beginPath: noop, closePath: noop, moveTo: noop,
+      lineTo: noop, quadraticCurveTo: noop, arc: noop, roundRect: noop, fill: noop,
+      stroke: noop, setLineDash: noop, fillText: noop, measureText: (text: string) => ({ width: text.length * 7 }),
+    };
+  }
 }
 
 test('every UI page opens with demo data', { timeout: 15_000 }, async t => {

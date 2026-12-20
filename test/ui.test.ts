@@ -33,6 +33,7 @@ import { needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
+import { boardNotices } from '../src/ui/notice-row.js';
 import { testUpgrade, upgradeNotices } from '../src/ui/upgrade-notice.js';
 
 test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
@@ -1195,7 +1196,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { md, friendlyTime, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
+  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { boardNotices, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
 }
 
 test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
@@ -1203,12 +1204,79 @@ test('board notice paragraphs escape HTML and link evidence to tasks', async () 
   const request = 'Cause\n<em>stop</em>\n\nEvidence\n- [foreman-0634](/t/foreman-0634)\n\nSmallest fix\nRetry';
   const html = boardSections({ needs_you: [], running: [], task_notices: [{ id: 'n', at: '2026-12-19T01:23:45Z', input: { title: 'Fix', request } }] }, { esc });
   assert.ok(html.includes(friendlyTime('2026-12-19T01:23:45Z')) && !html.includes('T01:23:45Z'));
-  assert.match(html, /<li><details class="adv" data-key="n">/);
+  assert.match(html, /<li class="needs-row" data-key="open-notice-n">[\s\S]*?<details class="adv"><summary>Technical detail<\/summary>/);
   assert.match(md('Failed in src/ui/page-board.js'), /<code class="file">src\/ui\/page-board.js<\/code>/);
   const card = html.split('data-create-notice')[0];
   assert.ok(card.includes('<h4>Cause</h4><p>&lt;em&gt;stop&lt;/em&gt;</p><h4>Evidence</h4>'));
   assert.ok(card.includes('<a href="/t/foreman-0634">foreman-0634</a>'));
   assert.ok(card.includes('<h4>Smallest fix</h4><p>Retry</p>'));
+});
+
+const boardNotice = (id: string, title: string, links?: string[]) => ({
+  id, at: '2026-12-19T01:23:45Z', input: { title, request: 'Evidence', links },
+});
+
+test('board notices use a plain title and reason for each kind', () => {
+  const cases = [
+    ['Systemic fix: retries', '5 events in the last seven local days, compared with 2', 'Foreman tasks keep hitting: retries', 'Foreman saw 5 events this week and 2 the week before.'],
+    ['Tighten quick-change limits for Demo', '2 of 4 quick changes reopened', 'Quick changes in Demo keep reopening', '2 of 4 quick changes reopened on the same problem.'],
+    ['Nightly tests failed', 'not ok 1 first\nnot ok 2 second', 'Nightly tests: 2 failing', '2 tests failed in the full suite.'],
+    ['Update feature', '', 'feature has new changes to bring in', 'The feature branch has new changes to bring in.'],
+    ['Review item', '', 'Review item', 'A reviewer suggested this follow-up.'],
+    ['Foreman could not verify the update', '', 'Foreman could not verify the update', 'The Foreman update is waiting on the start-up check.'],
+    ['Nightly tests failed', '', 'Nightly tests failed', 'The full test suite reported failures.'],
+  ];
+  for (const [title, request, plain, reason] of cases) {
+    const notice = boardNotice('n', title, title === 'Review item' ? ['demo-1'] : []);
+    notice.input.request = request;
+    const { waiting, suggestions } = boardNotices([{ ...notice, sync: title === 'Update feature' }]);
+    assert.ok((waiting || suggestions).includes(`>${plain}</strong><p class="hint">${reason}</p>`));
+  }
+  const history = boardNotices([{ ...boardNotice('n', 'Earlier'), dismissed: true }]).suggestions;
+  assert.match(history, /Suggestions from Foreman<\/summary>/);
+  assert.match(history, /<p class="empty">No open suggestions\.<\/p>/);
+});
+
+test('dismissing a board notice repaints at once', async () => {
+  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
+  const handler = source.split('querySelectorAll("[data-dismiss-task-notice]")')[1].split('} catch')[0];
+  assert.match(handler, /this\.paint\(true\)/);
+});
+
+test('open suggestions add nothing to the Board number', async () => {
+  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
+  const boardWaiting = runInNewContext(source.slice(source.indexOf('function boardWaiting'), source.indexOf('const duration')) + '\nboardWaiting');
+  assert.equal(boardWaiting({ needs_you: [], running: [], task_notices: [boardNotice('n', 'Suggestion')] }).length, 0);
+});
+
+test('board groups review follow-ups by their first linked task', () => {
+  const { suggestions } = boardNotices([
+    boardNotice('a', 'First', ['foreman-0001']),
+    boardNotice('b', 'Second', ['foreman-0001']),
+    boardNotice('c', 'Third', ['foreman-0002']),
+  ]);
+  assert.match(suggestions, /<summary>2 small follow-ups from the review of foreman-0001<\/summary>[\s\S]*data-create-notice="a"[\s\S]*data-create-notice="b"[\s\S]*<\/details><\/li><li class="needs-row" data-key="open-notice-c"/);
+});
+
+test('board shows the empty Needs you line with only suggestions open', async () => {
+  const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  const html = board({ needs_you: [], running: [], task_notices: [boardNotice('n', 'Nightly tests failed')] }, { esc });
+  const [waiting, suggestions] = html.split('data-key="board-suggestions"');
+  assert.match(waiting, /Nothing is waiting for you/);
+  assert.doesNotMatch(waiting, /Nightly tests failed/);
+  assert.match(suggestions, /Suggestions from Foreman <span class="hint">1<\/span>[\s\S]*Nightly tests failed/);
+});
+
+test('board keeps a feature update in Needs you with its start action', async () => {
+  const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  const html = board({ needs_you: [], running: [], task_notices: [{ ...boardNotice('sync', 'Update feature'), sync: {} }] }, { esc });
+  const [waiting] = html.split('data-key="board-suggestions"');
+  assert.match(waiting, /data-key="needs-you"[\s\S]*data-create-notice="sync">Start the update/);
+  assert.doesNotMatch(waiting, /Nothing is waiting for you/);
+});
+
+test('board omits the suggestions card when there are no notices', () => {
+  assert.equal(boardNotices([]).suggestions, '');
 });
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
@@ -2588,7 +2656,7 @@ test('notice history keeps the newest ten collapsed rows above Show older', asyn
     id: 'notice-' + i, at: new Date(Date.UTC(2026, 11, i + 1)).toISOString(), dismissed: true,
     input: { title: 'Finding ' + i, request: 'Evidence: example' },
   }));
-  const history = board({ needs_you: [], running: [], task_notices: notices }, { esc }).split('Notice history</summary>')[1];
+  const history = board({ needs_you: [], running: [], task_notices: notices }, { esc }).split('Earlier suggestions</summary>')[1];
   const [recent, older] = history.split('Show older</summary>');
   assert.deepEqual([...recent.matchAll(/<details class="adv" data-key="notice-(\d+)">/g)].map(m => Number(m[1])), [10,9,8,7,6,5,4,3,2,1]);
   assert.ok(recent.includes(friendlyTime(notices[10].at)));

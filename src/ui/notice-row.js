@@ -1,0 +1,71 @@
+import { esc, friendlyTime, md } from "./view-helpers.js";
+
+function noticeHistory(notices, esc) {
+  if (!notices.length) return "";
+  const sorted = [...notices].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const rows = items => `<ul class="rows">${items.map(n => `<li><details class="adv" data-key="${esc(n.id)}">
+    <summary>${esc(n.input.title)} <span class="state">${n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
+    <div class="prose">${md(n.input.request)}</div>${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</details></li>`).join("")}</ul>`;
+  return `<details class="adv"><summary>Earlier suggestions</summary>${rows(sorted.slice(0, 10))}
+    ${sorted.length > 10 ? `<details class="adv"><summary>Show older</summary>${rows(sorted.slice(10))}</details>` : ""}</details>`;
+}
+
+function noticeCopy({ input: { title, request, links }, sync }) {
+  if (sync) return [title.replace(/^Update (.+)$/, "$1 has new changes to bring in"), "The feature branch has new changes to bring in."];
+  if (title.startsWith("Systemic fix: ")) {
+    const count = request.match(/(\d+) events in the last seven local days, compared with (\d+)/);
+    return [`Foreman tasks keep hitting: ${title.slice("Systemic fix: ".length)}`, count ? `Foreman saw ${count[1]} events this week and ${count[2]} the week before.` : "Foreman found a recurring problem."];
+  }
+  if (title.startsWith("Tighten quick-change limits for ")) {
+    const count = request.match(/(\d+) of (\d+) quick changes reopened/);
+    return [`Quick changes in ${title.slice("Tighten quick-change limits for ".length)} keep reopening`, count ? `${count[1]} of ${count[2]} quick changes reopened on the same problem.` : "Quick changes reopened on the same problem."];
+  }
+  if (title.endsWith(" tests failed")) {
+    const count = request.match(/^not ok \d+/gm)?.length;
+    if (count) return [title.replace(/ tests failed$/, ` tests: ${count} failing`), `${count} ${count === 1 ? "test" : "tests"} failed in the full suite.`];
+    return [title, "The full test suite reported failures."];
+  }
+  if (waitsForOwner({ input: { title } })) return [title, "The Foreman update is waiting on the start-up check."];
+  if (links?.[0]) return [title, "A reviewer suggested this follow-up."];
+  return [title, "Foreman found something to check."];
+}
+
+function noticeRow(notice) {
+  const [title, reason] = noticeCopy(notice);
+  const failed = notice.input.title.endsWith(" tests failed") && waitsForOwner(notice);
+  return `<li class="needs-row" data-key="open-notice-${esc(notice.id)}"><div>
+    <strong${failed ? ' class="board-failed"' : ""}>${esc(title)}</strong><p class="hint">${esc(reason)}</p>
+    <details class="adv"><summary>Technical detail</summary><div class="prose">${md(notice.input.request)}</div></details>
+    <p class="hint" role="alert"></p></div>
+    <span class="hint">Found ${esc(friendlyTime(notice.at))}</span>
+    <div class="meta"><button type="button" class="primary" data-create-notice="${esc(notice.id)}">${notice.sync ? "Start the update" : "Add to backlog"}</button>
+    <button type="button" class="quiet" data-dismiss-task-notice="${esc(notice.id)}">Dismiss</button></div></li>`;
+}
+
+function waitsForOwner(notice) {
+  return notice.sync || [
+    "Pre-release tests failed",
+    "Foreman could not verify the update",
+    "The start-up port is already in use",
+    "The executable needed for the start-up check could not be found",
+  ].includes(notice.input.title);
+}
+
+export function boardNotices(notices) {
+  const open = notices.filter(n => !n.task && !n.dismissed);
+  const waiting = open.filter(waitsForOwner);
+  const suggestions = open.filter(n => !waitsForOwner(n));
+  const groups = Map.groupBy(suggestions, n => n.input.links?.[0] || n);
+  const list = items => items.length ? `<ul class="rows">${items.join("")}</ul>` : "";
+  return {
+    waiting: list(waiting.map(noticeRow)),
+    suggestions: notices.length ? `<details class="adv card" data-key="board-suggestions">
+      <summary>Suggestions from Foreman${suggestions.length ? ` <span class="hint">${suggestions.length}</span>` : ""}</summary>
+      <p class="hint">Nothing starts until you add it and start it.</p>
+      ${!suggestions.length ? '<p class="empty">No open suggestions.</p>' : ""}
+      ${list([...groups].map(([key, items]) => typeof key === "string" && items.length > 1
+        ? `<li><details class="adv" data-key="notice-review-${esc(key)}"><summary>${items.length} small follow-ups from the review of ${esc(key)}</summary>${list(items.map(noticeRow))}</details></li>`
+        : noticeRow(items[0])))}
+      ${noticeHistory(notices, esc)}</details>` : "",
+  };
+}
