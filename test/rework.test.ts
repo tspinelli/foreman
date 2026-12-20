@@ -38,17 +38,17 @@ test('December 19 dismissed systemic fixes return once only for newer evidence o
   const { store } = await fixture(t);
   const at = (time: string) => `2026-12-19T${time}:00.000Z`;
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at('23:45')) });
-  const task = await store.createTask('trial', { title: 'Repeated stops', request: '' });
+  const tasks = await Promise.all(['First', 'Second', 'Third'].map(title => store.createTask('trial', { title, request: '' })));
   const merge = 'The checks failed after merging newer work: tests';
   const finish = "Couldn't finish the task: stopped";
-  const event = (text: string, time: string) => store.appendEvent(task.id, { t: at(time), type: 'stuck', text, data: {} });
+  const event = (text: string, time: string, index = 0) => store.appendEvent(tasks[index].id, { t: at(time), type: 'stuck', text, data: {} });
   const rows = [[merge, '262aa3db', '21:34'], [finish, '1e6e1484', '05:23']].flatMap(([text, finding, first]) =>
     ['23:43', '22:42', first].map(time => ({
       id: finding + time, finding, project: 'trial', at: at(time), dismissed: time !== '23:43',
       input: { title: 'Systemic fix: ' + stuckReason(text).label, request: text },
     })));
   await writeFile(await store.path('task-notices.json'), JSON.stringify(rows));
-  for (const text of [merge, finish]) for (const time of ['04:00', '05:00', '23:44']) await event(text, time);
+  for (const text of [merge, finish]) for (const [i, time] of ['04:00', '05:00', '06:00', '07:00', '23:44'].entries()) await event(text, time, i % 3);
   for (const row of rows) if (!row.dismissed) await acceptNotice(store, row.id, true);
   const detect = () => proposeStuckFixes(store, 'trial', new Date(at('23:50')));
   await detect();
@@ -60,6 +60,43 @@ test('December 19 dismissed systemic fixes return once only for newer evidence o
   assert.equal(notices.length, 7);
   assert.equal(notices[0].input.title, rows[0].input.title);
   assert.ok(!notices[0].dismissed && !notices[0].task);
+});
+
+test('systemic fixes require rising counts across three tasks and fresh evidence after a finished fix', async t => {
+  const { store } = await fixture(t);
+  const now = new Date(2026, 11, 20, 12);
+  t.mock.timers.enable({ apis: ['Date'], now: +now });
+  const tasks = await Promise.all(['First', 'Second', 'Third'].map(title => store.createTask('trial', { title, request: '' })));
+  const add = async (text: string, day: number, count: number, spread = 3) => {
+    for (let i = 0; i < count; i++) await store.appendEvent(tasks[i % spread].id, {
+      t: new Date(2026, 11, day, 10).toISOString(), type: 'stuck', text, data: {},
+    });
+  };
+  const push = 'The push was rejected: main moved';
+  const merge = "Couldn't merge: the latest main changed the same lines";
+  for (const [text, current, previous] of [
+    ["Couldn't finish the task: stopped", 4, 12],
+    ['The checks failed after merging newer work: tests', 3, 6],
+    [push, 5, 6],
+  ] as const) {
+    await add(text, 10, previous);
+    await add(text, 18, current);
+  }
+  await add(merge, 18, 5, 2);
+  await proposeStuckFixes(store, 'trial', now);
+  assert.deepEqual(await taskNotices(store), []);
+
+  const fix = await store.createTask('trial', { title: 'Systemic fix: ' + stuckReason(merge).label, request: '' });
+  await store.updateTask(fix.id, task => ({ ...task, created: new Date(2026, 11, 1).toISOString(), state: 'done' }));
+  await add(merge, 19, 3);
+  await proposeStuckFixes(store, 'trial', now);
+  assert.deepEqual(await taskNotices(store), []);
+
+  await add(merge, 21, 1);
+  await proposeStuckFixes(store, 'trial', new Date(2026, 11, 21, 12));
+  const notices = await taskNotices(store);
+  assert.deepEqual(notices.map(row => row.input.title), [fix.title]);
+  for (const task of tasks) assert.ok(notices[0].input.request.includes(`(/t/${task.id}) (trial)`));
 });
 
 test('rework compares local periods and drafts one open backlog fix per recurring reason', async t => {
@@ -95,6 +132,9 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   assert.deepEqual(reviews.reviews_by_independence, { 'other-provider': 0, 'other-model': 1, 'fresh-session': 0 });
   assert.deepEqual(report.reasons.map(r => [r.key, r.count, r.previous]), [['push', 3, 0], ['merge', 2, 0], ['proposals', 0, 1]]);
   assert.deepEqual(report.worst.map(r => r.id), [a.id, b.id]);
+  const c = await store.createTask('trial', { title: 'Third', request: '' });
+  await store.appendEvent(b.id, event(21, 'stuck', merge));
+  for (const text of [merge, merge, push, push]) await store.appendEvent(c.id, event(21, 'stuck', text));
   await proposeStuckFixes(store, 'trial', now);
   await proposeStuckFixes(store, 'trial', now);
   const drafts = (await taskNotices(store)).map(row => row.input);
@@ -104,7 +144,7 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   const acceptedNotice = await acceptNotice(store, (await taskNotices(store))[0].id);
   await store.updateTask(acceptedNotice.task, task => ({ ...task, created: now.toISOString(), state: 'cancelled' }));
   await proposeStuckFixes(store, 'trial', new Date(+now + 3600000));
-  assert.equal((await store.listTasks('trial')).length, 3);
+  assert.equal((await store.listTasks('trial')).length, 4);
 });
 
 test('systemic fixes skip prepared sensitive merges and still track missing proposals', async t => {
@@ -119,6 +159,10 @@ test('systemic fixes skip prepared sensitive merges and still track missing prop
   for (const row of events) await store.appendEvent(task.id, row);
   const report = reworkReport([{ task, events }], +now, +now, 7, new Map());
   assert.equal(report.reasons.find(reason => reason.key === 'merge-sensitive')?.count, 5);
+  for (const title of ['Second', 'Third']) {
+    const other = await store.createTask('trial', { title, request: '' });
+    await store.appendEvent(other.id, event(unavailable));
+  }
   await proposeStuckFixes(store, 'trial', now);
   assert.equal((await taskNotices(store)).length, 0);
 
@@ -127,7 +171,7 @@ test('systemic fixes skip prepared sensitive merges and still track missing prop
   const drafts = (await taskNotices(store)).map(row => row.input);
   assert.equal(drafts.length, 1);
   assert.ok(drafts[0].request.includes(unavailable));
-  assert.match(drafts[0].request, /3 events in the last seven local days/);
+  assert.match(drafts[0].request, /5 events in the last seven local days/);
   assert.ok(!drafts[0].request.includes(prepared));
 });
 

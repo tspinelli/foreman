@@ -266,16 +266,20 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
   const evidence = new Map<string, Evidence[]>();
   const newest = new Map<string, number>();
   const report = reworkReport(history, +start, +now, 7, new Map(), evidence, newest);
+  const projects = new Map(tasks.map(task => [task.id, task.project]));
   const coveredTitles = new Set(tasks.filter(t => t.project === self &&
     (!['done', 'cancelled'].includes(t.state) || Date.parse(t.created) >= +start)).map(t => t.title.toLowerCase()));
   for (const reason of report.reasons) {
     const rows = evidence.get(reason.key) ?? [];
-    if (reason.count < 3 && !rows.some(row => row.total >= 3)) continue;
+    if (reason.count < 5 || reason.count <= (reason.previous ?? 0) || rows.length < 3) continue;
     const title = 'Systemic fix: ' + reason.label;
     if (coveredTitles.has(title.toLowerCase())) continue;
-    const links = rows.sort((a,b) => b.total - a.total).slice(0, 10).map(r => `- [${r.id}](/t/${r.id}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
+    const newestEvent = newest.get(reason.key)!;
+    if (tasks.some(t => t.project === self && t.state === 'done' && t.title.toLowerCase() === title.toLowerCase()
+      && Date.parse(t.updated) >= newestEvent)) continue;
+    const links = rows.sort((a,b) => b.total - a.total).slice(0, 10).map(r => `- [${r.id}](/t/${r.id}) (${projects.get(r.id)}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
     const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
-    await postNotice(store, self, { title, request, backlog: true }, title, undefined, newest.get(reason.key));
+    await postNotice(store, self, { title, request, backlog: true }, title, undefined, newestEvent);
     coveredTitles.add(title.toLowerCase());
   }
 }
