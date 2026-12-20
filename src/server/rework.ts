@@ -42,6 +42,7 @@ function quickOutcomes(history: History[], since: number, until: number, strict 
       fixes.set(key, rows);
     }
   }
+  let newestReopen = 0;
   let tasks = 0, left = 0, reopened = 0, undone = 0, affected = 0, others = 0, otherAffected = 0;
   for (const { task, events } of history) {
     if (task.kind || task.reverts || task.proposal_id) continue;
@@ -53,9 +54,17 @@ function quickOutcomes(history: History[], since: number, until: number, strict 
     const at = Date.parse(ready.t);
     if (at < since || at > until) continue;
     const words = new Set(strict ? symptomWords(`${task.title} ${task.request}`) : []);
-    const again = events.some(e => e.type === 'queued' && e.data.from === 'ready' && Date.parse(e.t) <= until
-      && (!strict || sameSymptom(e.data.note ?? (e.text === 'Queued the task with your requested changes.' ? '' : e.text), words)))
-      || Boolean(fixes.get(strict ? task.id : task.project + '/' + task.title)?.some(fix => fix.created > at && (!strict || sameSymptom(fix.note, words))));
+    let lastReopen = -Infinity;
+    for (const e of events) {
+      if (e.type === 'queued' && e.data.from === 'ready' && Date.parse(e.t) <= until
+          && (!strict || sameSymptom(e.data.note ?? (e.text === 'Queued the task with your requested changes.' ? '' : e.text), words))) {
+        lastReopen = Math.max(lastReopen, Date.parse(e.t));
+      }
+    }
+    for (const fix of fixes.get(strict ? task.id : task.project + '/' + task.title) ?? []) {
+      if (fix.created > at && (!strict || sameSymptom(fix.note, words))) lastReopen = Math.max(lastReopen, fix.created);
+    }
+    const again = lastReopen > -Infinity;
     const undo = events.find(e => e.type === 'undone');
     const reverted = Boolean(task.undone && (!undo || Date.parse(undo.t) <= until));
     const needsRework = again || (!strict && reverted);
@@ -65,7 +74,7 @@ function quickOutcomes(history: History[], since: number, until: number, strict 
       continue;
     }
     tasks++;
-    if (again) reopened++;
+    if (again) { reopened++; newestReopen = Math.max(newestReopen, lastReopen); }
     if (reverted) undone++;
     if (needsRework) affected++;
     if (strict && task.change_size && (again || !reverted)) sizes[again ? 'affected' : 'held'].push(task.change_size);
@@ -74,11 +83,11 @@ function quickOutcomes(history: History[], since: number, until: number, strict 
     if (start <= at) durations.push((at - start) / 60000);
     if (created <= start && start <= at) queues.push((start - created) / 60000);
   }
-  return { tasks, left, reopened, undone, affected, sizes, other_reopen_rate: others ? otherAffected / others : null,
+  return { tasks, left, reopened, undone, affected, sizes, newestReopen, other_reopen_rate: others ? otherAffected / others : null,
     median_start_to_ready_minutes: median(durations), median_queue_minutes: median(queues) };
 }
 
-export function reworkReport(history: History[], since: number, until: number, days: number, gates: Map<string, number>, evidence?: Map<string, Evidence[]>) {
+export function reworkReport(history: History[], since: number, until: number, days: number, gates: Map<string, number>, evidence?: Map<string, Evidence[]>, newest?: Map<string, number>) {
   const prior = new Date(since);
   prior.setDate(prior.getDate() - days);
   const reasons = new Map<string, Reason>(), hours: number[] = [];
@@ -191,6 +200,7 @@ export function reworkReport(history: History[], since: number, until: number, d
       const row = reasons.get(key) ?? { key, label, count: 0, previous: days ? 0 : null, example: e.text };
       reasons.set(key, row);
       if (current) {
+        newest?.set(key, Math.max(newest.get(key) ?? 0, time));
         if (!row.count) row.example = e.text;
         row.count++;
         if (loadRelated) {
@@ -224,7 +234,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
   overlap.held_minutes = Math.round(overlap.held_minutes);
-  const { affected, sizes, ...fast_lane } = quickOutcomes(history, since, until);
+  const { affected, sizes, newestReopen, ...fast_lane } = quickOutcomes(history, since, until);
   return { review_counts, fast_lane, overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     hiccup_weeks: [...hiccupWeeks.values()].sort((a, b) => b.week.localeCompare(a.week)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
@@ -254,7 +264,8 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
         stuckReason(event.text).key === 'merge-sensitive')),
   })));
   const evidence = new Map<string, Evidence[]>();
-  const report = reworkReport(history, +start, +now, 7, new Map(), evidence);
+  const newest = new Map<string, number>();
+  const report = reworkReport(history, +start, +now, 7, new Map(), evidence, newest);
   const coveredTitles = new Set(tasks.filter(t => t.project === self &&
     (!['done', 'cancelled'].includes(t.state) || Date.parse(t.created) >= +start)).map(t => t.title.toLowerCase()));
   for (const reason of report.reasons) {
@@ -264,7 +275,7 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
     if (coveredTitles.has(title.toLowerCase())) continue;
     const links = rows.sort((a,b) => b.total - a.total).slice(0, 10).map(r => `- [${r.id}](/t/${r.id}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
     const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
-    await postNotice(store, self, { title, request, backlog: true }, title + Math.floor(+now / (7 * 86400000)));
+    await postNotice(store, self, { title, request, backlog: true }, title, undefined, newest.get(reason.key));
     coveredTitles.add(title.toLowerCase());
   }
 }
@@ -295,7 +306,7 @@ export async function proposeLaneTightening(store: ForemanStore, self: string, n
       `The ${held.length} that held averaged ${heldLines.toFixed(1)} lines and ${average(held, 'files').toFixed(1)} files.`,
       `Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`,
     ].join(' ');
-    await postNotice(store, self, { title, request, backlog: true, lane: 'full' }, title + Math.floor(+now / (7 * 86400000)));
+    await postNotice(store, self, { title, request, backlog: true, lane: 'full' }, title, undefined, r.newestReopen);
   }
 }
 

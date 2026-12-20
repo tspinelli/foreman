@@ -16,6 +16,7 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
       const signal = AbortSignal.timeout(10000);
       const { name } = await resolveBase(project.repo, signal, project.base);
       const base = await featureHead(project.repo, name, signal);
+      let baseTime: number | undefined;
       for (const feature of features) {
         const branch = feature.branch;
         const current = tasks.filter(task => task.project === project.id);
@@ -27,7 +28,8 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
         const input = { title: 'Update ' + feature.name, request: 'Merge the latest ' + name + ' into ' + branch + ' and run the full checks.' };
         const sync = { branch, tip, worktrees: worktreeRoot(settings) };
         if (await isSelfRepo(project.repo)) {
-          await postNotice(store, project.id, input, branch + tip, sync);
+          baseTime ??= Number(await git(project.repo, ['show', '-s', '--format=%ct', base], signal)) * 1000;
+          await postNotice(store, project.id, input, branch + tip, sync, baseTime);
           continue;
         }
         await store.createTask(project.id, input, task => prepareSync(task, sync));

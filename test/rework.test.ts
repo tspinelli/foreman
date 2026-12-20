@@ -1,5 +1,6 @@
 import { acceptNotice, postNotice, taskNotices } from '../src/core/task-notices.ts';
 import test from 'node:test';
+import { writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { fixture } from './context-fixture.ts';
 import { circling, stuckReason } from '../src/core/stuck-reasons.ts';
@@ -10,19 +11,55 @@ import { insightsHtml } from '../src/ui/insights.js';
 
 test('a recurring finding gets one fresh notice after dismissal or task creation', async t => {
   const { store } = await fixture(t);
-  const post = () => postNotice(store, 'trial', { title: 'Repeated failure', request: 'Evidence', backlog: true });
+  let newest = Date.now();
+  const post = () => postNotice(store, 'trial', { title: 'Repeated failure', request: 'Evidence', backlog: true }, undefined, undefined, newest);
   await post();
   const [first] = await taskNotices(store);
   await acceptNotice(store, first.id, true);
   await post();
+  assert.equal((await taskNotices(store)).length, 1);
+  newest = Date.now() + 1;
+  await post();
   const [second] = await taskNotices(store);
   const filed = await acceptNotice(store, second.id);
+  newest = Date.parse((await taskNotices(store))[0].dismissed_at!);
+  await post();
+  assert.equal((await taskNotices(store)).length, 2);
+  newest++;
   await Promise.all([post(), post()]);
   const [third, accepted, dismissed, ...extra] = await taskNotices(store);
   assert.deepEqual(extra, []);
   assert.equal(accepted.task, filed.task);
   assert.equal(dismissed.dismissed, true);
   assert.notEqual((await acceptNotice(store, third.id)).task, filed.task);
+});
+
+test('December 19 dismissed systemic fixes return once only for newer evidence of the same reason', async t => {
+  const { store } = await fixture(t);
+  const at = (time: string) => `2026-12-19T${time}:00.000Z`;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at('23:45')) });
+  const task = await store.createTask('trial', { title: 'Repeated stops', request: '' });
+  const merge = 'The checks failed after merging newer work: tests';
+  const finish = "Couldn't finish the task: stopped";
+  const event = (text: string, time: string) => store.appendEvent(task.id, { t: at(time), type: 'stuck', text, data: {} });
+  const rows = [[merge, '262aa3db', '21:34'], [finish, '1e6e1484', '05:23']].flatMap(([text, finding, first]) =>
+    ['23:43', '22:42', first].map(time => ({
+      id: finding + time, finding, project: 'trial', at: at(time), dismissed: time !== '23:43',
+      input: { title: 'Systemic fix: ' + stuckReason(text).label, request: text },
+    })));
+  await writeFile(await store.path('task-notices.json'), JSON.stringify(rows));
+  for (const text of [merge, finish]) for (const time of ['04:00', '05:00', '23:44']) await event(text, time);
+  for (const row of rows) if (!row.dismissed) await acceptNotice(store, row.id, true);
+  const detect = () => proposeStuckFixes(store, 'trial', new Date(at('23:50')));
+  await detect();
+  assert.equal((await taskNotices(store)).length, 6);
+  await event(merge, '23:46');
+  await detect();
+  await detect();
+  const notices = await taskNotices(store);
+  assert.equal(notices.length, 7);
+  assert.equal(notices[0].input.title, rows[0].input.title);
+  assert.ok(!notices[0].dismissed && !notices[0].task);
 });
 
 test('rework compares local periods and drafts one open backlog fix per recurring reason', async t => {

@@ -159,7 +159,7 @@ Foreman checks the task folder, Node, agent sign-in and tool startup before work
 
 ## Start at login on macOS
 
-Automatic maintenance findings for Foreman appear under **Needs you** on the board. Expand a notice to read the evidence and choose **Create a task**. Choose **Dismiss** to clear a notice without filing work. Notice history keeps the finding and a link to any task you create. A candidate that crashes during startup with a stack frame in its own source can still create a repair task automatically. A missing Node executable or a busy port leaves the update pending for up to three automatic attempts. Choose **Update now** to retry after that.
+Automatic maintenance findings for Foreman appear under **Needs you** on the board. Expand a notice to read the evidence and choose **Create a task**. Choose **Dismiss** to clear a notice without filing work. After you dismiss a notice or create its task, the same finding can return only when there is newer evidence. Notice history keeps the finding and a link to any task you create. A candidate that crashes during startup with a stack frame in its own source can still create a repair task automatically. A missing Node executable or a busy port leaves the update pending for up to three automatic attempts. Choose **Update now** to retry after that.
 
 On the Mac hosting Foreman, use **Turn on start at login** in Setup or the login toggle in Settings. Turning it on restarts Foreman. Turning the service off can stop the running board.
 

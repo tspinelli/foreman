@@ -11,7 +11,7 @@ export function prepareSync(task: Task, sync: Sync): Task {
   return { ...task, state: 'landing', base: sync.tip, branch: 'foreman/' + task.id, worktree: join(sync.worktrees, task.project, task.id),
     landing: { checks_pending: true }, feature_work: { branch: sync.branch, action: 'sync', tip: sync.tip } };
 }
-type Notice = { id: string; finding?: string; project: string; input: TaskInput; at: string; sync?: Sync; dismissed?: boolean; task?: string };
+type Notice = { id: string; finding?: string; project: string; input: TaskInput; at: string; sync?: Sync; dismissed?: boolean; dismissed_at?: string; task?: string };
 const pathFor = (store: ForemanStore) => store.path('task-notices.json');
 export async function taskNotices(store: ForemanStore): Promise<Notice[]> {
   return JSON.parse(await textFile(await pathFor(store), '[]'));
@@ -19,12 +19,19 @@ export async function taskNotices(store: ForemanStore): Promise<Notice[]> {
 export async function isSelfRepo(repo: string) {
   return await realpath(repo).catch(() => '') === await realpath(fileURLToPath(new URL('../../', import.meta.url)));
 }
-export async function postNotice(store: ForemanStore, project: string, input: TaskInput, key = input.title, sync?: Sync) {
+export async function postNotice(store: ForemanStore, project: string, input: TaskInput, key = input.title, sync?: Sync, newestEvent?: number) {
   const path = await pathFor(store);
   const finding = createHash('sha256').update(JSON.stringify([project, key])).digest('hex');
   await withLock(path, async () => {
     const rows = await taskNotices(store);
-    if (rows.some(row => (row.finding ?? row.id) === finding && !row.task && !row.dismissed)) return;
+    // Only these detectors used to include the detection week in the finding key.
+    const weekly = key === input.title && (key.startsWith('Systemic fix: ') || key.startsWith('Tighten quick-change limits for '));
+    for (const row of rows) {
+      if ((row.finding ?? row.id) !== finding &&
+          !(weekly && row.project === project && row.input.title === input.title)) continue;
+      if (!row.task && !row.dismissed) return;
+      if (newestEvent === undefined || newestEvent <= Date.parse(row.dismissed_at ?? row.at)) return;
+    }
     const id = randomBytes(32).toString('hex');
     rows.unshift({ id, finding, project, input, sync, at: new Date().toISOString() });
     await atomicWrite(path, JSON.stringify(rows));
@@ -41,6 +48,7 @@ export async function acceptNotice(store: ForemanStore, id: string, dismiss = fa
     if (!row) throw new ForemanError('Notice not found.', 404);
     if (dismiss) {
       row.dismissed = true;
+      row.dismissed_at ??= new Date().toISOString();
       await atomicWrite(path, JSON.stringify(rows));
       store.changes.emit('change', { project: row.project, path });
       return { dismissed: true as const };
@@ -52,6 +60,7 @@ export async function acceptNotice(store: ForemanStore, id: string, dismiss = fa
       row.task = existing?.id ?? (await store.createTask(row.project, row.input, task => ({
         ...(row.sync ? prepareSync(task, row.sync) : task), suggested_from: { source, index: 0, selection: '[]' },
       }))).id;
+      row.dismissed_at = new Date().toISOString();
       await atomicWrite(path, JSON.stringify(rows));
       store.changes.emit('change', { project: row.project, path });
     }

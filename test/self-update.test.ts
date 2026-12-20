@@ -1,4 +1,4 @@
-import { taskNotices } from '../src/core/task-notices.ts';
+import { acceptNotice, taskNotices } from '../src/core/task-notices.ts';
 import { CandidateCrash } from '../src/server/smoke.ts';
 import { NodeRuntimeRemoved } from '../src/core/node-runtime.ts';
 import { addSampleProject } from './server-fixture.ts';
@@ -420,6 +420,25 @@ test('failed smoke check keeps the live checkout and keeps one open repair', asy
   assert.equal(f.exits(), 0);
   f.updater.options.smoke = async () => {};
   assert.equal((await f.updater.check('owner', true)).state, 'applied');
+});
+
+test('a dismissed update failure returns only after a fresh start-up check fails', async t => {
+  const f = await fixture(t);
+  await f.change('src/ui/first.js');
+  let attempts = 0;
+  f.updater.options.smoke = async () => { attempts++; throw new Error('Verification failed'); };
+  await f.updater.check('landed');
+  const [notice] = await taskNotices(f.store);
+  await acceptNotice(f.store, notice.id, true);
+  await f.updater.check('landed');
+  assert.equal(attempts, 1);
+  assert.equal((await taskNotices(f.store)).length, 1);
+  await f.updater.check('owner', true);
+  assert.equal(attempts, 2);
+  const rows = await taskNotices(f.store);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].finding, notice.finding);
+  assert.ok(!rows[0].dismissed);
 });
 
 test('a missing Node executable leaves the update waiting with one notice', async t => {

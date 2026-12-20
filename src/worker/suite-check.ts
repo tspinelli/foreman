@@ -90,6 +90,7 @@ function tapFailureKey(text: string) {
 }
 
 export async function reportSuiteFailure(store: ForemanStore, project: Project, commit: string, detail: string, source: 'Nightly' | 'Pre-release', signal: AbortSignal) {
+  const failedAt = Date.now();
   const issue = await environmentFailure(detail);
   if (issue) throw issue;
   const tasks = await store.listTasks(project.id);
@@ -107,7 +108,7 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
     suspect ? 'Start with ' + suspect.id + ' (' + suspect.title + '), the most likely landed task based on the failure and recent landings.' : 'No recent Foreman landing was found on this revision.',
     detail,
   ].join('\n\n') };
-  if (await isSelfRepo(project.repo)) return postNotice(store, project.id, { ...input, backlog: true }, title + (key ?? detail));
+  if (await isSelfRepo(project.repo)) return postNotice(store, project.id, { ...input, backlog: true }, title + (key ?? detail), undefined, failedAt);
   await store.createTask(project.id, input);
 }
 

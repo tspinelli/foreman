@@ -1184,8 +1184,18 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText });
+  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { md, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText });
 }
+
+test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
+  const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  const request = 'Cause\n<em>stop</em>\n\nEvidence\n- [foreman-0634](/t/foreman-0634)\n\nSmallest fix\nRetry';
+  const html = boardSections({ needs_you: [], running: [], task_notices: [{ id: 'n', input: { title: 'Fix', request } }] }, { esc });
+  const card = html.split('data-create-notice')[0];
+  assert.ok(card.includes('<p>Cause<br>&lt;em&gt;stop&lt;/em&gt;</p><p>Evidence</p>'));
+  assert.ok(card.includes('<a href="/t/foreman-0634">foreman-0634</a>'));
+  assert.ok(card.includes('<p>Smallest fix<br>Retry</p>'));
+});
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
   const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));

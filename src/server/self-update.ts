@@ -268,6 +268,7 @@ export class SelfUpdate {
         await this.#smoke(state, files.includes('package-lock.json'));
         noteEnvironment(this.store, 'Foreman start-up check', undefined);
       } catch (error: any) {
+        const failedAt = previousFailure ? undefined : Date.now();
         const issue = error instanceof Environment ? error : await environmentFailure(error.message ?? '');
         if (issue) {
           delete state.smoke;
@@ -282,7 +283,7 @@ export class SelfUpdate {
           : error instanceof NodeRuntimeRemoved || /spawn .*ENOENT/i.test(detail) ? 'The executable needed for the start-up check could not be found' : '';
         if (environment || !(error instanceof CandidateCrash) && !previousFailure?.fixes.length) {
           const title = environment || 'Foreman could not verify the update';
-          await postNotice(this.store, p.id, { title, request: detail, backlog: true }, environment || title + detail);
+          await postNotice(this.store, p.id, { title, request: detail, backlog: true }, environment || title + detail, undefined, failedAt);
           if (environment) {
             delete state.smoke;
             this.#smokeRetry.notRun();
