@@ -196,6 +196,18 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   const gitReads = ['/**/.git', '/**/.git/**', '/**/.gitconfig', '/**/gitconfig', '/**/.config/git/**'];
   const cli = join(dir, 'cli.mjs');
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
+  for (const agent of ['claude', 'codex'] as const) {
+    const outcome = await runAgent({ agent, model: '', readonly: true, noTools: true, executable: { command: process.execPath, args: [cli] },
+      cwd: dir, prompt: '', transcript: join(dir, 'stop-advice-transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const args: string[] = JSON.parse(outcome.parser.final);
+    if (agent === 'claude') {
+      assert.equal(args[args.indexOf('--tools') + 1], '');
+      assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers, {});
+    } else {
+      assert.ok(args.includes('web_search="disabled"') && args.includes('permissions.foreman.filesystem={":root"="deny"}'));
+      assert.ok(args.includes('shell_tool') && args.includes('unified_exec') && !args.some(arg => arg.startsWith('mcp_servers.')));
+    }
+  }
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'review', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
     const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline', probes = mode === 'offline';
     const taskReadOnly = research && mode !== 'auxiliary';

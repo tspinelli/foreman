@@ -131,7 +131,7 @@ export function launchCheckCard(task, view, esc, project) {
 export function acceptRows(t, actionsHtml, { finishStop, mayBeFixed, move }) {
   return {
     get stopped() {
-      return finishStop ? actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label }) : "";
+      return finishStop ? actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) && !t.needs_you_reason.includes("Choose Try again") ? "Run checks again" : action.label }) : "";
     },
     rail(task, options) { return actionsHtml(task, { ...options, move }); },
     get changes() { return actionsHtml(t, { stagePart: "main", mayBeFixed, label: changeActionLabel, move }); },

@@ -1,25 +1,26 @@
 import { compactStageRail, duration, mergeReady, stageText } from "./stage-rail.js";
-import { retryNote } from "./stop-actions.js";
+import { displayStopReason, retryNote } from "./stop-actions.js";
 import { deepReviewLabel, esc, md } from "./view-helpers.js";
 
 export function snoozed(item, now = Date.now()) {
   return Boolean(item.snooze && (!item.snooze.until || Date.parse(item.snooze.until) > now));
 }
 
-export function needsRow(item, { now = Date.now(), showProject = false, snooze = false, pdot, projectName }) {
+export function needsRow(item, { advice, now = Date.now(), showProject = false, snooze = false, pdot, projectName }) {
   const merge = mergeReady(item), stuck = item.state === "stuck" && !merge;
   const href = esc(item.href || "/t/" + encodeURIComponent(item.id) + (merge ? "#merge-review" : ""));
-  const reason = item.blocked || item.needs_you_reason || item.stages?.find(stage => stage.current)?.waiting_reason;
+  const reason = displayStopReason(item.blocked || item.needs_you_reason || item.stages?.find(stage => stage.current)?.waiting_reason, advice);
   const [line, action] = item.href ? [item.blocked, "Open for review"]
     : merge ? ["Merge ready: review the merge", "Merge review"]
     : ({
       "plan-ready": ["Plan ready: approve it or ask for changes", "Review plan"],
       questions: ["Questions: answer them so work can continue", "Answer questions"],
       decision: ["Decision needed: " + (item.decision?.headline || "choose what happens next"), "Review decision"],
-      stuck: ["Stuck: read why, then try again or change the plan", "Review issue"],
+      stuck: ["Stuck: open the task to review the issue", "Review issue"],
       ready: item.kind === "research" ? ["Report ready: read it and finish", "Read report"]
         : ["Result ready: check it, then accept or ask for changes", "Review result"],
     })[item.state] || [reason || "Waiting for you: open the task to continue", "Open task"];
+  const nextStep = advice || (!item.href && (stuck || merge || item.state === "decision" && !item.decision?.choices?.length) ? "" : line);
   const retry = stuck && retryNote(item);
   const since = Date.parse(item.since || item.stage_since || item.updated || item.created);
   const stages = merge ? item.stages?.map(stage => stage.current ? { ...stage, state: "waiting on you" } : stage) : item.stages;
@@ -38,7 +39,7 @@ export function needsRow(item, { now = Date.now(), showProject = false, snooze =
   const timing = asleep ? `${age}<span>Snoozed until ${esc(deadline)}</span>${controls}`
     : controls ? `<div class="snooze-meta">${age}${controls}</div>` : age;
   return `<li class="needs-row" data-key="${esc(item.id)}"><div><a class="t" href="${href}">${esc(item.title)}</a>
-    <p class="stage-decision">${esc(line)}</p>
+    ${nextStep ? `<p class="stage-decision">${esc(nextStep)}</p>` : ""}
     ${stages?.length ? `<span class="stage-text">${compactStageRail(stages, esc, stuck)}${esc(stageText(stages))}</span>` : ""}
     ${item.deep_review ? `<p class="hint">${esc(deepReviewLabel(item))}</p>` : ""}
     ${stuck ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><div class="prose">${md(reason || "Open the task to see what happened.")}</div>${retry ? `<p><strong>Try again</strong>: ${esc(retry)}</p>` : ""}</details>` : ""}

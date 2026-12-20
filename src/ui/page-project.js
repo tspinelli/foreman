@@ -1,7 +1,7 @@
 import { runningStatus } from "./release-status.js";
 import { agentsField } from "./team.js";
 import { projectTabs } from "./project-tabs.js";
-import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, paintNav } from "./app.js";
+import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, boardStopAdvice, paintNav } from "./app.js";
 import { needsRow, snoozed } from "./needs-row.js";
 import { compactStageRail } from "./stage-rail.js";
 import { picturesStep, picturesTask } from "./page-task-stop.js";
@@ -76,7 +76,7 @@ function featureProgress(stories) {
 }
 
 function projectNeedsRow(t, now) {
-  return t.stale ? waitingRow(t, true) : needsRow(t, { now, showProject: false, snooze: true });
+  return t.stale ? waitingRow(t, true) : needsRow(t, { advice: boardStopAdvice(t), now, showProject: false, snooze: true });
 }
 
 export const project = {

@@ -32,6 +32,7 @@ import { resolve, join, relative, isAbsolute, dirname, basename, extname } from 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { WatchedReads } from './watched-reads.ts';
+import { needsStopAdvice, recordedStopAdvice } from './stop-advice.ts';
 import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { landingNetworkRecovered, taskStop } from './task-stop.ts';
@@ -72,6 +73,7 @@ const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'hea
   'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
 export class ForemanStore {
+  suggestStopAdvice?: (task: Task) => Promise<string | undefined>;
   root: string;
   #cache?: Awaited<ReturnType<typeof openCache>>;
   get cacheRoot() { return this.#cache?.root ?? join(this.root, 'cache'); }
@@ -492,6 +494,8 @@ export class ForemanStore {
       const { header, body } = frontMatter(source);
       const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
       validateTask(task);
+      // Older stops predate event advice. Only the recorded rules apply on a read.
+      if (needsStopAdvice(task) && task.stop_advice === undefined) task.stop_advice = recordedStopAdvice(task) ?? '';
       return task;
     });
   }
@@ -521,6 +525,7 @@ export class ForemanStore {
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
   }
   async #saveTask(path: string, task: Task, previous?: Task): Promise<void> {
+    if (!needsStopAdvice(task)) delete task.stop_advice;
     updateRequirements(task, previous);
     dropStaleSnooze(task);
     validateTask(task);
@@ -948,6 +953,11 @@ export class ForemanStore {
       if (action === 'landed' && task.worker?.landing_network_retry) {
         result.event.text = input.landed ? `${landingNetworkRecovered} ${result.event.text}` : landingNetworkRecovered;
         delete result.task.worker?.landing_network_retry;
+      }
+      if (needsStopAdvice(result.task) && result.event.data.to === result.task.state && !result.event.data.hiccup) {
+        const advice = recordedStopAdvice(result.task) ?? await this.suggestStopAdvice?.(result.task).catch(() => undefined);
+        result.task.stop_advice = advice ?? '';
+        result.event.data.stop_advice = result.task.stop_advice;
       }
       await guard?.beforeSave?.(task);
       await this.#appendEvent(id, result.event);

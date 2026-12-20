@@ -16,13 +16,13 @@ export function checkInstructions(task) {
 export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureStop } = {}) {
   if (task.state === "stuck") return {
     title: mergeTitle || "Stopped and needs you",
-    why: mergeTitle ? "The proposed merge passed its checks." : stop?.reason || reason,
-    todo: mergeTitle ? "Open Merge review to check the result and choose how to land it."
-      : stop?.explanation?.replace("See the check statuses below.", "Open the current step to see its checks.") || "Choose the next step below.",
+    why: mergeTitle ? task.merge_review?.checks?.passed?.length > 0 && "The proposed merge passed its checks." : stop?.reason || reason,
+    todo: task.stop_advice ?? (mergeTitle ? "Open Merge review to check the result and choose how to land it."
+      : stop?.explanation?.replace("See the check statuses below.", "Open the current step to see its checks.") || "Choose the next step below."),
   };
   if (task.state === "decision") return {
     title: "Your decision is needed", why: stop?.reason || reason,
-    todo: pictureStop ? stop.explanation : "Choose an option below or answer in your own words.",
+    todo: task.stop_advice ?? (pictureStop ? stop.explanation : "Choose an option below or answer in your own words."),
   };
   if (task.state === "questions") return {
     title: "Questions for you", why: "Foreman needs a little more detail before it can continue.",

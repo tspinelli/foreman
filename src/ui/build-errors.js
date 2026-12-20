@@ -3,7 +3,7 @@ const names = { dependencies: "Install this copy's dependencies again", pods: 'R
 export function buildErrorHtml(task, details, busy = false, md = esc) {
   if (!details) return '';
   const fixed = details.may_be_fixed;
-  const hint = fixed ? `<p class="hint"><strong>This may be fixed now.</strong> ${esc(fixed.reason)} ${fixed.checks_only ? 'Press Try again to prepare this copy and run the checks without another coding run.' : 'Press Try again to run this task again.'}</p>` : '';
+  const hint = fixed ? `<p class="hint"><strong>This may be fixed now.</strong> ${esc(fixed.reason)}</p>` : '';
   if (details.source === 'none') return hint;
   const build = details.source !== 'check' || details.diagnoses.length > 0;
   const gateFailed = details.source === 'check' && task.needs_you_reason?.startsWith("Foreman's check failed at Build:");

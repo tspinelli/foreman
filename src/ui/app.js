@@ -11,7 +11,7 @@ import { snoozed } from "./needs-row.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planRiskActions, planApprovalActions } from "./page-plan-approval.js";
-import { retryNote, stopActions } from "./stop-actions.js";
+import { retryNote, stopActions, stopAdvice } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
@@ -502,7 +502,7 @@ function actionsFor(t) {
   if (t.kind === "batch" && t.state === "ready") return [{ key: "cancel", action: "cancel", label: "Cancel batch", busy: "Cancelling…", quiet: true }];
   if (t.kind === "batch" && t.state === "done") return [];
   if (t.state === "decision") return [
-    ...t.decision.choices.map(({ label, effect }, i) => ({ key: "choose-" + i, action: "choose", label, effect: t.screenshots_missing ? "Mark this task Ready." : effect, answer: label + " — " + effect, busy: t.screenshots_missing ? "Marking Ready…" : "Queuing…" })),
+    ...(t.decision?.choices || []).map(({ label, effect }, i) => ({ key: "choose-" + i, action: "choose", label, effect: t.screenshots_missing ? "Mark this task Ready." : effect, answer: label + " — " + effect, busy: t.screenshots_missing ? "Marking Ready…" : "Queuing…" })),
     { key: "choose-own", action: "choose", label: "Answer in my own words", note: "What should happen next?", send: "Continue with my answer", busy: "Queuing…" },
     { key: "stop-here", action: "stop-here", label: codeDecision ? "Stop here and get the code ready to land" : "Stop here, nothing more needed", busy: "Finishing…", effect: codeDecision && "Nothing more is coded. Foreman checks the changes and brings them back ready for you to accept. If nothing is left to land, the task finishes." },
     ...(codeDecision && t.branch ? [{ key: "finish-unlanded", action: "finish-unlanded", quiet: true, label: `Finish without landing the code (${t.unlanded === 1 ? "1 changed file stays" : t.unlanded ? t.unlanded + " files changed stay" : "the changed files stay"} on the branch)`, busy: "Finishing…" }] : []),
@@ -527,7 +527,7 @@ function actionsFor(t) {
     const push = t.landing && reason.startsWith("The push was rejected:");
     const testsBudget = reason.startsWith("The Tests gate ran out of its time budget.");
     const list = [
-      { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, effect: retryNote(t), hint: push && "Pushes the accepted work again. Nothing is coded again." },
+      { key: "retry", action: "retry", label: push ? "Push again" : reason.startsWith("This check cannot pass on the base either:") ? "Run checks again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, effect: retryNote(t), hint: push && "Pushes the accepted work again. Nothing is coded again." },
       { key: "retry-note", action: "retry", label: "Try again with a note", busy: "Starting again…", note: "What should it know this time?", send: "Try again with this note" },
     ];
     if (t.merge_review) {
@@ -554,6 +554,9 @@ function actionsFor(t) {
   ];
   if (t.state === "cancelled") return [];
   return [{ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true }];
+}
+function boardStopAdvice(t) {
+  return t.href ? "" : stopAdvice(t);
 }
 // End of task actions (read by worker/chat-context.ts).
 function tryHtml(task, project) {
@@ -825,7 +828,8 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     (Boolean(current?.project?.try?.length) || typeof tryPage !== "undefined" && tryPage?.hasTryTarget(t, current?.project));
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const side = a => a.key === "cancel" || a.key === "finish-unlanded" && Boolean(areaNotes);
-  const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
+  const available = actionsFor(t);
+  const list = available.filter(a => (showCancelOnly || t.needs_you) &&
     (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
       ? stagePart === "merge" : stagePart !== "merge" && (!stagePart || (stop && !areaNotes ? stagePart === "main" : side(a) === (stagePart === "side")))));
   if (!list.length) {
@@ -836,7 +840,6 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     const retry = list.find(a => a.key === "retry");
     if (retry) {
       for (const action of list) action.primary = action === retry;
-      retry.label = "Try again";
       list.splice(list.indexOf(retry), 1);
       list.unshift(retry);
     }
@@ -845,7 +848,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     const primary = list.find(a => a.primary) || list.find(a => a.key !== "cancel");
     for (const action of list) action.primary = action === primary;
   }
-  const busy = store.pending.get(t.id), recommended = stop && list.find(a => a.key === stop.recommendation?.key);
+  const busy = store.pending.get(t.id), recommended = (stop && list.find(a => a.key === stop.recommendation?.key));
   const primary = areaNotes && stagePart === "main" ? recommended || list.find(a => a.primary) || list[0] : null;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
@@ -863,7 +866,8 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     areaNotes.push(content);
     return "";
   };
-  let html = detail((stagePart !== "side" && stop?.hint?.(recommended, esc)) || "");
+  const advice = stopAdvice(t);
+  let html = advice && !areaNotes && (!stagePart || stagePart === "main") ? `<p class="hint"><strong>${esc(advice)}</strong></p>` : "";
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
       ${open.oneLine ? `<input type="text" class="path short-field" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
@@ -891,7 +895,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
 }
 
 function agentNote(t, reviews) {
-  const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && (t.needs_you_reason === "The agent finished without changing anything." || t.needs_you_reason?.startsWith("The plan asked for a report")) ? t.agent_note : "";
+  const report = t.state === "decision" ? t.decision?.report : t.state === "stuck" && (t.needs_you_reason === "The agent finished without changing anything." || t.needs_you_reason?.startsWith("The plan asked for a report")) ? t.agent_note : "";
   const reportReview = ["decision", "done"].includes(t.state) && reviews?.findLast(record => record.gate === "report");
   const finding = reportReview ? section("Report check", null, gateReviewHtml({ key: "report", commit: reportReview.commit }, reviews)) : t.state === "decision" && t.report_finding ? `<p class="hint">Report check: ${esc(t.report_finding)}</p>` : "";
   const problem = t.state === "plan-ready" && t.plan_problem ? `<p class="hint">The plan needs a correction. ${esc(t.plan_problem.reason)} Read the proposed plan, then approve it or ask for changes.</p>` : "";
@@ -1876,4 +1880,9 @@ async function start() {
 }
 const started = start();
 
-export { paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles, loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll, chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render };
+export {
+  boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
+  alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles,
+  loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
+  chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render,
+};

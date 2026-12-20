@@ -1,6 +1,7 @@
+import { suggestStopAdvice } from '../worker/stop-advice.ts';
 import { reexecNode, SelfUpdate } from './self-update.ts';
 import { LoginItem } from './login-item.ts';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { ForemanStore } from '../core/index.ts';
@@ -67,7 +68,12 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
     if (!stopping) { jira.start(); telegram.start(); }
     if (!stopping) await selfUpdate.start();
-    if (process.env.FOREMAN_WORKER !== 'off' && !stopping && selfUpdate.view().state !== 'restarting') await worker.start();
+    if (process.env.FOREMAN_WORKER !== 'off' && !stopping && selfUpdate.view().state !== 'restarting') {
+      const activeStore = store;
+      const demo = await access(await store.path('demo-board')).then(() => true, error => error.code !== 'ENOENT');
+      if (!demo) activeStore.suggestStopAdvice = task => suggestStopAdvice(activeStore, task);
+      await worker.start();
+    }
     if (!stopping && process.platform === 'darwin') {
       const sample = () => {
         const live = worker!.live();

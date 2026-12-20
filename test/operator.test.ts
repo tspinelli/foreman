@@ -65,7 +65,8 @@ test('a committed lockfile replaces the earlier operator repair with Try again',
   const repairs = (await store.readEvents(task.id)).filter(e => e.type === 'operator-repair');
   assert.equal(repairs.length, 2);
   assert.match(repairs[0].text, /Accept CocoaPods lockfile/);
-  assert.match(repairs[1].text, /This may be fixed now.*Podfile.lock was committed.*Try again/);
+  assert.match(repairs[1].text, /This may be fixed now.*Podfile.lock was committed/);
+  assert.match((await store.getTask(task.id)).stop_advice!, /Try again.*Podfile.lock was committed/);
   await store.updateTask(task.id, current => ({ ...current,
     merge_review: { head: base, incoming: base, index: '', files: ['Podfile.lock'], hashes: ['0'.repeat(64)], checks: { passed: ['Tests'] } },
   }));

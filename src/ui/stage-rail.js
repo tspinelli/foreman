@@ -163,7 +163,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
 
 export function stopDetails(task, stop, esc) {
   const full = stop?.fullReason ? `<details class="adv"><summary>Read the full reason</summary><div class="stage-stop-detail prose">${md(stop.fullReason)}</div></details>` : "";
-  const setup = stop?.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command, then press Run checks again.</p>` : "";
+  const setup = stop?.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command.</p>` : "";
   return full + setup;
 }
 
@@ -340,7 +340,6 @@ export function taskTop(page, {
   const stop = taskStop(t, data.recommendation, reviewingMerge ? mergeReadyHeadline : stageReason);
   const pictureStop = stop && t.kind !== "research" && !t.gates?.some(check => check.status === "failed") && picturesTask(t.title + " " + t.request);
   if (pictureStop) stop.explanation = picturesStep(data.picture_update) + " Then close this task.";
-  if (reviewingMerge || t.merge_review && data.recommendation?.key === "use-resolution") delete stop.hint;
   if (reviewingMerge) {
     stop.explanation = stageReason;
     stop.recommendation = undefined;

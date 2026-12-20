@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { retryNote } from '../src/ui/stop-actions.js';
+import * as stopActions from '../src/ui/stop-actions.js';
 import { planRiskActions } from '../src/ui/page-plan-approval.js';
 import { mergeReviewHtml, mountMergeReview, syncMergeReview } from '../src/ui/page-merge-review.js';
 
@@ -92,9 +92,13 @@ test('the merge review offers manual resolution and the task then shows its fold
   const { actionsFor, actionsHtml, folderPath } = runInNewContext(
     take('function actionsFor(', 'function tryHtml(') + take('function actionsHtml(', 'function agentNote(') +
     helpers.slice(helpers.indexOf('function folderPath('), helpers.indexOf('\nfunction ', helpers.indexOf('function folderPath(') + 1)) + '\n({ actionsFor, actionsHtml, folderPath })',
-    { store, esc: String, current: {}, retryNote, planRiskActions },
+    { store, esc: String, current: {}, ...stopActions, planRiskActions },
   );
-  const review = mergeReviewHtml(task, actionsHtml);
+  const advice = 'Press Approve this result and land because the merge passed its checks and is ready for your review before landing.';
+  const stopped = { ...task, stop_advice: advice };
+  const review = mergeReviewHtml(stopped, actionsHtml);
+  assert.ok(actionsHtml(stopped, { stagePart: 'main' }).includes(advice));
+  assert.ok(!review.includes(advice));
   assert.match(review, /data-act="use-resolution"[^>]*>Approve this result and land/);
   assert.match(review, /data-act="resolve-myself"[^>]*>I'll resolve it myself/);
   assert.match(review, /data-act="retry-note"[^>]*>Ask for a different merge/);

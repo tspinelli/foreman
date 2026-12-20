@@ -1,5 +1,5 @@
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
-import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, paintNav, finishedRow, bind, go } from "./app.js";
+import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, boardStopAdvice, paintNav, finishedRow, bind, go } from "./app.js";
 import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
 import { needsRow, snoozed } from "./needs-row.js";
 import { api, esc, friendlyTime, md, section, deepReviewLabel } from "./view-helpers.js";
@@ -218,7 +218,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
   const waitingIds = new Set(waiting.map(t => t.id));
   const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
   const awake = waiting.filter(t => !snoozed(t, now)), sleeping = waiting.filter(t => snoozed(t, now));
-  const rows = (items, showProject = true) => `<ul class="rows">${items.map(t => needsRow(t, { now, snooze: true, showProject, pdot, projectName })).join("")}</ul>`;
+  const rows = (items, showProject = true) => `<ul class="rows">${items.map(t => needsRow(t, { advice: boardStopAdvice(t), now, snooze: true, showProject, pdot, projectName })).join("")}</ul>`;
   // First appearance in the sorted list gives each project its oldest awake wait.
   const groups = new Map();
   for (const item of awake) {

@@ -69,6 +69,8 @@ In **Project settings**, **Low-risk landing** can accept eligible work automatic
 
 Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`. Inbox and queued tasks on the board and task page say what they are waiting for. When nothing blocks a start, the line says it starts within the next few seconds.
 
+Stuck tasks and decisions without choices show a short recommendation on the board card and above the task actions. It names a button and explains why to use it. When a task stops, Foreman chooses the line from its recorded reason and check results. For an unfamiliar stop the worker asks a small model once, without tools, and saves its answer with the stop event. Opening either screen only reads the saved advice. If the worker is off or the model cannot answer, unfamiliar stops show just the reason and available actions. You decide whether to act.
+
 After a CLI upgrade, Foreman checks subscription access up to three times. If those checks fail,
 Foreman pauses that provider and tests it again every 15 minutes when no work is running. The board
 and Machine show when the pause started, the rollback command, and a Test again button. A successful

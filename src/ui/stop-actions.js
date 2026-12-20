@@ -28,3 +28,13 @@ export function stopActions(t, buildBox) {
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
 }
+
+export function stopAdvice(task) {
+  return task.state === "stuck" || task.state === "decision" && !task.decision?.choices?.length ? task.stop_advice || "" : "";
+}
+
+export function displayStopReason(reason, advice = "") {
+  const detail = reason?.replace(/ Recommended: choose [^.]* if you want to continue, or cancel the task\./g, "");
+  if (!advice) return detail;
+  return detail?.replace(/ (?:Choose Try again (?:later, or cancel the task|when the Mac is quieter|to check the task again, or cancel the task|to renew the allowance, or cancel the task)|Check (?:your connection|this Mac's internet connection), then choose (?:Try again|Push again))\.$/, "");
+}

@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { relative, sep } from 'node:path';
 import type { ForemanStore, Task } from '../core/index.ts';
+import { recordedStopAdvice } from '../core/stop-advice.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
 import { attemptStart, nextTry, operatorHiccup } from '../core/task-stop.ts';
 import { transitionStamp } from '../core/transitions.ts';
@@ -58,8 +59,16 @@ export class StuckOperator {
       const fixed = await this.store.getProject(task.project).then(project => stuckRecheck(this.store, task, project, events)).catch(() => undefined);
       const since = events.slice(last + 1);
       if (fixed) {
-        if (!since.some(e => e.type === 'operator-repair' && e.data.action === 'may-be-fixed')) {
-          await record('operator-repair', `This may be fixed now: ${fixed.reason} Press “Try again”.`, { action: 'may-be-fixed', auto: false });
+        const advice = recordedStopAdvice(task, fixed.reason);
+        const recorded = since.some(e => e.type === 'operator-repair' && e.data.action === 'may-be-fixed');
+        if (!recorded || task.stop_advice !== advice) {
+          const updated = await this.store.updateTask(id, async current => {
+            if (current.state === 'stuck' && current.needs_you_reason === diagnosis && transitionStamp(await this.store.readEvents(id)) === stamp)
+              current.stop_advice = recordedStopAdvice(current, fixed.reason);
+            return current;
+          }, undefined, { preserveUpdated: true });
+          if (!recorded && advice && updated.state === 'stuck' && updated.stop_advice === advice)
+            await record('operator-repair', `This may be fixed now: ${fixed.reason}`, { action: 'may-be-fixed', auto: false, stop_advice: advice, stop: events[last].t });
         }
         return;
       }

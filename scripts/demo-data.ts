@@ -73,9 +73,11 @@ async function writeDemo(destination: string) {
   try {
     if (fresh) {
       if ((await store.listProjects()).length) throw new Error('Use a new data folder for a fresh demo.');
-      return;
+    } else if ((await store.listTasks()).length) {
+      throw new Error('Use a data folder without tasks so existing work stays safe.');
     }
-    if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
+    await writeFile(await store.path('demo-board'), 'Foreman demo board\n');
+    if (fresh) return;
     if (process.platform === 'darwin' && process.env.FOREMAN_CACHE) {
       const cache = await realpath(await store.path('cache'));
       const tempRoots = await Promise.all([realpath(tmpdir()), realpath('/tmp')]);

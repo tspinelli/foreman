@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+import { fixture } from './server-fixture.ts';
 import { taskSummary } from '../src/server/task-summary.ts';
 import { taskActivity } from '../src/server/task-stages.ts';
 import { testsBudgetStop } from '../src/core/stuck-reasons.ts';
@@ -11,7 +12,8 @@ import { imagePreview } from '../src/ui/chat.js';
 import { researchPage, wireTeamChoice } from '../src/ui/page-research.js';
 import { projectTeamField } from '../src/ui/team.js';
 import { acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
-import { retryNote } from '../src/ui/stop-actions.js';
+import * as stopActionsModule from '../src/ui/stop-actions.js';
+const { retryNote, stopAdvice } = stopActionsModule;
 import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { projectTabs } from '../src/ui/project-tabs.js';
@@ -440,6 +442,7 @@ test('the task top card places the feature picker beside the other side actions'
   const merge = render(undefined, undefined, 'stuck', undefined, { checks: { passed: ['Tests'] } });
   assert.match(merge, /data-stage-state="wait"[\s\S]*Merge ready for your review[\s\S]*href="#merge-review">Merge review/);
   assert.doesNotMatch(merge, /This may be fixed now/);
+  assert.doesNotMatch(render(undefined, undefined, 'stuck', undefined, { checks: { passed: [] } }), /passed its checks/);
   const pictures = render(undefined, undefined, 'decision', undefined, undefined, 'Refresh the visual-test pictures');
   assert.match(pictures, /Refreshing visual-test pictures is your step.*cd client && npm run test:visual:update.*Then close this task/);
   for (const title of ['Update search layout; screenshots attached', 'Update unit snapshots'])
@@ -452,7 +455,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
   const store = { pending: new Map(), drafts: new Map(), errors: new Map(), answers: new Map() };
   const actionsHtml = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) +
     source.slice(source.indexOf('function questionsHtml('), source.indexOf('function agentNote(')) + '; actionsHtml',
-    { planRiskActions, store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
+    { stopAdvice, planRiskActions, store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
   const notice = 'Your local Develop has uncommitted changes, so Foreman left it alone. Pull when ready.';
   const howTo = '<section><h2>How to test it yourself</h2></section>';
   const empty = () => '';
@@ -480,7 +483,8 @@ test("the owner's turn shows one action area under the stepper", async () => {
   assert.match(css, /:is\(\.stage-side, \.action-more\) button\[data-act="cancel"\] \{ color: var\(--bad-ink\); \}/);
   assert.doesNotMatch(css, /\.action-more button\[data-act\][^{]*\{[^}]*color: var\(--bad-ink\)/);
   assert.doesNotMatch(ready, /tone-wait|Waiting for your approval/);
-  const stuck = render('stuck', { needs_you_reason: 'Build failed.' });
+  const stuck = render('stuck', { needs_you_reason: 'Build failed.', stop_advice: 'Press Try again with a note because the failed check needs a correction.' });
+  assert.equal(stuck.split('Press Try again with a note because the failed check needs a correction.').length - 1, 1);
   const decision = render('decision', { decision: { headline: 'Keep this report?', choices: [{ label: 'Keep the report', effect: 'Save it.' }] },
     stages: [{ name: 'Verify', state: 'done', label: 'Checks complete', checks: [{ key: 'reports', name: 'Report check', status: 'passed' }] },
       { name: 'You', state: 'waiting on you', waiting_ms: 9 * 86400000 }] });
@@ -526,7 +530,7 @@ test('a refused feature move keeps its destination, offers the exact fix and lea
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    planRiskActions, esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, retryNote, buildBox: () => ({}),
+    stopAdvice, planRiskActions, esc: String, featuresModule: { acceptMoveNote }, current: { project: { try: [{}] } }, retryNote, buildBox: () => ({}),
     store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const handlers = new Map<string, (event?: any) => Promise<void>>();
@@ -643,7 +647,7 @@ test('task stops explain the failure or question and fill only a recommendation 
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    planRiskActions, esc: String, decisionRows, mergeReady, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    stopAdvice, planRiskActions, esc: String, decisionRows, mergeReady, retryNote, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const render = (task: any, reason: string, recommendation: object | null) => {
     const stop = taskStop(task, recommendation, reason);
@@ -654,13 +658,13 @@ test('task stops explain the failure or question and fill only a recommendation 
       reason: undefined, activity: undefined, live: false, runningActions: undefined, labelFor: undefined,
     });
   };
-  const failure = { id: 'demo-0001', state: 'stuck', gates: [{ name: 'Tests', status: 'failed', rounds: 2,
+  const failure = { id: 'demo-0001', state: 'stuck', stop_advice: 'Press Try again because this choice helped in 3 of the last 4 similar stops.', gates: [{ name: 'Tests', status: 'failed', rounds: 2,
     detail: 'The offline guide disappeared.' }] };
   const stuck = render(failure, 'The download check stopped.', { key: 'retry', recovered: 3, total: 4 });
   assert.match(stuck, /data-stage-state="failed"[\s\S]*?The download check stopped/);
   assert.match(stuck, /Tests did not pass after 2 fix attempts.*The offline guide disappeared/);
   assert.match(stuck, /data-check-status="failed">Failed/);
-  assert.match(stuck, /3 of the last 4 similar stops/);
+  assert.match(stuck, /Press Try again because.*3 of the last 4/);
   assert.match(stuck, /class="primary" data-act="retry"/);
   assert.equal((stuck.match(/class="primary"/g) || []).length, 1);
   assert.match(stuck, /class="quiet" data-act="cancel"/);
@@ -671,8 +675,8 @@ test('task stops explain the failure or question and fill only a recommendation 
   assert.match(decision, /class="primary" data-act="choose-0"[^>]*>Keep the old guide/);
   const noHistory = render(question, 'What should readers see?', null);
   assert.doesNotMatch(noHistory, /No recommendation yet|class="primary"/);
-  const stuckWithoutHistory = render(failure, 'The download check stopped.', null);
-  assert.match(stuckWithoutHistory, /No recommendation yet/);
+  const stuckWithoutHistory = render({ ...failure, stop_advice: '' }, 'The download check stopped.', null);
+  assert.doesNotMatch(stuckWithoutHistory, /Press /);
   assert.doesNotMatch(stuckWithoutHistory, /class="primary"/);
 
   question.decision.choices.push({ label: 'Show progress', effect: 'Wait for the download' });
@@ -1108,7 +1112,7 @@ test('board and project render statuses, actions and backlog from task summaries
   const expired = taskSummary({ ...task, id: 'demo-0007', title: 'Expired snooze', snooze: { ...snooze, until: new Date(0).toISOString() } });
   const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
-  const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
+  const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', stop_advice: 'Press Try again with a note because the failed check needs a correction.', needs_you_reason: 'Tests failed.' });
   const low_risk = { today: [{ id: 'demo-0008', title: 'Trim journal read', change: 'Reads fewer fields.', why: 'All checks passed.' }] };
   const cli_updates = { enabled: true, agents: { claude: { state: 'failed', at: task.created, rollback: 'claude install 2.1.348' } } };
   const update = taskSummary({ ...task, id: 'demo-0005', title: 'Update Species navigation', state: 'stuck', updated: '2026-11-22',
@@ -1139,6 +1143,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'featuresModule = { showFeatures() {} };',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired] } }).paint();',
   ].join('\n'), {
+    stopAdvice,
     store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk, cli_updates }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     projectTabs, clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
@@ -1160,7 +1165,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /data-upgrade-test="claude">Test again/);
   assert.match(nodes.get('home')!.innerHTML, /Landed without waiting for you[\s\S]*Today[\s\S]*data-low-risk-undo="demo-0008"[\s\S]*Reads fewer fields\. All checks passed\./);
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
-  assert.match(nodes.get('home')!.innerHTML, /Stuck: read why, then try again or change the plan/);
+  assert.match(nodes.get('home')!.innerHTML, /Press Try again with a note because the failed check needs a correction/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><div class="prose"><p>Tests failed\.<\/p>/);
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
@@ -1190,7 +1195,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { md, friendlyTime, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText });
+  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { md, friendlyTime, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
 }
 
 test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
@@ -1270,9 +1275,9 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.doesNotMatch(stuck, /class="stage-rail"|class="stage-text"/);
   assert.match(stuck, /<details class="adv board-stuck"><summary>Why it is stuck<\/summary><div class="prose"><p>The check stopped\.<\/p><\/div><\/details>/);
   assert.match(stuck, /<a class="btn" href="\/t\/stuck" aria-label="Review issue for Review stuck">Review issue<\/a>/);
-  const merge = { ...owner('merge', 40), state: 'stuck', merge_review: { checks: { passed: ['Tests'] } } };
+  const merge = { ...owner('merge', 40), state: 'stuck', stop_advice: 'Press Approve this result and land because the merge passed its checks.', merge_review: { checks: { passed: ['Tests'] } } };
   const checked = boardSections({ needs_you: [merge, { ...merge, id: 'other-merge' }], running: [] }, deps, now);
-  assert.equal((checked.match(/Merge ready: review the merge/g) || []).length, 2);
+  assert.equal((checked.match(/Press Approve this result and land because the merge passed its checks/g) || []).length, 2);
   assert.match(checked, /data-state="waiting on you"/);
   assert.match(checked, /<a class="btn" href="\/t\/merge#merge-review" aria-label="Merge review for Review merge">Merge review<\/a>/);
   assert.doesNotMatch(checked, /board-failed|Stuck/);
@@ -1815,7 +1820,7 @@ test('research page uses task styling, live history and usage without note metad
   const app = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsHtml = runInNewContext(app.slice(app.indexOf('function actionsFor('), app.indexOf('function tryHtml('))
     + app.slice(app.indexOf('function actionsHtml('), app.indexOf('function agentNote(')) + '\nactionsHtml', {
-    planRiskActions, esc, mergeReady, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    stopAdvice, planRiskActions, esc, mergeReady, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
@@ -2021,7 +2026,7 @@ test('stuck research shows the reason and recommendation alongside the original 
   const reason = 'The research source could not be reached.';
   const recommendation = { key: 'retry', recovered: 2, total: 3 };
   const task = {
-    kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial',
+    kind: 'research', stop_advice: 'Press Try again with a note because the source needs clarification.', title: 'Which version?', request: 'Compare support dates.', project: 'trial',
     attachments: [{ name: 'context.txt', url: '/attachment' }], state: 'stuck', current_stage: 'Research',
     stages: [{ name: 'Research', state: 'in progress', label: 'Researching' }],
   };
@@ -2032,15 +2037,14 @@ test('stuck research shows the reason and recommendation alongside the original 
     categoryControls: '', trialBadge: '', stateClass: () => 'tone-bad', wireTaskControls() {}, bindStageRail() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial',
     stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => reason, backlogControls: () => '',
-    actionsHtml: (_task: unknown, { stagePart, stop }: { stagePart: string, stop: ReturnType<typeof taskStop> }) =>
-      stagePart === 'main' ? stop?.hint({ label: 'Try again' }, String) : '',
+    actionsHtml: () => '',
     patch: (_element: unknown, html: string) => { rendered = html; },
   });
   render.call({ data: { task } });
   assert.match(rendered, /data-stage-state="failed"/);
   assert.match(rendered, /The research source could not be reached/);
-  assert.match(rendered, /Foreman stopped here and needs you to choose what happens next/);
-  assert.match(rendered, /Try again is recommended/);
+  assert.doesNotMatch(rendered, /Choose an option below/);
+  assert.match(rendered, /Press Try again with a note because/);
   assert.match(rendered, /Your question and details/);
   assert.match(rendered, /Which version\?/);
   assert.match(rendered, /Compare support dates\./);
@@ -2384,6 +2388,198 @@ test('Ready shows the simulator screenshot pair or the capture failure reason', 
   const failed = unverifiedNote({ ...task, screen_proof: { ...proof, reason: 'Update Maestro to 2.12 or later.' } }, String);
   assert.match(failed, /Not verified on a device or simulator.*Foreman could not take simulator screenshots: Update Maestro to 2\.12 or later\./s);
   assert.doesNotMatch(failed, /snapshot-pair/);
+});
+
+test('stopped task buttons explain the next step from the recorded failure', async () => {
+  const { recordedStopAdvice } = await import('../src/core/stop-advice.ts');
+  const advice = (reason: string, fields = {}) => recordedStopAdvice({ state: 'stuck', title: 'Check the change', needs_you_reason: reason, ...fields } as Task);
+  for (const [reason, label] of [
+    ['This check cannot pass on the base either:', 'Run checks again'],
+    ['Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.', 'Try again'],
+    ['The Mac stayed too busy to retry the check.', 'Try again'],
+    ["The check itself couldn't run:", 'Try again'],
+    ['The agent finished without changing anything.', 'Try again with a note'],
+    ['The base moved while Foreman was checking.', 'Try again'],
+    ["Couldn't finish the task: Selected model is at capacity. Please try a different model.", 'Try again'],
+    ["Couldn't finish the task: stream disconnected before completion", 'Try again'],
+    ['The checks failed after merging newer work:', 'Try again'],
+    ['The Mac stayed busy for 10 minutes (critical memory pressure). The tests did not start. Choose Try again when the Mac is quieter.', 'Try again'],
+  ]) assert.ok(advice(reason)?.includes(label), reason);
+  assert.match(advice(testsBudgetStop, { gates: [{ key: 'tests', tests_result: { busy: true } }] })!, /Give tests 45 more minutes.*Mac was busy/);
+  assert.match(advice('The push was rejected: ECONNRESET', { landing: {} })!, /Push again/);
+  assert.equal(advice('', { merge_review: { checks: { passed: [] } } }), 'Press Approve this result and land because the merge is prepared and ready for review.');
+  assert.match(advice('', { merge_review: { checks: { passed: ['Tests'] } } })!, /Approve this result and land because the merge passed its checks/);
+  assert.match(advice('', { merge_review: { checks: { failed: ['Tests'] } } })!, /Ask for a different merge/);
+  assert.match(advice('', { plan_risk_pending: 'high' })!, /Approve to continue/);
+  assert.match(advice('', { title: 'Update Background Assets' })!, /Cancel and clean up/);
+  assert.match(advice('', { worker: { environment: { folder: '/copy', message: 'The task folder is missing. Restore the folder or reconnect its drive.' } } })!, /Restore the missing task folder.*Try again/);
+  assert.equal(advice('', { gates: [{ status: 'failed', detail: 'command not found; changed nothing' }] }), undefined);
+  assert.equal(advice('', { state: 'decision', decision: { choices: [{ label: 'Keep it' }] } }), undefined);
+  assert.match(advice('', { state: 'decision' })!, /Answer in my own words/);
+});
+
+test('merge conflict advice names the first action in the recorded landing reason', async () => {
+  const { recordedStopAdvice } = await import('../src/core/stop-advice.ts');
+  const advice = (reason: string) => recordedStopAdvice({ state: 'stuck', title: 'Merge changes', needs_you_reason: "Couldn't merge: the latest main changed the same lines in " + reason } as Task);
+  assert.equal(advice("answer.js, and the agent could not resolve it: conflict markers remain in answer.js. Foreman undid the unfinished merge and saved the agent's edits in merge-attempt-1.patch. Try again starts the merge again."),
+    'Press Try again because Foreman undid the unfinished merge.');
+  for (const reason of [
+    'package-lock.json, and Foreman could not find a prepared manifest for package-lock.json. Press Cancel task, then file the change again so it starts from the latest main.',
+    'dependency-settings.json, package-lock.json, and both sides changed dependency-settings.json, which Foreman uses to regenerate package-lock.json, so Foreman cannot regenerate it until that file is resolved. Press Cancel task, fix dependency-settings.json on the latest main, then file the change again.',
+  ]) assert.match(advice(reason)!, /^Press Cancel and clean up because /);
+  assert.equal(advice('package-lock.json, and Foreman regenerated package-lock.json and found changes neither side explains in foo. Press Try again to merge again. If it stops the same way, press Cancel task and file the change again on the latest main.'),
+    'Could not merge (merge conflicts). Press Try again to merge again.');
+});
+
+test('stop advice keeps the button and the required step from the recorded reason', async () => {
+  const { recordedStopAdvice } = await import('../src/core/stop-advice.ts');
+  const { packageFactReason } = await import('../src/worker/package-recovery.ts');
+  const { buildProblems, pushProblem } = await import('../src/worker/build-errors.ts');
+  const { mergeRetryAdvice } = await import('../src/worker/merge-state.ts');
+  const { withheldHistoryAdvice } = await import('../src/core/shared.ts');
+  const advice = (reason: string, fields = {}) => recordedStopAdvice({ state: 'stuck', title: 'Check the change', needs_you_reason: reason, ...fields } as Task);
+  const build = (output: string, next = 'Use the repair shown on this task or press Run check again.') =>
+    advice(`Foreman's check failed at Build: ${buildProblems(output).diagnoses[0].meaning} ${next}`);
+  assert.equal(build('Cannot find module'), "This task's copy is missing a required package. Use the repair shown on this task or press Run check again.");
+  assert.match(build('CoreSimulatorService', 'Press Restart the simulator service, then Run check again.')!, /^Press Restart the simulator service, then Run check again because/);
+  assert.match(build('Podfile.lock does not match its dependencies')!, /^Press Accept CocoaPods lockfile, then Run check again because/);
+
+  const approved = { merge_review: { approved: true, checks: { passed: ['Tests'] } } };
+  assert.match(advice("Couldn't merge: ECONNRESET.", approved)!, /^Check the connection, then press Try again/);
+  assert.match(advice('Foreman restarted during this task.', approved)!, /^Press Try again because Foreman restarted/);
+  assert.equal(advice("Couldn't merge: No base branch was found. " + mergeRetryAdvice('main'), approved),
+    "Couldn't merge: No base branch was found. Press Try again to continue the merge.");
+  assert.match(advice("Couldn't merge: Unmerged files remain.", approved)!, /^Press I'll resolve it myself/);
+  const unavailable = (message: string) => advice(`Couldn't merge: package.json is marked sensitive. The prepared resolution still fails Tests. The check itself couldn't run: ${message} Open Merge review below to choose what happens next. ` + mergeRetryAdvice('main'),
+    { merge_review: { checks: { passed: [], failed: [{ name: 'Tests' }] } } });
+  assert.equal(unavailable('port 3000 is already in use. Stop the server using that port, then press Try again.'),
+    'Stop the server on port 3000, then press Try again so the check can use that port.');
+  assert.equal(unavailable('the web server could not start. Check the web server and press Try again.'),
+    "The check itself couldn't run: the web server could not start. Check the web server and press Try again.");
+
+  for (const [reason, expected] of [
+    ['demo-0001 was cancelled, so this task will not start on its own. Try again to start it now, or cancel it.',
+      'demo-0001 was cancelled, so this task will not start on its own. Press Try again to start it now.'],
+    ["The secrets scan couldn't run. Try again.", "The secrets scan couldn't run. Press Try again."],
+    ["Couldn't merge: Foreman could not save the scanned commit on the task branch. Try again.",
+      "Couldn't merge: Foreman could not save the scanned commit on the task branch. Press Try again."],
+    ['Screenshot update stopped: Save or discard your changes to a.png, b.png and choose Try again. Your note is saved and will be used once this is cleared.',
+      'Screenshot update stopped: Save or discard your changes to a.png, b.png and press Try again.'],
+    ["Couldn't finish the task: The local base branch main now points at this task's own work. Point the branch back to its previous commit in your checkout and choose Try again.",
+      "Couldn't finish the task: The local base branch main now points at this task's own work. Point the branch back to its previous commit in your checkout and press Try again."],
+    ["A withheld shared file is tracked in the task copy: notes.json. Agents may not read it. Remove it from the task's commits, then choose Try again.",
+      "A withheld shared file is tracked in the task copy: notes.json. Remove it from the task's commits, then press Try again."],
+    ['An earlier commit on this feature branch contains notes.json, which agents may not read. ' + withheldHistoryAdvice('feature/maps', 'local'),
+      'An earlier commit on this feature branch contains notes.json, which agents may not read. Rewrite the commits so the file is absent from all of them, then press Try again.'],
+    [packageFactReason('Which version supports Node 26?'),
+      'Published package information is missing. Press Try again with a note and put the answer in the note.'],
+  ]) assert.equal(advice(reason), expected);
+  const push = pushProblem('fatal: Authentication failed');
+  assert.match(advice(`The push was rejected: ${push.line}. ${push.meaning}`, { landing: {} })!, /Sign in to Git on this Mac.*, then press Push again\.$/);
+});
+
+test('an exhausted agent budget recommends Give it more time without asking the model', async () => {
+  const { recordedStopAdvice } = await import('../src/core/stop-advice.ts');
+  for (const budget of ['time', 'token']) {
+    const task = { state: 'stuck', needs_you_reason: `Ran out of its ${budget} budget.` } as Task;
+    assert.equal(recordedStopAdvice(task), `Press Give it more time because the agent reached its ${budget} limit.`);
+  }
+});
+
+test('opening an unfamiliar stop on the board and task only reads the saved advice', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const line = 'Press Try again with a note because the agent still needs a failing test.';
+  const task = { id: 'trial-0001', state: 'stuck', needs_you: true, stop_advice: line,
+    needs_you_reason: 'Add a new or changed test case that reproduces the reported problem on the base.' };
+  const ui = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) +
+    source.slice(source.indexOf('function actionsHtml('), source.indexOf('function agentNote(')) + '; ({ boardStopAdvice, actionsHtml })', {
+    stopAdvice, retryNote, planRiskActions, esc, current: null, store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    modelStopAdvice: () => assert.fail('Opening a page must not ask a model'),
+  });
+  assert.equal(ui.boardStopAdvice(task), line);
+  const html = ui.actionsHtml(task);
+  assert.ok(html.indexOf(line) >= 0 && html.indexOf(line) < html.indexOf('<button'));
+  assert.match(html, /class="primary" data-act="retry"/);
+  assert.equal(ui.boardStopAdvice({ ...task, stop_advice: '' }), '');
+});
+
+test('simultaneous views of one stop share a saved model answer', async t => {
+  const { store } = await fixture(t, undefined, { inMemory: true });
+  const task = await store.createTask('ibird-react', { title: 'Check downloads', request: 'Check the download status.' });
+  let calls = 0;
+  const line = 'Press Try again with a note because the failed check still needs a correction.';
+  store.suggestStopAdvice = async () => ++calls === 1 ? line : undefined;
+  for (const expected of [line, '']) {
+    await store.updateTask(task.id, t => ({ ...t, state: 'running' }));
+    const stopped = await store.transition(task.id, 'stuck', 'Add a new or changed test case that reproduces the reported problem on the base.');
+    assert.ok(stopped.ok);
+    assert.equal(stopped.event.data.stop_advice, expected);
+    const [board, detail] = await Promise.all([store.getTaskSummary(task.id, taskSummary), store.getTask(task.id)]);
+    assert.equal(stopAdvice(board), expected);
+    assert.equal(stopAdvice(detail), expected);
+    assert.equal((await store.readEvents(task.id)).at(-1)?.data.stop_advice, expected);
+    assert.equal(calls, expected ? 1 : 2);
+  }
+});
+
+test('an unfamiliar stop asks the model once without tools, saves the answer and shows no line when it fails', async t => {
+  const { suggestStopAdvice } = await import('../src/worker/stop-advice.ts');
+  const { recordProviderProbe } = await import('../src/worker/providers.ts');
+  for (const name of ['FOREMAN_WORKER', 'FOREMAN_DEMO_SIZE', 'FOREMAN_TRY_PORT']) {
+    const value = process.env[name];
+    delete process.env[name];
+    t.after(() => { if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  }
+  const { store, dir } = await fixture(t, undefined, { inMemory: true });
+  const cli = dir + '/advice-cli.mjs', log = dir + '/advice-calls.jsonl', answer = dir + '/advice-answer';
+  await writeFile(cli, `import { appendFileSync, readFileSync } from 'node:fs';
+const args = process.argv.slice(2), text = readFileSync(${JSON.stringify(answer)}, 'utf8');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, prompt: readFileSync(0, 'utf8') }) + '\\n');
+process.stdout.write(JSON.stringify({ type: args.includes('-p') ? 'result' : 'item.completed', result: text, item: { type: 'agent_message', text } }) + '\\n');`);
+  const settings = await store.readSettings(), command = { command: process.execPath, args: [cli] };
+  const fakeSettings = { ...settings, worker: { ...settings.worker, executables: { codex: command, claude: command } } };
+  await store.writeSettings(fakeSettings);
+  for (const agent of ['codex', 'claude'] as const) await recordProviderProbe(store, fakeSettings, agent, { installed: true, signed_in: true, version: '1.0.0' });
+  store.suggestStopAdvice = task => suggestStopAdvice(store, task);
+  const task = await store.createTask('ibird-react', { title: 'Check downloads', request: 'Check the download status.' });
+  const reason = "Couldn't get npm records for: left-pad. Foreman stopped before coding.";
+  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const stop = async () => {
+    await store.updateTask(task.id, t => ({ ...t, state: 'running' }));
+    const stopped = await store.transition(task.id, 'stuck', reason);
+    assert.ok(stopped.ok);
+    return stopped.event.data.stop_advice;
+  };
+  await writeFile(answer, JSON.stringify({ button: 'Try again', why: 'the npm records could not be fetched' }));
+  const line = 'Press Try again because the npm records could not be fetched.';
+  assert.equal(await stop(), line);
+  assert.equal((await store.getTask(task.id)).stop_advice, line);
+  assert.equal(stopAdvice(await store.getTaskSummary(task.id, taskSummary)), line);
+  assert.equal((await store.readEvents(task.id)).at(-1)?.data.stop_advice, line);
+  const [call, ...repeats] = await calls();
+  assert.equal(repeats.length, 0);
+  assert.ok(call.prompt.includes(reason));
+  assert.ok(call.args.includes('-p') ? call.args[call.args.indexOf('--tools') + 1] === '' : call.args.includes('shell_tool'));
+  const usage = (await store.readUsage()).filter(row => row.task === task.id);
+  assert.deepEqual(usage.map(row => row.step), ['chat']);
+
+  await writeFile(answer, 'not JSON');
+  assert.equal(await stop(), '');
+  assert.equal((await store.getTask(task.id)).stop_advice, '');
+  assert.equal((await calls()).length, 2);
+  process.env.FOREMAN_WORKER = 'off';
+  assert.equal(await stop(), '');
+  assert.equal((await calls()).length, 2);
+});
+
+test('repeated stops omit the old recommendation on the board and task', () => {
+  const reason = 'The Mac stayed too busy to retry the check. Recommended: choose Try again if you want to continue, or cancel the task.';
+  const task = { state: 'stuck', needs_you_reason: reason, stop_advice: 'Press Try again because the Mac was too busy earlier.' };
+  const advice = stopAdvice(task);
+  const row = needsRow(task, { advice, pdot: () => '', projectName: String });
+  assert.match(row, /Press Try again because/);
+  assert.doesNotMatch(row, /Recommended:/);
+  assert.doesNotMatch(JSON.stringify(taskStop(task, null, reason)), /Recommended:/);
 });
 
 test('notice history keeps the newest ten collapsed rows above Show older', async () => {

@@ -12,7 +12,7 @@ export function taskSummary(t: Readonly<Task>) {
   }
   const { after, backlog, rank, lane, started_at, overlap, worker, trying, batch } = t;
   const active = {
-    ...row, after, backlog, rank, lane, started_at, overlap,
+    ...row, ...(t.stop_advice && { stop_advice: t.stop_advice }), after, backlog, rank, lane, started_at, overlap,
     ...(backlog ? { backlog_ordered: t.backlog_ordered, size: t.size, from_research: t.from_research, jira_key: t.jira_key,
       follow_up: Boolean(t.suggested_from || t.links?.some(link => /^[a-z0-9]+-\d{4}$/.test(link)) || t.title.startsWith('Review follow-up for ')) } : {}),
     can_move_to_feature: !featureMoveProblem(t),
@@ -30,9 +30,13 @@ export function taskSummary(t: Readonly<Task>) {
     research: research?.note && { note: research.note }, report_finding,
     agent_note: state === 'stuck' && (needs_you_reason === 'The agent finished without changing anything.' || needs_you_reason.startsWith('The plan asked for a report')) ? t.agent_note : undefined,
     decision: decision && { gate: decision.gate, headline: decision.headline, report: decision.report, choices: decision.choices.map(({ label, effect }) => ({ label, effect })) },
-    gates: gates?.map(({ key, name, status, rounds, detail }) => ({ key, name, status, rounds, detail: detail?.startsWith("The check itself couldn't run:") && detail === needs_you_reason ? detail : undefined })),
+    gates: gates?.map(({ key, name, status, rounds, detail, tests_result, load_related }) => ({
+      key, name, status, rounds,
+      ...(state === 'stuck' && { load_related, tests_result: tests_result && { busy: tests_result.busy } }),
+      detail: state === 'stuck' && status === 'failed' ? detail?.slice(0, 1600) : detail?.startsWith("The check itself couldn't run:") && detail === needs_you_reason ? detail : undefined,
+    })),
     outcome, landing: Boolean(landing), mismatch: mismatch && { project: mismatch.project, handoff: Boolean(mismatch.handoff) },
-    worker: worker?.landing_fix ? { ...active.worker, landing_fix: { gate: worker.landing_fix.gate } } : active.worker,
+    worker: state === 'stuck' && worker?.environment ? { ...active.worker, landing_fix: worker.landing_fix, environment: { message: worker.environment.message } } : worker?.landing_fix ? { ...active.worker, landing_fix: { gate: worker.landing_fix.gate } } : active.worker,
     merge_review, secrets: t.secrets?.found && { found: t.secrets.found }, has_result: Boolean(t.result?.trim()),
   };
 }
