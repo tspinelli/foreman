@@ -147,15 +147,29 @@ export async function requirements(cwd: string, command: string, env: NodeJS.Pro
   const lead = /^cd +([\w./-]+) +&& /.exec(command);
   if (lead) { cwd = await workdir(cwd, lead[1]).catch(() => cwd); command = command.slice(lead[0].length); }
   const original = command;
-  const script = /\b(?:npm |yarn |pnpm )(?:run )?([\w:-]+)/.exec(command)?.[1];
+  const script = /\b(?:npm |yarn |pnpm )(?:run )?([\w:-]+)/.exec(command);
+  let portCommand = command;
   if (script) {
     const pkg = await readFile(join(cwd, 'package.json'), 'utf8').then(data => JSON.parse(data), () => null).catch(() => null);
-    command += '\n' + (pkg?.scripts?.[script] ?? '');
+    const body = pkg?.scripts?.[script[1]] ?? '';
+    command += '\n' + body;
+    if (body) portCommand = portCommand.replace(script[0], () => body);
   }
   const shell = /(?:^|[\s;&|])((?:\.\/)?[\w./-]+\.sh)(?=\s|$|[;&|])/.exec(command)?.[1];
-  if (shell) command += '\n' + await workdir(cwd, shell).then(file => readFile(file, 'utf8'), () => '');
-  const serves = /(?:^|\s)(?:vite(?!\s+build\b)|http-server|serve|next\s+(?:dev|start))(?=\s|$)/.test(command);
-  const ports = serves && !timedOut ? [...command.matchAll(/(?:^|\s)(?:PORT=|--port[= ])(\d{1,5})\b/g)].map(m => +m[1]) : [];
+  if (shell) {
+    const body = await workdir(cwd, shell).then(file => readFile(file, 'utf8'), () => '');
+    command += '\n' + body;
+    portCommand += '\n' + body;
+  }
+  const ports = timedOut ? [] : portCommand.split(/[\n;&|]/).flatMap(part => {
+    const server = /(?:^|[\s/])(vite(?!\s+build\b)|http-server|serve|next\s+(?:dev|start))(?=\s|$)/.exec(part);
+    if (!server) return [];
+    const args = part.slice(server.index + server[0].length);
+    const strict = /(?:^|\s)--strictPort(?:=true)?(?=\s|$)/.test(args) ||
+      server[1] === 'serve' && /(?:^|\s)--no-port-switching(?=\s|$)/.test(args);
+    if (server[1] !== 'http-server' && !strict) return [];
+    return [...part.matchAll(/(?:^|\s)(?:PORT=|--port[= ])(\d{1,5})\b/g)].map(m => +m[1]);
+  });
   const call = /^(.*?)\bplaywright\s+test\b(.*)$/m.exec(command);
   // The reader loads project code, so it runs only as an owned command for a Playwright project.
   if (cleanup && (timedOut || call)) {

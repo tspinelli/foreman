@@ -66,6 +66,21 @@ test('only the running, launch and supplied programs qualify for a missing execu
   (error: unknown) => error instanceof Environment && error.issue.path === command);
 });
 
+test('preflight lets flexible dev servers start on a busy port', async t => {
+  t.mock.method(processProbes, 'listeners', async (port: number) => port === 4390 ? [123] : []);
+  for (const server of ['vite', './node_modules/.bin/vite', 'serve', 'next dev', 'next start']) {
+    await preflight(import.meta.dirname, server + ' --port 4390');
+  }
+});
+
+test('preflight waits when a server requires the busy port', async t => {
+  t.mock.method(processProbes, 'listeners', async (port: number) => port === 4390 ? [123] : []);
+  for (const command of ['vite --port 4390 --strictPort', 'serve --port 4390 --no-port-switching', 'http-server --port 4390']) {
+    await assert.rejects(preflight(import.meta.dirname, command),
+      (error: unknown) => error instanceof Environment && error.issue.port === 4390);
+  }
+});
+
 test('a Playwright timeout waits only for a held port in the named or wrapped config', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'foreman-playwright-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
