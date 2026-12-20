@@ -78,6 +78,61 @@ exit 1
   assert.ok(accepted.ok && accepted.task.state === 'landing');
 });
 
+test('scenario: Android release crash and build failure still allow Accept alongside the iOS gate', async t => {
+  for (const status of ['crashed', 'did-not-build'] as const) {
+    await t.test(status, async t => {
+      const f = await fixture(t, 'Fix answer.js', true);
+      await mkdir(join(f.repo, 'bin'));
+      await mkdir(join(f.repo, 'android'));
+      await writeFile(join(f.repo, 'bin', 'xcodebuild'), `#!/bin/sh
+while [ "$#" -gt 1 ] && [ "$1" != -derivedDataPath ]; do shift; done
+mkdir -p "$2/Build/Products/Release-iphonesimulator/Fake.app"
+`, { mode: 0o755 });
+      for (const file of ['settings.gradle', 'build.gradle']) await writeFile(join(f.repo, 'android', file), '');
+      await writeFile(join(f.repo, 'android', 'gradlew'), status === 'did-not-build' ? '#!/bin/sh\necho "Fixture compile error" >&2\nexit 1\n' : `#!/bin/sh
+set -e
+output="$FOREMAN_ANDROID_OUTPUT/outputs/apk/release"
+mkdir -p "$output"
+touch "$output/app-release.apk"
+printf '%s' '{"applicationId":"com.example.fake","variantName":"release","elements":[{"outputFile":"app-release.apk"}]}' > "$output/output-metadata.json"
+`, { mode: 0o755 });
+      f.git('add', 'bin', 'android');
+      f.git('commit', '-qm', 'Add fake app builds');
+      await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' }, release_launch_check: true,
+        release_launch_command: './bin/xcodebuild -sdk iphonesimulator -configuration Release build' }, 'trial');
+      const device = { name: 'Closed_Pixel', serial: 'emulator-5556', started: { pid: 99, identity: 'fake-emulator' } };
+      await f.start(false, {
+        simulator: {
+          create: async () => 'owned', exists: async () => true, shutdown: async () => {}, erase: async () => {}, boot: async () => {}, install: async () => {},
+          bundleId: async () => 'com.example.fake', launch: async () => 1, alive: async () => true, crashReport: async () => undefined, logTail: async () => '',
+        },
+        androidLaunch: {
+          tools: async () => ({
+            emulator: '/fake/emulator', env: {}, phones: [], devices: [{ name: device.name, serial: undefined }], running: [],
+            adb: async args => args.includes('install') ? 'Success' : args.includes('date') ? '12-19T15:01:00'
+              : args.includes('resolve-activity') ? 'com.example.fake/.MainActivity' : args.includes('start') ? 'Status: ok'
+                : 'E/AndroidRuntime(19): FATAL EXCEPTION: main\nE/AndroidRuntime(19): Process: com.example.fake, PID: 19',
+          }),
+          boot: async (_tools, _name, _cwd, _log, _signal, save) => {
+            const checking = await f.store.getTask(f.task.id);
+            assert.equal(checking.gates?.find(gate => gate.key === 'launch')?.status, 'passed');
+            await save(device);
+            return device.serial;
+          },
+          transport: async () => '27', stop: async () => {}, wait: async () => {},
+        },
+      });
+      const ready = await f.state('ready');
+      assert.equal(ready.android_launch_check?.status, status);
+      assert.equal(ready.gates?.find((gate: Gate) => gate.key === 'launch')?.status, 'passed');
+      assert.ok(ready.gates?.every((gate: Gate) => gate.rounds === 0));
+      assert.equal(ready.worker.pending_fix, undefined);
+      const accepted = await f.store.transition(f.task.id, 'accept');
+      assert.ok(accepted.ok && accepted.task.state === 'landing');
+    });
+  }
+});
+
 test('scenario: Page layout stops only on new problems, retries, and allows Accept anyway', async t => {
   const request = 'Quick fixture full';
   const f = await fixture(t, request, true);

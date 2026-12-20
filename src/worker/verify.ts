@@ -26,10 +26,12 @@ import { testsLimit } from './task-budget.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { verifyJobs } from './verify-jobs.ts';
 import { recordLaunchCheck } from './launch-check.ts';
+import { recordAndroidLaunch, type AndroidLaunchRunner } from './launch-android.ts';
 import { launchEnabled, launchGates } from './launch-gate.ts';
 export { unrunNote } from './unrun-tests.ts';
 
 interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildCommand'> {
+  androidLaunch: AndroidLaunchRunner;
   gateOutcomes(task: Task): string;
   task(ctx: Context): Promise<Task>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
@@ -242,6 +244,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       if (!pending.length) {
         if (!measured) await recordChangeSize(host, ctx, project, task);
         await recordLaunchCheck(host, ctx, project, task, files, cwd);
+        await recordAndroidLaunch(host, ctx, project, task, files, cwd);
         return;
       }
       if (pending.length > 1) pending = pending.filter(g => g.key !== 'launch');

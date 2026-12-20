@@ -96,9 +96,11 @@ export function launchCheckCard(task, view, esc, project) {
     ? `<p class="${gate.status === "failed" ? "inline-error" : "hint"} prose">Release build launch check ${gate.status}.${detail ? " " + esc(detail.slice(0, 220)) : ""}${remainingDetail ? "…" : ""}
       ${gate.status === "failed" && gate.log ? '<button type="button" class="quiet" data-tab="checks">See log in Checks</button>' : ""}</p>
       ${remainingDetail ? `<details class="more" id="launch-check-detail"><summary>Show the rest</summary><div class="prose">${esc(remainingDetail)}</div></details>` : ""}` : "";
-  if (!view && gate?.status !== "failed") return "";
+  const android = task.android_launch_check?.status === "crashed"
+    ? `<p class="hint prose">The Android release app crashed. You can still accept this task. <button type="button" class="quiet" data-tab="checks">See Android crash in Checks</button></p>` : "";
+  if (!view && gate?.status !== "failed" && !android) return "";
   const heading = `<section class="card stack"><h2>${view ? "Optional: release build on your device" : "Release build launch check"}</h2>`;
-  if (!view) return `${heading}${result}</section>`;
+  if (!view) return `${heading}${result}${android}</section>`;
   const { target, files } = task.launch_check;
   const device = project?.try?.some(t => t.name === target && t.full?.includes("{device}"));
   const installedOn = view.installed_on?.join(", ") || target;
@@ -108,7 +110,7 @@ export function launchCheckCard(task, view, esc, project) {
     <div class="actions"><button type="button" id="launch-check-action" class="primary">Use this as the release build</button></div></div>`
     : '<p class="empty">No device or simulator targets are available. Check the Try it targets in Project settings.</p>';
   return `${heading}
-    ${result}
+    ${result}${android}
     <p class="hint">This task changes app code. You can install a release build on your device first${device ? ": under Connected devices, tick your phone and press Install on selected devices." : "."}</p>
     <details class="adv" id="launch-check-files"><summary>Changed app files</summary><ul class="rows">${files.map(file => `<li><span class="sub"><code>${esc(file)}</code></span></li>`).join("")}</ul></details>
     ${view.other_installs?.map(install => `<p class="hint">The last install on ${esc(install.device)} was from <a href="/t/${encodeURIComponent(install.task)}">${esc(install.title)}</a>.</p>`).join("") || ""}

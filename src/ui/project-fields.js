@@ -30,13 +30,14 @@ export function projectFieldGroups(pr, branches) {
       <p class="hint" data-build-time></p>
     </div></details>
     ${pr.id ? `<details class="adv" id="release-launch" data-release-launch><summary>Release build launch check</summary><div class="form">
-      <label><input type="checkbox" id="pf-release-launch-check" role="switch" aria-describedby="pf-release-launch-check-hint" ${pr.release_launch_check === true ? "checked" : ""}> Launch a release build on a simulator before a task is ready</label>
-      <p class="hint" id="pf-release-launch-check-hint">When on, Foreman builds a release copy of each app change and opens it on its own simulator after the other checks pass. App tasks take several minutes longer. Off by default.</p>
+      <label><input type="checkbox" id="pf-release-launch-check" role="switch" aria-describedby="pf-release-launch-check-hint" ${pr.release_launch_check === true ? "checked" : ""}> Check release builds on iOS and Android before a task is ready</label>
+      <p class="hint" id="pf-release-launch-check-hint">Foreman builds and opens release copies for the app platforms it detects after the other checks pass. Android results appear in Checks and you can still accept the task. App tasks take several minutes longer. Off by default.</p>
+      <div class="form" data-ios-release-launch>
       <div class="actions flush"><button type="button" class="quiet" disabled>Use the detected command</button></div>
       <p class="hint prose" data-release-launch-detection role="status">Looking for a release simulator build command…</p>
       <div><label for="pf-release-launch-command">Release simulator build command</label>
         <input id="pf-release-launch-command" class="path" type="text" value="${esc(pr.release_launch_command || "")}" placeholder="Use the detected command" aria-describedby="pf-release-launch-hint">
-        <p class="hint" id="pf-release-launch-hint">Foreman uses this to build a release copy of the app for a simulator it owns. Leave empty to use the detected command. The command must not sign, install or launch the app.</p></div>
+        <p class="hint" id="pf-release-launch-hint">Foreman uses this to build an iOS release copy for its own simulator. Leave empty to use the detected command. The command must not sign, install or launch the app.</p></div></div>
     </div></details>` : ""}`,
     critic: `<div><label><input type="checkbox" id="pf-plan-critic" role="switch" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>
       <div><label><input type="checkbox" id="pf-auto-plan" role="switch" aria-describedby="pf-auto-plan-hint" ${pr.approve_plans_automatically !== false ? "checked" : ""}> Approve plans automatically</label>

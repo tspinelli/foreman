@@ -13,7 +13,7 @@ import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
-import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
+import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
 import { subscriptionEnvironment, processIdentity } from './runner.ts';
@@ -39,7 +39,10 @@ interface CheckHost {
 
 export const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 
-export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>) {
+export const shareWithAndroidLaunch = (path: string) =>
+  basename(path) === 'debug.keystore' || !/\.(?:keystore|jks|jceks|p12|pfx|pem|key)$/i.test(path);
+
+export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal) {
   let charged = 0;
   const parent = ctx.parallelParent ?? ctx;
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
@@ -68,7 +71,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   // The proof command gets its own timeout, including time waiting for a check slot.
   const proofTimeout = proof && AbortSignal.timeout(testsLimit(task));
   const signal = proofTimeout ? AbortSignal.any([ctx.controller.signal, proofTimeout])
-    : deadline ? AbortSignal.any([ctx.controller.signal, deadline.signal]) : gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
+    : deadline ? AbortSignal.any([ctx.controller.signal, deadline.signal]) : gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : androidLaunch ?? ctx.controller.signal;
   const buildDir = await buildDirectory(host.store, project);
   if (log) await mkdir(dirname(log), { recursive: true });
   const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
@@ -77,7 +80,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
   try {
     ctx.building ??= Date.now();
-    release = await acquireBuildSlot(ctx.id, proofTimeout ? signal : ctx.controller.signal, undefined, {
+    release = await acquireBuildSlot(ctx.id, proofTimeout || androidLaunch ? signal : ctx.controller.signal, undefined, {
       shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
       project: native ? undefined : project.id,
       landingTests, testsGate, launchCheck: Boolean(afterBuild),
@@ -101,7 +104,9 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       if (leftovers.some(build => !build.owned)) throw new Error(`A leftover build is holding this project's build folder: ${leftovers.filter(build => !build.owned).map(build => `${build.pid}: ${build.command}`).join('\n')}`);
       if (useBuildCopy) {
         clean = (await buildSpeed(host.store, project)).next.clean;
-        const snapshot = await syncBuildCopy(host.store, project, task, signal), { copy } = snapshot;
+        const buildProject = androidLaunch && project.share?.length ? { ...project, share: (await sharedEntries(project)).flatMap(entry => entry.files)
+          .filter(shareWithAndroidLaunch) } : project;
+        const snapshot = await syncBuildCopy(host.store, buildProject, task, signal), { copy } = snapshot;
         buildTree = snapshot.tree;
         await prepareCopy(host.store, project, copy, { slotHeld: true, slot: release, signal, taskId: gateBuild ? undefined : ctx.id, log: async text => { output(text + '\n'); } });
         await verifyBuildTree(copy, snapshot, signal);
@@ -119,8 +124,10 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     const env = subscriptionEnvironment();
     if (afterBuild) {
       if (!useBuildCopy) throw new Error('Foreman needs a build copy before it can check the release app.');
-      await launchOutput(command, cwd, host.store, project);
-      delete env.XCODE_XCCONFIG_FILE;
+      if (!androidLaunch) {
+        await launchOutput(command, cwd, host.store, project);
+        delete env.XCODE_XCCONFIG_FILE;
+      }
     }
     const cache = native && useBuildCopy
       ? await xcodeCacheRun(host.store, project, script, env, project.xcode_cache !== false && await simulatorCommand(command, project, cwd), cwd)
@@ -137,7 +144,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       cleanup: { store: host.store, root: copy, log: line => host.event(ctx.id, 'process-cleanup', line) },
       cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
       stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
-        if (proof) return () => {};
+        if (proof || androidLaunch) return () => {};
         const stop = timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests, deadline, command)();
         return () => {
           const before = parent[field];

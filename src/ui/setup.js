@@ -85,7 +85,9 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
     const launch = host.closest('form')?.querySelector('[data-release-launch]');
     if (launch && info.release_launch) {
       const { command, reason, no_app } = info.release_launch;
-      launch.hidden = Boolean(no_app && !launch.querySelector('#pf-release-launch-command').value.trim());
+      const noIOS = Boolean(no_app && !launch.querySelector('#pf-release-launch-command').value.trim());
+      launch.hidden = noIOS && !info.android_command;
+      launch.querySelector('[data-ios-release-launch]').hidden = noIOS;
       const button = launch.querySelector('button');
       button.disabled = !command;
       button.onclick = () => apply(launch.querySelector('#pf-release-launch-command'), command);

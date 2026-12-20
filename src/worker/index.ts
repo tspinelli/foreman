@@ -8,6 +8,7 @@ import { resolveConflict, ship } from './ship.ts';
 import { Paused } from './verify-jobs.ts';
 import { shell, runCheck, confirmProblems, baselineProblems } from './check-runner.ts';
 import { startupShutdown, xcrunSimulator, type SimulatorRunner } from './launch-simulator.ts';
+import { androidLaunchRunner, startupAndroidShutdown, type AndroidLaunchRunner } from './launch-android.ts';
 import type { LaunchShell } from './launch-gate.ts';
 import { landingChecks } from './landing-checks.ts';
 import { recoverScreenshotUpdate, refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
@@ -184,12 +185,14 @@ export class Worker {
   #capturePage?: WithDemo;
   releasing?: () => unknown;
   #simulator: SimulatorRunner;
-  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: WithDemo; simulator?: SimulatorRunner } = {}) {
+  #androidLaunch: AndroidLaunchRunner;
+  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: WithDemo; simulator?: SimulatorRunner; androidLaunch?: AndroidLaunchRunner } = {}) {
     this.#capturePage = options.capturePage;
     this.releasing = options.releasing;
     this.#authGraceMs = options.authGraceMs ?? 5 * 60000;
     this.store = store;
     this.#simulator = options.simulator ?? xcrunSimulator;
+    this.#androidLaunch = options.androidLaunch ?? androidLaunchRunner;
     this.#improvements = new ImprovementRunner(store);
   }
   pauseForRestart() { this.#paused = true; }
@@ -208,6 +211,7 @@ export class Worker {
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false; void startupShutdown(this.store, this.#simulator);
+    void startupAndroidShutdown(this.store);
     for (const task of await this.store.listTasks()) { this.#recovering.add(task.id); await recoverCheckActivity(this.store, task); }
     this.store.changes.on('proposal', this.#finishedProposals.changed);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
@@ -1618,6 +1622,7 @@ export class Worker {
       ...this.#landingCheckHost(),
       get releasing() { return worker.releasing; },
       get simulator() { return worker.#simulator; },
+      get androidLaunch() { return worker.#androidLaunch; },
       gateOutcomes,
       save: this.#save.bind(this),
       move: this.#move.bind(this),

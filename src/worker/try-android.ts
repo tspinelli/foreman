@@ -118,13 +118,13 @@ wait "$metro"`;
 }
 
 export function parseAndroidDevices(output: string) {
-  return [...output.matchAll(/^(emulator-\d+)\s+(?:device|offline|unauthorized)\b/gm)].map(match => match[1]);
+  return [...output.matchAll(/^(emulator-\d+)[ \t]+/gm)].map(match => match[1]);
 }
 
 export async function androidTools(source = process.env, home = homedir(), signal?: AbortSignal, javaHome = '/usr/libexec/java_home') {
   const env = subscriptionEnvironment(source);
-  const run = async (file: string, args: string[], abort = signal) =>
-    (await exec(file, args, { env, timeout: 5000, signal: abort })).stdout.trim();
+  const run = async (file: string, args: string[], abort = signal, timeout = 5000) =>
+    (await exec(file, args, { env, timeout, signal: abort, maxBuffer: 4 * 1024 ** 2 })).stdout.trim();
   let sdk: string | undefined;
   for (const path of [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, join(home, 'Library/Android/sdk')]) {
     if (path && await stat(path).then(info => info.isDirectory(), () => false)) { sdk = path; break; }
@@ -156,7 +156,7 @@ export async function androidTools(source = process.env, home = homedir(), signa
   if (list === undefined && !phones.length) return { reason: 'Open Android Studio’s Device Manager and check that Android Emulator can list your virtual devices.' };
   const names = (list ?? '').split(/\r?\n/).map(name => name.trim()).filter(name => /^[\w.-]+$/.test(name));
   if (!names.length && !phones.length) return { reason: 'Add an Android virtual device in Android Studio’s Device Manager.' };
-  const adbRun = (args: string[], abort?: AbortSignal) => run(adb, args, abort);
+  const adbRun = (args: string[], abort?: AbortSignal, timeout?: number) => run(adb, args, abort, timeout);
   const running = await Promise.all(parseAndroidDevices(devices).map(async serial => ({
     serial, name: (await adbRun(['-s', serial, 'emu', 'avd', 'name']).catch(() => '')).split(/\r?\n/)[0].trim(),
   })));
@@ -206,18 +206,22 @@ export function finishAndroid(run: AndroidRun | undefined, message: string) {
   if (run && pendingAndroid(run.emulatorProgress)) run.emulatorProgress = message;
 }
 
-export async function stopAndroid(run?: AndroidRun) {
+export async function stopAndroid(run?: AndroidRun, isolated = false) {
   const started = !run?.released && run?.started;
   // The private marker identifies the original process group, even if another
   // emulator later takes the same AVD name or console port.
-  if (started && await ownsCommand(started.pid, started.identity)) await stopCommand(started.pid);
+  if (!started) return;
+  const owned = await ownsCommand(started.pid, started.identity);
+  if (owned) await stopCommand(started.pid);
+  if (isolated && owned === undefined) throw new Error('Foreman could not confirm it owns the Android emulator process.');
 }
 
 export async function bootAndroid(tools: Tools, name: string, cwd: string, log: string, signal: AbortSignal,
-  save: (run: AndroidRun) => Promise<void>, phase: (step: string, line: string) => Promise<void>) {
+  save: (run: AndroidRun) => Promise<void>, phase: (step: string, line: string) => Promise<void>, isolated = false) {
   const selected = tools.devices.find(device => device.name === name);
   if (!selected) throw new Error('That Android emulator is no longer available. Pick one in Try it and build again.');
   let serial = selected.serial;
+  if (isolated && serial) throw new Error('That Android emulator is already open. Foreman needs one that is closed.');
   let exited = false;
   if (!serial) {
     if (tools.running.some(device => !device.name)) throw new Error('An Android emulator is starting or could not be identified. Wait for it to boot, then try again.');
@@ -225,7 +229,8 @@ export async function bootAndroid(tools: Tools, name: string, cwd: string, log: 
     serial = 'emulator-' + port;
     await phase('Starting the emulator', 'Starting ' + name + '.');
     signal.throwIfAborted();
-    const child = heldCommand(`${quote(tools.emulator)} -avd ${quote(name)} -port ${port} -no-snapshot-save >> ${quote(log)} 2>&1`, cwd, tools.env);
+    const flags = isolated ? ' -read-only -no-window -no-audio -no-snapshot-load' : '';
+    const child = heldCommand(`${quote(tools.emulator)} -avd ${quote(name)} -port ${port} -no-snapshot-save${flags} >> ${quote(log)} 2>&1`, cwd, tools.env);
     child.on('error', () => { exited = true; });
     child.once('exit', () => { exited = true; });
     child.unref();

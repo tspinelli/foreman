@@ -371,9 +371,13 @@ export const task = {
       const lastReview = adversarialRounds.at(-1);
       const reviewing = t.gates?.some(g => g.key === "review" && g.status === "running");
       const visibleGates = (t.gates || []).filter(g => g.key !== "launch" || this.project?.release_launch_check === true);
+      const androidLaunch = t.android_launch_check;
+      const androidLaunchRow = androidLaunch ? `<ul class="rows"><li><span class="t">Android release launch</span>
+        <span class="state tone-${androidLaunch.status === "crashed" ? "bad" : androidLaunch.status === "launched" ? "good" : "quiet"}">${esc({ launched: "Launched", crashed: "Crashed", skipped: "Skipped", "did-not-build": "Did not build" }[androidLaunch.status])}</span>
+        <span class="sub prose">${androidLaunch.detail.split("\n").map(esc).join("<br>")}${androidLaunch.log ? gateLogHtml(t.id, { key: "android-launch", log: androidLaunch.log }) : ""}</span></li></ul>` : "";
       const failing = visibleGates.filter((g) => g.status === "failed").length;
       const tabList = [["overview", "Overview"], ["changes", "Changes"], ["checks", "Checks"], ["plan", "Plan"], ["history", "History"]]
-        .filter(([k]) => k === "overview" || k === "history" || (k === "changes" && !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state)) || (k === "checks" && visibleGates.length) || (k === "plan" && t.plan?.trim()));
+        .filter(([k]) => k === "overview" || k === "history" || (k === "changes" && !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state)) || (k === "checks" && (visibleGates.length || androidLaunch)) || (k === "plan" && t.plan?.trim()));
       this.tab ??= location.hash === "#changes" && tabList.some(([k]) => k === "changes") ? "changes" : "overview";
       const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
       const showingChanges = tab === "changes";
@@ -503,7 +507,7 @@ export const task = {
           ${g.base_reused ? `<div class="hint">Base result reused from ${esc(new Date(g.base_reused.at).toLocaleString())}.${gateLogHtml(g.base_reused.task, { key: "base-" + g.key, log: g.base_reused.log }).replace("Show the output", "Show the base log")}</div>
             ${["ready", "stuck"].includes(t.state) && t.worker?.result && !t.landing && !t.decision ? `<button type="button" class="quiet" data-run-base-again="${esc(g.key)}">Run base again</button><p class="hint">Queues the check with a fresh comparison if it still fails.</p><p class="inline-error" role="alert" hidden></p>` : ""}` : ""}
           ${g.key === "launch" && g.status === "skipped" && g.detail?.startsWith("Not set up") ? `<p class="sub"><a href="/p/${encodeURIComponent(t.project)}/settings#release-launch">Set up the release build launch check</a></p>` : ""}
-          ${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
+          ${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`) + androidLaunchRow : androidLaunchRow || `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
         plan: () => `${t.state === "plan-ready" ? "" : planFindings(t, esc)}${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
         history: () => history + adversarialRounds.slice(0, -1).filter(round => round.notes.length).map(round =>
           `<details class="adv"><summary>Suggested follow-up tasks from review round ${esc(round.round)}</summary>${suggestionList("tasks", t.id, "review", "review-" + round.round)}</details>`).join("") + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>

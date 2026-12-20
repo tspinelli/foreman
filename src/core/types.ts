@@ -280,6 +280,7 @@ export interface Task {
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;
   launch_check?: { target?: string; files: string[]; installed_at?: string; installed_on?: string[]; installed_tree?: string; confirmed_at?: string; unknown_tree?: string };
+  android_launch_check?: { tree?: string; status: 'launched' | 'crashed' | 'did-not-build' | 'skipped'; detail: string; log?: string };
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   test_updates?: (TestUpdate & { key: string })[];

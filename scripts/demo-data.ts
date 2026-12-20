@@ -374,7 +374,12 @@ async function writeDemo(destination: string) {
       const log = status === 'failed' ? '0/gate-launch-0.log' : undefined;
       if (log && detail) await atomicWrite(join(dirname(await store.taskFile(task.id)), 'runs', log), detail);
       const gates = status ? [{ key: 'launch', name: 'Release build launches', why: 'This change touches app source.', status, detail, rounds: 0, log }] : undefined;
-      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: readyReason, launch_check, gates }));
+      const android_launch_check = variant === 'installed' ? { status: 'crashed' as const, tree: launch_check.installed_tree,
+        detail: 'FATAL EXCEPTION: main\nProcess: com.example.birds\nIllegalStateException: Photo labels were not loaded.',
+        log: '0/android-launch-demo.log' } : undefined;
+      if (android_launch_check) await atomicWrite(join(dirname(await store.taskFile(task.id)), 'runs', android_launch_check.log), android_launch_check.detail);
+      await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: readyReason,
+        launch_check, gates, android_launch_check }));
     }
     const stuck = await store.createTask('ibird-react', { title: 'Keep photo labels after the gallery reloads',
       request: 'Keep the bird name and view angle available after reloading the gallery.' });
