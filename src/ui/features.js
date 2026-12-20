@@ -262,8 +262,8 @@ export function featureReleaseSection(data, { busy, releaseAction, checking, che
   const build = data.next_build ? "build " + esc(data.next_build) : "the next build";
   const cut = chosen ? `Cut ${build} from ${esc(chosen.branch)}${warned ? " anyway" : ""}` : "Cut feature build";
   const expanded = lead || fs?.running || fs?.ok === false;
-  const start = expanded ? `<section class="card stack" id="feature-builds"><h2>${esc(lead?.name || fs?.feature || "Feature builds")}</h2>`
-    : `<section class="card"><details class="adv" id="feature-builds" data-live ${chosen ? "open" : ""} ${busy || checking || !checks || fs?.running ? "data-loading" : ""}><summary>Feature builds</summary>`;
+  const start = expanded ? `<section class="card stack" id="feature-builds"><h2 id="feature-release-status" tabindex="-1">${esc(lead?.name || fs?.feature || "Feature builds")}</h2>`
+    : `<section class="card"><details class="adv" id="feature-builds" data-live ${chosen ? "open" : ""} ${busy || checking || !checks || fs?.running ? "data-loading" : ""}><summary id="feature-release-status">Feature builds</summary>`;
   return features.length || fs ? `${start}
     ${fs ? `<p class="prose" role="status">${esc(fs.result || `Cutting build ${fs.build || data.next_build || "(number unknown)"} from ${fs.branch}.`)}</p>
       ${fs.pods_retry ? `<p class="hint">${esc(fs.pods_retry)}</p>` : ""}

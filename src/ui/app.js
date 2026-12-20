@@ -1529,8 +1529,15 @@ async function render() {
     try { paint.call(page); } catch (error) { if (error !== blockedPaint) throw error; }
     finally { paintingPage = null; }
   };
-  page.paint = () => {
+  page.paint = (ownerAction = false) => {
     if (current !== page) return;
+    if (ownerAction === true) {
+      const previousTurn = userTurn;
+      userTurn = true;
+      queued.delete(page);
+      try { return holdAnchor(commit); }
+      finally { userTurn = previousTurn; }
+    }
     if (loading || userTurn || !["home", "task", "project", "release", "usage"].includes(name)) { queued.delete(page); return holdAnchor(commit); }
     queuePaint(page, commit);
   };
@@ -1566,6 +1573,7 @@ async function render() {
 function go(url) {
   if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url);
   render().then(() => {
+    if (document.activeElement?.id && location.hash === "#" + document.activeElement.id) return;
     (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true });
     const anchor = location.hash && document.getElementById(location.hash.slice(1));
     if (anchor) anchor.scrollIntoView(); else scrollTo(0, 0);

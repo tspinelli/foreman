@@ -1,3 +1,4 @@
+import { runningStatus } from "./release-status.js";
 import { agentsField } from "./team.js";
 import { projectTabs } from "./project-tabs.js";
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, paintNav } from "./app.js";
@@ -53,12 +54,12 @@ function projectRelease(href, release, count, error) {
   const stages = (release?.progress?.stages || []).map(stage => ({
     ...stage, state: stage.state === "failed" ? "stuck" : stage.state,
   }));
-  const running = release?.state?.running;
+  const running = runningStatus(release);
   return `<section class="card project-summary"><h2>Release</h2>
     <p>${build ? `Build ${esc(build)}, ` : ""}${count} ${count === 1 ? "task" : "tasks"} ready to go out</p>
     ${compactStageRail(stages, esc)}
     <p class="hint${release?.state?.ok === false && !running ? " board-failed" : ""}">${error ? "Could not load build status. Open Release to try again." : !release ? "Loading build status…" : running ? "A build is running." : release.state?.ok === false ? "The last build failed. Open Release for details." : lastBuild ? `Build ${esc(lastBuild)} went out.` : "Open Release to review checks and notes."}</p>
-    <a class="btn board-primary" href="${href}">${running ? "View release" : build ? `Cut build ${esc(build)}` : "Open Release"}</a></section>`;
+    <a class="btn board-primary" href="${href}${running ? "#" + running : ""}">${running ? "View release" : build ? `Cut build ${esc(build)}` : "Open Release"}</a></section>`;
 }
 
 function featureProgress(stories) {

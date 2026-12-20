@@ -274,6 +274,6 @@ export function landedToday(o, projectName, open = false, showAll = false) {
     <div id="landed-tasks">${rows || '<p class="empty">No tasks have landed today. Finished work will appear here.</p>'}</div>
     ${tasks.length > 10 ? `<button class="quiet" id="landed-all" type="button" aria-controls="landed-tasks" aria-expanded="${showAll}"><span class="board-landed-show">Show all ${tasks.length}</span><span class="board-landed-hide">Show first 10</span></button>` : ""}
     ${releases.length ? `<div class="board-landed-group"><h3>Releases</h3><ul class="rows">${releases.map(release =>
-      `<li><a href="/p/${encodeURIComponent(release.project)}/release">${esc(projectName(release.project))}: Build ${esc(release.build || "with no number")} went out</a>
+      `<li><a href="/p/${encodeURIComponent(release.project)}/release${release.anchor ? "#" + esc(release.anchor) : ""}">${esc(projectName(release.project))}: Build ${esc(release.build || "with no number")} ${release.anchor ? "is running" : "went out"}</a>
         <time class="meta" datetime="${esc(release.at)}">${esc(clock(release.at))}</time></li>`).join("")}</ul></div>` : ""}</details>`;
 }

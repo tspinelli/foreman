@@ -2,6 +2,7 @@ import {
   api, bind, current, esc, featuresModule, folderPath, go, patch, pollWhenVisible, projectName,
   recentRows, section, setupModule, tnum, trail, view, when,
 } from "./app.js";
+import { runningStatus, showStatus } from "./release-status.js";
 import { mountAndroidRelease } from "./page-release-android.js";
 import { releaseStepper } from "./release-stepper.js";
 import { notesEntry, notesProblems } from "./release-notes-file.js";
@@ -17,6 +18,7 @@ export const release = {
   releaseClick,
   edits: new Map(),
   async load({ p }) {
+    this.pendingStatus = null;
     this.leadFeature = new URLSearchParams(location.search).get("feature");
     this.selectedFeature = this.leadFeature; this.lead = null; this.confirmBase = false;
     this.featureNotes = { branch: null, prefill: null, text: "", loading: false, error: "" };
@@ -27,6 +29,7 @@ export const release = {
     void featuresModule.bindBaseTry(document.getElementById("rel-base-try"), p, api, go, esc);
     this.paintAndroid = mountAndroidRelease(document.getElementById("rel-android"), this);
     await this.refresh();
+    if (current === this && this.p === p) showStatus(runningStatus(this.data) || location.hash.slice(1).match(/^(?:(?:feature|android)-)?release-status$/)?.[0]);
     if (current !== this || this.p !== p || !this.data?.command) return;
     if (!this.data.state?.running && !this.data.feature_state?.running) this.checkRelease();
     this.checkPreflight();
@@ -62,8 +65,9 @@ export const release = {
     catch (e) { if (p === this.p) this.error = e.message; }
     if (current === this && p === this.p) this.paint();
   },
-  async refresh() {
+  async refresh(status) {
     const p = this.p, refresh = {};
+    if (status) this.pendingStatus = status;
     this.pendingRefresh = refresh;
     try {
       const data = await api(`/api/projects/${encodeURIComponent(p)}/release`);
@@ -85,7 +89,11 @@ export const release = {
       }
     } catch (e) { if (this.p !== p || this.pendingRefresh !== refresh) return; this.error = e.message; }
     if (document.getElementById("release-storage")?.open) void this.loadStorage();
-    this.paint(); clearTimeout(this.timer);
+    const target = this.pendingStatus;
+    this.pendingStatus = null;
+    this.paint(!!target);
+    if (target) showStatus(target);
+    clearTimeout(this.timer);
     if (this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running || this.data?.android_state?.running) this.timer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
   },
   async loadStorage() {
@@ -98,9 +106,11 @@ export const release = {
     finally { this.storageRequest = null; this.paint(); }
   },
   async act(stop, anyway, feature) {
+    const p = this.p;
+    let accepted = false;
     this.error = null; this.busy = this.releaseAction = true; this.confirmBase = false; this.paint();
-    try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : featuresModule.releaseFields(anyway, feature) }); } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
-    this.busy = this.releaseAction = false; if (current === this) await this.refresh();
+    try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : featuresModule.releaseFields(anyway, feature) }); accepted = !stop; } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
+    this.busy = this.releaseAction = false; if (current === this && this.p === p) await this.refresh(accepted && (feature ? "feature-release-status" : "release-status"));
   },
   checksHtml(failed, warned) {
     if (this.checking) return '<p class="hint" role="status">Checking release readiness…</p>';
@@ -157,7 +167,7 @@ export const release = {
       : s?.ok === false ? ["Last build failed", "bad"]
       : !listed.length ? ["Nothing to send", "quiet"] : ["Ready", "good"];
     const stepper = releaseStepper(progress, !!baseLive, s?.output);
-    const summary = `<section class="card stack"><div class="actions"><h2>${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</h2>
+    const summary = `<section class="card stack"><div class="actions"><h2 id="release-status" tabindex="-1">${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</h2>
       <span class="state tone-${tone}">${status}</span></div><p class="hint">Usually about ${duration(progress.total_ms)}.</p>
       ${baseLive ? `${stepper}<div class="actions">${stop}</div>` : ""}
       ${list}${notes}

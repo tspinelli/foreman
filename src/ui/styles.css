@@ -1266,3 +1266,5 @@ details.setup-step { border-bottom: 1px solid var(--line); border-radius: 0; }
 
 [data-motion-quiet] *, [data-motion-quiet] ::before, [data-motion-quiet] ::after, [data-motion-quiet] details::details-content { transition: none !important; }
 [data-motion-quiet] .machine-live, [data-motion-quiet] .stage-button::before, [data-motion-quiet] .stage-rail span::after { animation: none; }
+
+#release-status, #feature-release-status, #android-release-status { scroll-margin-top: var(--rail-h, 3.3rem); }

@@ -19,13 +19,13 @@ export function mountAndroidRelease(host, page) {
     finally { checking = false; paint(); }
   }
 
-  async function act(request) {
+  async function act(request, cut = false) {
     acting = true;
     error = "";
     paint();
     try {
       await request();
-      if (current === page && page.p === p) await page.refresh();
+      if (current === page && page.p === p) await page.refresh(cut && "android-release-status");
     } catch (e) { error = e.message; }
     finally { acting = false; paint(); }
   }
@@ -55,7 +55,7 @@ export function mountAndroidRelease(host, page) {
     const artifact = state?.android?.artifact;
     const resultClass = state?.ok === false || state?.android?.play === "failed" ? "inline-error"
       : state?.android?.play === "skipped" ? "" : "hint";
-    patch(host, `<section class="card stack"><div class="sec-head actions"><h2>Android release</h2><span class="state tone-wait">Beta</span></div>
+    patch(host, `<section class="card stack"><div class="sec-head actions"><h2 id="android-release-status" tabindex="-1">Android release</h2><span class="state tone-wait">Beta</span></div>
       <p class="hint">Android releases are still being set up for this app.</p>
       ${setup?.version && setup.code ? `<p>${running && state.build ? "Building" : "Next build"} ${esc(running && state.build ? state.build : setup.code)}, version ${esc(running ? state.android.version : setup.version)}</p>` : ""}
       ${state?.result ? `<p class="${resultClass}" role="status">${esc(state.result)}</p>` : ""}
@@ -87,7 +87,7 @@ ${esc(notes)}</textarea>
       };
       cut.onclick = () => {
         const notes = box.value;
-        return act(() => api(`/api/projects/${encodeURIComponent(p)}/release/android`, { method: "POST", body: { notes } }));
+        return act(() => api(`/api/projects/${encodeURIComponent(p)}/release/android`, { method: "POST", body: { notes } }), true);
       };
     }
     on("[data-android-check]", check);

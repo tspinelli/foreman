@@ -173,6 +173,12 @@ export class ReleaseManager {
   }
   #file(id: string, name = 'release.json') { return this.store.path('projects', id, name); }
   #running() { return [this.#state, this.#made, this.#feature, this.#android].some(map => [...map.values()].some(state => state.running)); }
+  runningBuild(id: string) {
+    for (const [map, anchor] of [[this.#state, 'release-status'], [this.#feature, 'feature-release-status'], [this.#android, 'android-release-status']] as const) {
+      const state = map.get(id);
+      if (state?.running) return { project: id, build: state.build, at: state.since, anchor };
+    }
+  }
   get alive() { return this.#starting || this.#running(); }
   async #waiting(id: string): Promise<Task[]> { return waitingForBase(await this.store.listTasks(id)); }
   #recover(): Promise<void> {

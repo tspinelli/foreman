@@ -259,9 +259,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const now = Date.now(), today = new Date(now).setHours(0, 0, 0, 0);
     const [healthView, staged, cuts] = await Promise.all([
       health.view(waiting), stages.board(overview, taskSummary, tasks, today, now),
-      Promise.all(overview.projects.filter(project => project.release).map(project => latestRelease(store, project.id))),
+      Promise.all(overview.projects.filter(project => project.release).map(project => releases.runningBuild(project.id) ?? latestRelease(store, project.id))),
     ]);
-    const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
+    const landedReleases = cuts.filter(cut => cut && ('anchor' in cut || Date.parse(cut.at) >= today && Date.parse(cut.at) <= now));
     const battery = batteryNotice(store), nodeWarning = nodeHealthCheck.message();
     const { checked_at, items } = healthView;
     return { ...overview, ...staged, environment: problems(store, tasks), low_risk: lowRiskDigest(tasks, new Date(now)),
