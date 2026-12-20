@@ -215,6 +215,23 @@ test('a landing check that fails after the Mac calms down keeps its failure with
   assert.equal(result.load_related, undefined);
 });
 
+test('a leftover-server retry keeps both attempts and the retry note in the check log', async t => {
+  const { store, repo, root } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const task = await store.createTask('trial', { title: 'Check', request: 'Check' });
+  const ctx: Context = { id: task.id, epoch: 'queue-test', controller: new AbortController(), spent: 0, testsSpent: 0, tokens: 0, lastSave: 0, promise: Promise.resolve() };
+  const host = { store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false };
+  const log = join(root, 'check.log');
+  const firstOutput = 'First run: café';
+  const note = 'Retrying the check once after stopping a leftover server.';
+  await writeFile(log, firstOutput);
+  const result = await shell(host, ctx, 'echo "Retry output"', repo, log, 'landing-check',
+    undefined, false, undefined, false, false, undefined, undefined, note);
+  assert.equal(result.exit, 0, result.output);
+  assert.equal(await readFile(log, 'utf8'), firstOutput + '\n' + note + '\nRetry output\n');
+  assert.equal(result.output, 'Retry output\n');
+});
+
 test('a held build slot reads usage from its marked process', async t => {
   const { store } = await fixture(t);
   const shadow = { store, project: 'trial', kind: 'test' as const };

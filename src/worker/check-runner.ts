@@ -42,7 +42,7 @@ export const buildCommand = (command: string, project?: Project) => (Boolean(com
 export const shareWithAndroidLaunch = (path: string) =>
   basename(path) === 'debug.keystore' || !/\.(?:keystore|jks|jceks|p12|pfx|pem|key)$/i.test(path);
 
-export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal) {
+export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string) {
   let charged = 0;
   const parent = ctx.parallelParent ?? ctx;
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
@@ -75,9 +75,11 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const buildDir = await buildDirectory(host.store, project);
   if (log) await mkdir(dirname(log), { recursive: true });
   const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
-  const file = log ? await open(log, 'w') : undefined;
+  const offset = retryNote && log ? (await stat(log)).size + Buffer.byteLength(retryNote) + 2 : 0;
+  const file = log ? await open(log, retryNote ? 'a' : 'w') : undefined;
   let writes = Promise.resolve();
   const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
+  if (retryNote) output('\n' + retryNote + '\n');
   try {
     ctx.building ??= Date.now();
     release = await acquireBuildSlot(ctx.id, proofTimeout || androidLaunch ? signal : ctx.controller.signal, undefined, {
@@ -212,7 +214,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     }
   }
   await host.task(ctx);
-  const text = log ? await readFile(log, 'utf8') : result!.output;
+  const text = log ? (await readFile(log)).subarray(offset).toString('utf8') : result!.output;
   if (result!.exit && isolate && node && release?.ownerTryOverlap) {
     await host.event(ctx.id, 'tests-alone-try-overlap', 'A device build from Try it was running during a failed test re-run.');
     // A failed re-run with competing work cannot be dismissed as a baseline match.
@@ -240,14 +242,15 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
       const script = retry && tests?.refreshIsolation ? tests.command : command;
       const path = retry ? log.replace(/\.log$/, '-rerun.log') : log;
       const selection = retry && tests ? { ...tests, refreshIsolation: undefined } : tests;
-      const run = () => shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate);
+      const run = (note?: string) => shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate, undefined, undefined, note);
       const output = await run().catch(async error => {
         if (tests?.proof || portRetried || !(error instanceof Environment) || !error.issue.port) throw error;
         const { stopped } = await checkEnvironment(host.store, { busy: true, port: error.issue.port }, { retry: true, task: ctx.id });
         if (!stopped.length) throw error;
         portRetried = true;
-        await host.event(ctx.id, 'process-cleanup', stopped.join('\n') + '\nRetrying the check once after stopping a leftover server.');
-        return run();
+        const note = 'Retrying the check once after stopping a leftover server.';
+        await host.event(ctx.id, 'process-cleanup', stopped.join('\n') + '\n' + note);
+        return run(note);
       });
       if (taskTests && !retry && output.exit) firstFailure = output;
       if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
