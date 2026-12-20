@@ -1,7 +1,7 @@
 import { actionArea, ownerTurn, sizeActionBar, skippedLocalUpdate, turnCopy } from "./action-area.js";
 import { picturesStep, picturesTask, taskStop } from "./page-task-stop.js";
 import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
-import { api } from "./view-helpers.js";
+import { api, md, friendlyTime } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
 
 import { hasTryTarget } from "./page-try.js";
@@ -162,7 +162,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
 }
 
 export function stopDetails(task, stop, esc) {
-  const full = stop?.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : "";
+  const full = stop?.fullReason ? `<details class="adv"><summary>Read the full reason</summary><div class="stage-stop-detail prose">${md(stop.fullReason)}</div></details>` : "";
   const setup = stop?.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command, then press Run checks again.</p>` : "";
   return full + setup;
 }
@@ -276,7 +276,7 @@ function taskBrief(request, events, id, { esc, clock }) {
     <section class="stack"><h2>Latest</h2>
       ${groups.size ? `<ol class="log">${[...groups].map(([text, { time, count }]) => {
         const repeats = count === 1 ? "" : count === 2 ? " (twice)" : ` (${count} times)`;
-        return `<li><time datetime="${esc(time)}">${esc(clock(time))}</time><span>${esc(text)}${repeats}</span></li>`;
+        return `<li><time datetime="${esc(time)}">${esc(friendlyTime(time))}</time><div class="prose">${md(text + repeats)}</div></li>`;
       }).join("")}</ol>`
         : '<p class="empty">Task activity will appear here as work begins.</p>'}
       <p><a href="/t/${esc(id)}#task-rest" data-task-history>View full history</a></p>

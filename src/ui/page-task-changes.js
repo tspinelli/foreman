@@ -1,5 +1,5 @@
 // Task-specific presentation for the shared diff viewer.
-import { clock } from "./view-helpers.js";
+import { clock, md } from "./view-helpers.js";
 
 export const changeViews = [
   ["unified", "Only what changed"],
@@ -93,9 +93,9 @@ export function launchCheckCard(task, view, esc, project) {
   const detail = gate?.detail || "";
   const remainingDetail = detail.slice(220);
   const result = gate && ["passed", "skipped", "failed"].includes(gate.status)
-    ? `<p class="${gate.status === "failed" ? "inline-error" : "hint"} prose">Release build launch check ${gate.status}.${detail ? " " + esc(detail.slice(0, 220)) : ""}${remainingDetail ? "…" : ""}
-      ${gate.status === "failed" && gate.log ? '<button type="button" class="quiet" data-tab="checks">See log in Checks</button>' : ""}</p>
-      ${remainingDetail ? `<details class="more" id="launch-check-detail"><summary>Show the rest</summary><div class="prose">${esc(remainingDetail)}</div></details>` : ""}` : "";
+    ? `<div class="${gate.status === "failed" ? "inline-error" : "hint"} prose">Release build launch check ${gate.status}.${md(detail.slice(0, 220) + (remainingDetail ? "…" : ""))}
+      ${gate.status === "failed" && gate.log ? '<button type="button" class="quiet" data-tab="checks">See log in Checks</button>' : ""}</div>
+      ${remainingDetail ? `<details class="more" id="launch-check-detail"><summary>Show the rest</summary><div class="prose">${md(remainingDetail)}</div></details>` : ""}` : "";
   const android = task.android_launch_check?.status === "crashed"
     ? `<p class="hint prose">The Android release app crashed. You can still accept this task. <button type="button" class="quiet" data-tab="checks">See Android crash in Checks</button></p>` : "";
   if (!view && gate?.status !== "failed" && !android) return "";

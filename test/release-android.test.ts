@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
+import { md } from '../src/ui/view-helpers.js';
 import { ForemanStore } from '../src/core/index.ts';
 import { saveAndroidConnection } from '../src/server/release-android-routes.ts';
 import { androidConnection, androidConnectionView } from '../src/worker/release-android.ts';
@@ -78,7 +79,7 @@ test('Android notes inherit the reviewed iOS notes again after a cut or batch ch
   const host = { isConnected: true, querySelector: (selector: string) => controls.get(selector) };
   const sent: string[] = [];
   const context = createContext({
-    document: { getElementById: () => ({}) }, esc: (text: string) => text, releaseStepper: () => '',
+    document: { getElementById: () => ({}) }, md, esc: (text: string) => text, releaseStepper: () => '',
     patch(el: unknown, html: string) {
       if (el === host) notes.value = /<textarea[^>]+>\n([\s\S]*?)<\/textarea>/.exec(html)?.[1] ?? '';
     },

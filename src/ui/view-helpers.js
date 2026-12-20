@@ -64,10 +64,26 @@ function webLinks(html) {
   return html.split(/(<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>)/g).map((part) => part.startsWith("<") ? part : part.replace(/https?:\/\/(?:&(?!quot;|lt;|gt;)|[^\s<>&])+[a-zA-Z0-9/#=]/g, (url) => `<a href="${url}" target="_blank" rel="noopener">${url}</a>`)).join("");
 }
 
+function friendlyTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
 // Minimal, safe markdown: headings, lists, fenced code, inline code, bold, links, paragraphs.
 function md(src) {
   if (!src || !src.trim()) return "";
-  const inline = (s) => esc(s)
+  let shortened = false;
+  const readable = (s, markPaths) => s.replace(/(`[^`]*`|https?:\/\/\S+)|(^|[\s"'\[=]|(?<!\])\()(\/(?:[\w.@+-]+\/)+[\w@+-]+(?:\.[\w@+-]+)*)/g,
+    (match, protectedText, space, path) => {
+      if (protectedText) return match;
+      const short = path.endsWith("/bin/node") ? "node" : /^\/(?:private\/)?(?:tmp|var\/folders)\//.test(path) ? path.split("/").pop() : path;
+      if (short !== path) shortened = true;
+      return space + (markPaths ? "`" + short + "`" : short);
+    }).replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\b/g, friendlyTime);
+  const inline = (s) => esc(readable(s, true)
+    .replace(/(`[^`]*`|https?:\/\/\S+)|(^|\s)((?:[\w.-]*\/){2,}[\w.-]+)(?=\s|$|[,):])/g,
+      (match, protectedText, space, path) => protectedText || space + "`" + path + "`"))
     .replace(/`([^`]+)`/g, (_, c) => (/^[\w@.()\[\]\/-]+\.[a-z]{1,5}(:\d+(-\d+)?)?$/i.test(c) || /^[\w@.()\[\]-]+(\/[\w@.()\[\]-]+)+\/?(:\d+(-\d+)?)?$/.test(c) ? `<code class="file">${c}</code>` : `<code>${c}</code>`))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\[([a-z0-9]+-\d{4})\]\(\/t\/\1\)/g, '<a href="/t/$1">$1</a>')
@@ -104,6 +120,15 @@ function md(src) {
       while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
       i++; out.push("<pre><code>" + esc(code.join("\n")) + "</code></pre>"); continue;
     }
+    const label = /^(Cause|Evidence|Smallest fix|Why|What to do|Steps|How to check it)(?:\s*:\s*(.*)|\s*)$/i.exec(line.trim());
+    if (label) {
+      flush(); out.push("<h4>" + esc(label[1][0].toUpperCase() + label[1].slice(1).toLowerCase()) + "</h4>");
+      if (label[2]) para.push(label[2]);
+      i++; continue;
+    }
+    if (/^\s*(?:\$\s+|(?:node|npm|git|xcodebuild|gradle)\s+[-\w])/.test(line)) {
+      flush(); out.push("<p><code>" + esc(readable(line.trim(), false)) + "</code></p>"); i++; continue;
+    }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
     if (h) { flush(); const level = Math.min(4, h[1].length + 1); out.push(`<h${level}>${inline(h[2])}</h${level}>`); i++; continue; }
     if (line.includes("|") && lines[i + 1]?.includes("|")) {
@@ -129,7 +154,7 @@ function md(src) {
     para.push(line.trim()); i++;
   }
   flush();
-  return webLinks(out.join(""));
+  return webLinks(out.join("")) + (shortened ? '<details class="adv"><summary>Show details</summary><pre><code>' + esc(src) + "</code></pre></details>" : "");
 }
 
 // Zero represents Automatic for test files.
@@ -147,4 +172,4 @@ function jiraDoneHint({ key, status, done_status, build, moved, pending, waiting
   return { text: `${key} shows ${status} in Jira, not ${done_status}. Foreman has no confirmed move for this ticket.`, update: true };
 }
 
-export { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, jiraDoneHint };
+export { friendlyTime, esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, jiraDoneHint };

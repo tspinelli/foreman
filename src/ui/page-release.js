@@ -2,6 +2,7 @@ import {
   api, bind, current, esc, featuresModule, folderPath, go, patch, pollWhenVisible, projectName,
   recentRows, section, setupModule, tnum, trail, view, when,
 } from "./app.js";
+import { md } from "./view-helpers.js";
 import { runningStatus, showStatus } from "./release-status.js";
 import { mountAndroidRelease } from "./page-release-android.js";
 import { releaseStepper } from "./release-stepper.js";
@@ -115,8 +116,8 @@ export const release = {
   checksHtml(failed, warned) {
     if (this.checking) return '<p class="hint" role="status">Checking release readiness…</p>';
     const items = this.checks || [];
-    const rows = checks => `<ul class="rows">${checks.map(c => `<li><div><strong>${esc(c.title)}</strong> <span class="state tone-${{ pass: "good", warn: "wait", fail: "bad" }[c.status]}">${{ pass: "Passed", warn: "Warning", fail: "Failed" }[c.status]}</span><p${c.status === "fail" ? ' class="stage-failure"' : ""}>${esc(c.detail)}</p>
-      ${c.fix ? `<p class="hint">${esc(c.fix)}</p>` : ""}${c.output ? `<details class="adv"><summary>Command output</summary><pre class="log">${esc(c.output)}</pre></details>` : ""}</div></li>`).join("")}</ul>`;
+    const rows = checks => `<ul class="rows">${checks.map(c => `<li><div><strong>${esc(c.title)}</strong> <span class="state tone-${{ pass: "good", warn: "wait", fail: "bad" }[c.status]}">${{ pass: "Passed", warn: "Warning", fail: "Failed" }[c.status]}</span><div class="prose${c.status === "fail" ? " stage-failure" : ""}">${md(c.detail)}</div>
+      ${c.fix ? `<div class="prose hint">${md(c.fix)}</div>` : ""}${c.output ? `<details class="adv"><summary>Command output</summary><pre class="log">${esc(c.output)}</pre></details>` : ""}</div></li>`).join("")}</ul>`;
     const again = `<button type="button" class="quiet" data-release-check ${this.busy ? "disabled" : ""}>Check again</button>`;
     if (items.length && !failed && !warned) return `<details class="adv" id="release-passing-checks"><summary>All ${items.length} passed</summary>${rows(items)}${again}</details>`;
     return `<div class="stack"><h3>Checks before you cut</h3>${items.length ? rows(items.filter(c => c.status !== "pass")) : ""}<p class="hint" role="status">${failed ? "Fix the failed checks, then check again." : warned ? "Review the warnings before choosing Cut anyway." : "Choose Check again to check release readiness."}</p><div>${again}</div></div>`;
@@ -191,7 +192,7 @@ export const release = {
     const mlog = m?.output ? `<div class="prose inset-top"><pre class="log" data-log="made"><code>${esc(m.output)}</code></pre></div>` : "";
     const share = !names.length ? "" : section("Make something to share", null, `<div class="card ${m?.result || m?.running ? `tone-card tone-${m.running ? "info" : m.ok ? "good" : "bad"}` : ""}">${m?.running
       ? `<p><strong>Making ${esc(m.name)}${m.build ? " from build " + esc(m.build) : ""}.</strong> ${m.result ? esc(m.result) + ". " : ""}You can leave this page.</p><div class="actions"><button data-release-stop>Stop</button></div>${mlog}`
-      : `${m?.result ? `<p ${m.ok ? "" : 'class="inline-error" role="alert"'}>${esc(m.result)}</p>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
+      : `${m?.result ? `<div class="prose${m.ok ? "" : " inline-error"}" ${m.ok ? "" : 'role="alert"'}>${md(m.result)}</div>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
         <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || live || this.data.android_state?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
         <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up under <a href="/p/${esc(this.p)}/settings?section=release">Try it and release in Project settings</a>.</p>`}</div>`);
     const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
@@ -226,7 +227,7 @@ export const release = {
     const last = !live && s?.ok ? `<details class="adv card" id="last-build"><summary>Last build ${esc(s.build || "")} ${esc(when(s.finished || s.since))}</summary>
       <p>Build ${esc(s.build || "(number unknown)")} went out from ${esc(s.branch || base)} with ${shipped} ${shipped === 1 ? "task" : "tasks"}.</p>${stepper}${skipped}${log}</details>`
       : s?.ok === false && !baseLive ? `<section class="card stack"><h2 class="stage-failure">Last release failed</h2>
-        <p>${esc(s.result || "Review the build log for details.")}</p>${stepper}${log}<div><button data-release-ask>Ask an agent what went wrong</button></div></section>` : baseLive ? log : "";
+        <div class="prose">${md(s.result || "Review the build log for details.")}</div>${stepper}${log}<div><button data-release-ask>Ask an agent what went wrong</button></div></section>` : baseLive ? log : "";
     const baseHtml = `${summary}${last}${preflight}${previous}${history}`;
     const featureHtml = featuresModule.featureReleaseSection(this.data, { ...this, busy: this.busy || this.data.android_state?.running }, failed, warned, esc,
       feature ? releaseStepper(this.data.feature_progress, feature.running, feature.output) : "");

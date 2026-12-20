@@ -2,7 +2,7 @@ import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, paintNav, finishedRow, bind, go } from "./app.js";
 import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
 import { needsRow, snoozed } from "./needs-row.js";
-import { api, esc, md, section, deepReviewLabel } from "./view-helpers.js";
+import { api, esc, friendlyTime, md, section, deepReviewLabel } from "./view-helpers.js";
 import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
@@ -199,6 +199,16 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
+function noticeHistory(notices, esc) {
+  if (!notices.length) return "";
+  const sorted = [...notices].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const rows = items => `<ul class="rows">${items.map(n => `<li><details class="adv" data-key="${esc(n.id)}">
+    <summary>${esc(n.input.title)} <span class="state">${n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
+    <div class="prose">${md(n.input.request)}</div>${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</details></li>`).join("")}</ul>`;
+  return `<details class="adv card"><summary>Notice history</summary>${rows(sorted.slice(0, 10))}
+    ${sorted.length > 10 ? `<details class="adv"><summary>Show older</summary>${rows(sorted.slice(10))}</details>` : ""}</details>`;
+}
+
 export function boardSections(o, { esc, pdot, projectName, activity }, now = Date.now()) {
   const href = t => esc(t.href || "/t/" + encodeURIComponent(t.id));
   const project = id => pdot(id) + esc(projectName(id));
@@ -245,7 +255,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
         <button class="quiet" data-create-notice="${esc(n.id)}">Create a task</button> <button class="quiet" data-dismiss-task-notice="${esc(n.id)}">Dismiss</button></details>`).join("")}
       ${awake.length ? grouped : o.task_notices?.some(n => !n.task && !n.dismissed) ? ""
         : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</section>
-    ${o.task_notices?.length ? `<details class="adv"><summary>Notice history</summary>${o.task_notices.map(n => `<div class="prose"><p>${n.dismissed ? "Dismissed — " : ""}${esc(n.at)} — ${esc(n.input.title)} ${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</p>${md(n.input.request)}</div>`).join("")}</details>` : ""}
+    ${noticeHistory(o.task_notices || [], esc)}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}

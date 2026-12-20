@@ -1,5 +1,5 @@
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
-import { api, esc } from "./view-helpers.js";
+import { api, esc, md } from "./view-helpers.js";
 
 import { ago } from "./number-format.js";
 
@@ -158,7 +158,7 @@ export function renderMachine({ environment = [], now, reading, running = [],
   const lastWarning = alerts.reduce((last, a) => Math.max(last, a.lastFiredAt ?? 0), 0);
   const clear = `<details class="adv" id="machine-warnings"><summary>All clear. ${lastWarning ? "Last warning " + ago(lastWarning, now) + "." : "No warnings recorded."}</summary>${warnings}</details>`;
   return `${environment.length ? `<div class="card notice tone-wait" role="status">Waiting on the Mac: ${environment.map(row =>
-    `${row.id ? `<a href="/t/${encodeURIComponent(row.id)}">${esc(row.id)}</a> ` : ""}${esc(row.message)} ${row.action ? `<button class="quiet" data-repair="${esc(row.id)}" data-agent="${esc(row.agent)}">${esc(row.action)}</button>` : ""}`).join(" ")}</div>` : ""}
+    `${row.id ? `<a href="/t/${encodeURIComponent(row.id)}">${esc(row.id)}</a> ` : ""}<div class="prose">${md(row.message)}</div> ${row.action ? `<button class="quiet" data-repair="${esc(row.id)}" data-agent="${esc(row.agent)}">${esc(row.action)}</button>` : ""}`).join(" ")}</div>` : ""}
     ${node_warning ? `<section class="card notice tone-wait" role="status"><p>${esc(node_warning)}</p><button type="button" data-self-update="restart">Restart</button></section>` : ""}
     ${node_restarts.length ? `<details class="adv"><summary>Node restart history</summary><ul class="rows">${node_restarts.map(row =>
       `<li><time datetime="${esc(row.at)}">${esc(new Date(row.at).toLocaleString())}</time> ${esc(row.text)}</li>`).join("")}</ul></details>` : ""}
@@ -176,7 +176,7 @@ export function renderMachine({ environment = [], now, reading, running = [],
     }, "Nothing is running. Jobs will appear here as they start.", "cols"))}
     ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
     ${card("Waiting", `${waiting.length ? `<p class="hint">Move one waiting job to the front of the queue. It starts when its resources are free.</p>` : ""}
-      ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
+      ${list(waiting, job => `<div>${jobLabel(job)}</div><div class="prose">${md(job.reason)}</div>
         <span></span><div class="row-actions">${job.front ? `<span class="hint">At the front</span>` : `<button type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`,
       "No jobs are waiting for the scheduler.", "cols")}`)}
     ${needsLook ? card("Warnings and limits", warnings) : clear}

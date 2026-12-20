@@ -28,7 +28,7 @@ import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections,
 import { contextNotes } from '../src/ui/context-notes.js';
 import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
-import { cacheUsage, deepReviewLabel, esc, md, when } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
 import { testUpgrade, upgradeNotices } from '../src/ui/upgrade-notice.js';
@@ -76,21 +76,21 @@ test('the optional release build card shows the enabled launch gate result', () 
   const enabled = { release_launch_check: true };
   const card = (status: string, detail: string, project = enabled, installView: typeof view | null = view) =>
     launchCheckCard({ launch_check: { files: [] }, gates: [{ key: 'launch', status, detail, log: '0/gate-launch-0.log' }] }, installView, esc, project);
-  assert.match(card('passed', 'The app stayed open.'), /class="hint prose">Release build launch check passed\. The app stayed open\./);
+  assert.match(card('passed', 'The app stayed open.'), /class="hint prose">Release build launch check passed\.<p>The app stayed open\./);
   for (const reason of ['Not set up: Choose a build command.', "Foreman's check could not run: The simulator was unavailable.", 'Network access was unavailable.']) {
     const html = card('skipped', reason);
-    assert.ok(html.includes('Release build launch check skipped. ' + esc(reason)));
+    assert.ok(html.includes('Release build launch check skipped.<p>' + esc(reason)));
     assert.doesNotMatch(html, /class="inline-error prose"|See log in Checks/);
   }
   const failed = card('failed', 'The app closed with <SIGABRT>.', enabled, null);
-  assert.match(failed, /class="inline-error prose">Release build launch check failed\. The app closed with &lt;SIGABRT&gt;\./);
+  assert.match(failed, /class="inline-error prose">Release build launch check failed\.<p>The app closed with &lt;SIGABRT&gt;\./);
   assert.match(failed, /data-tab="checks">See log in Checks/);
   assert.match(failed, /<h2>Release build launch check<\/h2>/);
   assert.doesNotMatch(failed, /Optional: release build on your device|id="launch-check-action"|Show the rest/);
   const longDetail = 'a'.repeat(220) + '<' + 'b'.repeat(79);
   const longFailure = card('failed', longDetail, enabled, null);
-  assert.match(longFailure, /failed\. a{220}…\s/);
-  assert.match(longFailure, /<\/p>\s*<details class="more" id="launch-check-detail"><summary>Show the rest<\/summary><div class="prose">&lt;b{79}<\/div><\/details>/);
+  assert.match(longFailure, /failed\.<p>a{220}…<\/p>/);
+  assert.match(longFailure, /<\/div>\s*<details class="more" id="launch-check-detail"><summary>Show the rest<\/summary><div class="prose"><p>&lt;b{79}<\/p><\/div><\/details>/);
   const off = { release_launch_check: false };
   assert.match(card('failed', 'The app closed.', off), /Optional: release build on your device/);
   assert.doesNotMatch(card('failed', 'The app closed.', off), /Release build launch check|See log in Checks/);
@@ -406,7 +406,7 @@ test('the task top card places the feature picker beside the other side actions'
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
       picture_update: 'cd client && npm run test:visual:update',
-      latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : ['Older activity', 'Copy ready', 'Planning', 'Copy ready'].map((text, i) => ({ text, t: String(i) })),
+      latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : ['Older activity', 'Copy ready', 'Planning', 'Copy ready'].map((text, i) => ({ text, t: new Date(Date.UTC(2026, 11, 19, i)).toISOString() })),
     };
     return taskTop({ data, featureMove }, {
       esc: String, clock: String, md: empty, breadcrumb: '', projectName: (id: string) => id === 'trial' ? 'Trial' : 'Other project',
@@ -422,7 +422,7 @@ test('the task top card places the feature picker beside the other side actions'
   assert.match(html, /<details class="adv" id="task-request"><summary>Read the full request/);
   assert.match(html, /<details class="adv card stack" id="task-details"><summary>Details/);
   assert.equal(html.match(/Copy ready/g)?.length, 1);
-  assert.match(html, /datetime="3">3<\/time><span>Copy ready \(twice\)[\s\S]*Planning[\s\S]*View full history/);
+  assert.match(html, /datetime="2026-12-19T03:00:00.000Z">[^<]+<\/time><div class="prose"><p>Copy ready \(twice\)[\s\S]*Planning[\s\S]*View full history/);
   assert.match(html, /data-check-status="yours">Yours<\/span>\s*<span>Plan<\/span>\s*<span class="hint">waiting 3 days 17 h<\/span>/);
   assert.match(html, /Waiting for your approval/);
   assert.match(html, /<h2>Plan ready for your approval<\/h2>[\s\S]*?<div class="stage-side">/);
@@ -488,7 +488,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
   for (const html of [ready, stuck, decision, questions]) {
     assert.match(html, /<p class="stage-current hint">Waiting on you for 9 days\.<\/p>\s*<div class="card stage-detail" hidden>/);
   }
-  assert.match(stuck, /Stopped and needs you<\/h2><p>Build failed\.<\/p>[\s\S]*?class="primary" data-act="retry"/);
+  assert.match(stuck, /Stopped and needs you<\/h2><div class="prose"><p>Build failed\.<\/p>[\s\S]*?class="primary" data-act="retry"/);
   assert.match(decision, /Your decision is needed[\s\S]*?class="rows decision-options"[\s\S]*?data-act="choose-0"[\s\S]*?<details class="adv" id="decision-checks"><summary>Checks so far<\/summary>[\s\S]*?Report check/);
   assert.equal(decision.split('Keep this report?').length - 1, 1);
   assert.doesNotMatch(decision, /class="primary" data-act=/);
@@ -497,7 +497,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
     /action-area" data-turn>[\s\S]*?Try the feature[\s\S]*?<summary>More<\/summary>[\s\S]*?Close feature Try it[\s\S]*?id="try-it"/);
   assert.match(actionsHtml({ state: 'ready', kind: 'research' }, { stagePart: 'main', areaNotes: [] }), /class="primary" data-act="finish"[^>]*>Close this research/);
   const done = render('done');
-  assert.match(done, /class="card stack action-area">\s*<h2>Your local branch was not updated<\/h2><p>Your local Develop/);
+  assert.match(done, /class="card stack action-area">\s*<h2>Your local branch was not updated<\/h2><div class="prose"><p>Your local Develop/);
   assert.doesNotMatch(done.slice(done.indexOf('class="card stack action-area"')), /action-bar|data-turn/);
   assert.doesNotMatch(done.slice(done.indexOf('<h2>Latest')), /uncommitted changes/);
   assert.match(done.slice(done.indexOf('<h2>Latest')), /Landed\./);
@@ -1161,7 +1161,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /Landed without waiting for you[\s\S]*Today[\s\S]*data-low-risk-undo="demo-0008"[\s\S]*Reads fewer fields\. All checks passed\./);
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Stuck: read why, then try again or change the plan/);
-  assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);
+  assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><div class="prose"><p>Tests failed\.<\/p>/);
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
@@ -1190,17 +1190,20 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { md, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText });
+  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { md, friendlyTime, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText });
 }
 
 test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
   const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
   const request = 'Cause\n<em>stop</em>\n\nEvidence\n- [foreman-0634](/t/foreman-0634)\n\nSmallest fix\nRetry';
-  const html = boardSections({ needs_you: [], running: [], task_notices: [{ id: 'n', input: { title: 'Fix', request } }] }, { esc });
+  const html = boardSections({ needs_you: [], running: [], task_notices: [{ id: 'n', at: '2026-12-19T01:23:45Z', input: { title: 'Fix', request } }] }, { esc });
+  assert.ok(html.includes(friendlyTime('2026-12-19T01:23:45Z')) && !html.includes('T01:23:45Z'));
+  assert.match(html, /<li><details class="adv" data-key="n">/);
+  assert.match(md('Failed in src/ui/page-board.js'), /<code class="file">src\/ui\/page-board.js<\/code>/);
   const card = html.split('data-create-notice')[0];
-  assert.ok(card.includes('<p>Cause<br>&lt;em&gt;stop&lt;/em&gt;</p><p>Evidence</p>'));
+  assert.ok(card.includes('<h4>Cause</h4><p>&lt;em&gt;stop&lt;/em&gt;</p><h4>Evidence</h4>'));
   assert.ok(card.includes('<a href="/t/foreman-0634">foreman-0634</a>'));
-  assert.ok(card.includes('<p>Smallest fix<br>Retry</p>'));
+  assert.ok(card.includes('<h4>Smallest fix</h4><p>Retry</p>'));
 });
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
@@ -1265,7 +1268,7 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
 
   const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);
   assert.doesNotMatch(stuck, /class="stage-rail"|class="stage-text"/);
-  assert.match(stuck, /<details class="adv board-stuck"><summary>Why it is stuck<\/summary><p>The check stopped\.<\/p><\/details>/);
+  assert.match(stuck, /<details class="adv board-stuck"><summary>Why it is stuck<\/summary><div class="prose"><p>The check stopped\.<\/p><\/div><\/details>/);
   assert.match(stuck, /<a class="btn" href="\/t\/stuck" aria-label="Review issue for Review stuck">Review issue<\/a>/);
   const merge = { ...owner('merge', 40), state: 'stuck', merge_review: { checks: { passed: ['Tests'] } } };
   const checked = boardSections({ needs_you: [merge, { ...merge, id: 'other-merge' }], running: [] }, deps, now);
@@ -1820,7 +1823,7 @@ test('research page uses task styling, live history and usage without note metad
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
     bind() {}, api() {}, researchModule: { researchPage, wireTeamChoice }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
-    tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
+    tnum: (id: string) => id + ' ', remember() {}, friendlyTime, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: ([href, name]: string[]) => `<nav><a href="${href}">${name}</a></nav>`, projectName: (id: string) => id === 'other' ? 'Other project' : 'Trial',
@@ -1984,17 +1987,17 @@ test('task history keeps the same row keys when the oldest visible event rolls o
   const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const start = source.indexOf('      const stepLabels ='), end = source.indexOf('      const total =', start);
   const renderLog = runInNewContext('(events => {' + source.slice(start, end) + 'return log; })', {
-    live: null, clock: String, esc: String,
+    live: null, friendlyTime, md, esc: String,
   });
   const events = Array.from({ length: 74 }, (_, i) => ({ t: 'same time', type: 'activity', text: String(i) }));
-  const rows = () => [...String(renderLog(events)).matchAll(/<li data-key="([^"]+)"><time[^>]*>[^<]*<\/time><span>(\d+)<\/span>/g)]
+  const rows = () => [...String(renderLog(events)).matchAll(/<li data-key="([^"]+)"><time[^>]*>[^<]*<\/time><div class="prose"><p>(\d+)<\/p>/g)]
     .map(([, key, text]) => ({ key, text }));
   const before = rows();
   events.push({ t: 'same time', type: 'activity', text: '74' });
   const after = rows();
-  assert.equal(before.length, 60);
-  assert.equal(new Set([...before, ...after].map(row => row.key)).size, 61);
-  assert.deepEqual(after.slice(0, -1), before.slice(1));
+  assert.equal(before.length, 10);
+  assert.equal(new Set([...before, ...after].map(row => row.key)).size, 11);
+  assert.deepEqual(after.slice(1), before.slice(0, -1));
 });
 
 test('research model picker uses shared labels and disables the inherited model', async () => {
@@ -2381,4 +2384,31 @@ test('Ready shows the simulator screenshot pair or the capture failure reason', 
   const failed = unverifiedNote({ ...task, screen_proof: { ...proof, reason: 'Update Maestro to 2.12 or later.' } }, String);
   assert.match(failed, /Not verified on a device or simulator.*Foreman could not take simulator screenshots: Update Maestro to 2\.12 or later\./s);
   assert.doesNotMatch(failed, /snapshot-pair/);
+});
+
+test('notice history keeps the newest ten collapsed rows above Show older', async () => {
+  const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  const notices = Array.from({ length: 11 }, (_, i) => ({
+    id: 'notice-' + i, at: new Date(Date.UTC(2026, 11, i + 1)).toISOString(), dismissed: true,
+    input: { title: 'Finding ' + i, request: 'Evidence: example' },
+  }));
+  const history = board({ needs_you: [], running: [], task_notices: notices }, { esc }).split('Notice history</summary>')[1];
+  const [recent, older] = history.split('Show older</summary>');
+  assert.deepEqual([...recent.matchAll(/<details class="adv" data-key="notice-(\d+)">/g)].map(m => Number(m[1])), [10,9,8,7,6,5,4,3,2,1]);
+  assert.ok(recent.includes(friendlyTime(notices[10].at)));
+  assert.match(recent, /class="state">Dismissed</);
+  assert.match(older, /data-key="notice-0"/);
+});
+
+test('generated reasons shorten machine paths inline and preserve original evidence', () => {
+  const source = '# Evidence from /opt/local/bin/node\n- Recorded example: /tmp/run/output.log\n- Keep /Users/x/app/tmp/cache/foo.log and data/tmp/a/b.json\nENOTEMPTY: rmdir "/private/var/folders/pr/run/T/foreman-prepare/repo/file.log" [/tmp/run/a.log] out=/tmp/run/b.log\n$ /opt/local/bin/node /tmp/run/build.js 2026-12-20T00:43:33.004Z\nnode scripts/report.js --output=/tmp/run/result.txt';
+  const [visible, details] = md(source).split('<summary>Show details</summary>');
+  assert.match(visible, /<h2>Evidence from <code>node<\/code><\/h2>/);
+  assert.match(visible, /<li>Recorded example: <code[^>]*>output.log<\/code>/);
+  assert.ok(visible.includes('/Users/x/app/tmp/cache/foo.log') && visible.includes('data/tmp/a/b.json'));
+  assert.doesNotMatch(visible, /foreman-prepare|\/tmp\/run|\/opt\/local|T00:43/);
+  for (const file of ['file.log', 'a.log', 'b.log']) assert.ok(visible.includes('<code class="file">' + file + '</code>'));
+  assert.ok(visible.includes('<code>$ node build.js ' + friendlyTime('2026-12-20T00:43:33.004Z') + '</code>'));
+  assert.ok(visible.includes('<code>node scripts/report.js --output=result.txt</code>'));
+  assert.ok(details.includes(esc(source)));
 });

@@ -1,5 +1,5 @@
 import { current, patch } from "./app.js";
-import { api, esc } from "./view-helpers.js";
+import { api, esc, md } from "./view-helpers.js";
 import { releaseStepper } from "./release-stepper.js";
 
 const notesLimit = 500;
@@ -58,7 +58,7 @@ export function mountAndroidRelease(host, page) {
     patch(host, `<section class="card stack"><div class="sec-head actions"><h2 id="android-release-status" tabindex="-1">Android release</h2><span class="state tone-wait">Beta</span></div>
       <p class="hint">Android releases are still being set up for this app.</p>
       ${setup?.version && setup.code ? `<p>${running && state.build ? "Building" : "Next build"} ${esc(running && state.build ? state.build : setup.code)}, version ${esc(running ? state.android.version : setup.version)}</p>` : ""}
-      ${state?.result ? `<p class="${resultClass}" role="status">${esc(state.result)}</p>` : ""}
+      ${state?.result ? `<div class="${resultClass} prose" role="status">${md(state.result)}</div>` : ""}
       ${state ? releaseStepper(page.data.android_progress, running, state.output) : ""}
       ${state?.output && !running ? `<details class="adv" id="android-release-log"><summary>Android build log</summary><pre class="log" data-log="android-release">${esc(state.output)}</pre></details>` : ""}
       ${checklist || ""}

@@ -701,7 +701,7 @@ function cliUpdatesCard(updates, open) {
     ${["claude", "codex"].map(agent => {
       const row = updates.agents[agent] || {}, name = agent === "claude" ? "Claude" : "Codex";
       return `<details class="adv" id="cli-${agent}"><summary>${name}, ${esc(row.version || "Version unknown")}${row.state === "available" || row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? ", " + esc(row.message) : ""}</summary>
-        <p>${esc(row.message || "No check recorded.")}</p><p class="hint">Installed with ${esc(row.method || "unknown method")}. Latest version ${esc(row.latest || "unknown")}${row.at ? ", checked " + esc(when(row.at)) : ""}</p>
+        <div class="prose">${md(row.message || "No check recorded.")}</div><p class="hint">Installed with ${esc(row.method || "unknown method")}. Latest version ${esc(row.latest || "unknown")}${row.at ? ", checked " + esc(when(row.at)) : ""}</p>
         ${row.state === "available" ? `<button data-cli-action="update" data-agent="${agent}">Update</button>` : ""}
         ${box("Error", row.error)}${box("Rollback command", row.rollback)}${box("Owner command", row.owner_command)}
         ${row.state === "failed" ? `<p class="hint">After correcting the problem, test your subscription again to resume ${name} runs.</p><button data-cli-action="test" data-agent="${agent}">Test again</button>` : ""}</details>`;
@@ -755,13 +755,13 @@ function reviewFindings(rounds, gate, taskId, selectable) {
   const last = rounds?.at(-1);
   const omitted = reviewOmissions.get(taskId);
   if (!last) return "";
-  const rows = last.findings.map((f, i) => `<li><div><strong>${esc(f.priority)}</strong> ${f.file ? `<code>${esc(f.file)}</code>` : ""} ${esc(f.text)}
+  const rows = last.findings.map((f, i) => `<li><div><strong>${esc(f.priority)}</strong> ${f.file ? `<code>${esc(f.file)}</code>` : ""} ${md(f.text)}
     ${selectable ? `<label><input type="checkbox" data-review-pick="${i}" data-review-gate="${esc(gate)}" data-review-task="${esc(taskId)}" ${omitted?.has(f.id) ? "" : "checked"}> Fix this</label>` : ""}</div></li>`);
   return `<div class="card prose"><h3>${gate === "security" ? "Security review" : "Adversarial review"}</h3>
     ${rows.length ? `<ul class="rows">${rows.slice(0,5).join("")}</ul>${rows.length > 5 ? `<details class="adv"><summary>Show all ${rows.length} findings</summary><ul class="rows">${rows.slice(5).join("")}</ul></details>` : ""}
     ${selectable ? '<p class="hint">Keep findings ticked to fix them here. Untick the ones to move to a follow-up.</p>' : ""}` : '<p class="empty">This round passed with no blocking findings.</p>'}
     ${last.notes.length ? `<details class="adv"><summary>Follow-up notes (${last.notes.length})</summary>${suggestionList("tasks", taskId, "review", gate + "-" + last.round)}</details>` : ""}
-    <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round}, ${esc(r.model)}, ${r.findings.length} blocking, ${r.fixed} fixed, ${r.repeated} repeated, ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"}: ${esc(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed: ${esc(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
+    <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round}, ${esc(r.model)}, ${r.findings.length} blocking, ${r.fixed} fixed, ${r.repeated} repeated, ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"}: ${md(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed: ${md(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
     ${rounds[0].split ? '<p class="hint">The first review found defects across several files. Consider splitting this work.</p>' : ""}</div>`;
 }
 async function reviewFollowUp(task, items) {
@@ -786,7 +786,7 @@ function gateReviewHtml(gate, reviews) {
   const original = latest?.reused_from ? reviews.find(record => record.id === latest.reused_from) : latest;
   const commit = gate.commit ? `<p class="hint">Reviewed at <code>${esc(gate.commit.slice(0, 8))}</code></p>` : "";
   if (!["review", "security", "report"].includes(gate.key) || !original?.findings.length) return commit;
-  return `${commit}<ul>${original.findings.map(finding => `<li>${esc(finding.text)}
+  return `${commit}<ul>${original.findings.map(finding => `<li><div class="prose">${md(finding.text)}</div>
     ${finding.correction ? `<span class="hint">${finding.correction.kind === "wrong" ? "Marked wrong" : "Accepted"}</span>` :
       `<button type="button" class="quiet" data-wrong-finding="${esc(finding.id)}" data-review="${esc(original.id)}" data-keep="finding-${esc(finding.id)}">This finding was wrong</button><span class="inline-error" role="alert"></span>`}</li>`).join("")}</ul>
     <p class="hint">${gate.key === "report" ? "" : "When you mark a finding wrong, Foreman asks for a fresh review the next time this check runs. "}Foreman may propose a lesson for your approval.</p>`;

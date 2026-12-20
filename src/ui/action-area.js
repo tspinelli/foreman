@@ -1,4 +1,4 @@
-import { esc } from "./view-helpers.js";
+import { esc, md } from "./view-helpers.js";
 
 export const ownerTurn = task => task.kind !== "batch" && ["plan-ready", "ready", "stuck", "decision", "questions"].includes(task.state);
 
@@ -10,7 +10,7 @@ export function skippedLocalUpdate(page) {
 export function checkInstructions(task) {
   if (!task.check_steps?.length) return "";
   const watch = task.watch_for?.length ? `<h3>Also watch for</h3><ul>${task.watch_for.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : "";
-  return `<div class="prose"><ol>${task.check_steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>${watch}</div>`;
+  return `<div class="prose"><ol>${task.check_steps.map(step => `<li>${md(step)}</li>`).join("")}</ol>${watch}</div>`;
 }
 
 export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureStop } = {}) {
@@ -44,7 +44,7 @@ export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureSto
 
 export function actionArea({ title, why, todo, lead = "", body = "", actions = "", more = "", turn = false }) {
   return `<section class="card stack action-area"${turn ? " data-turn" : ""}>
-    <h2>${esc(title)}</h2>${why ? `<p>${esc(why)}</p>` : ""}${todo ? `<p class="hint">${esc(todo)}</p>` : ""}
+    <h2>${esc(title)}</h2>${why ? `<div class="prose">${md(why)}</div>` : ""}${todo ? `<p class="hint">${esc(todo)}</p>` : ""}
     ${lead}${actions || more ? `<div class="action-bar">${actions}${more ? `<details class="adv action-more"><summary>More</summary>${more}</details>` : ""}</div>` : ""}
     ${body}
   </section>`;

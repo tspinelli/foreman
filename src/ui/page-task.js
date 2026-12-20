@@ -12,11 +12,11 @@ import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityCon
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
-import { esc, api, clock, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
+import { esc, api, clock, friendlyTime, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
 import { readTaskDecisions, taskDecisions } from "./decisions.js";
 
 function reviewNotes(groups = {}) {
-  const rows = notes => `<ul class="rows">${notes.map(note => `<li><span>${esc(note.text.replace(/\bW-[0-9a-f]{6}\b\s*/gi, ""))}</span>
+  const rows = notes => `<ul class="rows">${notes.map(note => `<li><div class="prose">${md(note.text.replace(/\bW-[0-9a-f]{6}\b\s*/gi, ""))}</div>
     ${note.file ? `<span class="sub"><code>${esc(note.file)}</code></span>` : ""}</li>`).join("")}</ul>`;
   const lists = [["review", "Review notes"], ["security", "Security review notes"]].map(([gate, label]) => {
     const notes = groups[gate] ?? [];
@@ -60,7 +60,7 @@ function reviewRisk(t) {
     : risk?.level === "normal" ? "If a blocker remains after a fix round, the arbiter may step in. Foreman checks later plans only if adversarial review still reports a blocker after that round."
     : "All review steps run.";
   return `<div class="card">
-    <p><strong>${label}</strong>${risk ? `: ${esc(risk.reason)}${risk.level === "low" ? " → at most one review pass" : ""}` : ". Foreman checks the diff after coding."}</p>
+    <p><strong>${label}</strong>${risk ? `: ${esc(risk.reason)}${risk.level === "low" ? ". At most one review pass" : ""}` : ". Foreman checks the diff after coding."}</p>
     ${risk ? `<p class="hint">${steps}</p>` : ""}
     ${floor ? `<p class="hint">You set the minimum to ${esc(floor)}.</p>` : ""}
     ${canRaise ? `<details class="adv"><summary>Raise review risk</summary><form class="form" id="review-risk-form">
@@ -257,7 +257,7 @@ export const task = {
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;
       const stepLabels = { transition: "Status change", assignee: "Assignee", note: "Build note" };
       const historyStart = Math.max(0, events.length - 60);
-      const log = events.slice(historyStart).map((e, i) => {
+      const eventRows = events.slice(historyStart).map((e, i) => {
         const leftOut = e.type === "left-out" && Array.isArray(e.data?.files) ? e.data.files : [];
         const text = leftOut.length ? e.text.split("\n", 1)[0] : e.text;
         const steps = ["jira-updated", "jira-error"].includes(e.type) ? Object.entries(e.data?.steps || {}) : [];
@@ -267,12 +267,15 @@ export const task = {
             return `<p><strong>${esc(stepLabels[name] || name)}</strong> ${esc(result)}${step.status ? ` (${esc(step.status)})` : ""}${step.reason ? `. ${esc(step.reason)}` : ""}</p>`;
           }).join("")}</details>` : leftOut.length
           ? `<details class="adv"><summary>Temporary files moved</summary><p class="source-text">${esc(leftOut.join("\n"))}</p></details>` : "";
-        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(text)}</span>${details}</div>` : `<span>${esc(text)}</span>`}</li>`;
-      }).join("") +
-        (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
+        const split = text.indexOf("\n");
+        const message = split > 0 ? `<details class="adv"><summary>${esc(text.slice(0, split))}</summary>${md(text.slice(split + 1))}</details>` : md(text);
+        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(friendlyTime(e.t))}</time><div class="prose">${message}${details}</div></li>`;
+      }).reverse();
+      const liveRow = live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "";
+      const log = liveRow + eventRows.slice(0, 10).join("");
       const total = runs.reduce((a, r) => ({ i: a.i + (r.tokens?.input || 0), c: a.c + (r.tokens?.cached || 0), o: a.o + (r.tokens?.output || 0) }), { i: 0, c: 0, o: 0 });
       const cache = cacheUsage(runs);
-      const history = `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Task activity will appear here as work begins.</p>`)}
+      const history = `${section("What happened", null, log ? `<ol class="log">${log}</ol>${eventRows.length > 10 ? `<details class="adv"><summary>Show older</summary><ol class="log">${eventRows.slice(10).join("")}</ol></details>` : ""}` : `<p class="empty">Task activity will appear here as work begins.</p>`)}
         ${runs.length ? `<details class="adv" id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <ul class="rows"><li><span>Input</span><span>${tokens(cache.input)}</span></li><li><span>Cache read</span><span>${tokens(cache.read)}</span></li><li><span>Cache write</span><span>${tokens(cache.write)}</span></li><li><span>Cache-hit ratio</span><span>${(cache.ratio * 100).toFixed(1)}%</span></li><li><span>Tokens saved</span><span>${tokens(cache.saved)}</span></li>${cache.dollars !== null ? `<li><span>Estimated saving</span><span>≈ $${cache.dollars.toFixed(2)}</span></li>` : ""}</ul>
           <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
@@ -343,8 +346,8 @@ export const task = {
       const requirements = t.requirements?.length ? `<details class="adv card" open><summary>Requirements (${t.requirements.length})</summary>
         <div class="prose"><ol>${t.requirements.map(({ text, replacedBy, review }) => {
           if (replacedBy) return `<li class="hint"><s>${esc(text)}</s> Replaced by ${replacedBy === "plan" ? "the revised plan" : "#" + esc(replacedBy)}</li>`;
-          const detail = review ? `<strong class="${review.verdict === "not met" ? "inline-error" : ""}">${esc(review.verdict)}</strong> — ${esc(review.evidence)}${review.test ? ` (Test: ${esc(review.test)})` : ""}` : "Not reviewed";
-          return `<li>${esc(text)} <span class="hint">${detail}</span></li>`;
+          const detail = review ? `<strong class="${review.verdict === "not met" ? "inline-error" : ""}">${esc(review.verdict)}</strong> ${md(review.evidence)}${review.test ? ` (Test: ${esc(review.test)})` : ""}` : "Not reviewed";
+          return `<li>${esc(text)} <div class="hint prose">${detail}</div></li>`;
         }).join("")}</ol></div></details>` : "";
       const howTo = t.check_steps?.length ? section("How to test it yourself", null, checkInstructions(t)) : "";
       if (t.kind === "research") {
@@ -374,7 +377,7 @@ export const task = {
       const androidLaunch = t.android_launch_check;
       const androidLaunchRow = androidLaunch ? `<ul class="rows"><li><span class="t">Android release launch</span>
         <span class="state tone-${androidLaunch.status === "crashed" ? "bad" : androidLaunch.status === "launched" ? "good" : "quiet"}">${esc({ launched: "Launched", crashed: "Crashed", skipped: "Skipped", "did-not-build": "Did not build" }[androidLaunch.status])}</span>
-        <span class="sub prose">${androidLaunch.detail.split("\n").map(esc).join("<br>")}${androidLaunch.log ? gateLogHtml(t.id, { key: "android-launch", log: androidLaunch.log }) : ""}</span></li></ul>` : "";
+        <div class="sub prose">${md(androidLaunch.detail)}${androidLaunch.log ? gateLogHtml(t.id, { key: "android-launch", log: androidLaunch.log }) : ""}</div></li></ul>` : "";
       const failing = visibleGates.filter((g) => g.status === "failed").length;
       const tabList = [["overview", "Overview"], ["changes", "Changes"], ["checks", "Checks"], ["plan", "Plan"], ["history", "History"]]
         .filter(([k]) => k === "overview" || k === "history" || (k === "changes" && !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state)) || (k === "checks" && (visibleGates.length || androidLaunch)) || (k === "plan" && t.plan?.trim()));
@@ -503,7 +506,7 @@ export const task = {
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: () => `${section("Checks", null, visibleGates.length ? checkList(visibleGates, g => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>
+          <div class="sub prose">${md(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="adv"><summary>Show details</summary>${md(g.detail)}</details>` : md(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</div>
           ${g.base_reused ? `<div class="hint">Base result reused from ${esc(new Date(g.base_reused.at).toLocaleString())}.${gateLogHtml(g.base_reused.task, { key: "base-" + g.key, log: g.base_reused.log }).replace("Show the output", "Show the base log")}</div>
             ${["ready", "stuck"].includes(t.state) && t.worker?.result && !t.landing && !t.decision ? `<button type="button" class="quiet" data-run-base-again="${esc(g.key)}">Run base again</button><p class="hint">Queues the check with a fresh comparison if it still fails.</p><p class="inline-error" role="alert" hidden></p>` : ""}` : ""}
           ${g.key === "launch" && g.status === "skipped" && g.detail?.startsWith("Not set up") ? `<p class="sub"><a href="/p/${encodeURIComponent(t.project)}/settings#release-launch">Set up the release build launch check</a></p>` : ""}
