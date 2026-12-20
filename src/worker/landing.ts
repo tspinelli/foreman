@@ -642,6 +642,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           try {
             await landingCommand(host.store, ctx.id, 'merge', () => run(['merge', '--no-edit', fetched]), { project: project.id, branch: project.repo + ':' + task.branch });
           } catch (error) {
+            if (error instanceof Environment) throw error;
             files = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
             if (!files.length) throw error;
           }

@@ -103,6 +103,36 @@ test('landing merges newer work, checks and pushes to a bare remote without chan
   assert.ok(f.git('branch', '--list', ready.branch));
 });
 
+test('scenario: landing waits on the Mac when Node is missing at push preflight', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote);
+  f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start();
+  await f.state('ready');
+
+  const node = process.execPath;
+  const appendEvent = f.store.appendEvent.bind(f.store);
+  t.mock.method(f.store, 'appendEvent', async (...args: Parameters<typeof appendEvent>) => {
+    await appendEvent(...args);
+    // Leave Node available through fetch, merge and checks.
+    if (args[1].data.gate === 'secrets') process.execPath = join(f.root, 'missing-node');
+  });
+  try {
+    assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+    const waiting = await until(async () => {
+      const task = await f.store.getTask(f.task.id);
+      return (task.worker?.environment || task.state === 'stuck') && task;
+    }, 15_000);
+    assert.equal(waiting.state, 'landing');
+    assert.match(waiting.worker?.environment?.message ?? '', /cannot run Node/);
+    assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), f.git('rev-parse', 'main'));
+  } finally {
+    process.execPath = node;
+  }
+});
+
 async function secretsLanding(t: TestContext, request?: string, withRemote = true) {
   const previousCache = process.env.FOREMAN_CACHE, previousScanner = process.env.FOREMAN_GITLEAKS;
   const cache = await mkdtemp(join(tmpdir(), 'foreman-landing-cache-'));
