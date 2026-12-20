@@ -1,4 +1,4 @@
-import { acceptNotice, taskNotices } from '../core/task-notices.ts';
+import { acceptNotice, acceptNoticeGroup, snoozeNotice, taskNotices } from '../core/task-notices.ts';
 import { nodeHealth } from './node-health.ts';
 import { nodeExecutable } from '../core/node-runtime.ts';
 import { hotFiles } from '../core/hot-files.ts';
@@ -337,6 +337,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
+    if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/group\/([\w-]+)(\/dismiss)?$/))) return send(res, await acceptNoticeGroup(store, match[1], !!match[2]));
+    if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/([\w-]+)\/snooze$/))) return send(res, await snoozeNotice(store, match[1], (await body(req)).for));
     if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/([\w-]+)(\/dismiss)?$/))) return send(res, await acceptNotice(store, match[1], !!match[2]));
     if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
     if (method === 'GET' && path === '/api/knowledge') {

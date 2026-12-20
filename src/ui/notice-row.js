@@ -1,4 +1,5 @@
 import { esc, friendlyTime, md } from "./view-helpers.js";
+import { snoozed, snoozeControls } from "./needs-row.js";
 
 function noticeHistory(notices, esc) {
   if (!notices.length) return "";
@@ -31,17 +32,19 @@ function noticeCopy({ input: { title, request, links }, sync, kind, plain }) {
   return [title, "Foreman found something to check."];
 }
 
-function noticeRow(notice) {
+function noticeRow(notice, asleep = false) {
   const [title, reason] = noticeCopy(notice);
   const testFailure = notice.kind ? ["nightly", "pre-release"].includes(notice.kind) : notice.input.title.endsWith(" tests failed");
   const failed = testFailure && waitsForOwner(notice);
   const action = notice.plain?.action ?? (notice.sync ? "Start the update" : "Add to backlog");
-  return `<li class="needs-row" data-key="open-notice-${esc(notice.id)}"><div>
+  const controls = waitsForOwner(notice) ? "" : snoozeControls(asleep,
+    "Hides this suggestion. It returns when the time is up, there is newer evidence, or you press Wake.");
+  return `<li class="needs-row" data-key="open-notice-${esc(notice.id)}" data-snooze-notice="${esc(notice.id)}"><div>
     <strong${failed ? ' class="board-failed"' : ""}>${esc(title)}</strong><p class="hint">${esc(reason)}</p>
-    ${isNightly(notice) ? `<p class="hint">${failed ? `Failed ${esc(notice.seen)} nights in a row` : "First night it has failed. Foreman checks again tonight."}</p>` : ""}
+    ${isNightly(notice) ? `<p class="hint">${failed ? `Failed ${esc(notice.seen ?? 2)} nights in a row` : "First night it has failed. Foreman checks again tonight."}</p>` : ""}
     <details class="adv"><summary>Technical detail</summary><div class="prose">${md(notice.input.request)}</div></details>
     <p class="hint" role="alert"></p></div>
-    <span class="hint">Found ${esc(friendlyTime(notice.at))}</span>
+    <div class="snooze-meta"><span class="hint">Found ${esc(friendlyTime(notice.at))}</span>${controls}</div>
     <div class="meta"><button type="button" class="primary" data-create-notice="${esc(notice.id)}">${esc(action)}</button>
     <button type="button" class="quiet" data-dismiss-task-notice="${esc(notice.id)}">Dismiss</button></div></li>`;
 }
@@ -51,7 +54,7 @@ function isNightly(notice) {
 }
 
 function waitsForOwner(notice) {
-  if (isNightly(notice)) return notice.seen >= 2;
+  if (isNightly(notice)) return (notice.seen ?? 0) >= 2 || notice.level === "needs-you";
   if (notice.level) return notice.level === "needs-you";
   return notice.sync || [
     "Pre-release tests failed",
@@ -61,24 +64,30 @@ function waitsForOwner(notice) {
   ].includes(notice.input.title);
 }
 
-export function boardNotices(notices) {
+export function boardNotices(notices, now = Date.now()) {
   const open = notices.filter(n => !n.task && !n.dismissed && !n.resolved);
   const waiting = open.filter(waitsForOwner);
-  const suggestions = open.filter(n => !waitsForOwner(n));
+  const sleeping = open.filter(n => !waitsForOwner(n) && snoozed(n, now));
+  const suggestions = open.filter(n => !waitsForOwner(n) && !snoozed(n, now));
   const groups = Map.groupBy(suggestions, n => {
     const linkedReview = !n.kind || n.kind === "review" ? n.input.links?.[0] : undefined;
-    return n.group ?? linkedReview ?? n;
+    const group = !n.kind || n.kind === "review" ? n.group ?? linkedReview : undefined;
+    return group ? JSON.stringify([n.project, group]) : n;
   });
   const list = items => items.length ? `<ul class="rows">${items.join("")}</ul>` : "";
   return {
-    waiting: list(waiting.map(noticeRow)),
+    waiting: list(waiting.map(n => noticeRow(n))),
     suggestions: notices.length ? `<details class="adv card" data-key="board-suggestions">
       <summary>Suggestions from Foreman${suggestions.length ? ` <span class="hint">${suggestions.length}</span>` : ""}</summary>
       <p class="hint">Nothing starts until you add it and start it.</p>
       ${!suggestions.length ? '<p class="empty">No open suggestions.</p>' : ""}
       ${list([...groups].map(([key, items]) => typeof key === "string" && items.length > 1
-        ? `<li><details class="adv" data-key="notice-review-${esc(key)}"><summary>${items.length} small follow-ups from the review of ${esc(key)}</summary>${list(items.map(noticeRow))}</details></li>`
+        ? `<li><details class="adv" data-key="notice-review-${esc(key)}"><summary>${items.length} small follow-ups from the review of ${esc(JSON.parse(key)[1])}</summary>${list(items.map(n => noticeRow(n)))}</details>
+          <div class="sub"><div class="actions flush"><button type="button" class="primary" data-create-notice="group/${esc(items[0].id)}">Add all ${items.length} to the backlog as one task</button>
+          <button type="button" class="quiet" data-dismiss-task-notice="group/${esc(items[0].id)}">Dismiss all</button></div>
+          <p class="hint" role="alert"></p></div></li>`
         : noticeRow(items[0])))}
+      ${sleeping.length ? `<details class="adv" data-key="snoozed-suggestions"><summary>Snoozed suggestions: ${sleeping.length}</summary>${list(sleeping.map(n => noticeRow(n, true)))}</details>` : ""}
       ${noticeHistory(notices, esc)}</details>` : "",
   };
 }

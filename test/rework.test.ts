@@ -1,4 +1,4 @@
-import { acceptNotice, postNotice, resolveNotices, taskNotices } from '../src/core/task-notices.ts';
+import { acceptNotice, acceptNoticeGroup, postNotice, resolveNotices, snoozeNotice, taskNotices } from '../src/core/task-notices.ts';
 import test from 'node:test';
 import { writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
@@ -8,6 +8,8 @@ import { makeAsk } from '../src/core/owner-asks.ts';
 import type { Task, TaskEvent } from '../src/core/types.ts';
 import { proposeStuckFixes, reworkReport, stopRecommendation } from '../src/server/rework.ts';
 import { insightsHtml } from '../src/ui/insights.js';
+import { boardNotices } from '../src/ui/notice-row.js';
+import { postSuiteFailureNotice } from '../src/worker/suite-check.ts';
 
 test('a recurring finding gets one fresh notice after dismissal or task creation', async t => {
   const { store } = await fixture(t);
@@ -32,6 +34,85 @@ test('a recurring finding gets one fresh notice after dismissal or task creation
   assert.equal(accepted.task, filed.task);
   assert.equal(dismissed.dismissed, true);
   assert.notEqual((await acceptNotice(store, third.id)).task, filed.task);
+});
+
+test('review follow-ups share one backlog task and leave dismissed rows out', async t => {
+  const { store } = await fixture(t);
+  const reviewed = await store.createTask('trial', { title: 'Reviewed task', request: 'Original work' });
+  for (const title of ['First', 'Second', 'Third', 'Dismissed']) {
+    await postNotice(store, 'trial', { title, request: title + ' request', links: [reviewed.id] },
+      undefined, undefined, undefined, title === 'Second' ? undefined : { kind: 'review', group: reviewed.id });
+  }
+  const [dismissed, anchor] = await taskNotices(store);
+  await acceptNotice(store, dismissed.id, true);
+  const result = await acceptNoticeGroup(store, anchor.id);
+  assert.ok('task' in result);
+  assert.deepEqual(await acceptNoticeGroup(store, anchor.id), result);
+  const task = await store.getTask(result.task);
+  assert.equal(task.title, 'Follow-ups from the review of ' + reviewed.id);
+  assert.equal(task.backlog, true);
+  assert.equal(task.state, 'inbox');
+  assert.deepEqual(task.links, [reviewed.id]);
+  assert.equal(task.request, '## Third\n\nThird request\n\n## Second\n\nSecond request\n\n## First\n\nFirst request');
+  const rows = await taskNotices(store);
+  assert.equal(rows[0].task, undefined);
+  assert.ok(rows.slice(1).every(row => row.task === task.id));
+  assert.equal((await store.listTasks('trial')).length, 2);
+
+  for (const title of ['Fourth', 'Fifth']) {
+    await postNotice(store, 'trial', { title, request: 'Another follow-up', links: [reviewed.id] });
+  }
+  const [newAnchor] = await taskNotices(store);
+  assert.deepEqual(await acceptNoticeGroup(store, newAnchor.id, true), { dismissed: true });
+  assert.ok((await taskNotices(store)).slice(0, 2).every(row => row.dismissed && !row.task));
+  assert.equal((await store.listTasks('trial')).length, 2);
+});
+
+test('the same nightly failures turn red on the second night and clear after a pass', async t => {
+  const { store } = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 19, 1).getTime() });
+  const report = (night: string, detail: string) => postSuiteFailureNotice(store, 'trial', 'Nightly',
+    { title: 'Nightly tests failed', request: detail }, detail, Date.now(), night);
+  const board = async () => boardNotices(await taskNotices(store));
+  await report('2026-12-19', 'not ok 1 - first\nnot ok 2 - second');
+  await report('2026-12-19', 'not ok 2 - second\nnot ok 3 - first');
+  assert.match((await board()).suggestions, /Suggestions from Foreman <span class="hint">1<\/span>[\s\S]*Nightly tests: 2 failing/);
+  assert.equal((await board()).waiting, '');
+  t.mock.timers.tick(86_400_000);
+  await report('2026-12-20', 'not ok 2 - second\nnot ok 3 - first');
+  assert.match((await board()).waiting, /class="board-failed">Nightly tests: 2 failing/);
+  await resolveNotices(store, 'trial', 'nightly');
+  const passed = await board();
+  assert.equal(passed.waiting, '');
+  assert.match(passed.suggestions, /No open suggestions[\s\S]*class="state">Fixed itself/);
+  assert.equal((await store.listTasks('trial')).length, 0);
+});
+
+test('suggestions can snooze for a day, a week, or until reopened and wake for newer evidence', async t => {
+  const { store } = await fixture(t);
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const post = (at: number) => postNotice(store, 'trial', { title: 'Recurring issue', request: 'Evidence' }, undefined, undefined, at);
+  await post(now);
+  const [notice] = await taskNotices(store);
+  const board = async (at = now) => boardNotices(await taskNotices(store), at).suggestions;
+  assert.match(await board(), /data-snooze="day">For 1 day[\s\S]*data-snooze="week">For 1 week[\s\S]*data-snooze="reopen">Until I reopen it/);
+  for (const [choice, days] of [['day', 1], ['week', 7]] as const) {
+    const expires = now + days * 86_400_000;
+    assert.equal((await snoozeNotice(store, notice.id, choice)).snooze?.until, new Date(expires).toISOString());
+    assert.match(await board(expires - 1), /No open suggestions[\s\S]*Snoozed suggestions: 1[\s\S]*data-snooze="wake">Wake/);
+    assert.doesNotMatch(await board(expires), /Snoozed suggestions/);
+  }
+  await snoozeNotice(store, notice.id, 'reopen');
+  assert.match(await board(now + 8 * 86_400_000), /Snoozed suggestions: 1/);
+  await snoozeNotice(store, notice.id, 'wake');
+  assert.doesNotMatch(await board(), /Snoozed suggestions/);
+  await snoozeNotice(store, notice.id, 'reopen');
+  await post(now);
+  assert.match(await board(), /Snoozed suggestions: 1/);
+  await post(now + 1);
+  assert.doesNotMatch(await board(), /No open suggestions|Snoozed suggestions/);
+  assert.deepEqual((await taskNotices(store)).map(row => row.id), [notice.id]);
 });
 
 test('nightly repeats count once per night and resolution closes only matching open notices', async t => {

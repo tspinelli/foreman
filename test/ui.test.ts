@@ -1204,7 +1204,7 @@ test('board notice paragraphs escape HTML and link evidence to tasks', async () 
   const request = 'Cause\n<em>stop</em>\n\nEvidence\n- [foreman-0634](/t/foreman-0634)\n\nSmallest fix\nRetry';
   const html = boardSections({ needs_you: [], running: [], task_notices: [{ id: 'n', at: '2026-12-19T01:23:45Z', input: { title: 'Fix', request } }] }, { esc });
   assert.ok(html.includes(friendlyTime('2026-12-19T01:23:45Z')) && !html.includes('T01:23:45Z'));
-  assert.match(html, /<li class="needs-row" data-key="open-notice-n">[\s\S]*?<details class="adv"><summary>Technical detail<\/summary>/);
+  assert.match(html, /<li class="needs-row" data-key="open-notice-n" data-snooze-notice="n">[\s\S]*?<details class="adv"><summary>Technical detail<\/summary>/);
   assert.match(md('Failed in src/ui/page-board.js'), /<code class="file">src\/ui\/page-board.js<\/code>/);
   const card = html.split('data-create-notice')[0];
   assert.ok(card.includes('<h4>Cause</h4><p>&lt;em&gt;stop&lt;/em&gt;</p><h4>Evidence</h4>'));
@@ -1274,7 +1274,15 @@ test('board groups review follow-ups by their first linked task', () => {
     boardNotice('b', 'Second', ['foreman-0001']),
     boardNotice('c', 'Third', ['foreman-0002']),
   ]);
-  assert.match(suggestions, /<summary>2 small follow-ups from the review of foreman-0001<\/summary>[\s\S]*data-create-notice="a"[\s\S]*data-create-notice="b"[\s\S]*<\/details><\/li><li class="needs-row" data-key="open-notice-c"/);
+  const groupKey = 'data-key="notice-review-' + esc(JSON.stringify([null, 'foreman-0001'])) + '"';
+  assert.ok(suggestions.includes(groupKey));
+  assert.match(suggestions, /<summary>2 small follow-ups from the review of foreman-0001<\/summary>[\s\S]*data-create-notice="a"[\s\S]*data-create-notice="b"[\s\S]*<\/ul><\/details>\s*<div class="sub"><div class="actions flush"><button[^>]*data-create-notice="group\/a">Add all 2 to the backlog as one task<\/button>\s*<button[^>]*data-dismiss-task-notice="group\/a">Dismiss all<\/button>/);
+  const refreshed = boardNotices([
+    boardNotice('d', 'New follow-up', ['foreman-0001']),
+    boardNotice('b', 'Second', ['foreman-0001']),
+  ]).suggestions;
+  assert.ok(refreshed.includes(groupKey));
+  assert.match(refreshed, /data-create-notice="group\/d">Add all 2 to the backlog as one task/);
 });
 
 test('board shows the empty Needs you line with only suggestions open', async () => {

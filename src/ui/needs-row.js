@@ -6,6 +6,16 @@ export function snoozed(item, now = Date.now()) {
   return Boolean(item.snooze && (!item.snooze.until || Date.parse(item.snooze.until) > now));
 }
 
+export function snoozeControls(asleep, hint) {
+  return asleep ? '<button class="quiet" type="button" data-snooze="wake">Wake</button>'
+    : `<details class="adv snooze-control"><summary>Snooze</summary><div class="snooze-options">
+      <p class="hint">${esc(hint)}</p>
+      <button class="quiet" type="button" data-snooze="day">For 1 day</button>
+      <button class="quiet" type="button" data-snooze="week">For 1 week</button>
+      <button class="quiet" type="button" data-snooze="reopen">Until I reopen it</button>
+    </div></details>`;
+}
+
 export function needsRow(item, { advice, now = Date.now(), showProject = false, snooze = false, pdot, projectName }) {
   const merge = mergeReady(item), stuck = item.state === "stuck" && !merge;
   const href = esc(item.href || "/t/" + encodeURIComponent(item.id) + (merge ? "#merge-review" : ""));
@@ -28,13 +38,8 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
   const deadline = asleep && item.snooze.until
     ? new Date(item.snooze.until).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
     : "you reopen it";
-  const controls = !snooze || !item.needs_you ? "" : asleep ? '<button class="quiet" type="button" data-snooze="wake">Wake</button>'
-    : `<details class="adv snooze-control"><summary>Snooze</summary><div class="snooze-options">
-      <p class="hint">Hides it from Needs you. It returns when the time is up, the task changes, or you press Wake.</p>
-      <button class="quiet" type="button" data-snooze="day">For 1 day</button>
-      <button class="quiet" type="button" data-snooze="week">For 1 week</button>
-      <button class="quiet" type="button" data-snooze="reopen">Until I reopen it</button>
-    </div></details>`;
+  const controls = !snooze || !item.needs_you ? "" : snoozeControls(asleep,
+    "Hides it from Needs you. It returns when the time is up, the task changes, or you press Wake.");
   const age = `<span>Waiting ${Number.isFinite(since) ? duration(Math.max(0, now - since)) : "an unknown time"}</span>`;
   const timing = asleep ? `${age}<span>Snoozed until ${esc(deadline)}</span>${controls}`
     : controls ? `<div class="snooze-meta">${age}${controls}</div>` : age;

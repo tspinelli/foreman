@@ -66,7 +66,7 @@ export const home = {
       const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
       const now = Date.now(), waiting = boardWaiting(o);
       clearTimeout(this.snoozeTimer);
-      const ends = waiting.map(t => Date.parse(t.snooze?.until)).filter(end => end > now);
+      const ends = [...waiting, ...(o.task_notices || [])].map(t => Date.parse(t.snooze?.until)).filter(end => end > now);
       if (ends.length) this.snoozeTimer = setTimeout(() => { this.paint(true); paintNav(); }, Math.max(0, Math.min(...ends) - Date.now()));
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const card = (p, inFolder = false) => {
@@ -111,12 +111,12 @@ export const home = {
         finally { button.disabled = false; }
       }));
       host.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
-        const row = button.closest("li"), id = row.dataset.key;
+        const row = button.closest("li"), notice = row.dataset.snoozeNotice, id = notice || row.dataset.key;
         button.disabled = true;
         try {
-          const result = await api(`/api/tasks/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze } });
+          const result = await api(`/api/${notice ? "task-notices" : "tasks"}/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze } });
           const latest = store.overview;
-          for (const task of [...latest.needs_you, ...latest.running]) {
+          for (const task of notice ? latest.task_notices || [] : [...latest.needs_you, ...latest.running]) {
             if (task.id === id) task.snooze = result.snooze;
           }
           this.paint(true); paintNav();
@@ -138,7 +138,7 @@ export const home = {
         finally { this.recentBusy = false; this.paint(); }
       };
       document.querySelectorAll("[data-dismiss-task-notice]").forEach(b => bind(b, "click", async () => {
-        const status = b.closest(".needs-row").querySelector("[role=alert]");
+        const status = b.closest("li").querySelector(":scope > div > [role=alert]");
         status.textContent = "";
         try {
           await api(`/api/task-notices/${b.dataset.dismissTaskNotice}/dismiss`, { method: "POST" });
@@ -147,7 +147,7 @@ export const home = {
         } catch (error) { status.textContent = error.message; }
       }));
       document.querySelectorAll("[data-create-notice]").forEach(b => bind(b, "click", async () => {
-        const status = b.closest(".needs-row").querySelector("[role=alert]");
+        const status = b.closest("li").querySelector(":scope > div > [role=alert]");
         status.textContent = "";
         try { const result = await api(`/api/task-notices/${b.dataset.createNotice}`, { method: "POST" }); go("/t/" + result.task); }
         catch (error) { status.textContent = error.message; }
@@ -243,7 +243,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
       <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
-  const notices = boardNotices(o.task_notices || []);
+  const notices = boardNotices(o.task_notices || [], now);
   return `<h1>Board</h1>
     <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
       <div class="stack">${notices.waiting}

@@ -1,5 +1,6 @@
 import { environmentFailure, noteEnvironment } from './environment.ts';
 import { isSelfRepo, postNotice, resolveNotices } from '../core/task-notices.ts';
+import type { TaskInput } from '../core/types.ts';
 import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from './busy-port.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, textFile } from '../core/files.ts';
@@ -92,14 +93,31 @@ function tapFailureKey(text: string, nightly = false) {
   return identities.sort().join('\n');
 }
 
-export async function reportSuiteFailure(store: ForemanStore, project: Project, commit: string, detail: string, source: 'Nightly' | 'Pre-release', signal: AbortSignal) {
+export async function postSuiteFailureNotice(store: ForemanStore, project: string, source: 'Nightly' | 'Pre-release',
+  input: TaskInput, detail: string, at: number, night?: string) {
+  const failures = [...detail.matchAll(/^not ok \d+(?:[ \t]+(?:-[ \t]*)?(.*))?$/gm)];
+  const count = failures.length;
+  const first = failures[0]?.[1]?.trim();
+  const countLabel = count >= tapSampleLimit ? `at least ${count}` : String(count);
+  return postNotice(store, project, { ...input, backlog: true }, input.title + (tapFailureKey(detail) ?? detail), undefined, at, {
+    kind: source === 'Nightly' ? 'nightly' : 'pre-release',
+    level: source === 'Nightly' ? 'suggestion' : 'needs-you',
+    night,
+    plain: {
+      title: count ? `${source} tests: ${countLabel} failing` : input.title,
+      why: first ? `The first reported failure was “${first}”.` : 'The full test suite reported failures.',
+      action: 'Add to backlog',
+    },
+  });
+}
+
+export async function reportSuiteFailure(store: ForemanStore, project: Project, commit: string, detail: string, source: 'Nightly' | 'Pre-release', signal: AbortSignal, night?: string) {
   const failedAt = Date.now();
   const issue = await environmentFailure(detail);
   if (issue) throw issue;
   const tasks = await store.listTasks(project.id);
   const title = source + ' tests failed';
   const key = tapFailureKey(detail);
-  const finding = title + (key ?? detail);
   const self = await isSelfRepo(project.repo);
   if (self && source === 'Nightly') {
     const tests = new Set(tapFailureKey(detail, true)?.split('\n'));
@@ -120,26 +138,14 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
     detail,
   ].join('\n\n') };
   if (self) {
-    const failures = [...detail.matchAll(/^not ok \d+(?:[ \t]+(?:-[ \t]*)?(.*))?$/gm)];
-    const count = failures.length;
-    const first = failures[0]?.[1]?.trim();
-    const countLabel = count >= tapSampleLimit ? `at least ${count}` : String(count);
-    return postNotice(store, project.id, { ...input, backlog: true }, finding, undefined, failedAt, {
-      kind: source === 'Nightly' ? 'nightly' : 'pre-release',
-      level: source === 'Nightly' ? 'suggestion' : 'needs-you',
-      plain: {
-        title: count ? `${source} tests: ${countLabel} failing` : title,
-        why: first ? `The first reported failure was “${first}”.` : 'The full test suite reported failures.',
-        action: 'Add to backlog',
-      },
-    });
+    return postSuiteFailureNotice(store, project.id, source, input, detail, failedAt, night);
   }
   await store.createTask(project.id, input);
 }
 
-export async function reportNightlyResult(store: ForemanStore, project: Project, commit: string, detail: string | undefined, signal: AbortSignal) {
+export async function reportNightlyResult(store: ForemanStore, project: Project, commit: string, detail: string | undefined, signal: AbortSignal, night?: string) {
   signal.throwIfAborted();
-  if (detail) await reportSuiteFailure(store, project, commit, detail, 'Nightly', signal);
+  if (detail) await reportSuiteFailure(store, project, commit, detail, 'Nightly', signal, night);
   else if (await isSelfRepo(project.repo)) await resolveNotices(store, project.id, 'nightly');
 }
 
@@ -178,7 +184,7 @@ export class NightlySuite {
           const localIncludesRemote = remote && await git(project.repo, ['merge-base', '--is-ancestor', remote, base.commit], signal).then(() => true, () => false);
           const commit = remote && !localIncludesRemote ? remote : base.commit;
           const detail = await checkSuite(store, project, commit, slot, signal, await isSelfRepo(project.repo));
-          await reportNightlyResult(store, project, commit, detail, signal);
+          await reportNightlyResult(store, project, commit, detail, signal, day);
           await atomicWrite(receipt, day);
         }, undefined, 'wait', project.id, 'the nightly test suite for ' + project.id);
       } catch (error) {
