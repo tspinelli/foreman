@@ -3,6 +3,7 @@ import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
+import { mountAndroidSigning } from "./page-release-android.js";
 import { lowRiskSettingsHost, mountLowRiskSettings } from "./low-risk.js";
 
 const sections = {
@@ -46,7 +47,7 @@ function projectPanels(project, branches, path, lfs) {
       <details class="adv"><summary>Advanced</summary><div class="form">${fields.extraChecks}${fields.security}</div></details>`)),
     panel("release", card(`${fields.targets}${fields.releaseCommand}
       <div class="setting-row"><div><strong>Build number source</strong></div><div class="setting-control">Xcode project version, then the BUILD file<p class="hint">Foreman reads the number from the project’s base branch.</p></div></div>
-      <details class="adv"><summary>Release checks, notes and exports</summary><div class="form">${fields.releaseOptions}</div></details>`)),
+      <details class="adv"><summary>Release checks, notes and exports</summary><div class="form">${fields.releaseOptions}</div></details><div id="android-release-settings"></div>`)),
     panel("connections", fields.connections),
     panel("agents", card(`${fields.coder}
       <details class="adv"><summary>Advanced</summary><div class="form">${fields.quick}${fields.critic}<h3>Research</h3>${fields.research}</div></details>`)
@@ -147,6 +148,7 @@ export const projectSettings = {
         }
         void loadOverview().catch(() => {});
       };
+      void mountAndroidSigning(form.querySelector("#android-release-settings"), p);
       bindProjectForm(form, read, write, form.firstElementChild, project);
       wireRuleHelp(p);
       await paintProjectConnections(p, layoutSettingRows);
@@ -303,7 +305,7 @@ function bindProjectForm(form, read, write, feedback, project) {
   };
   form.addEventListener("submit", e => e.preventDefault());
   form.addEventListener("keydown", e => {
-    if (e.key === "Enter" && e.target.matches('input[type="text"], input[type="number"], input:not([type])') && !e.target.closest("#pf-jira-connection, #pf-tg-connection, .rule-help")) {
+    if (e.key === "Enter" && e.target.matches('input[type="text"], input[type="number"], input:not([type])') && !e.target.closest("#pf-jira-connection, #pf-tg-connection, #android-release-settings, .rule-help")) {
       e.preventDefault();
       e.target.blur();
       e.target.focus();

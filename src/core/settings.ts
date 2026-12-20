@@ -14,9 +14,14 @@ export interface TelegramBot { token: string; bot_username?: string; offset?: nu
 export interface TelegramConnection {
   bot: string; owner_id?: number; chat_id?: number; chat_title?: string; is_forum?: boolean; thread?: number; pairing_code?: string;
 }
+export interface AndroidUploadKey {
+  path: string; alias: string; store_password: string; key_password: string;
+}
+export interface AndroidPlayKey { email: string; private_key: string }
+export interface AndroidReleaseConnection { upload?: AndroidUploadKey; play?: AndroidPlayKey }
 export interface Secrets {
   bots?: Record<string, TelegramBot>;
-  projects?: Record<string, { jira?: JiraConnection; telegram?: TelegramConnection }>;
+  projects?: Record<string, { jira?: JiraConnection; telegram?: TelegramConnection; android_release?: AndroidReleaseConnection }>;
   proxy_secret?: string;
 }
 export const secretTemporaryPath = (path: string) => join(dirname(path), '.' + randomUUID() + '.tmp');

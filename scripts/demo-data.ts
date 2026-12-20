@@ -91,7 +91,13 @@ async function writeDemo(destination: string) {
       '-c', 'user.email=demo@example.invalid', ...args], { cwd: ibird, encoding: 'utf8' }).trim();
     git('init', '-q', '-b', 'main');
     await writeFile(join(ibird, 'filters.js'), 'export const retainedFilters = ["region", "season"];\n');
-    git('add', 'filters.js');
+    await mkdir(join(ibird, 'android/app'), { recursive: true });
+    await mkdir(join(ibird, 'ios/birdapp'), { recursive: true });
+    await writeFile(join(ibird, 'android/app/build.gradle'), "android {\n    defaultConfig {\n        applicationId 'com.anonymous.birdapp'\n"
+      + '        versionCode 1\n        versionName "1.0.0"\n    }\n}\n');
+    await writeFile(join(ibird, 'android/gradlew'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await writeFile(join(ibird, 'ios/birdapp/Info.plist'), '<plist><dict><key>CFBundleShortVersionString</key><string>1.0.0</string></dict></plist>\n');
+    git('add', 'filters.js', 'android', 'ios');
     const landed = git('commit-tree', git('write-tree'), '-m', 'Keep filter choices when returning to results');
     git('update-ref', 'refs/heads/main', landed);
     await store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',

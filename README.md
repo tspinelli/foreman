@@ -97,6 +97,14 @@ Set `release_notes_file` per project to keep the reviewed notes in the repositor
 
 You can also cut a build from an open feature branch for testers. A feature build leaves the feature separate from the base and does not mark the stories as shipped on the base release.
 
+### Android release (Beta)
+
+Open **Release** on a project with an Android app to see the setup checklist. Before cutting, set a real app id in the app and add your Play upload keystore path, alias and passwords under **Project settings → Try it and release**. Foreman also needs the Android SDK, a Java JDK, and a readable iOS version name. Foreman stores the signing details privately and signs the bundle after Gradle finishes.
+
+Review the Android tester notes and choose **Cut Android build**. With no tasks waiting for release, the Android notes start with the reviewed notes from the latest successful iOS release. Android edits survive failed or stopped builds and reset when an Android build succeeds or the release batch changes. The build uses the iOS app target’s version name and an increasing Android version code. Foreman pushes the version lines to the base branch and keeps the latest signed `.aab` in its cache for download. Android Beta builds skip Sentry uploads and leave shipped tasks and Jira alone.
+
+To upload to **Play internal testing**, enable Play App Signing, upload the first bundle by hand in Play Console, and add the JSON key for a service account with access to the app. Foreman checks access using a temporary Play edit. Play receives the Android notes as entered, up to 500 characters. If upload is skipped or fails, the Android card and build log explain what happened and the signed bundle stays available to download. If Play saves it as a draft, finish it in Play Console. [Play edit workflow](https://developers.google.com/android-publisher/edits/)
+
 ## Connections
 
 ### Jira

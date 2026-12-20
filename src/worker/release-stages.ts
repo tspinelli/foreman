@@ -16,6 +16,14 @@ const appStoreStages = [
 ];
 const commandStages = [checks, { name: 'Run the release command', minutes: 5, step: 'Run the command from Project settings' }, out];
 
+const androidStages = [
+  checks,
+  { name: 'Build', minutes: 15, step: 'Build the Android app bundle' },
+  { name: 'Sign', minutes: 1, step: 'Sign the bundle and verify its app id and version' },
+  { name: 'Play', minutes: 5, step: 'Send the bundle to Play internal testing when it is set up' },
+  { name: 'Ready', minutes: 1, step: 'Keep the signed bundle available for download' },
+];
+
 const appStoreCommand = /\b(?:fastlane\s+(?:ios\s+)?(?:beta|release|appstore|testflight|pilot|deliver)|upload_to_(?:app_store|testflight)|(?:eas\s+submit|eas\s+build\b[^\n]*--auto-submit)\b)/i;
 
 export async function appStoreRelease(command: string, cwd?: string) {
@@ -44,9 +52,10 @@ export function releaseOutputStage(output: string) {
 }
 
 export function releaseProgress(appStore: boolean, release?: ReleaseState, now = Date.now()) {
-  const observed = release ? Math.max(release.output_stage ?? 0, releaseOutputStage(release.output)) : 0;
+  const observed = release ? Math.max(release.output_stage ?? 0, release.android ? 0 : releaseOutputStage(release.output)) : 0;
   appStore ||= observed > 0;
-  const definitions = appStore ? appStoreStages : commandStages;
+  const play = release?.android?.play;
+  const definitions = release?.android ? androidStages : appStore ? appStoreStages : commandStages;
   const total_ms = definitions.reduce((total, stage) => total + stage.minutes * minute, 0);
   const last = definitions.length - 1;
   const failed = release?.ok === false && !release.running;
@@ -56,7 +65,7 @@ export function releaseProgress(appStore: boolean, release?: ReleaseState, now =
   let estimated = false;
   if (release?.ok || release?.command_succeeded) active = last;
   else if (release?.command_started) {
-    estimated = appStore && !observed;
+    estimated = !release.android && appStore && !observed;
     active = observed || (estimated && commandTime >= 20 * minute ? 3 : estimated && commandTime >= 15 * minute ? 2 : 1);
   }
   const elapsed = release ? Math.max(0, now - Date.parse(release.since)) : 0;
@@ -71,7 +80,8 @@ export function releaseProgress(appStore: boolean, release?: ReleaseState, now =
       started: starts[index] ?? null,
       duration_ms: duration(index),
       name, step, expected_ms: minutes * minute,
-      state: release?.ok || index < active ? 'done' : index === active ? failed ? 'failed' : 'in progress' : 'not started',
+      state: release?.android && index === 3 && (play === 'failed' || play === 'skipped') ? play
+        : release?.ok || index < active ? 'done' : index === active ? failed ? 'failed' : 'in progress' : 'not started',
     })),
   };
 

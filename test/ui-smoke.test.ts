@@ -393,7 +393,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     assert.equal(view.querySelector('.card')?.id, 'feature-builds');
     assert.equal(feature.querySelector('h2')?.textContent, 'Species navigation');
     assert.equal(feature.nextElementSibling?.textContent, 'Or cut a build from main');
-    const foot = view.querySelector('#rel')!.nextElementSibling;
+    const foot = view.querySelector('#rel')!.parentNode!.children.findLast(node => node.nodeType === 1);
     const tryLabel = foot?.querySelector('[data-base-try]')?.textContent;
     assert.equal(feature.querySelector('button.primary')?.textContent, 'Cut build 240 from ' + branch);
     assert.equal(view.querySelectorAll('button.primary').length, 1);

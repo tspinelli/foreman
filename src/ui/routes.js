@@ -29,6 +29,7 @@ export const pageFiles = {
   "src/ui/page-project-new.js": "projectNew",
   "src/ui/page-project-settings.js": "projectEdit",
   "src/ui/page-project.js": "project",
+  "src/ui/page-release-android.js": "release",
   "src/ui/page-release.js": "release",
   "src/ui/page-research.js": "task",
   "src/ui/page-search.js": "search",

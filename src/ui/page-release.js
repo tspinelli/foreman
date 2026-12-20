@@ -2,6 +2,7 @@ import {
   api, bind, current, esc, featuresModule, folderPath, go, patch, pollWhenVisible, projectName,
   recentRows, section, setupModule, tnum, trail, view, when,
 } from "./app.js";
+import { mountAndroidRelease } from "./page-release-android.js";
 import { releaseStepper } from "./release-stepper.js";
 import { notesEntry, notesProblems } from "./release-notes-file.js";
 
@@ -22,8 +23,9 @@ export const release = {
     this.storage = null; this.storageRequest = null; this.storageError = null;
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div>
-      <div id="rel-lead" class="stack" hidden></div><div class="stack"><div id="rel" class="stack"><p class="empty">Loading…</p></div><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div></div>`;
+      <div id="rel-lead" class="stack" hidden></div><div class="stack"><div id="rel" class="stack"><p class="empty">Loading…</p></div><div id="rel-android"></div><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div></div>`;
     void featuresModule.bindBaseTry(document.getElementById("rel-base-try"), p, api, go, esc);
+    this.paintAndroid = mountAndroidRelease(document.getElementById("rel-android"), this);
     await this.refresh();
     if (current !== this || this.p !== p || !this.data?.command) return;
     if (!this.data.state?.running && !this.data.feature_state?.running) this.checkRelease();
@@ -66,12 +68,12 @@ export const release = {
     try {
       const data = await api(`/api/projects/${encodeURIComponent(p)}/release`);
       if (this.p !== p || this.pendingRefresh !== refresh || current !== this) return;
-      const wasRunning = this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running;
+      const wasRunning = this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running || this.data?.android_state?.running;
       this.data = data;
       this.lead = data.features?.find(f => f.branch === this.leadFeature);
       if (this.lead) this.selectedFeature = this.lead.branch;
       else this.confirmBase = false;
-      if (wasRunning && !data.state?.running && !data.feature_state?.running && !data.made?.running) void this.checkRelease();
+      if (wasRunning && data.command && !data.state?.running && !data.feature_state?.running && !data.made?.running && !data.android_state?.running) void this.checkRelease();
       const released = data.state?.ok ? data.state.finished : undefined;
       const edit = this.edits.get(p);
       if (released && edit && edit.released !== released) this.edits.delete(p);
@@ -84,7 +86,7 @@ export const release = {
     } catch (e) { if (this.p !== p || this.pendingRefresh !== refresh) return; this.error = e.message; }
     if (document.getElementById("release-storage")?.open) void this.loadStorage();
     this.paint(); clearTimeout(this.timer);
-    if (this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running) this.timer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
+    if (this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running || this.data?.android_state?.running) this.timer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
   },
   async loadStorage() {
     if (current !== this || this.storageRequest) return;
@@ -113,6 +115,8 @@ export const release = {
     const el = document.getElementById("rel"); if (!el) return;
     if (!this.data) return patch(el, this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : `<p class="empty">Loading…</p>`);
     const { command, next_build: n, notes_file: notesFile, notes_time_zone: notesTimeZone, waiting, state: s } = this.data;
+    const notesText = this.notes ?? waiting.map(t => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n");
+    this.paintAndroid?.(!waiting.length && s?.ok ? this.notes ?? s.notes ?? "" : notesText);
     const leadEl = document.getElementById("rel-lead");
     leadEl.hidden = !command || !this.lead;
     const pending = this.data.jira_pending || [];
@@ -132,10 +136,9 @@ export const release = {
     const warned = !failed && this.checks?.some(c => c.status === "warn");
     const unpushed = s?.ok && s.unpushed;
     const base = this.data.base || "the base branch";
-    const cut = featuresModule.baseCutButton(this, warned, this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed || feature?.running, esc);
+    const cut = featuresModule.baseCutButton(this, warned, this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed || feature?.running || this.data.android_state?.running, esc);
     const shipped = s?.carried?.length ?? ((s?.tasks?.length || 0) - (s?.skipped?.length || 0));
     const stop = baseLive ? `<button type="button" class="quiet" data-release-stop ${this.releaseAction ? "disabled" : ""}>Stop release</button>` : "";
-    const notesText = this.notes ?? waiting.map(t => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n");
     const entry = notesFile && !baseLive ? notesEntry(n, notesText, new Date(), notesTimeZone) : null;
     const warning = entry ? repoNotesWarning(entry) : "";
     const notes = baseLive ? `<div><h3>Notes for testers</h3>
@@ -179,7 +182,7 @@ export const release = {
     const share = !names.length ? "" : section("Make something to share", null, `<div class="card ${m?.result || m?.running ? `tone-card tone-${m.running ? "info" : m.ok ? "good" : "bad"}` : ""}">${m?.running
       ? `<p><strong>Making ${esc(m.name)}${m.build ? " from build " + esc(m.build) : ""}.</strong> ${m.result ? esc(m.result) + ". " : ""}You can leave this page.</p><div class="actions"><button data-release-stop>Stop</button></div>${mlog}`
       : `${m?.result ? `<p ${m.ok ? "" : 'class="inline-error" role="alert"'}>${esc(m.result)}</p>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
-        <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || live ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
+        <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || live || this.data.android_state?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
         <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up under <a href="/p/${esc(this.p)}/settings?section=release">Try it and release in Project settings</a>.</p>`}</div>`);
     const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
     const problems = this.preflight?.problems || [];
@@ -205,7 +208,7 @@ export const release = {
       ${st.files.length ? recentRows(st.files, (f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
         <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`, "rows", "kept-more") : `<p class="soft">No made files are being kept.</p>`}
       ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>${folderPath(st.copy.path)}
-        <div class="actions"><button data-kept-copy ${live || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
+        <div class="actions"><button data-kept-copy ${live || m?.running || this.data.android_state?.running ? "disabled" : ""}>Remove the release copy</button></div>
         <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>` : this.storageError
       ? `<p class="inline-error" role="alert">${esc(this.storageError)} Close and reopen this section to try again.</p>`
       : `<p class="hint" role="status">Loading storage…</p>`;
@@ -215,7 +218,7 @@ export const release = {
       : s?.ok === false && !baseLive ? `<section class="card stack"><h2 class="stage-failure">Last release failed</h2>
         <p>${esc(s.result || "Review the build log for details.")}</p>${stepper}${log}<div><button data-release-ask>Ask an agent what went wrong</button></div></section>` : baseLive ? log : "";
     const baseHtml = `${summary}${last}${preflight}${previous}${history}`;
-    const featureHtml = featuresModule.featureReleaseSection(this.data, this, failed, warned, esc,
+    const featureHtml = featuresModule.featureReleaseSection(this.data, { ...this, busy: this.busy || this.data.android_state?.running }, failed, warned, esc,
       feature ? releaseStepper(this.data.feature_progress, feature.running, feature.output) : "");
     const [leadPart, basePart] = featuresModule.releaseOrder(this.lead, featureHtml, baseHtml, esc(base));
     patch(leadEl, leadPart);
@@ -240,6 +243,7 @@ export const release = {
     if (ta) ta.oninput = () => {
       this.notes = ta.value;
       this.edits.set(this.p, { text: ta.value, released: this.data.state?.ok ? this.data.state.finished : undefined });
+      this.paintAndroid?.(ta.value);
       const alert = el.querySelector("#rel-notes-file-warning");
       if (alert) {
         const edited = notesEntry(n, ta.value, new Date(), notesTimeZone);

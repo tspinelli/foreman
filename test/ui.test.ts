@@ -1019,6 +1019,12 @@ test('page modules are imported by the shell and use exported helpers', async ()
         assert.ok(imports.includes(owner), `app.js must import ${owner} on demand`);
         assert.match(source, /^import .* from "\.\/page-task-changes\.js";$/m);
       }
+    } else if (file === 'page-release-android.js') {
+      for (const owner of ['page-release.js', 'page-project-settings.js']) {
+        const source = await readFile(new URL(owner, ui), 'utf8');
+        assert.ok(imports.includes(owner), `app.js must import ${owner} on demand`);
+        assert.match(source, /^import .* from "\.\/page-release-android\.js";$/m);
+      }
     } else {
       assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
     }

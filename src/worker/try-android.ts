@@ -121,7 +121,7 @@ export function parseAndroidDevices(output: string) {
   return [...output.matchAll(/^(emulator-\d+)[ \t]+/gm)].map(match => match[1]);
 }
 
-export async function androidTools(source = process.env, home = homedir(), signal?: AbortSignal, javaHome = '/usr/libexec/java_home') {
+async function androidSdk(source: NodeJS.ProcessEnv, home: string, signal?: AbortSignal) {
   const env = subscriptionEnvironment(source);
   const run = async (file: string, args: string[], abort = signal, timeout = 5000) =>
     (await exec(file, args, { env, timeout, signal: abort, maxBuffer: 4 * 1024 ** 2 })).stdout.trim();
@@ -130,6 +130,34 @@ export async function androidTools(source = process.env, home = homedir(), signa
     if (path && await stat(path).then(info => info.isDirectory(), () => false)) { sdk = path; break; }
   }
   if (!sdk) return { reason: 'Install the Android SDK in Android Studio or set ANDROID_HOME to your SDK folder.' };
+  return { sdk, env, run };
+}
+
+async function androidJava({ sdk, env, run }: Extract<Awaited<ReturnType<typeof androidSdk>>, { sdk: string }>, javaHome: string) {
+  const javaWorks = async (java?: string) => Boolean(java && await run(join(java, 'bin/java'), ['-version']).then(() => true, () => false));
+  let java = env.JAVA_HOME;
+  if (!await javaWorks(java)) {
+    java = await run(javaHome, ['-F', '-v', '17']).catch(() => undefined);
+    if (!await javaWorks(java)) {
+      java = await run(javaHome, ['-F']).catch(() => undefined);
+      if (!await javaWorks(java)) return { reason: 'Install a Java 17 JDK or set JAVA_HOME to your installed JDK.' };
+    }
+  }
+  Object.assign(env, { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, JAVA_HOME: java,
+    PATH: [join(java!, 'bin'), join(sdk, 'platform-tools'), join(sdk, 'emulator'), env.PATH].filter(Boolean).join(delimiter) });
+  return { env, java: java! };
+}
+
+export async function androidBuildTools(source = process.env, home = homedir(), signal?: AbortSignal, javaHome = '/usr/libexec/java_home'):
+  ReturnType<typeof androidJava> {
+  const sdk = await androidSdk(source, home, signal);
+  return sdk.sdk === undefined ? { reason: sdk.reason } : androidJava(sdk, javaHome);
+}
+
+export async function androidTools(source = process.env, home = homedir(), signal?: AbortSignal, javaHome = '/usr/libexec/java_home') {
+  const tools = await androidSdk(source, home, signal);
+  if (tools.sdk === undefined) return { reason: tools.reason };
+  const { sdk, run } = tools;
   const adb = join(sdk, 'platform-tools/adb'), emulator = join(sdk, 'emulator/emulator');
   if (!await executable(adb)) return { reason: 'Install Android SDK Platform-Tools in Android Studio to add adb.' };
   const devices = await run(adb, ['devices', '-l']).catch(() => undefined);
@@ -141,17 +169,9 @@ export async function androidTools(source = process.env, home = homedir(), signa
       connection: /:|_adb-tls-connect/.test(serial) ? 'Wireless' : 'USB',
     }));
   if (!phones.length && !await executable(emulator)) return { reason: 'Install Android Emulator in Android Studio’s SDK Manager.' };
-  const javaWorks = async (java?: string) => Boolean(java && await run(join(java, 'bin/java'), ['-version']).then(() => true, () => false));
-  let java = env.JAVA_HOME;
-  if (!await javaWorks(java)) {
-    java = await run(javaHome, ['-F', '-v', '17']).catch(() => undefined);
-    if (!await javaWorks(java)) {
-      java = await run(javaHome, ['-F']).catch(() => undefined);
-      if (!await javaWorks(java)) return { phones, reason: 'Install a Java 17 JDK or set JAVA_HOME to your installed JDK.' };
-    }
-  }
-  Object.assign(env, { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk, JAVA_HOME: java,
-    PATH: [join(java!, 'bin'), join(sdk, 'platform-tools'), join(sdk, 'emulator'), env.PATH].filter(Boolean).join(delimiter) });
+  const java = await androidJava(tools, javaHome);
+  if (!java.env) return { phones, reason: java.reason };
+  const { env } = java;
   const list = await run(emulator, ['-list-avds']).catch(() => undefined);
   if (list === undefined && !phones.length) return { reason: 'Open Android Studio’s Device Manager and check that Android Emulator can list your virtual devices.' };
   const names = (list ?? '').split(/\r?\n/).map(name => name.trim()).filter(name => /^[\w.-]+$/.test(name));
