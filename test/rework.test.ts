@@ -49,8 +49,10 @@ test('December 19 dismissed systemic fixes return once only for newer evidence o
     })));
   await writeFile(await store.path('task-notices.json'), JSON.stringify(rows));
   for (const text of [merge, finish]) for (const [i, time] of ['04:00', '05:00', '06:00', '07:00', '23:44'].entries()) await event(text, time, i % 3);
-  for (const row of rows) if (!row.dismissed) await acceptNotice(store, row.id, true);
   const detect = () => proposeStuckFixes(store, 'trial', new Date(at('23:50')));
+  await detect();
+  assert.deepEqual(await taskNotices(store), rows);
+  for (const row of rows) if (!row.dismissed) await acceptNotice(store, row.id, true);
   await detect();
   assert.equal((await taskNotices(store)).length, 6);
   await event(merge, '23:46');
@@ -66,7 +68,8 @@ test('systemic fixes require rising counts across three tasks and fresh evidence
   const { store } = await fixture(t);
   const now = new Date(2026, 11, 20, 12);
   t.mock.timers.enable({ apis: ['Date'], now: +now });
-  const tasks = await Promise.all(['First', 'Second', 'Third'].map(title => store.createTask('trial', { title, request: '' })));
+  await store.writeProject({ ...await store.getProject('trial'), id: 'other', name: 'Other project' });
+  const tasks = await Promise.all(['First', 'Second', 'Third'].map(title => store.createTask('other', { title, request: '' })));
   const add = async (text: string, day: number, count: number, spread = 3) => {
     for (let i = 0; i < count; i++) await store.appendEvent(tasks[i % spread].id, {
       t: new Date(2026, 11, day, 10).toISOString(), type: 'stuck', text, data: {},
@@ -96,7 +99,19 @@ test('systemic fixes require rising counts across three tasks and fresh evidence
   await proposeStuckFixes(store, 'trial', new Date(2026, 11, 21, 12));
   const notices = await taskNotices(store);
   assert.deepEqual(notices.map(row => row.input.title), [fix.title]);
-  for (const task of tasks) assert.ok(notices[0].input.request.includes(`(/t/${task.id}) (trial)`));
+  const [notice] = notices;
+  for (const task of tasks) assert.ok(notice.input.request.includes(`(/t/${task.id}) (other)`));
+  assert.equal(notice.kind, 'systemic');
+  assert.equal(notice.level, 'suggestion');
+  assert.deepEqual(notice.plain, {
+    title: 'Foreman tasks keep hitting: ' + stuckReason(merge).label,
+    why: 'Foreman saw 9 events in the last seven days, up from 0 in the previous seven. All linked tasks are in another project, Other project.',
+    action: 'Add to backlog',
+  });
+  const { task } = await acceptNotice(store, notice.id);
+  const filed = await store.getTask(task);
+  assert.equal(filed.title, notice.input.title);
+  assert.equal(filed.request, notice.input.request);
 });
 
 test('rework compares local periods and drafts one open backlog fix per recurring reason', async t => {

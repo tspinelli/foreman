@@ -1237,6 +1237,23 @@ test('board notices use a plain title and reason for each kind', () => {
   assert.match(history, /<p class="empty">No open suggestions\.<\/p>/);
 });
 
+test('board notices prefer stored copy, placement and grouping over legacy templates', () => {
+  const { waiting, suggestions } = boardNotices([
+    { ...boardNotice('nightly', 'Nightly tests failed'), kind: 'nightly', level: 'needs-you',
+      plain: { title: 'One nightly test failed <twice>', why: 'First failure: A & B', action: 'File <fix>' } },
+    { ...boardNotice('first', 'Review finding one', ['old-link']), kind: 'review', group: 'trial-1' },
+    { ...boardNotice('second', 'Review finding two'), kind: 'review', group: 'trial-1' },
+    { ...boardNotice('suggested', 'Pre-release tests failed'), level: 'suggestion' },
+  ]);
+  assert.match(waiting, /class="board-failed">One nightly test failed &lt;twice&gt;<\/strong><p class="hint">First failure: A &amp; B/);
+  assert.match(waiting, /data-create-notice="nightly">File &lt;fix&gt;/);
+  assert.match(waiting, /<summary>Technical detail<\/summary><div class="prose"><h4>Evidence<\/h4>/);
+  assert.doesNotMatch(waiting, /Pre-release tests failed/);
+  assert.match(suggestions, /2 small follow-ups from the review of trial-1/);
+  assert.match(suggestions, /Review finding two<\/strong><p class="hint">A reviewer suggested this follow-up/);
+  assert.match(suggestions, /<strong>Pre-release tests failed<\/strong>/);
+});
+
 test('dismissing a board notice repaints at once', async () => {
   const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
   const handler = source.split('querySelectorAll("[data-dismiss-task-notice]")')[1].split('} catch')[0];

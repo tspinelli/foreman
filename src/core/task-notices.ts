@@ -11,7 +11,13 @@ export function prepareSync(task: Task, sync: Sync): Task {
   return { ...task, state: 'landing', base: sync.tip, branch: 'foreman/' + task.id, worktree: join(sync.worktrees, task.project, task.id),
     landing: { checks_pending: true }, feature_work: { branch: sync.branch, action: 'sync', tip: sync.tip } };
 }
-type Notice = { id: string; finding?: string; project: string; input: TaskInput; at: string; sync?: Sync; dismissed?: boolean; dismissed_at?: string; task?: string };
+type NoticeFields = {
+  kind?: 'review' | 'nightly' | 'pre-release' | 'systemic' | 'lane' | 'feature-update' | 'update-check';
+  level?: 'needs-you' | 'suggestion';
+  plain?: { title: string; why: string; action: string };
+  group?: string;
+};
+type Notice = NoticeFields & { id: string; finding?: string; project: string; input: TaskInput; at: string; sync?: Sync; dismissed?: boolean; dismissed_at?: string; task?: string };
 const pathFor = (store: ForemanStore) => store.path('task-notices.json');
 export async function taskNotices(store: ForemanStore): Promise<Notice[]> {
   return JSON.parse(await textFile(await pathFor(store), '[]'));
@@ -19,7 +25,7 @@ export async function taskNotices(store: ForemanStore): Promise<Notice[]> {
 export async function isSelfRepo(repo: string) {
   return await realpath(repo).catch(() => '') === await realpath(fileURLToPath(new URL('../../', import.meta.url)));
 }
-export async function postNotice(store: ForemanStore, project: string, input: TaskInput, key = input.title, sync?: Sync, newestEvent?: number) {
+export async function postNotice(store: ForemanStore, project: string, input: TaskInput, key = input.title, sync?: Sync, newestEvent?: number, fields?: NoticeFields) {
   const path = await pathFor(store);
   const finding = createHash('sha256').update(JSON.stringify([project, key])).digest('hex');
   await withLock(path, async () => {
@@ -33,7 +39,7 @@ export async function postNotice(store: ForemanStore, project: string, input: Ta
       if (newestEvent === undefined || newestEvent <= Date.parse(row.dismissed_at ?? row.at)) return;
     }
     const id = randomBytes(32).toString('hex');
-    rows.unshift({ id, finding, project, input, sync, at: new Date().toISOString() });
+    rows.unshift({ ...fields, id, finding, project, input, sync, at: new Date().toISOString() });
     await atomicWrite(path, JSON.stringify(rows));
     store.changes.emit('change', { project, path });
   });

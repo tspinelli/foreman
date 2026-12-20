@@ -16,6 +16,7 @@ import { planTests } from './related-tests.ts';
 import { checkJob, jobScope } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
+const tapSampleLimit = 8;
 // Keep a small sample of TAP diagnostics even after later tests fill the runner's output tail.
 function captureTapFailures(failures: string[]) {
   let pending = '', indent: string | undefined, index = -1;
@@ -25,7 +26,7 @@ function captureTapFailures(failures: string[]) {
     for (const raw of lines) {
       const line = raw.trimEnd();
       const heading = /^( *)not ok \d+\b/.exec(line);
-      if (heading && failures.length < 8) {
+      if (heading && failures.length < tapSampleLimit) {
         index = failures.push(line.trimStart().slice(0, 2048)) - 1;
         indent = heading[1] + '  ';
       } else if (indent !== undefined && line.startsWith(indent)) {
@@ -108,7 +109,21 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
     suspect ? 'Start with ' + suspect.id + ' (' + suspect.title + '), the most likely landed task based on the failure and recent landings.' : 'No recent Foreman landing was found on this revision.',
     detail,
   ].join('\n\n') };
-  if (await isSelfRepo(project.repo)) return postNotice(store, project.id, { ...input, backlog: true }, title + (key ?? detail), undefined, failedAt);
+  if (await isSelfRepo(project.repo)) {
+    const failures = [...detail.matchAll(/^not ok \d+(?:[ \t]+(?:-[ \t]*)?(.*))?$/gm)];
+    const count = failures.length;
+    const first = failures[0]?.[1]?.trim();
+    const countLabel = count >= tapSampleLimit ? `at least ${count}` : String(count);
+    return postNotice(store, project.id, { ...input, backlog: true }, title + (key ?? detail), undefined, failedAt, {
+      kind: source === 'Nightly' ? 'nightly' : 'pre-release',
+      level: source === 'Nightly' ? 'suggestion' : 'needs-you',
+      plain: {
+        title: count ? `${source} tests: ${countLabel} failing` : title,
+        why: first ? `The first reported failure was “${first}”.` : 'The full test suite reported failures.',
+        action: 'Add to backlog',
+      },
+    });
+  }
   await store.createTask(project.id, input);
 }
 

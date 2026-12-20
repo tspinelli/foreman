@@ -254,7 +254,7 @@ const hints: Record<string, string> = {
 
 export async function proposeStuckFixes(store: ForemanStore, self: string, now = new Date()) {
   const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6);
-  const tasks = await store.listTasks();
+  const [tasks, allProjects] = await Promise.all([store.listTasks(), store.listProjects()]);
   // A prepared merge awaiting owner review is expected. Keep it in Insights but
   // leave it out of the evidence used to draft fixes for recurring failures.
   const history = await Promise.all(tasks.map(async task => ({
@@ -267,6 +267,7 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
   const newest = new Map<string, number>();
   const report = reworkReport(history, +start, +now, 7, new Map(), evidence, newest);
   const projects = new Map(tasks.map(task => [task.id, task.project]));
+  const projectNames = new Map(allProjects.map(project => [project.id, project.name]));
   const coveredTitles = new Set(tasks.filter(t => t.project === self &&
     (!['done', 'cancelled'].includes(t.state) || Date.parse(t.created) >= +start)).map(t => t.title.toLowerCase()));
   for (const reason of report.reasons) {
@@ -277,9 +278,21 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
     const newestEvent = newest.get(reason.key)!;
     if (tasks.some(t => t.project === self && t.state === 'done' && t.title.toLowerCase() === title.toLowerCase()
       && Date.parse(t.updated) >= newestEvent)) continue;
-    const links = rows.sort((a,b) => b.total - a.total).slice(0, 10).map(r => `- [${r.id}](/t/${r.id}) (${projects.get(r.id)}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
+    const linked = rows.sort((a,b) => b.total - a.total).slice(0, 10);
+    const links = linked.map(r => `- [${r.id}](/t/${r.id}) (${projects.get(r.id)}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
     const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
-    await postNotice(store, self, { title, request, backlog: true }, title, undefined, newestEvent);
+    const linkedProjects = [...new Set(linked.map(r => projects.get(r.id)!))].sort();
+    const names = linkedProjects.map(id => projectNames.get(id) ?? id).join(', ');
+    const scope = linkedProjects.length === 1 && linkedProjects[0] !== self
+      ? `All linked tasks are in another project, ${names}.`
+      : `Linked tasks are in ${names}.`;
+    await postNotice(store, self, { title, request, backlog: true }, title, undefined, newestEvent, {
+      kind: 'systemic', level: 'suggestion', plain: {
+        title: `Foreman tasks keep hitting: ${reason.label}`,
+        why: `Foreman saw ${reason.count} events in the last seven days, up from ${reason.previous} in the previous seven. ${scope}`,
+        action: 'Add to backlog',
+      },
+    });
     coveredTitles.add(title.toLowerCase());
   }
 }
@@ -303,14 +316,22 @@ export async function proposeLaneTightening(store: ForemanStore, self: string, n
     if (reopenedLines <= heldLines) continue;
     const lines = Math.max(1, Math.floor((project.fast_lane?.lines ?? 40) / 2));
     const files = Math.max(1, (project.fast_lane?.files ?? 3) - 1);
+    const otherRate = Math.round(r.other_reopen_rate * 100);
     const request = [
-      `Among tasks first ready in the last seven days, ${r.affected} of ${r.tasks} quick changes reopened on the same symptom, compared with ${Math.round(r.other_reopen_rate * 100)}% of full-process tasks.`,
+      `Among tasks first ready in the last seven days, ${r.affected} of ${r.tasks} quick changes reopened on the same symptom, compared with ${otherRate}% of full-process tasks.`,
       'The reopen counts exclude unclear requests, unrelated or empty notes, and undos.',
       `Of the ${sized} quick changes with measured sizes, ${affected.length} reopened and averaged ${reopenedLines.toFixed(1)} lines and ${average(affected, 'files').toFixed(1)} files.`,
       `The ${held.length} that held averaged ${heldLines.toFixed(1)} lines and ${average(held, 'files').toFixed(1)} files.`,
       `Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`,
     ].join(' ');
-    await postNotice(store, self, { title, request, backlog: true, lane: 'full' }, title, undefined, r.newestReopen);
+    const scope = project.id === self ? `In ${project.name}` : `In another project, ${project.name},`;
+    await postNotice(store, self, { title, request, backlog: true, lane: 'full' }, title, undefined, r.newestReopen, {
+      kind: 'lane', level: 'suggestion', plain: {
+        title: `Quick changes in ${project.name} keep reopening`,
+        why: `${scope} ${r.affected} of ${r.tasks} quick changes reopened in the last seven days, compared with ${otherRate}% of tasks that used the full process.`,
+        action: 'Add to backlog',
+      },
+    });
   }
 }
 

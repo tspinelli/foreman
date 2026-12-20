@@ -4,13 +4,14 @@ function noticeHistory(notices, esc) {
   if (!notices.length) return "";
   const sorted = [...notices].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const rows = items => `<ul class="rows">${items.map(n => `<li><details class="adv" data-key="${esc(n.id)}">
-    <summary>${esc(n.input.title)} <span class="state">${n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
+    <summary>${esc(n.plain?.title ?? n.input.title)} <span class="state">${n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
     <div class="prose">${md(n.input.request)}</div>${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</details></li>`).join("")}</ul>`;
   return `<details class="adv"><summary>Earlier suggestions</summary>${rows(sorted.slice(0, 10))}
     ${sorted.length > 10 ? `<details class="adv"><summary>Show older</summary>${rows(sorted.slice(10))}</details>` : ""}</details>`;
 }
 
-function noticeCopy({ input: { title, request, links }, sync }) {
+function noticeCopy({ input: { title, request, links }, sync, kind, plain }) {
+  if (plain) return [plain.title, plain.why];
   if (sync) return [title.replace(/^Update (.+)$/, "$1 has new changes to bring in"), "The feature branch has new changes to bring in."];
   if (title.startsWith("Systemic fix: ")) {
     const count = request.match(/(\d+) events in the last seven local days, compared with (\d+)/);
@@ -26,23 +27,26 @@ function noticeCopy({ input: { title, request, links }, sync }) {
     return [title, "The full test suite reported failures."];
   }
   if (waitsForOwner({ input: { title } })) return [title, "The Foreman update is waiting on the start-up check."];
-  if (links?.[0]) return [title, "A reviewer suggested this follow-up."];
+  if (kind === "review" || (!kind && links?.[0])) return [title, "A reviewer suggested this follow-up."];
   return [title, "Foreman found something to check."];
 }
 
 function noticeRow(notice) {
   const [title, reason] = noticeCopy(notice);
-  const failed = notice.input.title.endsWith(" tests failed") && waitsForOwner(notice);
+  const testFailure = notice.kind ? ["nightly", "pre-release"].includes(notice.kind) : notice.input.title.endsWith(" tests failed");
+  const failed = testFailure && waitsForOwner(notice);
+  const action = notice.plain?.action ?? (notice.sync ? "Start the update" : "Add to backlog");
   return `<li class="needs-row" data-key="open-notice-${esc(notice.id)}"><div>
     <strong${failed ? ' class="board-failed"' : ""}>${esc(title)}</strong><p class="hint">${esc(reason)}</p>
     <details class="adv"><summary>Technical detail</summary><div class="prose">${md(notice.input.request)}</div></details>
     <p class="hint" role="alert"></p></div>
     <span class="hint">Found ${esc(friendlyTime(notice.at))}</span>
-    <div class="meta"><button type="button" class="primary" data-create-notice="${esc(notice.id)}">${notice.sync ? "Start the update" : "Add to backlog"}</button>
+    <div class="meta"><button type="button" class="primary" data-create-notice="${esc(notice.id)}">${esc(action)}</button>
     <button type="button" class="quiet" data-dismiss-task-notice="${esc(notice.id)}">Dismiss</button></div></li>`;
 }
 
 function waitsForOwner(notice) {
+  if (notice.level) return notice.level === "needs-you";
   return notice.sync || [
     "Pre-release tests failed",
     "Foreman could not verify the update",
@@ -55,7 +59,10 @@ export function boardNotices(notices) {
   const open = notices.filter(n => !n.task && !n.dismissed);
   const waiting = open.filter(waitsForOwner);
   const suggestions = open.filter(n => !waitsForOwner(n));
-  const groups = Map.groupBy(suggestions, n => n.input.links?.[0] || n);
+  const groups = Map.groupBy(suggestions, n => {
+    const linkedReview = !n.kind || n.kind === "review" ? n.input.links?.[0] : undefined;
+    return n.group ?? linkedReview ?? n;
+  });
   const list = items => items.length ? `<ul class="rows">${items.join("")}</ul>` : "";
   return {
     waiting: list(waiting.map(noticeRow)),

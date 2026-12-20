@@ -29,7 +29,13 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
         const sync = { branch, tip, worktrees: worktreeRoot(settings) };
         if (await isSelfRepo(project.repo)) {
           baseTime ??= Number(await git(project.repo, ['show', '-s', '--format=%ct', base], signal)) * 1000;
-          await postNotice(store, project.id, input, branch + tip, sync, baseTime);
+          await postNotice(store, project.id, input, branch + tip, sync, baseTime, {
+            kind: 'feature-update', level: 'needs-you', plain: {
+              title: `${feature.name} has new changes to bring in`,
+              why: `${name} has changes that the feature branch is missing.`,
+              action: 'Start the update',
+            },
+          });
           continue;
         }
         await store.createTask(project.id, input, task => prepareSync(task, sync));
