@@ -1239,13 +1239,15 @@ test('board notices use a plain title and reason for each kind', () => {
 
 test('board notices prefer stored copy, placement and grouping over legacy templates', () => {
   const { waiting, suggestions } = boardNotices([
-    { ...boardNotice('nightly', 'Nightly tests failed'), kind: 'nightly', level: 'needs-you',
+    { ...boardNotice('nightly', 'Nightly tests failed'), kind: 'nightly', level: 'suggestion', seen: 2,
       plain: { title: 'One nightly test failed <twice>', why: 'First failure: A & B', action: 'File <fix>' } },
     { ...boardNotice('first', 'Review finding one', ['old-link']), kind: 'review', group: 'trial-1' },
     { ...boardNotice('second', 'Review finding two'), kind: 'review', group: 'trial-1' },
     { ...boardNotice('suggested', 'Pre-release tests failed'), level: 'suggestion' },
   ]);
   assert.match(waiting, /class="board-failed">One nightly test failed &lt;twice&gt;<\/strong><p class="hint">First failure: A &amp; B/);
+  assert.match(waiting, /Failed 2 nights in a row/);
+  assert.doesNotMatch(suggestions, /data-create-notice="nightly"/);
   assert.match(waiting, /data-create-notice="nightly">File &lt;fix&gt;/);
   assert.match(waiting, /<summary>Technical detail<\/summary><div class="prose"><h4>Evidence<\/h4>/);
   assert.doesNotMatch(waiting, /Pre-release tests failed/);
@@ -1277,11 +1279,17 @@ test('board groups review follow-ups by their first linked task', () => {
 
 test('board shows the empty Needs you line with only suggestions open', async () => {
   const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
-  const html = board({ needs_you: [], running: [], task_notices: [boardNotice('n', 'Nightly tests failed')] }, { esc });
+  const nightly = { ...boardNotice('n', 'Nightly tests failed'), kind: 'nightly', level: 'suggestion', seen: 1 };
+  const html = board({ needs_you: [], running: [], task_notices: [nightly] }, { esc });
   const [waiting, suggestions] = html.split('data-key="board-suggestions"');
   assert.match(waiting, /Nothing is waiting for you/);
   assert.doesNotMatch(waiting, /Nightly tests failed/);
   assert.match(suggestions, /Suggestions from Foreman <span class="hint">1<\/span>[\s\S]*Nightly tests failed/);
+  assert.match(suggestions, /First night it has failed\. Foreman checks again tonight\./);
+  const resolved = boardNotices([{ ...nightly, seen: 2, resolved: true }]);
+  assert.equal(resolved.waiting, '');
+  assert.doesNotMatch(resolved.suggestions, /data-create-notice/);
+  assert.match(resolved.suggestions, /Earlier suggestions[\s\S]*Fixed itself/);
 });
 
 test('board keeps a feature update in Needs you with its start action', async () => {

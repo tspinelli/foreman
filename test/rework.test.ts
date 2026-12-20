@@ -1,4 +1,4 @@
-import { acceptNotice, postNotice, taskNotices } from '../src/core/task-notices.ts';
+import { acceptNotice, postNotice, resolveNotices, taskNotices } from '../src/core/task-notices.ts';
 import test from 'node:test';
 import { writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
@@ -34,6 +34,31 @@ test('a recurring finding gets one fresh notice after dismissal or task creation
   assert.notEqual((await acceptNotice(store, third.id)).task, filed.task);
 });
 
+test('nightly repeats count once per night and resolution closes only matching open notices', async t => {
+  const { store } = await fixture(t);
+  const night = new Date(2026, 11, 19, 1).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: night });
+  const post = (project = 'trial', kind: 'nightly' | 'pre-release' = 'nightly') =>
+    postNotice(store, project, { title: kind, request: 'Evidence' }, kind, undefined, Date.now(), { kind });
+  await post('other');
+  await post('trial', 'pre-release');
+  await post();
+  t.mock.timers.tick(1000);
+  await post();
+  t.mock.timers.tick(86400000);
+  await post();
+  const [repeat, ...others] = await taskNotices(store);
+  assert.equal(repeat.seen, 2);
+  assert.equal(repeat.last_seen, new Date().toISOString());
+  await resolveNotices(store, 'trial', 'nightly');
+  assert.deepEqual(await taskNotices(store), [{ ...repeat, resolved: true }, ...others]);
+  await assert.rejects(acceptNotice(store, repeat.id), /resolved/);
+  await post();
+  const [fresh] = await taskNotices(store);
+  assert.notEqual(fresh.id, repeat.id);
+  assert.equal(fresh.seen, 1);
+});
+
 test('December 19 dismissed systemic fixes return once only for newer evidence of the same reason', async t => {
   const { store } = await fixture(t);
   const at = (time: string) => `2026-12-19T${time}:00.000Z`;
@@ -51,7 +76,7 @@ test('December 19 dismissed systemic fixes return once only for newer evidence o
   for (const text of [merge, finish]) for (const [i, time] of ['04:00', '05:00', '06:00', '07:00', '23:44'].entries()) await event(text, time, i % 3);
   const detect = () => proposeStuckFixes(store, 'trial', new Date(at('23:50')));
   await detect();
-  assert.deepEqual(await taskNotices(store), rows);
+  assert.deepEqual(await taskNotices(store), rows.map(row => row.dismissed ? row : { ...row, seen: 2, last_seen: at('23:44') }));
   for (const row of rows) if (!row.dismissed) await acceptNotice(store, row.id, true);
   await detect();
   assert.equal((await taskNotices(store)).length, 6);

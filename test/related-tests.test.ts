@@ -9,7 +9,8 @@ import { projectTestMinutes, testMinutes } from '../src/server/insights.ts';
 import { useLearnedRules } from '../src/worker/learned-rules.ts';
 import { baselineCommand, failedTestFiles, nodeCommand, parallelFiles, planTests, selectTests, testConcurrency, testDetails, testSlot } from '../src/worker/related-tests.ts';
 import { setMachineReader } from '../src/worker/machine.ts';
-import { NightlySuite } from '../src/worker/suite-check.ts';
+import { taskNotices } from '../src/core/task-notices.ts';
+import { NightlySuite, reportNightlyResult, reportSuiteFailure } from '../src/worker/suite-check.ts';
 
 test('related selection follows transitive imports through cycles and invalidates the map after a dirty edit', async t => {
   const { store, repo, git } = await fixture(t);
@@ -192,6 +193,32 @@ test('the Foreman import graph narrows createTask edits and sends local renames 
   const local = await select();
   assert.deepEqual(local.files, [smoke]);
   assert.match(local.reason!, /No changed exported names/);
+});
+
+test('Foreman tracks matching nightly failures separately from pre-release failures', async t => {
+  const { store } = await fixture(t);
+  const project = { ...await store.getProject('trial'), repo: fileURLToPath(new URL('../', import.meta.url)) };
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 18, 1).getTime() });
+  const report = (detail?: string) => reportNightlyResult(store, project, 'HEAD', detail, t.signal);
+  await report("not ok 1 - edit\n  location: 'editor.test.ts:10:3'");
+  await reportSuiteFailure(store, project, 'HEAD', 'not ok 1 - edit', 'Pre-release', t.signal);
+  t.mock.timers.tick(86400000);
+  await report("not ok 2 - open\nnot ok 3 - edit\n  location: 'editor.test.ts:12:5'");
+  const [release, repeat] = await taskNotices(store);
+  assert.equal(repeat.seen, 2);
+  assert.ok(!repeat.resolved);
+  t.mock.timers.tick(86400000);
+  await report('not ok 1 - save');
+  const rows = await taskNotices(store);
+  assert.deepEqual(rows.map(n => [n.kind, n.level, n.seen, !!n.resolved]), [
+    ['nightly', 'suggestion', 1, false],
+    ['pre-release', 'needs-you', 1, false],
+    ['nightly', 'suggestion', 2, true],
+  ]);
+  assert.deepEqual(await store.listTasks('trial'), []);
+  t.mock.timers.tick(86400000);
+  await report();
+  assert.deepEqual(await taskNotices(store), [{ ...rows[0], resolved: true }, release, rows[2]]);
 });
 
 test('scenario: a nightly full run catches a test outside selection and names the landed task', async t => {

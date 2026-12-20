@@ -4,7 +4,7 @@ function noticeHistory(notices, esc) {
   if (!notices.length) return "";
   const sorted = [...notices].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const rows = items => `<ul class="rows">${items.map(n => `<li><details class="adv" data-key="${esc(n.id)}">
-    <summary>${esc(n.plain?.title ?? n.input.title)} <span class="state">${n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
+    <summary>${esc(n.plain?.title ?? n.input.title)} <span class="state">${n.resolved ? "Fixed itself" : n.task ? "Task created" : n.dismissed ? "Dismissed" : "Open"}</span> <time class="hint">${esc(friendlyTime(n.at))}</time></summary>
     <div class="prose">${md(n.input.request)}</div>${n.task ? `<a href="/t/${esc(n.task)}">${esc(n.task)}</a>` : ""}</details></li>`).join("")}</ul>`;
   return `<details class="adv"><summary>Earlier suggestions</summary>${rows(sorted.slice(0, 10))}
     ${sorted.length > 10 ? `<details class="adv"><summary>Show older</summary>${rows(sorted.slice(10))}</details>` : ""}</details>`;
@@ -38,6 +38,7 @@ function noticeRow(notice) {
   const action = notice.plain?.action ?? (notice.sync ? "Start the update" : "Add to backlog");
   return `<li class="needs-row" data-key="open-notice-${esc(notice.id)}"><div>
     <strong${failed ? ' class="board-failed"' : ""}>${esc(title)}</strong><p class="hint">${esc(reason)}</p>
+    ${isNightly(notice) ? `<p class="hint">${failed ? `Failed ${esc(notice.seen)} nights in a row` : "First night it has failed. Foreman checks again tonight."}</p>` : ""}
     <details class="adv"><summary>Technical detail</summary><div class="prose">${md(notice.input.request)}</div></details>
     <p class="hint" role="alert"></p></div>
     <span class="hint">Found ${esc(friendlyTime(notice.at))}</span>
@@ -45,7 +46,12 @@ function noticeRow(notice) {
     <button type="button" class="quiet" data-dismiss-task-notice="${esc(notice.id)}">Dismiss</button></div></li>`;
 }
 
+function isNightly(notice) {
+  return notice.kind === "nightly" || (!notice.kind && notice.input.title === "Nightly tests failed");
+}
+
 function waitsForOwner(notice) {
+  if (isNightly(notice)) return notice.seen >= 2;
   if (notice.level) return notice.level === "needs-you";
   return notice.sync || [
     "Pre-release tests failed",
@@ -56,7 +62,7 @@ function waitsForOwner(notice) {
 }
 
 export function boardNotices(notices) {
-  const open = notices.filter(n => !n.task && !n.dismissed);
+  const open = notices.filter(n => !n.task && !n.dismissed && !n.resolved);
   const waiting = open.filter(waitsForOwner);
   const suggestions = open.filter(n => !waitsForOwner(n));
   const groups = Map.groupBy(suggestions, n => {

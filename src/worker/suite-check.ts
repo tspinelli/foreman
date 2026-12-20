@@ -1,5 +1,5 @@
 import { environmentFailure, noteEnvironment } from './environment.ts';
-import { isSelfRepo, postNotice } from '../core/task-notices.ts';
+import { isSelfRepo, postNotice, resolveNotices } from '../core/task-notices.ts';
 import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from './busy-port.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, textFile } from '../core/files.ts';
@@ -18,7 +18,7 @@ import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 const tapSampleLimit = 8;
 // Keep a small sample of TAP diagnostics even after later tests fill the runner's output tail.
-function captureTapFailures(failures: string[]) {
+function captureTapFailures(failures: string[], keepIdentities: boolean) {
   let pending = '', indent: string | undefined, index = -1;
   return (chunk: string) => {
     const lines = (pending + chunk).split('\n');
@@ -26,10 +26,11 @@ function captureTapFailures(failures: string[]) {
     for (const raw of lines) {
       const line = raw.trimEnd();
       const heading = /^( *)not ok \d+\b/.exec(line);
-      if (heading && failures.length < tapSampleLimit) {
+      if (heading && (keepIdentities || failures.length < tapSampleLimit)) {
         index = failures.push(line.trimStart().slice(0, 2048)) - 1;
         indent = heading[1] + '  ';
       } else if (indent !== undefined && line.startsWith(indent)) {
+        if (index >= tapSampleLimit && !line.trimStart().startsWith('location:')) continue;
         failures[index] = (failures[index] + '\n' + line.slice(indent.length - 2)).slice(0, 2048);
         if (line.trim() === '...') indent = undefined;
       } else {
@@ -39,7 +40,7 @@ function captureTapFailures(failures: string[]) {
   };
 }
 
-export async function checkSuite(store: ForemanStore, project: Project, commit: string, slot: BuildRelease, signal: AbortSignal) {
+export async function checkSuite(store: ForemanStore, project: Project, commit: string, slot: BuildRelease, signal: AbortSignal, keepIdentities = false) {
   const command = fullSuite(project);
   if (!command) return;
   const copy = await temporaryCopy(store, project, 'suite');
@@ -52,7 +53,7 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
     const failures: string[] = [];
     const startup = new ServerFailureOutput();
     const capture = () => {
-      const tap = captureTapFailures(failures), detect = startup.stream();
+      const tap = captureTapFailures(failures, keepIdentities), detect = startup.stream();
       return (chunk: string) => { tap(chunk); detect(chunk); };
     };
     const stdout = capture(), stderr = capture();
@@ -79,13 +80,14 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
   } finally { await removeCopy(store, project, { worktree: copy, force: true }); }
 }
 
-function tapFailureKey(text: string) {
+function tapFailureKey(text: string, nightly = false) {
   const failures = [...text.matchAll(/^not ok \d+[^\S\n]*(.*)$/gm)];
   if (!failures.length) return;
   const identities = failures.map((failure, index) => {
     const diagnostics = text.slice(failure.index + failure[0].length, failures[index + 1]?.index);
     const location = /^[ \t]+location: (.+)$/m.exec(diagnostics)?.[1];
-    return JSON.stringify([failure[1], location ?? '']);
+    const file = nightly ? location?.replace(/^['"]|['"]$/g, '').replace(/:\d+(?::\d+)?$/, '') : location;
+    return JSON.stringify([failure[1], file ?? '']);
   });
   return identities.sort().join('\n');
 }
@@ -97,6 +99,14 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
   const tasks = await store.listTasks(project.id);
   const title = source + ' tests failed';
   const key = tapFailureKey(detail);
+  const finding = title + (key ?? detail);
+  const self = await isSelfRepo(project.repo);
+  if (self && source === 'Nightly') {
+    const tests = new Set(tapFailureKey(detail, true)?.split('\n'));
+    await resolveNotices(store, project.id, 'nightly', request => tests.size
+      ? !!tapFailureKey(request, true)?.split('\n').some(test => tests.has(test))
+      : request.endsWith('\n\n' + detail));
+  }
   if (tasks.some(task => task.title === title && !['done', 'cancelled'].includes(task.state)
     && (key ? tapFailureKey(task.request) === key : task.request.includes(detail)))) return;
   const landed = tasks.filter(task => task.landed_commit);
@@ -109,12 +119,12 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
     suspect ? 'Start with ' + suspect.id + ' (' + suspect.title + '), the most likely landed task based on the failure and recent landings.' : 'No recent Foreman landing was found on this revision.',
     detail,
   ].join('\n\n') };
-  if (await isSelfRepo(project.repo)) {
+  if (self) {
     const failures = [...detail.matchAll(/^not ok \d+(?:[ \t]+(?:-[ \t]*)?(.*))?$/gm)];
     const count = failures.length;
     const first = failures[0]?.[1]?.trim();
     const countLabel = count >= tapSampleLimit ? `at least ${count}` : String(count);
-    return postNotice(store, project.id, { ...input, backlog: true }, title + (key ?? detail), undefined, failedAt, {
+    return postNotice(store, project.id, { ...input, backlog: true }, finding, undefined, failedAt, {
       kind: source === 'Nightly' ? 'nightly' : 'pre-release',
       level: source === 'Nightly' ? 'suggestion' : 'needs-you',
       plain: {
@@ -125,6 +135,12 @@ export async function reportSuiteFailure(store: ForemanStore, project: Project, 
     });
   }
   await store.createTask(project.id, input);
+}
+
+export async function reportNightlyResult(store: ForemanStore, project: Project, commit: string, detail: string | undefined, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (detail) await reportSuiteFailure(store, project, commit, detail, 'Nightly', signal);
+  else if (await isSelfRepo(project.repo)) await resolveNotices(store, project.id, 'nightly');
 }
 
 export class NightlySuite {
@@ -161,9 +177,8 @@ export class NightlySuite {
           const remote = await git(project.repo, ['rev-parse', '--verify', 'refs/remotes/origin/' + base.name], signal).catch(() => undefined);
           const localIncludesRemote = remote && await git(project.repo, ['merge-base', '--is-ancestor', remote, base.commit], signal).then(() => true, () => false);
           const commit = remote && !localIncludesRemote ? remote : base.commit;
-          const detail = await checkSuite(store, project, commit, slot, signal);
-          signal.throwIfAborted();
-          if (detail) await reportSuiteFailure(store, project, commit, detail, 'Nightly', signal);
+          const detail = await checkSuite(store, project, commit, slot, signal, await isSelfRepo(project.repo));
+          await reportNightlyResult(store, project, commit, detail, signal);
           await atomicWrite(receipt, day);
         }, undefined, 'wait', project.id, 'the nightly test suite for ' + project.id);
       } catch (error) {
