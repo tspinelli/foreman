@@ -125,7 +125,8 @@ export class EventParser {
   pause?: Pause;
   error = '';
   #messages = new Map<string, Tokens>();
-  constructor(agent: Agent, cwd = process.cwd(), root = cwd) { this.agent = agent; this.cwd = cwd; this.root = root; }
+  #measureFirstRequest: boolean;
+  constructor(agent: Agent, cwd = process.cwd(), root = cwd, measureFirstRequest = false) { this.agent = agent; this.cwd = cwd; this.root = root; this.#measureFirstRequest = measureFirstRequest; }
   push(event: any): Activity | undefined {
     if (!event || typeof event !== 'object') return;
     if (this.agent === 'codex' && event.type === 'error' && /^Reconnecting\.\.\. (?:\d+\/\d+|waiting for network\b)/.test(String(event.message ?? ''))) return;
@@ -148,8 +149,11 @@ export class EventParser {
       const usage = event.type === 'result' ? event.usage : event.message?.usage;
       if (usage) {
         const tokens = { input: number(usage.input_tokens) + number(usage.cache_creation_input_tokens) + number(usage.cache_read_input_tokens), cached: number(usage.cache_read_input_tokens), written: number(usage.cache_creation_input_tokens), output: number(usage.output_tokens) };
+        const first = this.tokens.first_request;
         if (event.type === 'result') this.tokens = tokens;
         else { this.#messages.set(event.message.id ?? String(this.#messages.size), tokens); this.tokens = [...this.#messages.values()].reduce((a, b) => ({ input: a.input + b.input, cached: a.cached + b.cached, written: (a.written || 0) + (b.written || 0), output: a.output + b.output }), { input: 0, cached: 0, output: 0 }); }
+        if (first) this.tokens.first_request = first;
+        else if (this.#measureFirstRequest && event.type === 'assistant' && tokens.input > 0) this.tokens.first_request = { input: tokens.input, cached: tokens.cached };
       }
       if (event.type === 'result') {
         const snapshot: AgentUsage = {
@@ -467,7 +471,7 @@ async function executeAgent(options: {
   if (options.agent === 'codex' && options.sessionId) {
     options = { ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt };
   }
-  const parser = new EventParser(options.agent, options.cwd, options.worktree); parser.sessionId = options.sessionId ?? '';
+  const parser = new EventParser(options.agent, options.cwd, options.worktree, !options.sessionId); parser.sessionId = options.sessionId ?? '';
   // codex-cli 0.169.0 `codex exec --help` (also `exec resume --help`) lists:
   // "-c, --config <key=value>" / "Override a configuration value".
   // `codex exec --help` lists --ephemeral to run without persisting session files to disk.

@@ -85,6 +85,28 @@ function savedCard(data, cache) {
   </section>`;
 }
 
+function usageReadings({ metrics, titles }) {
+  const { cache, runs } = metrics;
+  const cacheRows = (rows, field) => rows.length ? `<ul class="rows">${rows.map(row => `<li>
+    <div><strong>${row.agent === "codex" ? "Codex" : "Claude"}, ${esc(stepName(row.step))}</strong>
+    ${field === "rate" && row.low ? `<p class="hint">Below recent average (${figure(row.baseline, "percent")})</p>` : ""}</div>
+    <span>${row[field] === null ? "Not available" : figure(row[field], "percent")}</span></li>`).join("")}</ul>`
+    : '<p class="empty">No readings in this period. Choose a longer period or check after more agent runs.</p>';
+  return disclosure("Cache hit rate by provider and step", `<p class="hint">Share of input tokens read from cache. A drop of at least 10 percentage points is marked against the same provider and step in the 30 days before the selected period. All time has no prior period.</p>
+    ${cacheRows(cache.filter(row => row.rate !== null), "rate")}`)
+    + disclosure("Cache on new sessions", `<p class="hint">Share of input read from cache on the first request of a new Claude session, available for runs recorded after tracking starts. Codex reports only whole-run totals.</p>
+    ${cacheRows(cache.filter(row => row.first !== null || row.agent === "codex"), "first")}`)
+    + `<section class="card stack" data-key="runs-per-task"><h2>Runs per task</h2>
+    <p class="hint">Counts agent runs recorded in the selected period for each task with activity.</p>
+    ${runs.median === null ? '<p class="empty">No task runs in this period. Choose a longer period to see earlier runs.</p>' :
+    `<dl class="totals"><div><dt>Median</dt><dd>${figure(runs.median)}</dd></div>
+    <div><dt>90th percentile</dt><dd>${figure(runs.p90)}</dd></div></dl>
+    ${runs.above15.length ? `<details class="adv"><summary>Tasks above 15 runs (${figure(runs.above15.length)})</summary>
+      <ul class="rows">${runs.above15.map(row => `<li><div class="prose"><a href="/t/${encodeURIComponent(row.task)}">${tnum(row.task)}${esc(titles[row.task] || row.task)}</a>
+      <p class="hint">${esc(projectName(row.project))}</p></div><span>${figure(row.runs)} runs</span></li>`).join("")}</ul></details>`
+      : '<p class="hint">No tasks above 15 runs in this period.</p>'}`}</section>`;
+}
+
 function timeChart(stages) {
   const longest = stages.reduce((best, stage) => !best || stage.waiting_ms > best.waiting_ms ? stage : best, null);
   const max = Math.max(1, ...stages.map(stage => stage.working_ms + stage.waiting_ms));
@@ -160,7 +182,7 @@ export const usage = {
     async refresh(filtersChanged = false) {
       const results = document.getElementById("usage-results");
       if (!results) return;
-      if (filtersChanged) results.hidden = true;
+      if (filtersChanged) this.filtersPending = true;
       const version = this.version = (this.version || 0) + 1;
       const progress = document.getElementById("usage-progress");
       if (progress) { progress.textContent = "Updating usage…"; progress.hidden = false; }
@@ -175,9 +197,9 @@ export const usage = {
       void loadLowRiskUsage(results.querySelector("#usage-low-risk"), q);
       try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ ...Object.fromEntries(q), dashboard: "1", days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
       if (!results.isConnected) return;
-      if (results.hidden) {
+      if (this.filtersPending) {
         usage.paint.call(this, "hidden");
-        results.hidden = false;
+        this.filtersPending = false;
       } else {
         this.paint();
       }
@@ -213,7 +235,7 @@ export const usage = {
       const cache = cacheUsage(this.data.cache ?? []);
       update(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
       usage.paintBreakdown.call(this, immediate);
-      update(document.getElementById("usage-time"), timeChart(headlines.stages) + savedCard(this.data, cache));
+      update(document.getElementById("usage-time"), timeChart(headlines.stages) + savedCard(this.data, cache) + usageReadings(this.data));
       const suggestions = [...this.insights.suggestions];
       for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
         const index = suggestions.findIndex((item) => suggestionKey(item) === key);

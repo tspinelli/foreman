@@ -163,6 +163,14 @@ test('Usage loads demo totals through the router and switches the token breakdow
   const data = {
     days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, input: 70e6, output: 700000 },
     cache: [{ model: 'opus', tokens: { input: 70e6, cached: 2e6, written: 500000 } }],
+    titles: { 'guide-0001': 'Example task' },
+    metrics: {
+      cache: [
+        { agent: 'claude', step: 'code', rate: 0.6, baseline: 0.9, first: 0.4, low: true },
+        { agent: 'codex', step: 'code', rate: 0.8, first: null, low: false },
+      ],
+      runs: { median: 5, p90: 16, above15: [{ task: 'guide-0001', project: 'guide', runs: 16 }] },
+    },
     context_usage: [
       { project: 'guide', notes: { offered: 5, opened: 3 }, map: { offered: 5, opened: 2 }, offered: 5, withheld: 5,
         difference: { reads: -3, searches: 1, tokens: -100 },
@@ -206,7 +214,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
     patch: (node: { innerHTML: string }, html: string) => { node.innerHTML = html; },
     bind: (button: typeof model, event: 'click', handler: () => void) => { button[event] = handler; },
     stageTimeBar, insightsHtml, stepName, suggestionsHtml, figure, short, usageFigures, savings,
-    esc: String, dayLabel: String, MODELS: {},
+    esc: String, tnum: () => "", dayLabel: String, MODELS: {},
     section: (_title: string, _action: null, html: string) => html,
     allowanceSection: () => '', cacheUsage, projectName: (id: string) => id === 'guide' ? 'Field Guide' : 'Field Atlas',
   });
@@ -234,6 +242,10 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.match(time, /-3 file reads, \+1 search, -100 new tokens/);
   assert.match(time, /-2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
   assert.match(time, /1 project can't tell yet<\/summary>[\s\S]*Field Atlas[\s\S]*can't tell yet \(0 with, 0 without\)/);
+  assert.match(time, /Cache hit rate by provider and step.*Below recent average \(90%\).*60%/s);
+  assert.match(time, /Cache on new sessions.*Codex reports only whole-run totals.*Claude, Coding.*40%.*Codex, Coding.*Not available/s);
+  assert.match(time, /Median<\/dt><dd>5<\/dd>.*90th percentile<\/dt><dd>16<\/dd>/s);
+  assert.match(time, /Tasks above 15 runs.*Example task.*Field Guide.*16 runs/s);
   assert.match(time, /Build waited longest, at 3 h/);
   assert.match(time, /Stage time legend"><li>Working<\/li><li>Waiting<\/li>/);
   assert.match(time, /Plan<\/strong><span class="hint">under 1 s working, no waiting time<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:0\.\d+%"><\/span>\s*<\/div>/);

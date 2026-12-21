@@ -1399,7 +1399,7 @@ export class Worker {
       const reask = ctx.reask;
       if (reask) { prompt += reask.text; await this.store.writeRun(ctx.id, receipt, { prompt }); }
       const probes = step === 'research' && !filesOnly;
-      let earlier = { input: 0, cached: 0, output: 0 };
+      let earlier: RunReceipt['tokens'] = { input: 0, cached: 0, output: 0 };
       const run = async (turn: ResearchTurn & { probeReadOnly?: string[] } = { probes: false, web: false }) => { const result = await budget.run(rule.agent, initialSnapshot, async () => runAvailableAgent(this.store, settings, { probes: turn.probes, probeReadOnly: turn.probeReadOnly, taskReadOnly, lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { if (ctx.teamTurn) withdrawTeamTurn(ctx); ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: budget.onRunning,
@@ -1413,6 +1413,8 @@ export class Worker {
           receipt.effort_reported = parser.effort ?? null;
           if (!turn.fresh) receipt.session_id = parser.sessionId;
           receipt.tokens = { input: earlier.input + parser.tokens.input, cached: earlier.cached + parser.tokens.cached, output: earlier.output + parser.tokens.output };
+          const first = earlier.first_request ?? parser.tokens.first_request;
+          if (first) receipt.tokens.first_request = first;
           if (parser.usage) receipt.usage = parser.usage;
           budget.updateTokens(parser.error);
           if (activity) {

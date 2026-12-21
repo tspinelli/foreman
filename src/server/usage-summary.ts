@@ -83,3 +83,48 @@ export async function usageHeadlines(
     landed: currentLandings.length, stages,
   };
 }
+
+export function usageReadings(current: Usage[], history: Usage[], from: number, taskIds: Set<string>) {
+  type Tokens = Pick<Usage['tokens'], 'input' | 'cached'>;
+  const key = (run: Usage) => JSON.stringify([run.agent, run.step]);
+  const prior = new Map<string, Tokens>();
+  const groups = new Map<string, { agent: Usage['agent']; step: Usage['step']; total: Tokens; first: Tokens }>();
+  const tasks = new Map<string, { task: string; project: string; runs: number }>();
+  const sum = (total: Tokens, tokens: Tokens) => {
+    total.input += tokens.input;
+    total.cached += tokens.cached;
+  };
+  for (const run of history) {
+    const at = Date.parse(run.started);
+    if (at < from && at >= from - 30 * 86400_000) {
+      const id = key(run), total = prior.get(id) ?? { input: 0, cached: 0 };
+      sum(total, run.tokens);
+      prior.set(id, total);
+    }
+  }
+  for (const run of current) {
+    const id = key(run);
+    const group = groups.get(id) ?? { agent: run.agent, step: run.step, total: { input: 0, cached: 0 }, first: { input: 0, cached: 0 } };
+    sum(group.total, run.tokens);
+    if (run.agent === 'claude' && run.tokens.first_request) sum(group.first, run.tokens.first_request);
+    groups.set(id, group);
+    if (taskIds.has(run.task)) {
+      const task = tasks.get(run.task) ?? { task: run.task, project: run.project, runs: 0 };
+      task.runs++;
+      tasks.set(run.task, task);
+    }
+  }
+  const ratio = (tokens?: Tokens) => tokens?.input ? tokens.cached / tokens.input : null;
+  const cache = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([id, group]) => {
+    const rate = ratio(group.total), baseline = ratio(prior.get(id));
+    return { agent: group.agent, step: group.step, rate, baseline, first: ratio(group.first),
+      low: rate !== null && baseline !== null && rate <= baseline - 0.1 + Number.EPSILON };
+  });
+  const ranked = [...tasks.values()].sort((a, b) => a.runs - b.runs || a.task.localeCompare(b.task));
+  const middle = (ranked.length - 1) / 2;
+  return { cache, runs: {
+    median: ranked.length ? (ranked[Math.floor(middle)].runs + ranked[Math.ceil(middle)].runs) / 2 : null,
+    p90: ranked[Math.ceil(ranked.length * 0.9) - 1]?.runs ?? null,
+    above15: ranked.reverse().filter(task => task.runs > 15),
+  } };
+}

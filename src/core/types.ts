@@ -331,7 +331,7 @@ export interface RunReceipt {
   context_bytes?: Record<string, number>;
   fallback?: { reason: 'off' | 'missing' | 'auth' | 'upgrade' | 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
   run: number; agent: Agent; model: string; step: Step | 'critic' | 'arbiter' | 'chat' | 'mapping'; started: string; ended: string | null;
-  exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
+  exit: number | null; tokens: { input: number; cached: number; written?: number; output: number; first_request?: { input: number; cached: number } };
   commits: string[]; session_id: string; probe_files?: string[];
   effort_requested?: Effort | null; effort_reported?: string | null;
   effort_source?: 'auto' | 'owner' | 'default' | 'trial' | 'escalation'; effort_reason?: string;

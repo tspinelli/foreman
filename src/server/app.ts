@@ -21,7 +21,7 @@ import { reviewView, taskSummary } from './task-summary.ts';
 import { taskActivity, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
 import { formatFindings } from '../core/review-rounds.ts';
-import { summarizeUsage } from './usage-summary.ts';
+import { summarizeUsage, usageReadings } from './usage-summary.ts';
 import { contextUsage } from './context-usage.ts';
 import { usagePeriod } from '../core/store.ts';
 import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kinds.ts';
@@ -1164,7 +1164,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const summary = summarizeUsage(usage, url.searchParams.get('tz') ?? undefined);
       const context_usage = await contextUsage(store, tasks, allUsage, from, to, filters.project);
       const fallbackRuns = usage.flatMap(({ task, step, agent, model, fallback }) => fallback ? [{ task, step, agent, model, fallback }] : []);
-      const taskIds = new Set([...summary.biggest.map(group => group.k), ...fallbackRuns.map(run => run.task)]);
+      const metrics = usageReadings(usage, allUsage, from, new Set(tasks.map(task => task.id)));
+      const taskIds = new Set([...metrics.runs.above15.map(row => row.task), ...summary.biggest.map(group => group.k), ...fallbackRuns.map(run => run.task)]);
       const titles = Object.fromEntries(tasks.filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
       const builds = { runs: 0, failed: 0, ms: 0 };
       for (const task of tasks) for (const run of task.build_runs ?? []) {
@@ -1178,7 +1179,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       const readings = await store.readAllowance(), limits = ceilings(await store.readSettings());
       const allowance = Object.fromEntries((['codex', 'claude'] as const).map(agent => [agent, { ...readings[agent], percent: currentReading(readings[agent])?.percent, ceiling: limits[agent] }]));
-      return send(res, { allowance, titles, builds, fallbackRuns, context_usage, ...summary });
+      return send(res, { allowance, titles, builds, fallbackRuns, context_usage, metrics, ...summary });
     }
     const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/snapshot|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);

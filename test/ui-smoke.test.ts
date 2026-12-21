@@ -542,8 +542,21 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
 
   await t.test('Usage replaces protected results together after a filter change', async subtest => {
     const fetchPage = globalThis.fetch;
+    let initialFrom: string | null;
     subtest.mock.method(globalThis, 'fetch', (path: string, options?: RequestInit) => {
       const url = new URL(path, origin);
+      if (url.pathname === '/api/usage') {
+        const from = url.searchParams.get('from');
+        initialFrom ??= from;
+        const runs = url.searchParams.has('project') ? 3 : from === initialFrom ? 5 : 2;
+        return fetchPage(path, options).then(async response => Response.json({
+          ...(await response.json() as Record<string, unknown>),
+          metrics: {
+            cache: [{ agent: 'claude', step: 'code', rate: runs / 10, first: runs / 100, low: false }],
+            runs: { median: runs, p90: runs, above15: [] },
+          },
+        }));
+      }
       if (url.pathname !== '/api/insights') return fetchPage(path, options);
       return fetchPage(path, options).then(async response => {
         const data = await response.json() as { headlines: { previous: { rework_share: number }; rework_share: number } };
@@ -555,6 +568,12 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     await open('/usage');
     const cards = () => view.querySelector('#usage-headlines dl')!.children;
     const rework = cards()[2];
+    const readings = (runs: number) => {
+      const time = view.querySelector('#usage-time')!.textContent;
+      assert.match(time, new RegExp(`Cache hit rate by provider and step.*${runs * 10}%.*Cache on new sessions.*${runs}%`, 's'));
+      assert.match(view.querySelector('[data-key="runs-per-task"]')!.textContent, new RegExp(`Median${runs}.*90th percentile${runs}`, 's'));
+    };
+    readings(5);
     assert.match(rework.textContent, /10%.*previous 14 days/s);
     subtest.mock.method(globals.window, 'getSelection', () => ({
       rangeCount: 1, isCollapsed: false,
@@ -563,7 +582,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     // The card can remain selected in the browser while a filter is changed.
     async function change(control: Element, event: string, value: string) {
       control.dispatchEvent(new Event(event));
-      assert.equal(view.querySelector('#usage-results')?.hidden, true, 'old results are hidden during the request');
+      assert.equal(view.querySelector('#usage-results')?.hidden, false, 'old results stay visible during the request');
       do {
         await Promise.all(pending);
         await setImmediate();
@@ -575,9 +594,11 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       for (const card of cards()) assert.doesNotMatch(card.textContent, /previous 14 days/);
     }
     await change(view.querySelector('[data-usage-period="7"]')!, 'click', '20%');
+    readings(2);
     const projectFilter = view.querySelector('#u-p')!;
     projectFilter.value = 'field-guide';
     await change(projectFilter, 'change', '30%');
+    readings(3);
   });
 
   await t.test('a broken Usage paint fails the page-open check', async subtest => {
