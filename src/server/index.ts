@@ -1,3 +1,5 @@
+import { classifySpec } from '../worker/spec-seed.ts';
+import { seedSpecs } from '../core/standing-spec.ts';
 import { suggestStopAdvice } from '../worker/stop-advice.ts';
 import { reexecNode, SelfUpdate } from './self-update.ts';
 import { LoginItem } from './login-item.ts';
@@ -66,6 +68,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
     enableKeepAwake();
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+    if (!stopping && process.env.FOREMAN_WORKER !== 'off') void seedSpecs(store, classifySpec).catch(() => console.warn('Could not start standing spec builds.'));
     if (!stopping) { jira.start(); telegram.start(); }
     if (!stopping) await selfUpdate.start();
     if (process.env.FOREMAN_WORKER !== 'off' && !stopping && selfUpdate.view().state !== 'restarting') {

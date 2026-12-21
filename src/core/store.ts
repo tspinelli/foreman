@@ -403,7 +403,7 @@ export class ForemanStore {
   async saveProject(input: any, id?: string): Promise<Project> {
     if (!object(input)) throw new ForemanError('Send project details as an object.');
     return withLock(join(this.root, 'project-input'), async () => {
-      const candidate: any = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
+      const candidate: any = id ? await this.getProject(id) : { standing_spec: true, subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
         'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));

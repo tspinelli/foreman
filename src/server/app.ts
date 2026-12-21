@@ -1,3 +1,5 @@
+import { classifySpec } from '../worker/spec-seed.ts';
+import { buildSpec } from '../core/standing-spec.ts';
 import { acceptNotice, acceptNoticeGroup, snoozeNotice, taskNotices } from '../core/task-notices.ts';
 import { nodeHealth } from './node-health.ts';
 import { nodeExecutable } from '../core/node-runtime.ts';
@@ -446,6 +448,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/telegram$/))) {
       if (method === 'PUT') return send(res, await telegram.connect(match[1], await body(req)));
       if (method === 'DELETE') return send(res, await telegram.disconnect(match[1]));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/spec$/)) && method === 'POST') {
+      const project = await store.getProject(match[1]);
+      if (!project.standing_spec) throw new ForemanError('Turn on Keep a standing spec in Project settings first.');
+      await buildSpec(store, project.id, classifySpec);
+      contextCache.delete(project.id);
+      return send(res, { ok: true });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') {
       const id = match[1], cached = contextCache.get(id);

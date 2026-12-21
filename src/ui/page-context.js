@@ -99,13 +99,16 @@ export const context = {
         this.editor = { id, content }; this.paint(); document.getElementById("context-edit")?.focus(); return;
       }
       if (action === "cancel-edit") { this.editor = null; this.paint(); return; }
+      if (action === "build-spec" && !(await confirmAction({ action: this.data.standing_spec.built || this.data.standing_spec.failed ? "Rebuild" : "Build the first spec", message: "Replace all standing spec areas with the active requirements from landed tasks? Feature design notes stay unchanged." }, button))) return;
       if (action === "delete-note" && !(await confirmAction({ action: "Delete note", message: `This permanently deletes ${id}, which cannot be undone.` }, button))) return;
       const token = this.pageToken, tab = this.tab;
       const hadFocus = document.activeElement === button;
       this.busy = action + (id || ""); this.error = null; this.notice = null; this.paint();
       const p = encodeURIComponent(this.p);
       try {
-        if (action === "save-edit") {
+        if (action === "build-spec") {
+          await api(`/api/projects/${p}/context/spec`, { method: "POST", body: {} });
+        } else if (action === "save-edit") {
           const { id, content } = this.editor;
           await api(id === "managed" ? `/api/projects/${p}` : id === "whole" ? `/api/projects/${p}/context/rules-file` : id === "shared" ? `/api/projects/${p}/context/shared-rules-file` : `/api/projects/${p}/context/agents/${encodeURIComponent(id.slice(6))}`, { method: "PUT", body: id === "managed" ? { rules: content } : { content } });
           this.editor = null; this.notice = id === "managed" ? "Your rules are saved. Agents will use them on their next run." : "Your file edit is waiting for approval under Waiting for you.";
@@ -143,6 +146,19 @@ export const context = {
         (button.isConnected && !button.disabled ? button : document.getElementById("context-tab-" + tab))?.focus();
       }
     },
+    specCard() {
+      const spec = this.data.standing_spec;
+      if (!spec) return "";
+      const { built, count, areas, failed } = spec;
+      const lines = areas.reduce((sum, area) => sum + area.lines, 0);
+      return `<section class="card"><div class="sec-head"><h2>Standing spec</h2></div>
+        ${failed ? '<p class="inline-error" role="alert">Foreman couldn’t build the spec. Check that the project records are readable and try again.</p>' : ""}
+        ${built ? `<p>Built from ${count} landed ${count === 1 ? "task" : "tasks"} on ${esc(new Date(built).toLocaleDateString())}</p>` : ""}
+        ${areas.length ? `<details class="adv"><summary>${areas.length} ${areas.length === 1 ? "area" : "areas"}, ${lines} ${lines === 1 ? "line" : "lines"}</summary>
+          <ul class="rows">${areas.map(area => `<li>${esc(area.name)} <span class="sub">${area.lines} ${area.lines === 1 ? "line" : "lines"}</span></li>`).join("")}</ul></details>` : '<p class="empty">0 areas, 0 lines. Build the spec after tasks with requirements land.</p>'}
+        <p class="hint">Build from active requirements in landed tasks. Planners can search the saved lines without adding them to prompts.</p>
+        <button class="quiet" data-context-action="build-spec" ${this.busy ? "disabled" : ""}>${this.busy === "build-spec" ? "Building…" : built || failed ? "Rebuild" : "Build the first spec"}</button></section>`;
+    },
     closeChange(id) {
       const details = document.getElementById("proposal-diff-" + id);
       if (details) details.open = false;
@@ -164,6 +180,7 @@ export const context = {
         ${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)} Refresh Context to see the latest state.</p>` : ""}
         <div id="context-notice" class="ok-line" role="status">${esc(this.notice || "")}</div>
         ${tabs.map(([id, , hint]) => `<div class="context-panel stack" id="context-panel-${id}" role="tabpanel" aria-labelledby="context-tab-${id}" tabindex="0"${this.tab === id ? "" : " hidden"}><p class="hint">${hint}</p>${contents[id]}</div>`).join("")}
+        ${this.specCard()}
         ${this.reviewCard()}`);
       const lu = document.getElementById("sk-url"); if (lu) lu.oninput = () => { this.linkUrl = lu.value; };
       const edit = document.getElementById("context-edit"); if (edit) edit.oninput = () => { this.editor.content = edit.value; };
