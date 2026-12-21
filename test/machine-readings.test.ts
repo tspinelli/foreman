@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,11 +9,17 @@ import type { Settings } from '../src/core/types.ts';
 import type { Reading } from '../src/worker/machine.ts';
 import { budgetFromReading } from '../src/worker/scheduler-admission.ts';
 import { scheduleJobs } from '../src/worker/scheduler.ts';
+import { checkJob, trackJob, tryJob } from '../src/worker/job-needs.ts';
+import { watchAdmission } from '../src/worker/machine-jobs.ts';
 import { readMachineReading } from '../src/worker/machine-readings.ts';
 
 test('machine readings split usage, reserve capacity and retain recent samples at the job cadence', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-machine-readings-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  let stopTracking = async () => {};
+  t.after(async () => {
+    await stopTracking();
+    await rm(root, { recursive: true, force: true });
+  });
   let activeShare: number | undefined;
   const store = {
     root, path: async (...parts: string[]) => join(root, ...parts),
@@ -36,6 +44,16 @@ test('machine readings split usage, reserve capacity and retain recent samples a
       switch (path) {
         case '/bin/ps':
           probePids.add(50);
+          if (_args[1].endsWith('comm=')) return [
+            '30 20 25.0 64 node', '10 1 10.0 100 node', '20 10 25.0 256 /opt/bin/claude.exe',
+            '40 1 50.0 400 /Applications/Owner App.app/Contents/MacOS/OwnerApp', '50 10 10.0 300 ps',
+            '60 1 25.0 32 launchd_sim', '61 60 25.0 32 TestApp', '62 1 25.0 32 CoreSimulatorSer',
+            '63 1 25.0 32 com.apple.CoreSi', '70 1 50.0 32 SWBBuildService', '80 10 0.0 32 node',
+            '90 10 0.0 32 sh', '91 90 50.0 32 xcodebuild', '100 10 0.0 32 sh', '101 100 25.0 32 xcodebuild',
+            '120 1 25.0 32 /Applications/Claude.app/Contents/MacOS/Claude', '121 120 12.5 32 Helper',
+            '122 1 75.0 32 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine',
+            '110 1 25.0 32 /System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight',
+          ].join('\n');
           return '30 20 15.0 64\n10 1 10.0 100\n20 10 35.0 256\n40 1 50.0 400\n50 10 10.0 300\n';
         case '/usr/bin/vm_stat':
           return 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages active: 20.\nPages inactive: 10.\nPages wired down: 5.\nPages occupied by compressor: 4.\n';
@@ -49,6 +67,7 @@ test('machine readings split usage, reserve capacity and retain recent samples a
     readMachineReading(store, false, probes), readMachineReading(store, false, probes),
   ]);
   assert.equal(active, concurrent);
+  assert.equal(active.processGroups, undefined);
   assert.equal(active.logicalCores, 8);
   assert.equal(active.load1, 180);
   assert.deepEqual(active.cores, { jobs: 0.5, server: 0.1, other: 1.4, total: 2 });
@@ -106,4 +125,40 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   at = active.at + 25 * 60 * 60 * 1000;
   const compacted = await readMachineReading(store, true, probes);
   assert.equal(await readFile(file, 'utf8'), [recent, compacted].map(row => JSON.stringify(row) + '\n').join(''));
+
+  const check = Object.assign(new EventEmitter(), { pid: 90 });
+  const trial = Object.assign(new EventEmitter(), { pid: 100 });
+  const agent = Object.assign(new EventEmitter(), { pid: 20 });
+  const measurements = [
+    trackJob(agent as unknown as ChildProcess, { store, project: 'demo', kind: 'code', processGroup: 'Agent CLIs' }),
+    trackJob(check as unknown as ChildProcess, checkJob(store, 'demo', 'xcodebuild')),
+    trackJob(trial as unknown as ChildProcess, tryJob(store, 'demo', { mode: 'full', target: 'simulator' }, true)),
+  ];
+  stopTracking = async () => {
+    agent.emit('close');
+    check.emit('close');
+    trial.emit('close');
+    await Promise.all(measurements);
+  };
+
+  const observe = watchAdmission(store, 'a check for demo-0001', 'demo', 'test', () => {});
+  observe('wait', 'Waiting for the Mac to calm down before starting tests (load 180 on 8 cores)');
+  at += 5000;
+  await readMachineReading(store, true, probes);
+  const saved = (await readFile(file, 'utf8')).trim().split('\n').at(-1)!;
+  assert.deepEqual(JSON.parse(saved).processGroups, {
+    'Agent CLIs': { count: 1, cores: 0.25 },
+    'Agent-run tests and commands': { count: 1, cores: 0.25 },
+    'Owner apps': { count: 4, cores: 1.625 },
+    'Other Mac processes': { count: 1, cores: 0.25 },
+    'Simulators and emulators': { count: 4, cores: 1 },
+    'Foreman check jobs': { count: 2, cores: 0.5 },
+    'Try it jobs': { count: 2, cores: 0.25 },
+    'Build tools': { count: 1, cores: 0.5 },
+    'Other Foreman processes': { count: 1, cores: 0 },
+  });
+  assert.doesNotMatch(saved, /Claude\.app|Helper|OwnerApp|xcodebuild|claude\.exe|Spotlight|launchd_sim|SWBBuildService|VirtualMachine/);
+  observe('withdraw', '');
+  at += 5000;
+  assert.equal((await readMachineReading(store, true, probes)).processGroups, undefined);
 });

@@ -25,6 +25,7 @@ export type Job = {
   kind: Kind;
   resource?: string;
   parallelFiles?: number;
+  processGroup?: 'Try it jobs' | 'Foreman check jobs' | 'Agent CLIs';
   rank?: SchedulerJob['rank'];
 };
 
@@ -100,12 +101,19 @@ export async function machineCosts(store: ForemanStore) {
   })) };
 }
 
-const active = new WeakMap<Job['store'], Map<number, { project: Job['project']; kind: Kind; label: string; task: string | null; at: number; usage: () => { cores: number | null; bytes: number | null; readAt?: number } }>>();
+const active = new WeakMap<Job['store'], Map<number, { project: Job['project']; kind: Kind; processGroup?: Job['processGroup']; label: string; task: string | null; at: number; usage: () => { cores: number | null; bytes: number | null; readAt?: number } }>>();
+export function trackedProcessGroups(store: Job['store']) {
+  const groups = new Map<number, NonNullable<Job['processGroup']>>();
+  for (const [pid, job] of active.get(store) ?? []) {
+    if (job.processGroup) groups.set(pid, job.processGroup);
+  }
+  return groups;
+}
 export function processUsage(store: Job['store'], pid: number) {
   return active.get(store)?.get(pid)?.usage();
 }
 export function runningProcesses(store: Job['store']) {
-  return [...active.get(store)?.values() ?? []].map(({ usage, ...job }) => ({ ...job, ...usage() }));
+  return [...active.get(store)?.values() ?? []].map(({ usage, processGroup, ...job }) => ({ ...job, ...usage() }));
 }
 
 export const jobScope = new AsyncLocalStorage<Job>();
@@ -117,7 +125,7 @@ export function trackJob(child: ChildProcess, job = jobScope.getStore()) {
   active.set(job.store, entries);
   const finish = watchProcessTree(pid);
   const label = job.label ?? (job.kind + (job.project ? ' for ' + job.project : ''));
-  entries.set(pid, { project: job.project, kind: job.kind, label, task: job.label ? taskFromLabel(job.label) : null, at: Date.now(), usage: finish.usage });
+  entries.set(pid, { project: job.project, kind: job.kind, processGroup: job.processGroup, label, task: job.label ? taskFromLabel(job.label) : null, at: Date.now(), usage: finish.usage });
   return new Promise<void>(resolve => {
     child.once('close', () => {
       entries.delete(pid);
@@ -129,8 +137,8 @@ export function trackJob(child: ChildProcess, job = jobScope.getStore()) {
 
 export function tryJob(store: Job['store'], project: string, run: { mode: 'full' | 'fast'; target: string }, owner: boolean): Job {
   const rank = owner ? 0 : 2;
-  return run.mode === 'full' ? { store, project, kind: 'build', rank }
-    : { store, project, kind: 'try', resource: run.target, rank };
+  return run.mode === 'full' ? { store, project, kind: 'build', rank, processGroup: 'Try it jobs' }
+    : { store, project, kind: 'try', resource: run.target, rank, processGroup: 'Try it jobs' };
 }
 
 export function checkJob(store: Job['store'], project: string, command: string, options: {
@@ -139,5 +147,5 @@ export function checkJob(store: Job['store'], project: string, command: string, 
   const kind = options.native || /\bxcodebuild\b/.test(command) ? 'build'
     : options.typecheck || /\b(?:tsc|vue-tsc|type-?check)\b/.test(command) ? 'typecheck' : 'test';
   const parallelFiles = options.parallelFiles ?? Number(command.match(/--(?:test-concurrency|maxWorkers)(?:=|\s+)(\d+)/)?.[1] ?? 1);
-  return { store, project, kind, parallelFiles, rank: options.landing ? 1 : 2 };
+  return { store, project, kind, parallelFiles, processGroup: 'Foreman check jobs', rank: options.landing ? 1 : 2 };
 }

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
 import { memoryPressureBusy, readMachine } from './machine.ts';
+import { trackedProcessGroups } from './job-needs.ts';
 import { machineJobs } from './machine-jobs.ts';
 import { defaultCoresShareWhileActive } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -21,6 +22,7 @@ type Reading = {
   ownerActive: boolean;
   allowed: { cores: number; memoryBytes: number };
   waiting?: string[];
+  processGroups?: Record<string, { count: number; cores: number }>;
   limits?: { test_files_at_once: number | null };
 };
 
@@ -54,15 +56,27 @@ function split(total: number, jobs: number, server: number): Usage {
   return { jobs, server, other: total - server - jobs, total };
 }
 
-function processUsage(output: string, server: number, probePids: Set<number>) {
+function isAgentName(executable: string) {
+  return /^(claude(?:\.exe)?|codex)(-|$)/i.test(executable.slice(executable.lastIndexOf('/') + 1));
+}
+
+function processGroup(executable: string) {
+  const name = executable.slice(executable.lastIndexOf('/') + 1);
+  if (isAgentName(executable) || name === 'com.apple.Virtualization.VirtualMachine') return 'Owner apps';
+  if (/^(Simulator|launchd_sim|CoreSimulatorSer(?:vice)?|com\.apple\.CoreSi(?:mulator\..*)?|simctl|emulator|qemu-system-.*)$/i.test(name)) return 'Simulators and emulators';
+  if (/^(xcodebuild|XCBBuildService|SWBBuildService|swift-frontend|swiftc|clang|clang\+\+|gradle|ninja)$/i.test(name)) return 'Build tools';
+  if (/\.app\//i.test(executable) && !executable.startsWith('/System/Library/')) return 'Owner apps';
+}
+
+function processUsage(output: string, server: number, probePids: Set<number>, trackedGroups?: ReturnType<typeof trackedProcessGroups>) {
   const children = new Map<number, number[]>();
-  const rows = new Map<number, { cores: number; bytes: number }>();
+  const rows = new Map<number, { parent: number; name: string; cores: number; bytes: number }>();
   for (const line of output.split('\n')) {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s*$/);
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)(?:\s+(.*))?$/);
     if (!match) continue;
     const [, pid, parent, cpu, rss] = match.map(Number);
     if (probePids.has(pid)) continue;
-    rows.set(pid, { cores: cpu / 100, bytes: rss * 1024 });
+    rows.set(pid, { parent, name: match[5]?.trim() ?? '', cores: cpu / 100, bytes: rss * 1024 });
     const siblings = children.get(parent) ?? [];
     siblings.push(pid);
     children.set(parent, siblings);
@@ -77,7 +91,35 @@ function processUsage(output: string, server: number, probePids: Set<number>) {
     jobs.bytes += row.bytes;
     for (const child of children.get(pid) ?? []) queue.push(child);
   }
-  return { own, jobs };
+  const processGroups = trackedGroups ? new Map<string, { count: number; cores: number }>() : undefined;
+  if (processGroups && trackedGroups) for (const [pid, row] of rows) {
+    if (pid === server) continue;
+    let group: string | undefined;
+    let belowAgent = false;
+    let fallback = 'Other Mac processes';
+    const seen = new Set<number>();
+    for (let current = pid; current && !seen.has(current);) {
+      if (current === server) { fallback = 'Other Foreman processes'; break; }
+      seen.add(current);
+      const ancestor = rows.get(current);
+      if (!ancestor) break;
+      belowAgent ||= current !== pid && isAgentName(ancestor.name);
+      const tracked = trackedGroups.get(current);
+      if (tracked) {
+        group = tracked === 'Agent CLIs' && belowAgent ? 'Agent-run tests and commands' : tracked;
+        break;
+      }
+      const namedGroup = processGroup(ancestor.name);
+      if (namedGroup && (!group || group === 'Owner apps' || namedGroup === 'Simulators and emulators')) group = namedGroup;
+      current = ancestor.parent;
+    }
+    group ??= fallback;
+    const totals = processGroups.get(group) ?? { count: 0, cores: 0 };
+    totals.count++;
+    totals.cores += row.cores;
+    processGroups.set(group, totals);
+  }
+  return { own, jobs, processGroups: processGroups && Object.fromEntries(processGroups) };
 }
 
 /**
@@ -104,15 +146,19 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
   state.at = at;
   state.failure = undefined;
   state.pending = (async () => {
+    const waitingJobs = machineJobs(store).filter(job => job.waiting);
+    const testsWaiting = waitingJobs.some(job => job.kind === 'test'
+      || job.reason.startsWith('Waiting for the Mac to calm down before starting tests'));
+    const trackedGroups = testsWaiting ? trackedProcessGroups(store) : undefined;
     const probePids = new Set<number>();
     const [ps, vm, machine, hid, freeDiskBytes] = await Promise.all([
-      probes.command('/bin/ps', ['-axo', 'pid=,ppid=,pcpu=,rss='], probePids),
+      probes.command('/bin/ps', ['-axo', 'pid=,ppid=,pcpu=,rss=' + (testsWaiting ? ',comm=' : ''), ...(testsWaiting ? ['-ww'] : [])], probePids),
       probes.command('/usr/bin/vm_stat', [], probePids),
       probes.readMachine(),
       probes.command('/usr/sbin/ioreg', ['-r', '-d', '1', '-c', 'IOHIDSystem'], probePids).catch(() => ''),
       probes.freeDisk(store.root),
     ]);
-    const { own, jobs } = processUsage(ps, probes.pid, probePids);
+    const { own, jobs, processGroups } = processUsage(ps, probes.pid, probePids, trackedGroups);
     const logicalCores = machine.cores;
     const cores = split(logicalCores * (machine.cpuPercent ?? 0) / 100, jobs.cores, own.cores);
 
@@ -133,7 +179,8 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const coresForJobs = Math.max(0, logicalCores * share - cores.other - cores.server);
     const reading: Reading = {
       at, logicalCores, load1: machine.load[0], totalMemoryBytes: machine.memory, cores, memory, pressure, freePercent: machine.freePercent, freeDiskBytes, ownerActive,
-      waiting: [...new Set(machineJobs(store).filter(job => job.waiting).map(job => job.reason))],
+      waiting: [...new Set(waitingJobs.map(job => job.reason))],
+      ...(processGroups && { processGroups }),
       ...(settings && { limits: { test_files_at_once: settings.test_files_at_once ?? null } }),
       allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },
     };

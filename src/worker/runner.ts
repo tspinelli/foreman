@@ -362,6 +362,7 @@ export async function changedFilesPrompt(root: string, withheld: string[], signa
 
 function agentJob(options: Parameters<typeof executeAgent>[0]): Job | undefined {
   return options.costStore && { store: options.costStore, label: options.label, project: options.costProject ?? options.project?.id ?? null,
+    processGroup: 'Agent CLIs',
     kind: options.background ? 'background' : options.lightKind === 'plan' ? 'plan' : options.lightKind === 'review' ? 'review' : options.lightKind === 'chat' ? 'chat' : options.readonly ? 'plan' : 'code' };
 }
 
