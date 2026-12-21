@@ -22,6 +22,7 @@ type Reading = {
   ownerActive: boolean;
   allowed: { cores: number; memoryBytes: number };
   waiting?: string[];
+  tasks?: { id: string; reason: string | null }[];
   processGroups?: Record<string, { count: number; cores: number }>;
   limits?: { test_files_at_once: number | null };
 };
@@ -39,6 +40,11 @@ type State = {
   oldestOnDisk?: number;
 };
 const states = new WeakMap<Store, State>();
+
+const dependencyWaits = new WeakMap<object, Map<string, string>>();
+export function recordDependencyWaits(store: object, waits: Map<string, string>) {
+  dependencyWaits.set(store, waits);
+}
 
 function command(path: string, args: string[], probePids: Set<number>) {
   return new Promise<string>((resolve, reject) => {
@@ -146,7 +152,12 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
   state.at = at;
   state.failure = undefined;
   state.pending = (async () => {
-    const waitingJobs = machineJobs(store).filter(job => job.waiting);
+    const sampledJobs = machineJobs(store);
+    const tasks = new Map<string, string | null>(dependencyWaits.get(store));
+    for (const job of sampledJobs) {
+      if (job.task && (job.waiting || !tasks.has(job.task))) tasks.set(job.task, job.waiting ? job.reason : null);
+    }
+    const waitingJobs = sampledJobs.filter(job => job.waiting);
     const testsWaiting = waitingJobs.some(job => job.kind === 'test'
       || job.reason.startsWith('Waiting for the Mac to calm down before starting tests'));
     const trackedGroups = testsWaiting ? trackedProcessGroups(store) : undefined;
@@ -179,6 +190,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const coresForJobs = Math.max(0, logicalCores * share - cores.other - cores.server);
     const reading: Reading = {
       at, logicalCores, load1: machine.load[0], totalMemoryBytes: machine.memory, cores, memory, pressure, freePercent: machine.freePercent, freeDiskBytes, ownerActive,
+      tasks: Array.from(tasks, ([id, reason]) => ({ id, reason })),
       waiting: [...new Set(waitingJobs.map(job => job.reason))],
       ...(processGroups && { processGroups }),
       ...(settings && { limits: { test_files_at_once: settings.test_files_at_once ?? null } }),

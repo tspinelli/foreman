@@ -62,34 +62,107 @@ function activeCpuControl(share, reading) {
     <p id="machine-share-hint" class="hint">Choose how much CPU Foreman can use while you're active. ${current}</p></div>`;
 }
 
-function chart({ points, from, now }, capacity) {
-  if (points.length < 2) return empty("The chart needs readings from two different minutes. Keep this page open for more readings.");
-  const width = 720, height = 144;
-  const top = Math.max(capacity ?? 1, ...points.map(point => Math.max(point.used, point.allowed)));
-  const x = at => ((at - from) / (now - from) * width).toFixed(2);
-  const y = value => ((1 - value / top) * (height - 4) + 2).toFixed(2);
-  const line = field => points.map((point, index) =>
-    `${index && !point.gap ? "L" : "M"}${x(point.at)} ${y(point[field])}`).join(" ");
-  const bands = [];
-  for (const point of points) {
-    if (!bands.length || point.gap) bands.push([]);
-    bands.at(-1).push(point);
+const series = ["Foreman’s jobs", "Foreman itself", "Everything else", "Allowed share", "Calm Mac", "Shared file", "Starts after", "Other wait"];
+const colours = ["pc-teal", "pc-plum", "pc-blue", "ink", "pc-sage", "pc-rose", "pc-moss", "soft"];
+const colour = i => `var(--${colours[i]})`;
+
+export function chart(history, capacity, state = {}) {
+  const {points} = history;
+  if (!points.length) return empty("Keep this page open until a reading is available.");
+  const [from, end] = state.range ?? [history.from, history.now];
+  const x = at => 720 * (at - from) / (end - from);
+  const top = Math.max(1, capacity ?? 0, ...points.map(p => Math.max(p.used + p.server + (p.other ?? 0), p.allowed)));
+  const y = n => 120 - 116 * n / top;
+  const paths = series.map(() => []);
+  const waits = [0, 0, 0, 0];
+  let waited = 0, other = 0, lastStop;
+  for (const p of points) {
+    const start = Math.max(from, p.at), stop = Math.min(end, p.at + (p.elapsed ?? 0));
+    if (stop <= start) continue;
+    const left = x(start), right = x(stop);
+    let sum = 0;
+    [p.used, p.server, p.other].forEach((n, i) => {
+      if (state.hidden?.has(i)) return;
+      const base = y(sum);
+      sum += n ?? 0;
+      paths[i].push(`M${left} ${base}V${y(sum)}H${right}V${base}Z`);
+    });
+    paths[3].push(`${lastStop === start ? "V" + y(p.allowed) : "M" + left + " " + y(p.allowed)}H${right}`);
+    lastStop = stop;
+    const fraction = (stop - start) / p.elapsed;
+    waited += fraction * p.waited;
+    other += fraction * p.waitingOther;
+    for (const [index, ms] of p.waits.entries()) {
+      if (!ms) continue;
+      const i = index + 4;
+      waits[index] += fraction * ms;
+      paths[i].push(`M${left} ${124 + (i-4)*4}h${right-left}v4H${left}Z`);
+    }
   }
-  const dots = points.filter((point, i) => point.idle && (!i || point.gap || !points[i - 1].idle));
-  return `<figure class="machine-chart">
-    <figcaption class="hint">Scale from zero to ${cores(top)}. The dashed line shows the share allowed at each minute’s peak job use.</figcaption>
-    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Core usage over the last 24 hours with the allowed share and points where jobs waited while idle">
-      <path d="M0 ${y(0)} H${width} M0 ${y(top / 2)} H${width} M0 ${y(top)} H${width}"
-        class="machine-gridline" fill="none" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
-      ${bands.map(group => `<polygon fill="var(--chart-4)" fill-opacity=".12" points="${x(group[0].at)},${y(0)} ${group.map(p => x(p.at) + "," + y(p.allowed)).join(" ")} ${x(group.at(-1).at)},${y(0)}"/>`).join("")}
-      <path d="${line("used")}" class="machine-used" fill="none" stroke="var(--chart-1)" stroke-width="2" vector-effect="non-scaling-stroke"/>
-      <path d="${line("allowed")}" class="machine-allowed" fill="none" stroke="var(--chart-4)" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
-      <path d="${line("server")}" class="machine-server" fill="none" stroke="var(--chart-4)" vector-effect="non-scaling-stroke"/>
-      ${dots.map(point => `<circle cx="${x(point.at)}" cy="${y(0)}" r="3" fill="var(--chart-1)"/>`).join("")}
-    </svg>
-    <div class="machine-time hint">${[0, 6, 12, 18, 24].map(hour => `<span>${time(from + hour * 3600000)}</span>`).join("")}</div>
-    <p class="hint">The thicker solid line shows peak CPU used by Foreman’s jobs each minute. The thin solid line shows Foreman’s own peaks. Dots mark the start of an idle wait.</p>
-  </figure>`;
+  const drawing = paths.map((parts,i) => state.hidden?.has(i) ? "" : `<path d="${parts.join(" ")}" fill="${i === 3 ? "none" : colour(i)}" ${i === 3 ? 'stroke="var(--ink)" stroke-dasharray="5 3" vector-effect="non-scaling-stroke"' : ""}/>`).join("");
+  return `<figure class="machine-chart"><figcaption class="hint">Zero to ${cores(top)}. Select a legend item to hide or show it. Hover, tap or use the arrow keys for readings. Drag to zoom.</figcaption>
+    <div class="row-actions">${series.map((label,i) => `<button class="quiet" data-series="${i}" aria-pressed="${!state.hidden?.has(i)}"><span style="color:${colour(i)}">■</span> ${label}</button>`).join("")}${state.range ? '<button class="quiet" data-reset>Reset</button>' : ""}</div>
+    <svg tabindex="0" aria-label="CPU use and waits by time" viewBox="0 0 720 142" preserveAspectRatio="none">${drawing}<path data-guide fill="none" stroke="var(--ink)" vector-effect="non-scaling-stroke"/></svg>
+    <div class="machine-time hint">${[0,.25,.5,.75,1].map(f => `<span>${time(from + f*(end-from))}</span>`).join("")}</div>
+    <p class="hint" data-reading aria-live="polite"></p>
+    <p>${waited ? `Work waited ${duration(waited)}, most often for ${["the Mac to calm down","a shared file","a preceding task","other reasons"][waits.indexOf(Math.max(...waits))]}, and other apps used ${cores(other/waited)} on average then.` : "No waiting time was recorded in this range."}</p></figure>`;
+}
+
+export function bindChart(content, data, state) {
+  const figure = content.querySelector(".machine-chart");
+  if (!figure) return;
+  const {points, from, now} = data.history;
+  const [lo, hi] = state.range ?? [from, now];
+  const svg = figure.querySelector("svg");
+  const redraw = () => {
+    figure.outerHTML = chart(data.history, data.reading?.logicalCores, state);
+    bindChart(content, data, state);
+  };
+  figure.onclick = event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const i = Number(button.dataset.series);
+    if (button.hasAttribute("data-reset")) delete state.range;
+    else if (!state.hidden.delete(i)) state.hidden.add(i);
+    redraw();
+    content.querySelector(`[data-series="${i}"]`)?.focus();
+  };
+  const inspect = at => {
+    state.at = at;
+    svg.querySelector("[data-guide]").setAttribute("d", `M${720*(at-lo)/(hi-lo)} 0V142`);
+    const p = points.findLast(p => p.at <= at);
+    const detail = figure.querySelector("[data-reading]");
+    if (!p || at > p.at + p.elapsed) { detail.textContent = time(at) + ". No reading recorded."; return; }
+    const tasks = p.tasks?.map(t => `<a href="/t/${encodeURIComponent(t.id)}">${esc(t.id)}</a> ${t.reason === null ? "running" : "waiting: " + esc(t.reason)}`).join(", ");
+    const groups = Object.entries(p.groups ?? {}).sort((a,b) => b[1].cores-a[1].cores).slice(0,5).map(([name,g]) => esc(name) + " " + cores(g.cores));
+    detail.innerHTML = [time(at), ...[p.used,p.server,p.other,p.allowed].map((v,i) => series[i]+" "+cores(v)), "Load average "+(p.load == null ? "unavailable" : number(p.load)), tasks || (p.tasks ? "No tasks recorded" : "Task details unavailable"), ...(p.reasons ?? []).map(esc), ...groups].join(". ");
+  };
+  const stamp = e => {
+    const box = svg.getBoundingClientRect();
+    return lo + Math.max(0,Math.min(1,(e.clientX-box.left)/box.width))*(hi-lo);
+  };
+  let start;
+  svg.onpointermove = e => inspect(stamp(e));
+  svg.onpointerdown = e => { start = stamp(e); svg.setPointerCapture(e.pointerId); inspect(start); };
+  svg.onpointercancel = () => { start = undefined; };
+  svg.onpointerup = e => {
+    const end = stamp(e);
+    if (start != null && Math.abs(end-start)/(hi-lo) > .02) {
+      state.range = [Math.min(start,end),Math.max(start,end)];
+      redraw();
+      content.querySelector(".machine-chart svg").focus();
+    }
+    start = undefined;
+  };
+  svg.onkeydown = e => {
+    if (!["ArrowLeft","ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    const right = e.key === "ArrowRight";
+    const step = Math.max(60000, (hi - lo) / 100);
+    const at = state.at == null ? (right ? lo : hi) : state.at + (right ? step : -step);
+    inspect(Math.max(lo, Math.min(hi, at)));
+  };
+  if (state.at >= lo && state.at <= hi) inspect(state.at);
 }
 
 function cachePanel(cache, pruning, topProcess) {
@@ -146,7 +219,7 @@ function warningsPanel(alerts, now) {
  * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
 export function renderMachine({ environment = [], now, reading, running = [],
   waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
-  cores_share_while_active, file_sizes = [] }) {
+  cores_share_while_active, file_sizes = [] }, chartState = {}) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -180,7 +253,7 @@ export function renderMachine({ environment = [], now, reading, running = [],
         <span></span><div class="row-actions">${job.front ? `<span class="hint">At the front</span>` : `<button type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`,
       "No jobs are waiting for the scheduler.", "cols")}`)}
     ${needsLook ? card("Warnings and limits", warnings) : clear}
-    ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
+    ${card("Last 24 hours", `${chart(history, reading?.logicalCores, chartState)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
       <details class="adv"><summary>Time spent waiting by reason</summary>
         <p class="hint">Times are sampled. Several reasons can apply at once.</p>
@@ -213,6 +286,7 @@ export const machine = {
     const content = root.querySelector("#machine-body");
     const feedback = root.querySelector("#machine-feedback");
     let timer, busy = false, moved = false;
+    const chartState = { hidden: new Set() };
     const refresh = async () => {
       if (document.hidden || !root.isConnected || busy || moved) return;
       busy = true;
@@ -220,7 +294,8 @@ export const machine = {
         const data = await api("/api/machine/page");
         if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement) && !document.activeElement.matches("[data-upgrade-test]")) return;
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
-        this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data), undefined, true);
+        this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data, chartState), undefined, true);
+        bindChart(content, data, chartState);
         content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.id || detail.querySelector("summary").textContent); });
         if (feedback.dataset.refreshError) { feedback.textContent = ""; delete feedback.dataset.refreshError; }
       } catch {

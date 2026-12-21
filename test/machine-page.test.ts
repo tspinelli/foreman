@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Alerts } from '../src/server/alerts.ts';
 import { historySummary } from '../src/server/machine-page.ts';
-import { renderMachine } from '../src/ui/page-machine.js';
+import { bindChart, chart, renderMachine } from '../src/ui/page-machine.js';
 import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
 import { fixture } from './server-fixture.ts';
 
@@ -28,14 +28,14 @@ test('Machine renders Mac readings, jobs and history', () => {
   assert.ok(html.indexOf('<h2>Running') < html.indexOf('<h2>Waiting'));
   assert.match(html, /Largest source files[\s\S]*14 days[\s\S]*src\/ui\/styles\.css[\s\S]*\+5\D?000 bytes\.[\s\S]*Consider removing duplicate/);
   assert.match(html, /<summary>All clear. No warnings recorded./);
-  assert.match(html, /<polygon .*fill-opacity=/);
+  assert.match(html, /data-guide/);
   assert.equal(html.split('class="machine-time hint">')[1].split('</div>')[0].match(/<span>/g)?.length, 5);
   const waiting = html.split('<h2>Waiting</h2>')[1].split('</section>')[0];
   assert.ok(waiting.includes('<ul class="rows flat cols">'));
   assert.match(waiting, /<div class="row-actions"><span class="hint">At the front<\/span><\/div>/);
   assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
   for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use: 10%', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
-    'class="machine-allowed"', 'class="machine-server"', '<circle', '40%', 'Task slots are full.',
+    'data-series="3"', 'data-series="1"', 'data-reading', '40%', 'Task slots are full.',
     'Field Guide', 'Test files at once', '<p class="hint" role="status">The cache needs attention.</p>', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
 });
@@ -88,13 +88,64 @@ test('Machine history keeps minute peaks and idle waits while using raw readings
     reading(115_000, 0.5, 0.1, 3.678),
   ], start + 120_000);
 
-  assert.deepEqual(summary.points, [
-    { at: start, used: 3.14, allowed: 4.57, server: 0.35, idle: true, gap: false },
-    { at: start + 60_000, used: 0.5, allowed: 3.68, server: 0.1, idle: false, gap: true },
+  assert.deepEqual(summary.points.map(p => [p.at - start, p.elapsed, p.waited, p.reasons]), [
+    [5000, 55000, 5000, ['Slots full']], [60000, 15000, 0, []], [115000, 5000, 0, []],
   ]);
+  assert.equal(summary.points[0].used, (5000 * 3.14159 + 45000 * 2) / 55000);
   assert.deepEqual(summary.waiting, [['Slots full', 5000]]);
   const utilization = (3.14159 + 12 * 2 + 0.5) / (4.567 + 6.543 + 12 * 5 + 3.678);
   assert.ok(summary.utilization !== null && Math.abs(summary.utilization - utilization) < 1e-12);
+});
+
+test('Machine chart bands and range summary distinguish scheduler wait messages', () => {
+  const reasons = ['Waiting for the Mac to calm down before starting tests (load is high)',
+    'Waiting for app-0002: both change src/upload.ts.', 'Starts after app-0003.',
+    'Waiting for build to release its shared resources.', 'Waiting for the release to finish uploading'];
+  const usage = { jobs: 0, server: 1, other: 4, total: 5 };
+  const now = 600_000;
+  const samples = reasons.map((reason, i) => ({
+    at: i * 60000, logicalCores: 8, cores: usage, memory: usage, allowed: { cores: i + 1, memoryBytes: 0 },
+    pressure: 'normal' as const, freeDiskBytes: 0, ownerActive: true,
+    waiting: i === 2 ? [] : [reason], tasks: [{ id: 'app-0001', reason }],
+  }));
+  const history = historySummary(samples, now);
+  assert.deepEqual(history.points.map(p => p.waits.indexOf(60000)), [0, 1, 2, 3, 3]);
+  const page = (range: number[]) => chart(history, 8, { range });
+  const html = page([0, now]);
+  for (const token of ['pc-sage', 'pc-rose', 'pc-moss', 'soft']) {
+    assert.ok(html.includes(`Z" fill="var(--${token})"`));
+  }
+  assert.match(html, /H[\d.]+ V[\d.]+H/);
+  assert.match(html, /Work waited 5 min, most often for other reasons, and other apps used 4 cores/);
+  assert.match(page([90000, 120000]), /Work waited 30 sec, most often for a shared file/);
+});
+
+test('Machine chart inspects linked tasks and process groups and moves the guide across zoomed ranges', () => {
+  const day = 86400000;
+  const point = { at: 0, elapsed: 60000, used: 1, server: 2, other: 3, allowed: 4, load: 5,
+    waited: 60000, waitingOther: 180000, waits: [0,60000,0,0], reasons: [],
+    tasks: [{ id: 'app-0001', reason: null }, { id: 'app-0002', reason: 'Waiting for app-0001: both change chart.js.' }],
+    groups: { 'Owner apps': { cores: 3 } } };
+  const history = { from: 0, now: day, points: [point, { ...point, at: 60000 }] };
+  const state = { at: 0, range: undefined, hidden: new Set() };
+  const detail = { innerHTML: '' };
+  const svg: Record<string, Function> = { querySelector: () => ({ setAttribute() {} }), getBoundingClientRect: () => ({ left: 0, width: 100 }),
+    setPointerCapture() {}, focus() {} };
+  const figure: Record<string, Function> = { querySelector: (selector: string) => selector === 'svg' ? svg : detail };
+  const content = { querySelector: (selector: string) => selector === '.machine-chart' ? figure : svg };
+  bindChart(content, { history }, state);
+  svg.onpointerdown({ clientX: 0, pointerId: 1 });
+  for (const text of ['Foreman’s jobs 1 cores', 'Foreman itself 2 cores', 'Everything else 3 cores', 'Allowed share 4 cores',
+    'Load average 5', 'href="/t/app-0001">app-0001</a> running', 'href="/t/app-0002">app-0002</a> waiting: Waiting for',
+    'Owner apps 3 cores']) assert.ok(detail.innerHTML.includes(text), text);
+  svg.onkeydown({ key: 'ArrowRight', preventDefault() {} });
+  assert.equal(state.at, day / 100);
+  svg.onpointerup({ clientX: 5 });
+  assert.deepEqual(state.range, [0, day / 20]);
+  svg.onkeydown({ key: 'ArrowLeft', preventDefault() {} });
+  assert.equal(state.at, day / 100 - 60000);
+  figure.onclick({ target: { closest: () => ({ dataset: {}, hasAttribute: () => true }) } });
+  assert.equal(state.range, undefined);
 });
 
 test('Machine page shows learned provider levels', async t => {

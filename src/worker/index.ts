@@ -46,6 +46,7 @@ import { packageRegistryAccess, supportsPackagePlanning } from '../core/package-
 import { checkPackagePlan, MissingPackageFact, packageFactReason, packagePlanningNote } from './package-recovery.ts';
 import { fetchNpmMetadata, installedVersions } from './npm-metadata.ts';
 import { prepareCopy, PreparationError, preparationErrorLine } from './preparation.ts';
+import { recordDependencyWaits } from './machine-readings.ts';
 import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart } from './task-shadow.ts';
 import { MachineStillBusy, sample } from './machine.ts';
 import { recoverCheckActivity } from './build-queue.ts';
@@ -233,6 +234,7 @@ export class Worker {
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     await this.#improvements.stop(); while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
+    recordDependencyWaits(this.store, new Map());
     pruneShadowTasks(this.store, new Set(), new Set(), this.#active);
     await this.#cleanup; await this.#nightly.stop();
     for (const chat of this.#chats.values()) chat.controller.abort();
@@ -382,6 +384,7 @@ export class Worker {
         this.#nextProviderCheck = Date.now() + 15 * 60000;
       }
       const eligible = new Set<string>(), shadowEligible = new Set<string>(), candidates: Task[] = [];
+      const dependencyWaits = new Map<string, string>();
       const landingQueue = baseCheckLandingQueue(tasks, this.#active);
       for (const task of taskStartOrder(tasks)) {
         if (this.#closed || this.#paused) break;
@@ -417,6 +420,8 @@ export class Worker {
             });
             for (const id of landed) await this.#event(task.id, 'dependency-landed', `${id} landed.${landed.length === task.after.length && task.plan.trim() && !task.kind && task.lane !== 'fast' ? " Foreman is planning this again on the latest code." : ""}`);
           }
+          const remaining = task.after.filter(id => !landed.includes(id));
+          if (remaining.length) dependencyWaits.set(task.id, `Starts after ${remaining.join(', ')}.`);
           continue;
         }
         const hold = await buildHold(this.store, task, tasks, candidates, this.#active, () => this.#pass.request());
@@ -446,6 +451,7 @@ export class Worker {
         eligible.add(task.id);
         candidates.push(task);
       }
+      recordDependencyWaits(this.store, dependencyWaits);
       pruneShadowTasks(this.store, eligible, shadowEligible, this.#active);
       if (!this.#closed && !this.#paused) await admitTaskStarts(this.store, candidates, task => this.#launch(task));
       if (!this.#closed && !this.#paused) await this.#improvements.pump(Infinity);
