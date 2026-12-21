@@ -102,7 +102,7 @@ async function writeDemo(destination: string) {
     git('add', 'filters.js', 'android', 'ios');
     const landed = git('commit-tree', git('write-tree'), '-m', 'Keep filter choices when returning to results');
     git('update-ref', 'refs/heads/main', landed);
-    await store.writeProject({ ...owner, id: 'ibird-react', name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',
+    await store.writeProject({ ...owner, id: 'ibird-react', standing_spec: true, name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',
       checks: ['npx tsc --noEmit'],
       repo: ibird, base: 'main', release: 'true' });
     const speciesFeature = 'feature/species-navigation';

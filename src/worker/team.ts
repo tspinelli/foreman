@@ -1,3 +1,5 @@
+import { planningRetry } from './plan-answer.ts';
+import { planSpec } from '../core/standing-spec.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -340,7 +342,20 @@ export async function runResearch(host: Host & {
   task = await host.copyFromBranch(ctx, task);
   await mkdir(join(host.store.root, 'projects', project.id, 'notes'), { recursive: true });
   if (task.kind === 'batch') {
-    const planned = batchPlan(await host.agent(ctx, project, 'plan', await workdir(task.worktree!, project.subdir)), task.batch!.items);
+    const cwd = await workdir(task.worktree!, project.subdir);
+    const run = (extra: string) => host.agent(ctx, project, 'plan', cwd, extra);
+    const retry = planningRetry(reason => host.event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }));
+    const planned = project.standing_spec ? await retry('', async extra => {
+      const answer = await run(extra);
+      const planned = batchPlan(answer, task.batch!.items);
+      if (object(answer)) for (const [index, itemPlan] of planned.plans.entries()) {
+        const item = answer.items[index];
+        const length = item.plan_markdown.length;
+        const spec = await planSpec(host.store, task, item, ctx.specSnapshot);
+        Object.assign(itemPlan, { spec, plan: item.plan_markdown + itemPlan.plan.slice(length) });
+      }
+      return planned;
+    }) : batchPlan(await run(''), task.batch!.items);
     await host.save(ctx, t => ({ ...t, batch: { ...t.batch!, ...planned } }));
     await host.move(ctx, 'report-ready');
     return;

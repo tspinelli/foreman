@@ -1,3 +1,4 @@
+import { recordSpec } from './standing-spec.ts';
 import { dependencyRequest } from './package-requests.ts';
 import { attachFailures } from './failure-evidence.ts';
 import { updateRequirements } from './requirements.ts';
@@ -404,12 +405,13 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const candidate: any = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
-        'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
+        'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.screen_proof !== undefined) candidate.screen_proof = input.screen_proof;
       validateProjectInput(candidate);
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
+      if (candidate.standing_spec !== undefined && typeof candidate.standing_spec !== 'boolean') throw new ForemanError('Choose whether to keep a standing spec.');
       if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
@@ -965,6 +967,7 @@ export class ForemanStore {
         result.event.data.stop_advice = result.task.stop_advice;
       }
       await guard?.beforeSave?.(task);
+      if (action === 'landed') await recordSpec(this, result.task);
       await this.#appendEvent(id, result.event);
       if (note?.trim() && !['stuck', 'package-replan', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task, task);

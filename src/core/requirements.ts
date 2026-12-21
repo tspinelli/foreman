@@ -18,7 +18,7 @@ export function doneCriteria(plan: string) {
 
 const marker = /^(?:[-*•+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
 
-function wholeItems(lines: string[]) {
+export function wholeItems(lines: string[]) {
   const result: string[] = [];
   for (const line of lines) {
     const text = line.trim().replace(marker, '').trim();

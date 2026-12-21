@@ -200,6 +200,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
   validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');
   validFile(value.approve_plans_automatically === undefined || typeof value.approve_plans_automatically === 'boolean', 'automatic plan approval setting');
+  validFile(value.standing_spec === undefined || typeof value.standing_spec === 'boolean', 'standing spec setting');
   validFile(value.plan_critic === undefined || typeof value.plan_critic === 'boolean', 'plan check setting');
   validFile(value.research_web === undefined || typeof value.research_web === 'boolean', 'research web setting');
   validFile(value.research_team === undefined || typeof value.research_team === 'boolean', 'research team setting');

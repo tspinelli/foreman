@@ -1,3 +1,4 @@
+import { planSpec, stageSpecs } from '../core/standing-spec.ts';
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
@@ -142,6 +143,7 @@ export interface Context {
   id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean; tests: boolean };
   spent: number; testsSpent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
+  specSnapshot?: Map<string, string>;
   skipPictures?: boolean;
   reask?: { session: string; text: string }; teamTurn?: TeamTurn;
 }
@@ -910,8 +912,13 @@ export class Worker {
       } else task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
       task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
+      const specs = new WeakMap<object, Task['spec']>();
       const plan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
-        reason => this.#event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }));
+        reason => this.#event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }), async answer => {
+          validatePlan(answer);
+          if (project.standing_spec && ['code', 'staged'].includes(answer.outcome))
+            specs.set(answer, await planSpec(this.store, task, answer, ctx.specSnapshot));
+        });
       const packageFact = task.package_plan_done ? undefined : task.package_fact;
       const keepPlanApproval = Boolean(packageFact && (task.lane === 'full' && task.lane_source === 'owner' ||
         (await this.store.readEvents(ctx.id)).some(event => event.type === 'approved' && !event.data.auto)));
@@ -946,7 +953,9 @@ export class Worker {
           count = findings.length;
           sameScope = check.same_scope === true && (!count || Boolean(task.replan?.refresh));
           if (count) {
-            const revised = await this.#agentTurn(ctx, project, 'plan', cwd, `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}${packageFact ? '\nKeep package_fact and the npm records in the revised plan unless a finding corrects them.' : ''}`, undefined, false, true);
+            const revise = (extra: string) => this.#agentTurn(ctx, project, 'plan', cwd, extra, undefined, false, true);
+            const instructions = `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}${packageFact ? '\nKeep package_fact and the npm records in the revised plan unless a finding corrects them.' : ''}`;
+            const revised = project.standing_spec ? await plan(instructions, revise) : await revise(instructions);
             validatePlan(revised);
             if (packageFact) checkPackagePlan(revised, packageFact);
             if (!planFindings(revised.unresolved)) throw new Error('The revised plan did not list its remaining findings.');
@@ -965,6 +974,7 @@ export class Worker {
       const concerns = [...(value.approval_concerns ?? []), ...findings.map(f => `${f.problem} — Suggested fix: ${f.suggestion}`)];
       const beforeApproval = concerns.length ? '## Before you approve\n\n' + concerns.map(item => '- ' + item).join('\n') + '\n\n' : '';
       const outcome = value.outcome;
+      const spec = specs.get(value);
       const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
       const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
       const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
@@ -981,7 +991,13 @@ export class Worker {
       const all = task.after?.length ? [] : await this.store.listTasks(); const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project, all);
       const open = mentioned.length ? all.filter(other => other.id !== task.id && other.state !== 'done' && compatibleLandingTargets(task, other)) : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${opsSection}${factSection}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({
+        ...task, ...plannedCategory(task, value.category), spec, replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined,
+        options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm,
+        requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size,
+        steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined,
+        plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${opsSection}${factSection}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}`
+      }));
       const requirePlanApproval = keepPlanApproval || !(packageFact && !task.replan) && (project.approve_plans_automatically === false || changes.length > 0) ||
         Boolean(findings.length || hints.length || value.approval_concerns?.length);
       if (changes.length && requirePlanApproval) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
@@ -1369,7 +1385,10 @@ export class Worker {
     let chatImages: string | undefined;
     try {
       if (task.worktree && step !== 'research') {
-        if (independence !== 'fresh-session') await prepareTaskContext(this.store, project, task, task.worktree);
+        if (independence !== 'fresh-session') {
+          await prepareTaskContext(this.store, project, task, task.worktree);
+          if (project.standing_spec && step === 'plan') ctx.specSnapshot = await stageSpecs(this.store, task);
+        }
         else {
           const notes = await selectNotes(this.store, project, 'named', step === 'critic' ? { ...task, plan: extra } : task);
           if (notes.length || step === 'review' && task.snapshot_update?.files?.length) await prepareTaskContext(this.store, project, task, task.worktree, notes);

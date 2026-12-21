@@ -791,7 +791,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           if (kept[i].approved_in_batch === id) continue;
           await store.updateTask(plan.task, t => {
             if (!unplannedBacklog(t)) throw new ForemanError(`${t.title} is no longer waiting in the backlog.`);
-            return { ...t, ...plannedCategory(t, plan.category), size: plan.size, steps: [...new Set<Task['steps'][number]>([...plan.steps, 'code', 'check'])], files: plan.files, areas: plan.areas, plan: plan.plan,
+            return { ...t, ...plannedCategory(t, plan.category), size: plan.size, steps: [...new Set<Task['steps'][number]>([...plan.steps, 'code', 'check'])], files: plan.files, areas: plan.areas, spec: plan.spec, plan: plan.plan,
               after: [...new Set([...(t.after ?? []), ...plan.after.filter(dep => order.includes(dep))])], requested_gates: plan.steps.includes('security') ? ['security'] : t.requested_gates,
               backlog: false, ...(t.lane === 'fast' ? { lane: 'full' as const, lane_source: 'auto' as const } : {}), state: 'queued', approved_in_batch: id, rank: i };
           });

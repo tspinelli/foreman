@@ -1,3 +1,4 @@
+import { InvalidSpec } from '../core/standing-spec.ts';
 import { isCategory } from '../core/task-kinds.ts';
 import type { TaskEvent } from '../core/types.ts';
 import { fileList, npmSpec, object, plannedAreas, podfileLockPaths } from '../core/validation.ts';
@@ -43,17 +44,22 @@ const retryableAnswers = [
   invalidFiles,
 ];
 
-export function planWithRetry(run: (extra: string) => Promise<any>, recordRetry: (reason: string) => Promise<void>) {
-  let retried = false;
-  const answer = async (extra: string) => {
-    const value = await run(extra);
-    if (value?.questions === undefined && value?.wrong_project === undefined) validatePlan(value);
+export function planWithRetry(run: (extra: string) => Promise<any>, recordRetry: (reason: string) => Promise<void>,
+  validate: (value: any) => void | Promise<void> = validatePlan) {
+  const retry = planningRetry(recordRetry);
+  return (extra: string, attempt = run) => retry(extra, async prompt => {
+    const value = await attempt(prompt);
+    if (value?.questions === undefined && value?.wrong_project === undefined) await validate(value);
     return value;
-  };
-  return async (extra: string) => {
+  });
+}
+
+export function planningRetry(recordRetry: (reason: string) => Promise<void>) {
+  let retried = false;
+  return async <T>(extra: string, answer: (prompt: string) => Promise<T>) => {
     try { return await answer(extra); }
     catch (error) {
-      if (retried || !(error instanceof Error) || !retryableAnswers.includes(error.message)) throw error;
+      if (retried || !(error instanceof Error) || !(error instanceof InvalidSpec) && !retryableAnswers.includes(error.message)) throw error;
       retried = true;
       await recordRetry(error.message);
       const guidance = error.message === invalidFiles

@@ -121,6 +121,7 @@ export interface Project {
   model_rules?: ModelRules;
   model_rules_small?: ModelRules;
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
+  standing_spec?: boolean;
   plan_critic?: boolean;
   approve_plans_automatically?: boolean;
   research_web?: boolean; research_budget?: Budget;
@@ -209,6 +210,7 @@ export interface Task {
     notes: string[]; incomplete: boolean; unchecked: string[]; own_screen: boolean; would_block: string[]; verdicts: Record<string, 'real' | 'false'> };
   escalation?: { rung: number; trigger: number; history: { at: string; reason: string; rule: ModelRule }[] };
   files?: string[];
+  spec?: { area: string; design?: string; replacements: Record<number, { before: string; criterion: string }> };
   areas?: Record<string, string[]>;
   overlap_ran?: string[];
   overlap?: { task: string; files: string[]; why?: string; since?: string; expected_minutes?: number };
@@ -220,7 +222,7 @@ export interface Task {
     checks?: { passed: string[]; failed?: { name: string; output: string }[] } };
   backlog?: boolean; backlog_ordered?: boolean; rank?: number; links?: string[];
   kind?: 'research' | 'batch';
-  batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; areas?: Task['areas']; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
+  batch?: { items: string[]; plans?: { spec?: Task['spec']; category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; areas?: Task['areas']; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
   approved_in_batch?: string;
   from_research?: string;
   deep_review?: ModelRule;
