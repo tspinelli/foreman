@@ -23,7 +23,7 @@ test('the web Try it card shows startup, the wait reason and the test copy link'
   assert.doesNotMatch(render(), /Checking availability|Install and launch|Load this task|Confirm the app/);
   Object.assign(task.trying, { queued: true, reason: 'The Mac is busy (critical memory pressure)' });
   assert.match(render(), /role="status">The Mac is busy \(critical memory pressure\)/);
-  Object.assign(task.trying, { queued: false, output: 'Local: http://localhost:4501/' });
+  Object.assign(task.trying, { queued: false, output: 'Backend URL: http://localhost:5000/api\n  Local:   http://localhost:4501/' });
   const row = render().split('<li data-key="target-Browser">')[1].split('</li>')[0];
   assert.match(row, />Running<\/span>/);
   assert.match(row, /Running at http:\/\/localhost:4501\//);

@@ -129,11 +129,20 @@ function trySteps(target, run) {
   ];
 }
 
+function testCopyAddress(output = "") {
+  const loopback = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s<>"']*)?(?=\s|$)/i;
+  for (const line of output.split("\n")) {
+    const page = line.match(/\b(?:Local|Client(?: URL)?|Dev[- ]server(?: URL)?):[ \t]*(https?:\/\/\S+)/i);
+    if (page && page[1].match(loopback)?.[0] === page[1]) return page[1];
+  }
+  return output.match(loopback)?.[0];
+}
+
 function targetRow(target, info, run, project, local, disabled, esc, startStyle) {
   const { name } = target;
   const active = !run?.android && !run?.devices && run?.target === name ? run : undefined;
   const web = active?.testCopy ?? info?.testCopy;
-  const address = web && active?.output?.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s<>"']*)?(?=\s|$)/i)?.[0];
+  const address = web && testCopyAddress(active?.output);
   const failed = active?.verification === "failed" || (Boolean(active?.exit) && active.step?.startsWith("Failed:"));
   let [label, tone] = statusWords[info?.status] || ["Checking availability", "quiet"];
   if (failed) [label, tone] = [active.verification === "failed" ? "Did not load" : "Failed", "bad"];
