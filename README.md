@@ -99,7 +99,7 @@ Configure the release command and any release checks in **Project settings**. Op
 
 Foreman runs the configured command in a separate release copy. It passes the notes file, branch and build number as `FOREMAN_NOTES`, `FOREMAN_BRANCH` and `FOREMAN_BUILD`. The command performs the project's build or upload. If it makes a version commit, Foreman pushes that commit. For a base-branch release, Foreman records the build against landed tasks whose commits are included and updates eligible Jira tickets.
 
-Set `release_notes_file` per project to keep the reviewed notes in the repository. Use a repository-relative JSON path. For base-branch builds, Foreman adds an entry with the build, date and notes, and includes it in the release command's version commit before pushing. This option requires a readable build number and a release command that commits the new build version.
+Set `release_notes_file` per project to keep the reviewed notes in the repository. Use a repository-relative JSON path. A hint below the notes box flags possible file paths or code names. Word pairs like `Country/Region` are fine, and the hint never blocks **Cut**. For base-branch builds, Foreman adds an entry with the build, date and notes, and includes it in the release command's version commit before pushing. This option requires a readable build number and a release command that commits the new build version.
 
 You can also cut a build from an open feature branch for testers. A feature build leaves the feature separate from the base and does not mark the stories as shipped on the base release.
 

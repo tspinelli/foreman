@@ -11,8 +11,8 @@ import { notesEntry, notesProblems } from "./release-notes-file.js";
 const duration = ms => `${Math.max(1, Math.round(ms / 60000))} min`;
 
 function repoNotesWarning(entry) {
-  const problems = notesProblems(entry.notes);
-  return problems.length ? `Reword these before Cut. They look like file or code names. ${problems.join(" ")}` : "";
+  return notesProblems(entry.notes).map(line =>
+    `This line may mention a file or code: "${line}". You can reword it or cut anyway.`).join(" ");
 }
 
 export const release = {
@@ -154,11 +154,11 @@ export const release = {
     const warning = entry ? repoNotesWarning(entry) : "";
     const notes = baseLive ? `<div><h3>Notes for testers</h3>
       ${s.notes ? `<p class="source-text">${esc(s.notes)}</p>` : `<p class="empty">${s.notes === "" ? "No tester notes were included." : "Tester notes are unavailable for this build."}</p>`}</div>` : `<div class="form" id="release-notes">
-      <div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(notesText)}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+      <div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(notesText)}</textarea><p class="hint">Handed to the release command as the notes for this build.</p>
+        ${entry ? `<p id="rel-notes-file-warning" class="hint source-text" role="status" ${warning ? "" : "hidden"}>${esc(warning)}</p>` : ""}</div>
         ${entry ? `<div><details class="adv" id="rel-notes-file" data-live open><summary>Saved to ${esc(notesFile)}${n ? ` for build ${esc(n)}` : ""}</summary>
           ${n ? `<pre class="log source-text"><code>${esc(JSON.stringify(entry, null, 2))}</code></pre>` : '<p class="hint">Foreman needs a build number before it can preview the entry.</p>'}
-          <p class="hint">Foreman adds this at the top of the file in the version commit. Headings, list marks, Jira keys and task ids are left out. Edit the notes above to change it.</p></details>
-          <p id="rel-notes-file-warning" class="hint" role="alert" ${warning ? "" : "hidden"}>${esc(warning)}</p></div>` : ""}
+          <p class="hint">Foreman adds this at the top of the file in the version commit. Headings, list marks, Jira keys and task ids are left out. Edit the notes above to change it.</p></details></div>` : ""}
         ${waiting.length ? `<div><button class="quiet" data-rewrite-notes ${this.drafting ? "disabled" : ""}>Rewrite the notes</button><p class="hint">An agent writes a short list of changes users will notice. Rewrite replaces what is in the box, including your edits.</p>
         ${this.drafting ? '<p class="hint" role="status">Writing notes for testers… You can edit the notes meanwhile. Your edits are kept.</p>' : ""}
         ${this.draftError ? `<p class="hint" role="alert">Couldn't write tester notes: ${esc(this.draftError)} ${this.edits.has(this.p) ? "Your edits are kept." : "The box shows the task titles instead."} Edit the notes or press Rewrite to try again.</p>` : ""}</div>` : ""}

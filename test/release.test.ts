@@ -9,6 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore, type Task } from '../src/core/index.ts';
 import { ReleaseManager, type ReleaseState } from '../src/worker/release.ts';
+import { noteLines, notesProblems } from '../src/ui/release-notes-file.js';
 import { appStoreRelease, releaseOutputStage, releaseProgress } from '../src/worker/release-stages.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
 import { Jira, adfMarkdown } from '../src/integrations/jira.ts';
@@ -174,23 +175,31 @@ test('repo release notes never create a separate commit when the command makes n
   assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), f.git(f.repo, 'rev-parse', 'main'));
 });
 
+test('repo release notes warn about paths and code but ignore ordinary word pairs', () => {
+  const productNotes = 'Photos load faster on iPhone, iPad, iOS, macOS and iCloud. Reports for eBird and iBird open faster.';
+  const country = 'Country/Region section has a clearer title and no longer shows an Under Construction banner.';
+  assert.deepEqual(notesProblems(noteLines(`${country} Choose iPhone/iPad and/or Mac. Check Country/Region. ${productNotes}`)), []);
+  const warnings = ['Fixed src/ui/app.js.', 'Updated releaseNotes.', 'Updated build_number.', 'Changed app.js.',
+    'Updated assets/logo.png.', 'Fixed images/icon.svg.', 'See assets.v2/logo.',
+    'See ./x.', 'See ~/y.', 'See /tmp.', 'See a/b/c.', 'See a\\b\\c.'];
+  assert.deepEqual(notesProblems(warnings), warnings);
+});
+
 test('repo release notes refuse code names at Cut but leave feature builds alone', async t => {
   const f = await repoNotesFixture(t, `test -z "\${FOREMAN_RELEASE_NOTES_FILE+x}" && ${bumpBuild}`);
-  const note = 'Updated src/app.js.';
-  const productNotes = 'Photos load faster on iPhone, iPad, iOS, macOS and iCloud. Reports for eBird and iBird open faster.';
-  for (const internalNote of [note, 'Updated releaseNotes.', 'Updated build_number.']) {
-    await assert.rejects(f.releases.start('trial', `${productNotes}\n- ${internalNote}`), {
-      status: 409,
-      message: `This note looks like it names a file or code, which users should not see: “${internalNote}”. Reword it in the notes box, then Cut again.`,
-    });
-  }
-  assert.equal(f.releases.alive, false);
+  const note = 'Fixed src/ui/app.js.';
   const { branch } = await createFeature(f.store, await f.store.getProject('trial'), 'Feature without repo notes');
   await f.releases.start('trial', note, branch);
   await f.wait();
   const state = (await f.releases.view('trial')).feature_state!;
   assert.equal(state.ok, true, state.result ?? 'Release failed');
   await assert.rejects(stat(join(dirname(f.copy), '_feature-release', repoNotesPath)), { code: 'ENOENT' });
+
+  await f.store.saveProject({ release: bumpBuild }, 'trial');
+  await f.releases.start('trial', note);
+  const base = await f.wait();
+  assert.equal(base.ok, true, base.result ?? 'Release failed');
+  assert.deepEqual(JSON.parse(await readFile(join(f.copy, repoNotesPath), 'utf8'))[0].notes, [note]);
 });
 
 test('release refuses a copy pointing at the owner checkout before resetting it', async t => {

@@ -1,6 +1,8 @@
 const marker = /^(?:[-*]|\d+\.)(?:\s+|$)|^•\s*/;
 const reference = /\b(?:[A-Z][A-Z0-9_]*-\d+|[a-z][a-z0-9]*-\d{4,})\b/g;
-const internal = /[/\\`]|\b[\w.-]+\.(?:[cm]?[jt]sx?|jsonc?|ya?ml|toml|ini|conf|config|cfg|env|xml|plist|pbxproj|sh|bash|zsh|py|rb|go|rs|swift|sql|html|css|vue|php|java|kt|c|cpp|h|lock|md|txt)\b/i;
+const pathStart = /(?:^|[\s("'\[])(?:\.{1,2}|~|[A-Za-z]:)?[/\\][\w.-]/;
+const pathParts = /[\w.-]+(?:[/\\][\w.-]+)+/g;
+const internal = /`|\b[\w.-]+\.(?:[cm]?[jt]sx?|jsonc?|ya?ml|toml|ini|conf|config|cfg|env|xml|plist|pbxproj|sh|bash|zsh|py|rb|go|rs|swift|sql|html|css|vue|php|java|kt|c|cpp|h|lock|md|txt)\b/i;
 const identifier = /\b(?!(?:iPhone|iPad|iOS|macOS|iCloud|eBird|iBird)\b)(?:[a-zA-Z]\w*_[a-zA-Z0-9]+|[a-z][a-z0-9]*[A-Z]\w*)\b/;
 
 export function noteLines(text) {
@@ -26,7 +28,8 @@ export function noteLines(text) {
 }
 
 export function notesProblems(lines) {
-  return lines.filter(line => internal.test(line) || identifier.test(line));
+  return lines.filter(line => internal.test(line) || identifier.test(line) || pathStart.test(line) ||
+    line.match(pathParts)?.some(path => /\.\w/.test(path) || (path.split(/[/\\]/).length >= 3 && /[a-z]/.test(path))));
 }
 
 export function notesEntry(build, text, now = new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {

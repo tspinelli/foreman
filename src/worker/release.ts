@@ -26,7 +26,7 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { jobScope, trackJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
-import { noteLines, notesEntry, notesProblems } from '../ui/release-notes-file.js';
+import { notesEntry } from '../ui/release-notes-file.js';
 import { commitNotesFile, readNotesFile, writeNotesFile } from './release-notes-file.ts';
 
 interface EarlierBuild { build: string; at: string; tasks: string[] }
@@ -324,8 +324,6 @@ export class ReleaseManager {
       throw new ForemanError('Choose an unfinished feature branch.', 409);
     }
     const notesPath = feature || android ? undefined : project.release_notes_file;
-    const problem = notesPath && notesProblems(noteLines(notes))[0];
-    if (problem) throw new ForemanError(`This note looks like it names a file or code, which users should not see: “${problem}”. Reword it in the notes box, then Cut again.`, 409);
     const records = android ? this.#android : feature ? this.#feature : this.#state;
     const last = records.get(id);
     if (last?.unpushed && (last.ok || android)) throw new ForemanError(`Build ${last.build}'s version commit is not on ${feature ? last.branch : project.base} yet. Push it first (Push it now on the Release page).`, 409);
