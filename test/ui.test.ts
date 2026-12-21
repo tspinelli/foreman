@@ -30,7 +30,7 @@ import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections,
 import { contextNotes } from '../src/ui/context-notes.js';
 import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
 import { needsRow, snoozed } from "../src/ui/needs-row.js";
-import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, when } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, tryWaitLink, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
 import { boardNotices } from '../src/ui/notice-row.js';
@@ -1196,7 +1196,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { boardNotices, compactStageRail, deepReviewLabel, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
+  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { boardNotices, compactStageRail, deepReviewLabel, tryWaitLink, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
 }
 
 test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
@@ -1335,6 +1335,8 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
       { ...task, id: 'demo-5', title: 'Finish checks', stages: [{ ...stages[2], label: 'Tests, less than a minute left', remaining_ms: 30000 }] }],
   };
   const html = boardSections(overview, deps, now);
+  const blocked = { ...task, stages: [{ ...stages[2], waiting_reason: 'Waiting for the test copy for db-0112 to stop.' }] };
+  assert.match(boardSections({ ...overview, running: [blocked] }, deps, now), /href="\/t\/db-0112#try-it">Open test copy controls<\/a>/);
   const [needed, moving] = ['needs-you', 'now'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
   assert.ok(html.indexOf(needed) < html.indexOf(moving));
   assert.match(needed, /href="\/p\/Demo"><span class="pdot"><\/span>Demo<\/a> <span class="hint">4<\/span>[\s\S]*Review first[\s\S]*Waiting 30 min[\s\S]*Review later[\s\S]*Review flagged[\s\S]*Review stage-wait[\s\S]*href="\/p\/Other%20project"><span class="pdot"><\/span>Other project<\/a> <span class="hint">2<\/span>[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*Review a skill/);

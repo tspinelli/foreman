@@ -42,6 +42,8 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
     if (/^Waiting for (a free core|free memory)|free heavy slot/i.test(reason ?? '')) {
       const running = jobs.filter(job => !job.waiting && job.task !== task.id);
       const job = running.find(job => ['test', 'typecheck', 'build'].includes(job.kind)) ?? running[0];
+      if (job?.task && byId.get(job.task)?.trying?.running && ['build', 'try'].includes(job.kind))
+        return 'Waiting for the test copy for ' + job.task + ' to stop.';
       if (job) {
         const what = ['test', 'typecheck'].includes(job.kind) ? 'a check' : 'a ' + job.kind + ' job';
         return 'Waiting for a free heavy slot: ' + what + (job.task ? ' for ' + named(job.task) : ' (' + job.label + ')') + ' is running.';
@@ -59,6 +61,7 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
       }
       const holder = jobs.find(job => reason.endsWith(' is in use by ' + job.id));
       if (holder) return 'Waiting for ' + (holder.task ? named(holder.task) : holder.label) + ' to finish using the shared resource.';
+      if (reason.startsWith('Waiting for the test copy for ')) return reason;
       return reason.replace(/\b[\w-]+-\d{4,}\b/g, named);
     }
     return 'Starts within the next few seconds.';

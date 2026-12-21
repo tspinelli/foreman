@@ -63,6 +63,22 @@ test('landing tests and heavy jobs wait for each other by name while owner Try i
   await (await nextBuild.ready)();
 });
 
+test('a task check names the running test copy holding its build folder', async t => {
+  const { store } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 16 }));
+  const signal = AbortSignal.timeout(5000);
+  const options = { shadow: { store, project: 'trial', kind: 'build' as const }, resource: 'build-folder' };
+  const release = await acquireBuildSlot('trial-0112', signal, undefined, { ...options, kind: 'try-owner' });
+  const wait = Promise.withResolvers<string>();
+  const check = queueBuild('trial-0113', signal, undefined, { ...options, kind: 'task-check', onWait: wait.resolve });
+  try {
+    assert.equal(await Promise.race([wait.promise, check.ready]), 'Waiting for the test copy for trial-0112 to stop.');
+  } finally {
+    await release();
+    await (await check.ready)();
+  }
+});
+
 test('landing checks wait for Tests gates and each other across boards', async t => {
   const { store } = await fixture(t);
   const { store: otherBoard } = await fixture(t);

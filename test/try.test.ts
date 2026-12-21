@@ -337,6 +337,7 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   const second = await json(`/api/tasks/${tasks[1].id}/try`, 'POST', { target: 'phone' });
   const third = await json(`/api/tasks/${tasks[2].id}/try`, 'POST', { target: 'phone' });
   assert.ok(first.data.task.trying.running);
+  assert.equal((await json(`/api/tasks/${tasks[0].id}/try`)).data.run.running, true);
   assert.equal(second.data.task.trying.queued, true);
   assert.match(second.data.task.trying.reason, new RegExp(tasks[0].id));
   assert.equal(third.data.task.trying.queued, true);

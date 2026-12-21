@@ -186,6 +186,18 @@ test('locked devices stay pickable, recheck faster on screen and explain install
 
 const helpers = { esc: String, webLinks, folderPath: String, pending: false };
 
+test('Try develop shows Open and Stop from the task try status', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const task = { id: 'trial-0112', state: 'ready', feature_work: { action: 'try', branch: 'develop' } };
+  const project = { try: [{ name: 'Browser' }] };
+  const run = { target: 'Browser', running: true, testCopy: true, output: 'http://localhost:4501/' };
+  const painted = Promise.withResolvers<void>();
+  loadTryTargets(task, project, { api: async () => ({ targets: [], run }), paint: painted.resolve });
+  await painted.promise;
+  const html = tryHtml(task, project, helpers);
+  assert.match(html, /href="http:\/\/localhost:4501\/"[^>]*>Open<\/a><button[^>]*data-try-stop/);
+});
+
 test('one target has one row and shared check instructions preserve the original ticks', async () => {
   const lead = 'On your screen: On a test copy (Try it): ';
   const task = { id: 'single-row', state: 'ready', check_steps: [lead + 'open it.', lead + 'read it.'] };

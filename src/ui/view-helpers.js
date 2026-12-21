@@ -1,5 +1,10 @@
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+export function tryWaitLink(line) {
+  const id = /^Waiting for the test copy for ([a-z0-9-]+-\d+) to stop\./i.exec(line)?.[1];
+  return id ? ` <a href="/t/${id}#try-it">Open test copy controls</a>` : "";
+}
+
 function folderPath(path, { terminal = true } = {}) {
   const value = esc(path);
   return `<span class="prose actions flush"><code class="file">${value}</code>

@@ -1,7 +1,7 @@
 import { actionArea, ownerTurn, sizeActionBar, skippedLocalUpdate, turnCopy } from "./action-area.js";
 import { picturesStep, picturesTask, taskStop } from "./page-task-stop.js";
 import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
-import { api, md, friendlyTime } from "./view-helpers.js";
+import { api, md, friendlyTime, tryWaitLink } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
 
 import { hasTryTarget } from "./page-try.js";
@@ -156,7 +156,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
   const batch = stage.name === "Ship" && task.batch_activity;
   const watchStyle = /<(?:button|a)\b[^>]* class="(?:primary|btn board-primary)"/.test(controls) ? "quiet" : "primary";
   return `<div class="head-row"><h2>${heading}</h2>${live ? `<button type="button" class="${watchStyle}" data-task-open="console-detail">Watch the agent</button>` : ""}</div>
-    <p class="stage-live"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}</span></p>
+    <p class="stage-live"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}${tryWaitLink(batch || activity || fallback)}</span></p>
     <div class="stage-timing sec-head hint"${tick} data-key="stage-timing-${esc(task.id)}">${timing}</div>
     <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
 }
@@ -234,7 +234,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
           ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
           ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
-          ${!(decisionTurn && activeStop) && (showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
+          ${!(decisionTurn && activeStop) && (showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}${tryWaitLink(explanation)}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
           ${stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
@@ -396,6 +396,7 @@ export function taskTop(page, {
       actions: tryLink + mergeLink + acts, more,
     }) + howTo : skipped ? actionArea({ title: "Your local branch was not updated",
       why: skipped.text.replace(/ Pull when ready\.$/, " Pull it in your own folder when you are ready.") }) + howTo : ""}
+    ${turn ? "" : tryArea}
     ${mergeReview}
     ${taskBrief(request, latest, t.id, { esc, clock })}
     ${details}`;

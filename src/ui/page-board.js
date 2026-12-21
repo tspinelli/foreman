@@ -3,7 +3,7 @@ import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, boardStopAdvice, paintNav, finishedRow, bind, go } from "./app.js";
 import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
 import { needsRow, snoozed } from "./needs-row.js";
-import { api, esc, section, deepReviewLabel } from "./view-helpers.js";
+import { api, esc, section, deepReviewLabel, tryWaitLink } from "./view-helpers.js";
 import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
@@ -240,7 +240,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
     const elapsed = stage?.state === "in progress" && Number.isFinite(stage.working_ms) && !stage.waiting_reason
       ? `<span class="hint" data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "";
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
-      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>
+      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>${tryWaitLink(label)}
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
   const notices = boardNotices(o.task_notices || [], now);

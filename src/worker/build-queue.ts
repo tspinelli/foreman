@@ -329,7 +329,9 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const heavy = job.landingTests && state.holders.find(other => other.heavy);
         const landing = !ownerTry && kind(job) !== 'release' && job.heavy
           && state.holders.find(other => other.landingTests);
-        const conflict = heavy ? `Waiting for ${heavy.heavy} to finish.`
+        const tryHolder = !ownerTry && [heavy, holder].find(other => other && kind(other) === 'try-owner');
+        const conflict = tryHolder ? `Waiting for the test copy for ${tryHolder.id} to stop.`
+          : heavy ? `Waiting for ${heavy.heavy} to finish.`
           : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : undefined;
         const request = ownerStarting();
         scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : conflict ?? (holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined));

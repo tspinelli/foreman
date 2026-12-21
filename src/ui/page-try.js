@@ -26,15 +26,16 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
   const local = session(task.id);
   const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try, task.trying?.android && task.trying.running]);
   if (!reload && local.key === key) return;
-  const previous = JSON.stringify([local.targets, local.copy, local.statusError]);
+  const previous = JSON.stringify([local.targets, local.copy, local.run, local.statusError]);
   clearTimeout(local.deviceRefresh);
   const request = { recheck: Boolean(reload) };
   local.key = key;
   local.loading = request;
-  void api(`/api/tasks/${encodeURIComponent(task.id)}/try${reload ? "?recheck=1" : ""}`).then(({ targets, copy }) => {
+  void api(`/api/tasks/${encodeURIComponent(task.id)}/try${reload ? "?recheck=1" : ""}`).then(({ targets, copy, run }) => {
     if (local.loading === request) {
       local.targets = targets;
       local.copy = copy;
+      local.run = run;
       delete local.statusError;
       const phones = targets.find(target => target.android && !target.phoneReason)?.phones || [];
       for (const serial of local.phones) if (!phones.some(phone => phone.serial === serial && phone.state === "device")) local.phones.delete(serial);
@@ -65,7 +66,7 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
       };
       local.deviceRefresh = setTimeout(refresh, delay);
     }
-    if (reload || previous !== JSON.stringify([local.targets, local.copy, local.statusError])) paint();
+    if (reload || previous !== JSON.stringify([local.targets, local.copy, local.run, local.statusError])) paint();
   });
   if (reload) paint();
 }
@@ -261,7 +262,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
 export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   if (!visible(task)) return "";
   const local = session(task.id);
-  const id = esc(task.id), run = local.install && task.trying?.since === local.install.previous ? local.install : task.trying;
+  const id = esc(task.id), run = local.install && task.trying?.since === local.install.previous ? local.install : task.trying?.target ? task.trying : local.run ?? task.trying;
   const targets = (project?.try || []).filter(t => !t.full?.includes("{device}"));
   const statuses = new Map((local.targets || []).filter(t => !t.device && !t.android).map(target => [target.name, target]));
   const disabled = local.busy || pending ? "disabled" : "";
@@ -359,7 +360,10 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body })
       .then(({ task: updated }) => {
         if (refresh) go("/t/" + encodeURIComponent(updated.id));
-        else if ((body.devices || android) && current.data?.task === task) task.trying = updated.trying;
+        else if (updated && current.data?.task === task) {
+          task.trying = updated.trying;
+          local.run = updated.trying;
+        }
       })
       .catch(error => {
         local[install ? "installError" : "error"] = error.message || "Try it could not start. Try again.";

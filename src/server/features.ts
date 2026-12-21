@@ -165,7 +165,7 @@ export async function taskTry(store: ForemanStore, trying: TryManager, id: strin
   const task = await store.getTask(id), project = await store.getProject(task.project);
   if (action === 'refresh') return refreshTryCopy(store, project, task);
   const [targets, copy] = await Promise.all([trying.targets(id, recheck), tryCopyState(project, task)]);
-  return { targets, copy };
+  return { targets, copy, run: (await store.getTask(id)).trying };
 }
 
 async function taskLaunchTargets(project: Project, task: Task) {

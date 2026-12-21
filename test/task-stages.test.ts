@@ -88,6 +88,16 @@ test('an inbox card and its page name the landing task and its current activity'
   assert.equal((await view.detail(task)).staged.stages[0].waiting_reason, expected);
 });
 
+test('a capacity wait identifies the running Try it copy', async () => {
+  const other = { ...task, id: 'trial-0112', trying: { running: true } };
+  const store = { getProject: async () => project, listTaskSummaries: async () => [task, other],
+    readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
+  watchAdmission(store, 'a build for ' + other.id, other.project, 'build', () => {})('start', 'Running');
+  watchAdmission(store, 'Task ' + task.id, task.project, 'plan', () => {})('wait', 'needs 2 cores, 0 free');
+  const detail = await new TaskStages(store, () => false).detail(task);
+  assert.equal(detail.staged.stages[0].waiting_reason, 'Waiting for the test copy for trial-0112 to stop.');
+});
+
 test('a capacity wait names the running check and clears when the waiting task starts', async () => {
   const other = { ...task, id: 'trial-0002', title: 'Update search' };
   const store = { getProject: async () => project, listTaskSummaries: async () => [task, other],

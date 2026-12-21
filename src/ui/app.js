@@ -13,7 +13,7 @@ import { paintMachineMeter } from "./machine-meter.js";
 import { planRiskActions, planApprovalActions } from "./page-plan-approval.js";
 import { retryNote, stopActions, stopAdvice } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
-import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
+import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, tryWaitLink } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule, researchModule, tryPage;
 
@@ -1850,7 +1850,7 @@ function connect() {
       const { id, text, wait_kind } = JSON.parse(e.data); if (wait_kind) store.waiting.add(id); else store.waiting.delete(id); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line);
       queuePaint("activity:" + id, () => {
         const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
-        if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id) || node.dataset.fallback || "")));
+        if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id) || node.dataset.fallback || "") + tryWaitLink(store.activity.get(id) || node.dataset.fallback)));
         else if (current === views.home && store.overview.running.some(task => task.id === id) || current === views.task && current.id === id && store.activity.get(id)) current.paint();
       });
     } catch {}
