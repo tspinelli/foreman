@@ -96,6 +96,11 @@ function landingDoc(project: Project, file: string) {
       (project.docs_folders ?? []).some(folder => path.startsWith(folder + '/'))));
 }
 
+export function sharedFileCanHold(project: Project, file: string) {
+  return !landingDoc(project, file) &&
+    !(project.subdir && landingDoc(project, join(project.subdir, file)));
+}
+
 export async function revertLandingProblem(store: ForemanStore, reverts: NonNullable<Task['reverts']>) {
   const original = await store.getTask(reverts.task);
   if (original.build && original.feature_work?.action !== 'finish' || original.undone || original.landed_commit !== reverts.commit) {

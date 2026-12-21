@@ -13,10 +13,13 @@ test('shared builds wait for an active or earlier task until the overlap clears'
   const { store } = await fixture(t);
   const created = await store.createTask('trial', { title: 'Edit styles', request: '' });
   const file = 'src/ui/styles.css', lock = 'ios/Podfile.lock';
-  const task = await store.updateTask(created.id, task => ({ ...task, state: 'queued', backlog: false, files: [file, lock] }));
+  const docs = ['README.md', 'docs/guide.md'];
+  const task = await store.updateTask(created.id, task => ({ ...task, state: 'queued', backlog: false, files: [file, lock, ...docs] }));
   const other: Task = { ...task, id: 'trial-9999', state: 'running' };
   const wait = `Waiting for ${other.id}: both change ${file}.`;
   const hold = (task: Task, blockers: Task[], earlier: Task[] = []) => buildHold(store, task, blockers, earlier, new Map(), () => {});
+  assert.equal(await hold(task, [{ ...other, files: docs }]), undefined);
+  assert.equal((await store.getTask(task.id)).overlap, undefined);
   assert.equal(await hold(task, [other]), wait);
   const waiting = await store.getTask(task.id);
   assert.deepEqual(waiting.overlap?.files, [file]);
@@ -25,7 +28,7 @@ test('shared builds wait for an active or earlier task until the overlap clears'
   assert.equal(await hold(waiting, [], [{ ...other, state: 'queued' }]), wait);
   const report = { plain_words: 'Changed styles.', file_reasons: [{ file, reason: 'Style change' }] };
   assert.equal(await hold(waiting, [{ ...other, state: 'checking', files: [], change_report: report }]), wait);
-  assert.deepEqual(Object.entries(hotFiles(task, [task, other, { ...other, state: 'done' }])), [[file, [other.id]]]);
+  assert.deepEqual(Object.entries(hotFiles(task, [task, other, { ...other, state: 'done' }])), [[file, [other.id]], ...docs.map(doc => [doc, [other.id]])]);
   assert.equal(await hold(waiting, [{ ...other, state: 'done' }]), undefined);
   assert.equal((await store.getTask(task.id)).overlap, undefined);
   assert.deepEqual((await store.readEvents(task.id)).filter(e => e.type.startsWith('overlap-')).map(e => e.type), ['overlap-wait', 'overlap-clear']);

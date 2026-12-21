@@ -2466,6 +2466,13 @@ test('plan approval shows steps, expected files, testing notes and separate foll
   assert.match(html, /Plan ready for your approval[\s\S]*Approving starts Build, about 40 min\.[\s\S]*How to test it yourself[\s\S]*<h2>The plan/);
   assert.deepEqual(planApprovalActions(false).map(a => a.label), ['Approve and start', 'Approve, start later', 'Ask for changes', 'Cancel this task']);
 
+  const overlaps = planApproval({ ...task, files: ['README.md', 'ios/Map.swift'] }, {
+    hot_files: { 'README.md': ['trial-1'], 'ios/Map.swift': ['trial-2'] },
+    wait_files: ['ios/Map.swift'],
+  }, services);
+  assert.match(overlaps, /<code>README\.md<\/code>\s*<p class="hint">Also changed by trial-1\.<\/p>/);
+  assert.match(overlaps, /<code>ios\/Map\.swift<\/code>\s*<p class="hint">Also changed by trial-2\.[^<]*Choose Start anyway/);
+
   const noNotes = planApproval({ ...task, plan: '## Steps\n\n1. Update the legend.\n\n## Testing notes\n\n## Left out\n' }, {}, services);
   assert.match(noNotes, /no special testing requirements/);
   assert.doesNotMatch(noNotes, /Affects testing|Create follow-up task/);

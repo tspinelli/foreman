@@ -48,6 +48,7 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls, mo
   const omitted = items("Left out");
   const files = t.files || [];
   const hot = new Map(Object.entries(meta?.hot_files || {}));
+  const waitFiles = new Set(meta?.wait_files || []);
   const shared = files.filter(file => hot.has(file)).length;
   const later = (t.stages || []).filter(stage => stage.name !== "Plan" && stage.state === "not started" && stage.name !== "You");
   const estimate = later.length > 0 && later.every(stage => stage.expected_ms != null)
@@ -71,7 +72,7 @@ export function planApproval(t, meta, { esc, md, duration, actions, controls, mo
         : t.plan?.trim() ? `<details class="adv"><summary>Read the saved plan</summary><div class="prose">${md(t.plan)}</div></details>` : '<p class="empty">There is no saved plan to read.</p>'}
       <details class="adv"><summary>Expected files (${files.length}${shared ? `, ${shared} also changed by another open task` : ""})</summary>
         ${files.length ? `<ul class="rows">${files.map(file => `<li><div class="sub"><code>${esc(file)}</code>
-          ${hot.has(file) ? `<p class="hint">Also changed by ${esc(hot.get(file).join(", "))}. If another build on the same branch is using this file, this task waits. Choose Start anyway to skip the wait.</p>` : ""}</div></li>`).join("")}</ul>` : '<p class="empty">The planner listed no files.</p>'}
+          ${hot.has(file) ? `<p class="hint">Also changed by ${esc(hot.get(file).join(", "))}.${waitFiles.has(file) ? " If another build on the same branch is using this file, this task waits. Choose Start anyway to skip the wait." : ""}</p>` : ""}</div></li>`).join("")}</ul>` : '<p class="empty">The planner listed no files.</p>'}
       </details>
       <details class="adv"><summary>Left out on purpose (${omitted.length})</summary>
         ${omitted.length ? `<p class="hint">Save an item as a separate backlog task to work on it later.</p>
