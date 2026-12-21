@@ -70,7 +70,7 @@ import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
 import { estimatePlanRisk, planCheckNeeded, planHasApprovalConcerns, planRiskForDiff } from './review-risk.ts';
-import { allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
+import { allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, highRiskCodexReview, modelRule } from './config.ts';
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
@@ -1263,6 +1263,7 @@ export class Worker {
     let preferred = rule;
     const reviewing = judging || step === 'review' || step === 'security';
     const availability = await routingState(this.store, settings, rule, reviewing);
+    let requiredReview: ReturnType<typeof highRiskCodexReview>;
     const independentSecurity = step === 'security' && task.review_risk?.level === 'high';
     let author: Pick<RunReceipt, 'agent' | 'model'> | undefined;
     if (step === 'arbiter') {
@@ -1282,9 +1283,19 @@ export class Worker {
         if (state.problem) throw new Error('High-risk security review needs the other provider. ' + state.why + ' Make it available, then choose Try again.');
       }
       const catalog = await modelCatalog(this.store, false, true);
+      requiredReview = highRiskCodexReview(task, step, author, rule, catalog);
+      if (requiredReview) {
+        const state = availability[requiredReview.agent];
+        if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
+          return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.why }, false);
+        if (state.problem === 'auth' && state.since !== undefined && Date.now() < state.since + this.#authGraceMs)
+          return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.since + this.#authGraceMs, why: state.why }, false);
+        if (!state.on || state.problem) throw new Error('High-risk review needs ' + providerName(requiredReview.agent) + '. ' + state.why + ' Make it available, then choose Try again.');
+      }
       preferred = availability[rule.agent].problem ? rule : reviewRule(rule, author.agent);
       const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog, category) : reviewRule(rule, author, availability, catalog);
-      rule = review;
+      rule = requiredReview ?? review;
+      if (requiredReview) preferred = requiredReview;
       if (!optional && availability[preferred.agent].problem === 'auth') {
         const signIn = usableRule(settings, project, configuredStep, task.size, preferred, availability, Date.now(), this.#authGraceMs);
         if ('wait' in signIn) return this.#waitForProvider(ctx, preferred.agent, availability, signIn, false);
@@ -1327,13 +1338,13 @@ export class Worker {
     }
     const block = availability[rule.agent];
     if (ctx.teamTurn && (block.problem || block.atCapacity)) withdrawTeamTurn(ctx);
-    const capacity = !ctx.teamTurn && !independentSecurity ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
+    const capacity = !ctx.teamTurn && !independentSecurity && !requiredReview ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
     if (capacity && 'stuck' in capacity) throw new Error(capacity.stuck);
     const choice: ReturnType<typeof usableRule> = capacity ?? (paired ? pairedResearchChoice(rule, block)
       : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs));
     if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
-    const selected = capacity?.use ?? (choice.why ? fallbackRule(settings, project, configuredStep, task.size, rule, category) : choice.use);
+    const selected = requiredReview ?? capacity?.use ?? (choice.why ? fallbackRule(settings, project, configuredStep, task.size, rule, category) : choice.use);
     const unavailable = choice.why ? rule : reviewing && preferred.agent !== choice.use.agent && availability[preferred.agent].problem ? preferred : undefined;
     if (capacity) await this.#event(ctx.id, 'allowance-fallback', capacity.why);
     else if (unavailable) {
@@ -1349,8 +1360,8 @@ export class Worker {
     }
     rule = step === 'review' && task.review_risk?.level === 'low'
       ? { ...selected, model: selected.agent === 'claude' ? 'haiku' : 'gpt-6-luna', effort: 'low' } : selected;
-    const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
-      : rule.model !== author.model ? 'other-model' : 'fresh-session';
+    const independence = requiredReview?.independence ?? (!author ? undefined : rule.agent !== author.agent ? 'other-provider'
+      : rule.model !== author.model ? 'other-model' : 'fresh-session');
     const other = rule.agent === 'claude' ? 'codex' : 'claude';
     const otherProblem = availability[other].problem;
     const pauseDetail = !independence || independence === 'other-provider' ? undefined
@@ -1366,10 +1377,10 @@ export class Worker {
     const promptTask = step === 'review' || step === 'security' ? { ...task, base: await taskForkPoint(project, task, ctx.controller.signal) } : task;
     if (independence === 'fresh-session') {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
-      else extra = await fittedDiff(this.#reviewHost(), ctx, project, promptTask, step, extraRead);
+      else if (!requiredReview) extra = await fittedDiff(this.#reviewHost(), ctx, project, promptTask, step, extraRead);
     }
     const filesOnly = ctx.teamTurn && !ctx.teamTurn.opinion;
-    let prompt = await promptFor(this.store, filesOnly ? { ...project, research_web: false } : project, promptTask, step, extra, extraRead, context_bytes, independence, ctx.controller.signal);
+    let prompt = await promptFor(this.store, filesOnly ? { ...project, research_web: false } : project, promptTask, step, extra, extraRead, context_bytes, independence, ctx.controller.signal, Boolean(requiredReview));
     if (continuation && independence !== 'fresh-session') {
       prompt += `\nConversation history:\n${(await this.store.chatConversation('task', ctx.id)).messages.map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
@@ -1405,7 +1416,9 @@ export class Worker {
         }
         else {
           const notes = await selectNotes(this.store, project, 'named', step === 'critic' ? { ...task, plan: extra } : task);
-          if (notes.length || step === 'review' && task.snapshot_update?.files?.length) await prepareTaskContext(this.store, project, task, task.worktree, notes);
+          const includeAttachments = Boolean(requiredReview && task.attachments.length);
+          if (includeAttachments || notes.length || step === 'review' && task.snapshot_update?.files?.length)
+            await prepareTaskContext(this.store, project, task, task.worktree, notes, includeAttachments);
         }
       }
       if (step === 'review' && task.snapshot_update?.files?.length) {
@@ -1441,7 +1454,8 @@ export class Worker {
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
         ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(reportRuns(task, receipts), rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: ctx.teamTurn || probes ? turn.web : undefined, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
-        ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
+        ...(reask?.session && !requiredReview ? { sessionId: reask.session, prompt: reask.text }
+          : reask && requiredReview ? { prompt: prompt + reask.text } : {}),
         ...(codexResumable ? { codexResumable: true, sessionId: fixSession } : {}),
         ...(fixSession ? { prompt: codexFixPrompt(extra) } : {}),
         ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),

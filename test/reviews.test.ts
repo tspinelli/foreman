@@ -1,8 +1,10 @@
+import { highRiskCodexReview } from '../src/worker/config.ts';
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ReviewRecord, RunReceipt, Task } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
-import { findingOutcomes, reviewReport, reviewSamples } from '../src/server/reviews.ts';
+import { findingOutcomes, reviewReport, reviewSamples, reviewerUpholdShares } from '../src/server/reviews.ts';
 import { fixture } from './context-fixture.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
 import { readFile } from 'node:fs/promises';
@@ -93,6 +95,8 @@ test('marking one finding wrong after two fix attempts saves one lesson and retr
   await store.appendReview(task.id, original);
   const result = { summary: 'Earlier code', how_to_test: '', check_steps: ['Open the task.'], watch_for: [], learned: [] };
   await store.updateTask(task.id, current => ({ ...current,
+    review_risk: { level: 'high', reason: 'Sensitive change' },
+    review_outcomes: { two: { agent: original.agent, model: original.model, outcome: 'upheld' } },
     worker: { epoch: 'old', tokens: 0, spent_ms: 0, result },
     gates: [{ ...identity, key: 'security', name: 'Security', why: '', status: 'failed', detail: 'Two findings', rounds: 2 }] }));
   assert.ok((await store.transition(task.id, 'stuck', 'Security still fails after two fix attempts: Two findings.')).ok);
@@ -111,9 +115,47 @@ test('marking one finding wrong after two fix attempts saves one lesson and retr
   assert.equal(retry.data.task.state, 'queued');
   assert.deepEqual(retry.data.task.worker?.result, result);
   assert.equal(retry.data.task.gates[0].rounds, 2);
+  assert.equal(retry.data.task.review_outcomes.one.outcome, 'upheld');
+  assert.equal(retry.data.task.review_outcomes.two.outcome, 'waived');
+  assert.deepEqual(reviewerUpholdShares([retry.data.task]),
+    [{ agent: 'codex', model: 'model-a', upheld: 1, decided: 2, share: 0.5 }]);
   const lessonsFile = await store.path('projects', task.project, 'lessons.jsonl');
   const lessons = (await readFile(lessonsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(lessons.filter(lesson => lesson.kind === 'review-overruled').map(({ t, ...lesson }) => lesson), [
     { kind: 'review-overruled', task: task.id, key: 'two', step: 'security', gate: 'security', model: 'model-a', effort: 'high', finding: 'Second finding' },
   ]);
+});
+
+test('high-risk Codex review pairs a fresh top-ranked model with Claude and counts owner decisions once', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'High-risk review', request: '' });
+  const risk = { level: 'high', reason: 'Sensitive change' } as const;
+  const author = { agent: 'codex', model: 'gpt-6-luna' } as const;
+  const catalog = { claude: [], codex: ['gpt-6.1-sol', author.model].map(id => ({ id, name: id, about: '' })) };
+  const high = { ...task, review_risk: risk };
+  assert.deepEqual(highRiskCodexReview(high, 'review', author, author, catalog),
+    { agent: 'codex', model: 'gpt-6.1-sol', independence: 'fresh-session' });
+  assert.equal(highRiskCodexReview(high, 'security', author, author, catalog)?.agent, 'claude');
+  assert.equal(highRiskCodexReview({ ...high, review_risk: { ...risk, level: 'normal' } }, 'review', author, author, catalog), undefined);
+
+  const record: ReviewRecord = {
+    id: 'review-1', step: 'review', gate: 'review', round: 1, at: new Date().toISOString(),
+    ...author, effort: 'high', commit: 'abc', content_hash: 'diff', context_hash: 'ctx',
+    result: 'failed', findings: [{ id: 'first', text: 'Keep this' }, { id: 'second', text: 'Waive this' }], notes: [],
+    classified: { blocking: [{ id: 'keep', text: 'Keep this', priority: 'P1' }, { id: 'waive', text: 'Waive this', priority: 'P2' }], notes: [] },
+  };
+  await store.appendReview(task.id, record);
+  await store.appendReview(task.id, { ...record, id: 'reused', reused_from: record.id,
+    findings: record.findings.map(f => ({ ...f, id: 'reused-' + f.id, same_as: f.id })) });
+  await store.updateTask(task.id, current => ({ ...current, review_risk: risk, state: 'decision',
+    decision: { gate: 'review', headline: 'Review blocked', report: 'Two findings',
+      choices: [{ label: 'Fix only the P1s', effect: 'Keep the first finding', block_only: 'P1' },
+        { label: 'Try again with a different approach', effect: 'Fix both findings' }] },
+    gates: [{ key: 'review', name: 'Review', status: 'failed', rounds: 2, why: '', detail: '',
+      commit: record.commit, context_hash: record.context_hash }] }));
+  const result = await store.transition(task.id, 'choose', 'Fix only the P1s');
+  assert.ok(result.ok);
+  const saved = await store.getTask(task.id);
+  assert.deepEqual(Object.keys(saved.review_outcomes ?? {}), ['first', 'second']);
+  assert.deepEqual(reviewerUpholdShares([saved]), [{ ...author, upheld: 1, decided: 2, share: 0.5 }]);
 });

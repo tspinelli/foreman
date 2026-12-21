@@ -37,6 +37,15 @@ export function reviewRule(rule: ModelRule, ...inputs: [Agent] | [ModelRule, Rev
   return { ...rule, agent: author.agent, model: model ?? author.model, independence: model ? 'other-model' : 'fresh-session' };
 }
 
+export function highRiskCodexReview(task: Task, step: string, author: ModelRule, rule: ModelRule, catalog: ModelCatalog): IndependentRule | undefined {
+  if (task.review_risk?.level !== 'high' || author.agent !== 'codex') return;
+  if (step === 'security') return { ...alternateRule(rule, author.agent), independence: 'other-provider' };
+  if (step === 'review' && !task.kind) {
+    return { ...rule, agent: 'codex', model: retryModels(catalog, 'codex').at(-1) ?? author.model,
+      independence: 'fresh-session' };
+  }
+}
+
 export function arbiterRule(settings: Settings, project: Project, size: Task['size'], coder: ModelRule,
   reviewer: Pick<RunReceipt, 'model'> & { agent: string }, catalog: ModelCatalog, availability?: ReviewProviders, category?: Category) {
   const configured = (['plan', 'review', 'code'] as const).map(step => modelRule(settings, project, step, size, category));

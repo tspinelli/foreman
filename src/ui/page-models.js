@@ -64,6 +64,11 @@ export async function mountKindModels(host, project, initial, changed) {
     patch(host, `<h2>Models by kind of task</h2>
       <p class="hint">${project ? "These rules apply to this project." : "These rules apply across projects unless a project has its own rule."}</p>
       <p class="hint">Each rule needs 15 finished tasks with a confirmed kind in the last 30 days. A weaker model or lower effort needs 25 each and a 15 percentage point lead in unchanged acceptance.</p>
+      <details class="adv" id="reviewer-uphold"><summary>Blocking findings upheld by reviewer model</summary>
+      <p class="hint">For high-risk reviews, this is the share of findings you chose to keep blocking out of those you decided on.</p>
+      ${data.reviewer_uphold?.length ? `<ul class="rows">${data.reviewer_uphold.map(row => `<li><div><strong>${esc(row.agent)} ${esc(row.model || "default model")}</strong>
+        <p>${Math.round(row.share * 100)}% upheld (${row.upheld} of ${row.decided})</p></div></li>`).join("")}</ul>`
+        : '<p class="empty">No owner decisions recorded yet. Results appear after you decide on a high-risk finding.</p>'}</details>
       ${proposalsHtml(data.rows, { project, steps, ruleText, evidence, actions, feedback: feedback?.id })}
       ${availableKeys(data).length || feedback?.id === "all" ? `<div class="actions">
         ${availableKeys(data).length ? '<button type="button" data-action="all">Apply all</button><p class="hint">Apply all listed recommendations.</p>' : ""}

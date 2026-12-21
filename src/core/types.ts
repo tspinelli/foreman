@@ -262,6 +262,7 @@ export interface Task {
   pending_base_dependencies?: string[];
   replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean; refresh?: boolean };
   after_hint?: string[];
+  review_outcomes?: Record<string, { agent: string; model: string; outcome: 'upheld' | 'waived' }>;
   review_scope?: Partial<Record<'review' | 'security', { waived?: string[]; block_only?: 'P1' }>>;
   decision?: { gate?: string; headline?: string; report: string; choices: { label: string; effect: string; action?: string; waive?: string[]; block_only?: 'P1' }[] };
   agent_note?: string;

@@ -1,3 +1,4 @@
+import { reviewerUpholdShares } from './reviews.ts';
 import { randomUUID } from 'node:crypto';
 import type { ForemanStore, ModelRule, Project, Settings } from '../core/index.ts';
 import { enabledNote } from '../core/context.ts';
@@ -78,7 +79,7 @@ export async function tuningState(store: ForemanStore, id?: string) {
   }));
   const catalog = await modelCatalog(store, false, true);
   for (const agent of ['codex', 'claude'] as const) catalog[agent] = catalog[agent].filter(model => model.id);
-  return { rows, catalog,
+  return { rows, catalog, reviewer_uphold: reviewerUpholdShares(await store.listTasks(id)),
     current: { general: currentFor(project, 'all'), small: currentFor(project, 'small') },
     overrides: { general: project.model_rules ?? {}, small: project.model_rules_small ?? {} },
     global: { general: currentFor({} as Project, 'all'), small: currentFor({} as Project, 'small') },

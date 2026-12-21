@@ -184,13 +184,13 @@ export async function contextIndex(store: ForemanStore, project: Project, root =
 function renderListsIndex(noteIndex: string, skills: Awaited<ReturnType<typeof listSkills>>) {
   return `${noteIndex && noteIndex + '\n\n'}Skills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}`;
 }
-export async function prepareTaskContext(store: ForemanStore, project: Project, task: Task, tree: string, namedNotes?: Awaited<ReturnType<typeof selectNotes>>) {
+export async function prepareTaskContext(store: ForemanStore, project: Project, task: Task, tree: string, namedNotes?: Awaited<ReturnType<typeof selectNotes>>, includeAttachments = !namedNotes) {
   const dir = await safePath(tree, '.foreman', 'context');
   await rm(dir, { recursive: true, force: true });
   await mkdir(join(dir, 'attachments'), { recursive: true });
   await mkdir(join(dir, 'notes'), { recursive: true });
   await writeFile(join(dir, '.gitignore'), '*\n');
-  for (const attachment of namedNotes ? [] : task.attachments) {
+  for (const attachment of includeAttachments ? task.attachments : []) {
     await writeFile(await safePath(dir, 'attachments', attachment.name), await store.readAttachment(task.id, attachment.name));
   }
   const notes = (namedNotes ?? await store.listNotes(project.id)).filter(note => enabledNote(project, note));

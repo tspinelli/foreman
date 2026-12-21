@@ -13,7 +13,7 @@ import { describedDefect, fixReviewInstructions } from '../core/review-finish-li
 import { classify, formatFindings, missingTestVerdict, normalizeReview, type ReviewFinding } from '../core/review-rounds.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 import { projectTaskBranches } from './check-base.ts';
-import { modelRule, reviewRule } from './config.ts';
+import { modelRule, reviewRule, highRiskCodexReview } from './config.ts';
 import { changedFilesFrom, checkAbsorbedWork, diffBetween, forkPoint, git, reviewFingerprint, reviewRoundChanges } from './git.ts';
 import type { Context } from './index.ts';
 import { gitPodChanges, podReport } from './pods.ts';
@@ -72,7 +72,7 @@ export function reviewUpdates(task: Task) {
       'After: ' + picturePath(task, f.after), f.current === null ? 'Removed since update' : f.current && 'Current: ' + picturePath(task, f.current)].filter(Boolean).join('\n')).join('\n');
 }
 
-export async function attachReviewPictures(store: ForemanStore, ctx: Context, task: Task, prompt: string) {
+export async function attachReviewPictures(store: ForemanStore, ctx: Context, task: Task, prompt: string, step: 'review' | 'security' = 'review') {
   const evidence = reviewUpdates(task);
   if (!evidence || !prompt.includes(evidence)) return prompt;
   if (!ctx.skipPictures) {
@@ -148,9 +148,9 @@ export async function fittedDiff(host: ReviewHost, ctx: Context, project: Projec
 }
 
 export function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent, reason?: string) {
-  if (reason && mode === 'fresh-session') return 'Reviewed by the same model in a fresh session. ' + reason + '.';
+  if (reason && mode === 'fresh-session') return 'Reviewed by the ' + providerName(agent) + ' reviewer in a fresh session. ' + reason + '.';
   if (reason && mode === 'other-model') return 'Reviewed by a different ' + providerName(agent) + ' model. ' + reason + '.';
-  if (mode === 'fresh-session') return 'Reviewed by the same model in a fresh session; independent review was not available.';
+  if (mode === 'fresh-session') return 'Reviewed by the ' + providerName(agent) + ' reviewer in a fresh session.';
   if (mode === 'other-model') return 'Reviewed by a different ' + providerName(agent) + ' model; no second provider was available.';
   return 'Reviewed by a different provider.';
 }
@@ -163,13 +163,15 @@ export async function taskPodReport(task: Task, project: Project, signal: AbortS
   return podReport(await gitPodChanges(run, from, head));
 }
 
-export async function reviewContextHash(host: ReviewHost, task: Task, prompt: string) {
+export async function reviewContextHash(host: ReviewHost, task: Task, prompt: string, step: 'review' | 'security' = 'review') {
     const attachments = await Promise.all(task.attachments.map(async file => digest(await host.store.readAttachment(task.id, file.name))));
     const settings = await host.store.readSettings(), project = await host.store.getProject(task.project);
     const configured = task.trial_arm?.step === 'review' ? task.trial_arm.rule : modelRule(settings, project, 'review', task.size, taskCategory(task).category);
     const runs = await host.store.readRuns(task.id);
     const author = authorRun(runs, 'code') ?? task;
-    const reviewer = reviewRule(configured, author, await providerState(host.store, settings), await modelCatalog(host.store, false, true));
+    const catalog = await modelCatalog(host.store, false, true);
+    const reviewer = highRiskCodexReview(task, step, author, configured, catalog)
+      ?? reviewRule(configured, author, await providerState(host.store, settings), catalog);
     return digest(JSON.stringify([prompt, attachments, task.plan, author.agent, author.model, reviewer]));
 }
 
@@ -335,7 +337,7 @@ export async function reviewMaterial(host: ReviewHost, ctx: Context, project: Pr
       ? '\nThis is the only automatic review pass. Flag blocking defects explicitly and put other findings in notes.\n' : '';
     const extra = lightweight + scope + arbitrationScope + evidence + generated + pods + podReview + scan + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(host.store, project, { ...task, base: fork }, step, extra, await host.troubleshootDirectories(project));
-    const context = await reviewContextHash(host, task, prompt);
+    const context = await reviewContextHash(host, task, prompt, step);
     // A review's own confirmation changes the outcome, without changing the evidence it reviewed.
     const scanInput = risks?.map(f => f.coverageRestored ? { ...f, coverageRestored: undefined, blocking: true } : f);
     const hash = step === 'review' ? digest(JSON.stringify([context, scanInput, task.test_updates])) : context;

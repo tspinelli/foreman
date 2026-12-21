@@ -1,3 +1,4 @@
+import { recordReviewOutcomes } from '../core/review-outcomes.ts';
 import { classifySpec } from '../worker/spec-seed.ts';
 import { buildSpec } from '../core/standing-spec.ts';
 import { acceptNotice, acceptNoticeGroup, snoozeNotice, taskNotices } from '../core/task-notices.ts';
@@ -1046,6 +1047,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const finding = review.findings.find(item => item.id === fid)!;
       await appendLesson(store, task.project, { kind: 'review-overruled', task: id, key: fid, step: review.step, gate: review.gate, model: review.model, effort: review.effort, finding: finding.text });
       const updated = await store.updateTask(id, async current => {
+        recordReviewOutcomes(current, review, item => item.id === fid ? 'waived' : undefined);
         const latest = (await store.readReviews(id)).findLast(record => record.gate === review.gate);
         const gate = current.gates?.find(item => item.key === review.gate);
         if (gate?.status === 'failed' && (latest?.id === rid || latest?.reused_from === rid) &&

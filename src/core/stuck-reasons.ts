@@ -34,6 +34,7 @@ const reasons: [RegExp, string, string][] = [
   [/still fails after (?:one fix attempt|two fix attempts)\b/i, 'fix-rounds', 'Checks or review still failing after one or more fix rounds'],
   [/^The low-risk review found a blocking issue:/i, 'low-risk-review', 'Lightweight review found a blocking issue'],
   [/^This turned out to touch higher-risk work/, 'plan-risk-increased', 'The actual change exceeds the plan risk'],
+  [/^High-risk review needs Codex\./i, 'high-risk-provider', 'High-risk review needs Codex'],
   [/^High-risk security review needs the other provider/i, 'high-risk-provider', 'Security review needs the other provider'],
   [/This check cannot pass on the base either:/i, 'check-setup', 'Check needs project setup'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],

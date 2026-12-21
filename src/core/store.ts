@@ -1,3 +1,5 @@
+import { recordReviewOutcomes } from './review-outcomes.ts';
+import { arbitrationChoice } from './arbitration.ts';
 import { recordSpec } from './standing-spec.ts';
 import { dependencyRequest } from './package-requests.ts';
 import { attachFailures } from './failure-evidence.ts';
@@ -920,6 +922,32 @@ export class ForemanStore {
       if (action === 'stuck' && input.remove_after) {
         const remaining = task.after?.filter(id => !input.remove_after!.includes(id));
         result.task.after = remaining?.length ? remaining : undefined;
+      }
+      if (!input.auto && task.review_risk?.level === 'high' && ['choose', 'retry', 'accept-anyway'].includes(action)) {
+        const reviews = await this.readReviews(id);
+        const arbitration = action === 'choose' ? Object.values(task.arbitration ?? {}).find(entry => entry.phase === 'decision') : undefined;
+        const arbitrationAnswer = arbitrationChoice(note);
+        for (const gate of task.gates ?? []) {
+          if (gate.key !== 'review' && gate.key !== 'security') continue;
+          const review = reviews.findLast(r => r.gate === gate.key);
+          if (!review || gate.commit !== review.commit || gate.context_hash !== review.context_hash) continue;
+          const scoped = action === 'choose' && task.decision?.gate === gate.key;
+          const ruled = arbitration?.scoped_review_id === review.id && arbitrationAnswer >= 0;
+          const correctedRetry = action === 'retry' && gate.status === 'pending' &&
+            gate.detail === 'An owner marked a finding wrong. Try again to rerun this check.';
+          if (!scoped && !ruled && !correctedRetry && !(action !== 'choose' && gate.status === 'failed')) continue;
+          const scope = result.task.review_scope?.[gate.key];
+          const newWaivers = scope?.waived?.filter(id => !task.review_scope?.[gate.key as 'review' | 'security']?.waived?.includes(id));
+          recordReviewOutcomes(result.task, review, (finding, index) => {
+            const item = review.classified?.blocking[index];
+            if (action === 'accept-anyway' || ruled && arbitrationAnswer === 1 || finding.correction?.by === 'owner'
+                || scoped && item && (scope?.waived?.includes(item.id) || scope?.block_only === 'P1' && item.priority !== 'P1' && !/^W-[0-9a-f]{6} /.test(item.text)))
+              return 'waived';
+            if (scoped && newWaivers?.length && !input.block_only && !note?.startsWith('Fix only the P1s') && !note?.startsWith('Split this task')) return;
+            if (action === 'retry' && task.review_outcomes?.[finding.same_as ?? finding.id]?.outcome === 'waived') return;
+            return 'upheld';
+          });
+        }
       }
       if (action === 'accept-anyway') {
         if (task.secrets?.found) result.event.text = 'Allowed the flagged lines once as not secrets; landing it now.';

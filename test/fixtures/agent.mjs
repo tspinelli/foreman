@@ -10,7 +10,9 @@ if (args.includes('models') && args.includes('debug')) {
 const claude = args.includes('-p');
 const prompt = readFileSync(0, 'utf8');
 const step = prompt.match(/FOREMAN_STEP: (\w+)/)?.[1];
-const request = prompt.match(/Request:\n([\s\S]*?)\n\nApproved plan:/)?.[1] ?? '';
+const freshReview = prompt.startsWith('FOREMAN_STEP: review\nReview read only.');
+const freshRequest = freshReview ? prompt.match(/\nRequest:\n([\s\S]*?)\nOwner's later instructions \(take precedence over the request and plan\):/)?.[1] : undefined;
+const request = freshRequest ?? prompt.match(/Request:\n([\s\S]*?)\n\nApproved plan:/)?.[1] ?? '';
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ? args[args.indexOf('resume') + 1] : `codex-${Date.now()}` });
 const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };

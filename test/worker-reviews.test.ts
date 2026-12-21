@@ -363,8 +363,13 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
   assert.ok(!(await readdir(ready.worktree!)).includes('injected'));
   const runs = await f.store.readRuns(ready.id);
   assert.deepEqual(runs.map(r => r.step), ['code', 'review', 'security']);
-  assert.ok(runs.slice(1).every(r => r.agent !== ready.agent));
-  const security = (await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt;
+  const [codeRun, reviewRun, securityRun] = runs;
+  assert.equal(codeRun.agent, 'codex');
+  assert.equal(reviewRun.agent, 'codex');
+  assert.equal(reviewRun.independence, 'fresh-session');
+  assert.ok(reviewRun.session_id && reviewRun.session_id !== codeRun.session_id);
+  assert.equal(securityRun.agent, 'claude');
+  const security = (await f.store.readRunFiles(ready.id, securityRun.run)).prompt;
   assert.match(security, /security problems only/); assert.doesNotMatch(security, /Corrected the answer|ES modules/);
   const started = (await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate);
   assert.deepEqual([started.slice(0, 4).sort(), started.slice(4)], [['lint', 'review', 'tests', 'types'], ['security']]);

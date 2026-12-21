@@ -126,3 +126,17 @@ export function reviewReport(samples: Sample[]) {
     }),
   };
 }
+
+export function reviewerUpholdShares(tasks: Task[]) {
+  const models = new Map<string, { agent: string; model: string; upheld: number; decided: number }>();
+  for (const task of tasks) {
+    for (const { agent, model, outcome } of Object.values(task.review_outcomes ?? {})) {
+      const key = JSON.stringify([agent, model]);
+      const row = models.get(key) ?? { agent, model, upheld: 0, decided: 0 };
+      row.decided++;
+      if (outcome === 'upheld') row.upheld++;
+      models.set(key, row);
+    }
+  }
+  return [...models.values()].map(row => ({ ...row, share: row.upheld / row.decided }));
+}

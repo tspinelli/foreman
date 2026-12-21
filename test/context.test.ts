@@ -29,6 +29,21 @@ test('page check screenshot guidance is limited to projects that serve Try it pa
   }
 });
 
+test('required fresh review can read the task attachment listed in its prompt without copying unnamed notes', async t => {
+  const { store, repo } = await fixture(t);
+  const project = await store.getProject('trial');
+  await store.writeNote('trial', 'unrelated.md', '# Unrelated\n');
+  const bytes = Buffer.from('Attached requirements');
+  const task = { ...await store.createTask('trial', { title: 'Review attached requirements', request: 'Follow the attachment',
+    attachments: [{ name: 'spec.txt', base64: bytes.toString('base64') }] }), worktree: repo };
+  const path = join(repo, '.foreman', 'context', 'attachments', 'spec.txt');
+  await prepareTaskContext(store, project, task, repo, [], true);
+  const prompt = await promptFor(store, project, task, 'review', '', [], undefined, 'fresh-session', undefined, true);
+  assert.ok(prompt.includes(path));
+  assert.deepEqual(await readFile(path), bytes);
+  await assert.rejects(readFile(join(repo, '.foreman', 'context', 'notes', 'unrelated.md')), { code: 'ENOENT' });
+});
+
 test('managed edits preserve owner bytes and enforce the block budget', () => {
   const before = 'Owner\r\n  \r\n<!-- foreman:start -->\r\nold\r\n<!-- foreman:end -->\r\nEnd\r\n';
   assert.equal(managedEdit(before, 'new\nrule'), before.replace('old', 'new\r\nrule'));
