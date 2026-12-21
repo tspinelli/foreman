@@ -215,11 +215,11 @@ function warningsPanel(alerts, now) {
 
 /** @param {{now: number, reading: object, running?: object[], waiting?: ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>,
  * environment?: ReturnType<typeof import("../worker/environment.ts").problems>,
- * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").sizeReport>>,
+ * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").tidyReport>>,
  * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
 export function renderMachine({ environment = [], now, reading, running = [],
   waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
-  cores_share_while_active, file_sizes = [] }, chartState = {}) {
+  cores_share_while_active, file_sizes }, chartState = {}) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -264,11 +264,14 @@ export function renderMachine({ environment = [], now, reading, running = [],
       "Agent levels will appear when the scheduler loads them.", "cols"))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     <section class="card"><details class="adv"><summary>Largest source files</summary>
-      <p class="hint">Foreman’s ten largest committed source files and their change over 14 days. Growth of 5% or more suggests a tidy. This never blocks work or creates a task.</p>
-      ${list(file_sizes, ({ file, size, growth, suggest }) =>
+      <p class="hint">Foreman’s ten largest committed source files and their change over 14 days. Review the findings or file a tidy task. When the queue is idle, Foreman can start one tidy for a file that grew by at least 5%. Tidies never block work.</p>
+      ${list(file_sizes ?? [], ({ file, size, growth, findings, can_tidy }) =>
         `<code>${esc(file)}</code><span class="hint">${number(size)} bytes. ${growth === null ? "No history from 14 days ago." : growth === 0 ? "No change." : `${growth > 0 ? "+" : ""}${number(growth)} bytes.`}
-          ${suggest ? "Consider removing duplicate or unused code." : ""}</span>`,
-      "No source sizes available. Check that Foreman’s code folder has a Git checkout.")}</details></section>
+          </span>${findings?.length ? `<details class="adv"><summary>${number(findings.length)} scan findings</summary>
+            <ul>${findings.map(finding => `<li>${esc(finding)}</li>`).join("")}</ul></details>
+            ${can_tidy ? `<div class="row-actions"><button class="quiet" data-tidy-file="${esc(file)}">Tidy this file</button></div>` : ""}`
+          : `<span class="hint">${findings ? "No unused or duplicate code found." : "Scan unavailable. Check that TypeScript is installed in the Foreman checkout."}</span>`}`,
+      file_sizes ? "No source sizes available. Check that Foreman’s code folder has a Git checkout." : "Scanning source files…")}</details></section>
     ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
@@ -334,14 +337,17 @@ export const machine = {
     content.addEventListener("click", async event => {
       const upgrade = event.target.closest("[data-upgrade-test]");
       if (upgrade) { await testUpgrade(upgrade); return; }
-      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache]");
+      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache], [data-tidy-file]");
       if (!button || moved) return;
       moved = true;
       button.disabled = true;
       delete feedback.dataset.refreshError;
       try {
         const action = button.dataset.alertAction;
-        if (button.hasAttribute("data-clear-base-cache")) {
+        if (button.dataset.tidyFile) {
+          const { task } = await api("/api/machine/tidy", { method: "POST", body: { file: button.dataset.tidyFile } });
+          feedback.innerHTML = `Tidy task <a href="/t/${esc(task.id)}">${esc(task.id)}</a> is on the board.`;
+        } else if (button.hasAttribute("data-clear-base-cache")) {
           await api("/api/machine/base-check-cache", { method: "DELETE" });
           feedback.textContent = "Saved base results cleared.";
         } else if (button.dataset.repair) {

@@ -47,7 +47,7 @@ import { checkPackagePlan, MissingPackageFact, packageFactReason, packagePlannin
 import { fetchNpmMetadata, installedVersions } from './npm-metadata.ts';
 import { prepareCopy, PreparationError, preparationErrorLine } from './preparation.ts';
 import { recordDependencyWaits } from './machine-readings.ts';
-import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart } from './task-shadow.ts';
+import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, finishTaskStart, runTaskStart } from './task-shadow.ts';
 import { MachineStillBusy, sample } from './machine.ts';
 import { recoverCheckActivity } from './build-queue.ts';
 import { randomUUID } from 'node:crypto';
@@ -73,6 +73,7 @@ import { sortFailures } from './snapshots.ts';
 import { estimatePlanRisk, planCheckNeeded, planHasApprovalConcerns, planRiskForDiff } from './review-risk.ts';
 import { allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, highRiskCodexReview, modelRule } from './config.ts';
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
+import { AutomaticSourceTidy, automaticTidyStart, sourceTidyWaits } from './size-tidy.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { agentError, attachReviewPictures, authorRun, fittedDiff, independenceText, pictureLimit, pictureUnavailable, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, runReview, taskPodReport } from './reviews.ts';
@@ -174,6 +175,7 @@ export class Worker {
   #timer?: ReturnType<typeof setInterval>; #pollMs = 250;
   #closed = true;
   #pumping = false;
+  #sourceTidy = new AutomaticSourceTidy();
   #pass = new WorkerPass();
   #finishedProposals = new FinishedProposals();
   #paused = false;
@@ -384,11 +386,14 @@ export class Worker {
         this.#nextProviderCheck = Date.now() + 15 * 60000;
       }
       const eligible = new Set<string>(), shadowEligible = new Set<string>(), candidates: Task[] = [];
+      const tidyIdle = () => !this.#closed && !this.#paused &&
+        !this.#active.size && !this.#chats.size && !this.#improvements.active.size && !this.releasing?.();
       const dependencyWaits = new Map<string, string>();
       const landingQueue = baseCheckLandingQueue(tasks, this.#active);
       for (const task of taskStartOrder(tasks)) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
+        if (sourceTidyWaits(task, tasks, tidyIdle)) continue;
         if (task.worker?.environment && await waitingOnMac(this.store, task)) continue;
         if (this.#nodeRestartWait.has(task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for Foreman to restart after Node was upgraded.'); continue; }
         if (waitingForFeatureUpdate(task, tasks)) continue;
@@ -453,8 +458,15 @@ export class Worker {
       }
       recordDependencyWaits(this.store, dependencyWaits);
       pruneShadowTasks(this.store, eligible, shadowEligible, this.#active);
-      if (!this.#closed && !this.#paused) await admitTaskStarts(this.store, candidates, task => this.#launch(task));
+      if (!this.#closed && !this.#paused) await admitTaskStarts(this.store, candidates, async task => {
+        if (automaticTidyStart(task) && sourceTidyWaits(task, await this.store.listTasks(), tidyIdle)) {
+          finishTaskStart(this.store, task.id);
+          return;
+        }
+        await this.#launch(task);
+      });
       if (!this.#closed && !this.#paused) await this.#improvements.pump(Infinity);
+      void this.#sourceTidy.poll(this.store, tasks, tidyIdle);
       this.#nightly.pump(this.store, tasks, () => !this.#closed && !this.#paused && !this.#active.size && !this.#chats.size && !this.#improvements.active.size && !this.releasing?.() && !tasks.some(task => task.trying?.running || task.state !== 'inbox' && activeStates.includes(task.state) && !task.backlog));
     } catch (error) {
       // Keep the scheduler alive if an owner is halfway through a hand edit.

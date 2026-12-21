@@ -1,3 +1,4 @@
+import { requestTidy } from '../worker/size-tidy.ts';
 import { recordReviewOutcomes } from '../core/review-outcomes.ts';
 import { classifySpec } from '../worker/spec-seed.ts';
 import { buildSpec } from '../core/standing-spec.ts';
@@ -365,6 +366,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/machine/base-check-cache' && method === 'DELETE') {
       await clearBaseChecks(store);
       return send(res, { ok: true });
+    }
+    if (path === '/api/machine/tidy' && method === 'POST') {
+      return send(res, { task: await requestTidy(store, (await body(req)).file) });
     }
     if (path === '/api/machine/page' && method === 'GET') {
       const [page, reading, warnings] = await Promise.all([machinePage(store), readMachine(), alerts.view()]);

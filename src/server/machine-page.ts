@@ -6,7 +6,7 @@ import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerLevels } from '../worker/provider-levels.ts';
 import { sleptToday } from '../worker/power-watch.ts';
-import { sizeReport } from '../worker/size-tidy.ts';
+import { tidyReport } from '../worker/size-tidy.ts';
 
 function currentJobs(store: ForemanStore) {
   const jobs = machineJobs(store);
@@ -127,9 +127,10 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
 
 export async function machinePage(store: ForemanStore) {
   const now = Date.now();
-  const [costs, projects, levels, settings, file_sizes] = await Promise.all([
+  const file_sizes = tidyReport(store);
+  const [costs, projects, levels, settings] = await Promise.all([
     machineCosts(store), store.listProjects(),
-    providerLevels(store), store.readSettings(), sizeReport(),
+    providerLevels(store), store.readSettings(),
   ]);
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));

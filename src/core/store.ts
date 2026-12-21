@@ -550,7 +550,7 @@ export class ForemanStore {
     if (featureFinish(await this.listTasks(project), branch)) throw new ForemanError('This feature is finishing or has finished.', 409);
     return branch;
   }
-  async createTask(project: string, input: TaskInput, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: TaskInput, prepare?: (task: Task) => Task, beforeCreate?: (tasks: Task[]) => void): Promise<Task> {
     if (input.lane !== undefined && !['fast', 'full'].includes(input.lane)) throw new ForemanError('Choose Quick change or Full process.');
     if (input.category !== undefined && !isCategory(input.category)) throw new ForemanError('Choose a task category.');
     taskCreationKind(input, Boolean(prepare));
@@ -570,6 +570,7 @@ export class ForemanStore {
       }
       const short = p.task_prefix || project.split('-')[0];
       const all = await this.listTasks();
+      beforeCreate?.(all);
       const counter = Math.max(0, ...all.filter(task => task.project === project || task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();

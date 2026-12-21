@@ -21,12 +21,12 @@ test('Machine renders Mac readings, jobs and history', () => {
       points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'test_files_at_once', before: 2, after: 3 }] },
     costs: [{ project: 'guide', kind: 'code', samples: 5, usualSeconds: 120, measured: { cores: 2, memory: 1 } }],
     projects: [{ id: 'guide', name: 'Field Guide' }],
-    file_sizes: [{ file: 'src/ui/styles.css', size: 92558, growth: 5000, suggest: true }],
+    file_sizes: [{ file: 'src/ui/styles.css', size: 92558, growth: 5000, suggest: true, can_tidy: true, findings: ["Line 10: 8 duplicate lines with src/ui/other.js at line 2."] }],
   });
 
   assert.equal((html.match(/<line x1=/g) || []).length, 2);
   assert.ok(html.indexOf('<h2>Running') < html.indexOf('<h2>Waiting'));
-  assert.match(html, /Largest source files[\s\S]*14 days[\s\S]*src\/ui\/styles\.css[\s\S]*\+5\D?000 bytes\.[\s\S]*Consider removing duplicate/);
+  assert.match(html, /Largest source files[\s\S]*14 days[\s\S]*src\/ui\/styles\.css[\s\S]*\+5\D?000 bytes\.[\s\S]*1 scan findings[\s\S]*8 duplicate lines[\s\S]*Tidy this file/);
   assert.match(html, /<summary>All clear. No warnings recorded./);
   assert.match(html, /data-guide/);
   assert.equal(html.split('class="machine-time hint">')[1].split('</div>')[0].match(/<span>/g)?.length, 5);
