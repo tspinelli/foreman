@@ -15,6 +15,54 @@ import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, friendlyTime, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
 import { readTaskDecisions, taskDecisions } from "./decisions.js";
 
+function reviewDetail(detail, records, data = {}) {
+  const outcome = detail.match(/^(No blocking findings\.|\d+ blocking findings?:)/)?.[0] ?? "";
+  const record = outcome && records.findLast(record => {
+    const message = record.findings.length
+      ? outcome + " " + record.findings.map(item => item.text).join("; ")
+      : ["No blocking findings.", ...record.notes].join(" ");
+    return detail === message || detail.startsWith(message + " Reviewed by ");
+  });
+  const findings = data.findings?.length ? data.findings : record?.findings;
+  const notes = record?.notes ?? data.notes ?? [];
+  const device = note => (typeof note === "string" ? note : note.text).startsWith("Needs a device check: ");
+  const groups = [["Blocking findings", findings], ["Follow-up notes", notes.filter(note => !device(note))],
+    ["Device checks", notes.filter(device)]].map(([heading, items]) =>
+    items?.length ? `<h4>${heading}</h4><ul>${items.map(item => `<li>
+      ${item.priority ? `<strong>${esc(item.priority)}</strong> ` : ""}${item.file ? `<code>${esc(item.file)}</code>` : ""}
+      ${md((typeof item === "string" ? item : item.text).replace(/^Needs a device check: /, ""))}</li>`).join("")}</ul>` : "").join("");
+  let remaining = detail.slice(outcome.length).trim();
+  const listed = record ? (record.findings.length ? record.findings : record.notes) : [...(findings ?? []), ...notes];
+  for (const item of listed) {
+    const text = typeof item === "string" ? item : item.text;
+    if (remaining.startsWith(text)) remaining = remaining.slice(text.length).replace(/^; /, "").trimStart();
+  }
+  const paragraphs = remaining.split(/\s+(?=Reviewed by )/);
+  return { outcome, body: groups + paragraphs.map(part => md(part.startsWith("Reviewed by ") ? part
+    : part.replace(/; (?=\[P[123]\] )| (?=W-[0-9a-f]{6} |Needs a device check:)|(?<=[.!?]) (?=[A-Z])/g, "\n\n"))).join("") };
+}
+
+function reviewHistoryEvent(event, reviews = []) {
+  const { gate, status } = event.data ?? {};
+  if (event.type !== "gate-finished" || !["review", "security"].includes(gate) || !["passed", "failed"].includes(status)) return "";
+  const label = gate === "review" ? "Adversarial review" : "Security review";
+  const prefix = label + " " + status;
+  const detail = event.text.startsWith(prefix + ": ") ? event.text.slice(prefix.length + 2) : event.text;
+  const { outcome, body } = reviewDetail(detail, reviews.filter(record => record.gate === gate && record.at <= event.t), event.data);
+  const summary = prefix + (outcome ? ": " + outcome.replace(/[:.]$/, "") : "");
+  return body ? `<details class="adv review-history"><summary>${esc(summary)}</summary>${body}</details>`
+    : `<p>${esc(summary)}</p>`;
+}
+
+function gateDetail(gate, reviews) {
+  const detail = gate.detail || "";
+  const review = ["review", "security"].includes(gate.key) && detail
+    ? reviewDetail(detail, reviews.filter(record => record.gate === gate.key && (!gate.commit || record.commit === gate.commit))) : null;
+  if (review?.outcome) return md(review.outcome.replace(/:$/, ".")) + (review.body
+    ? `<details id="gate-${esc(gate.key)}" class="adv review-history"><summary>Show details</summary>${review.body}</details>` : "");
+  return detail.length > 220 ? `<details id="gate-${esc(gate.key)}" class="adv"><summary>Show details</summary>${md(detail)}</details>` : md(detail);
+}
+
 function reviewNotes(groups = {}) {
   const rows = notes => `<ul class="rows">${notes.map(note => `<li><div class="prose">${md(note.text.replace(/\bW-[0-9a-f]{6}\b\s*/gi, ""))}</div>
     ${note.file ? `<span class="sub"><code>${esc(note.file)}</code></span>` : ""}</li>`).join("")}</ul>`;
@@ -268,7 +316,7 @@ export const task = {
           }).join("")}</details>` : leftOut.length
           ? `<details class="adv"><summary>Temporary files moved</summary><p class="source-text">${esc(leftOut.join("\n"))}</p></details>` : "";
         const split = text.indexOf("\n");
-        const message = split > 0 ? `<details class="adv"><summary>${esc(text.slice(0, split))}</summary>${md(text.slice(split + 1))}</details>` : md(text);
+        const message = reviewHistoryEvent(e, this.data.reviews) || (split > 0 ? `<details class="adv"><summary>${esc(text.slice(0, split))}</summary>${md(text.slice(split + 1))}</details>` : md(text));
         return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(friendlyTime(e.t))}</time><div class="prose">${message}${details}</div></li>`;
       }).reverse();
       const liveRow = live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "";
@@ -506,7 +554,7 @@ export const task = {
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: () => `${section("Checks", null, visibleGates.length ? checkList(visibleGates, g => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <div class="sub prose">${md(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="adv"><summary>Show details</summary>${md(g.detail)}</details>` : md(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</div>
+          <div class="sub prose">${md(g.why || "")} ${gateDetail(g, reviews)}${g.log ? gateLogHtml(t.id, g) : ""}</div>
           ${g.base_reused ? `<div class="hint">Base result reused from ${esc(new Date(g.base_reused.at).toLocaleString())}.${gateLogHtml(g.base_reused.task, { key: "base-" + g.key, log: g.base_reused.log }).replace("Show the output", "Show the base log")}</div>
             ${["ready", "stuck"].includes(t.state) && t.worker?.result && !t.landing && !t.decision ? `<button type="button" class="quiet" data-run-base-again="${esc(g.key)}">Run base again</button><p class="hint">Queues the check with a fresh comparison if it still fails.</p><p class="inline-error" role="alert" hidden></p>` : ""}` : ""}
           ${g.key === "launch" && g.status === "skipped" && g.detail?.startsWith("Not set up") ? `<p class="sub"><a href="/p/${encodeURIComponent(t.project)}/settings#release-launch">Set up the release build launch check</a></p>` : ""}

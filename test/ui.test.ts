@@ -1941,7 +1941,8 @@ test('research page uses task styling, live history and usage without note metad
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
   const start = source.indexOf('    paint(immediate', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
-  const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
+  const paint = runInNewContext(source.slice(source.indexOf('function reviewDetail'), source.indexOf('function reviewNotes'))
+    + source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
     bind() {}, api() {}, researchModule: { researchPage, wireTeamChoice }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, friendlyTime, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
@@ -2103,11 +2104,35 @@ test('task Overview names the shared file missing in the current run', async () 
   assert.match(render(taskActivity([started, missing], false).events, 'changes', true), /missing shared files/);
 });
 
+test('task history shows review findings and notes separately and keeps older review text readable', async () => {
+  const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
+  const render = runInNewContext(source.slice(source.indexOf('function reviewDetail'), source.indexOf('function reviewNotes')) + '\n({ history: reviewHistoryEvent, checks: gateDetail })', { esc, md });
+  const event = { type: 'gate-finished', text: 'Adversarial review failed: 1 blocking finding: Fix the retry.',
+    data: { gate: 'review', status: 'failed', findings: [{ priority: 'P1', file: 'src/retry.ts', text: 'Fix the retry.' }],
+      notes: [{ text: 'Cover the empty response.' }] } };
+  assert.match(render.history(event), /<summary>Adversarial review failed: 1 blocking finding<\/summary>[\s\S]*<h4>Blocking findings<\/h4>[\s\S]*<code>src\/retry.ts<\/code>[\s\S]*<h4>Follow-up notes<\/h4>[\s\S]*Cover the empty response/);
+  assert.match(render.history({ ...event, text: 'Adversarial review passed: No blocking findings. Check retry. W-123abc Tests updated.',
+    data: { gate: 'review', status: 'passed' } }), /<summary>Adversarial review passed: No blocking findings<\/summary><p>Check retry\.<\/p><p>W-123abc Tests updated\.<\/p>/);
+  const notes = ['First ordinary note without punctuation', 'Second ordinary note.', 'Needs a device check: Open the task.', 'Needs a device check: Expand the result.'];
+  const record = { gate: 'security', at: '2026-12-21T10:00:00Z', findings: [], notes };
+  const detail = ['No blocking findings.', ...notes, 'Reviewed by a different provider.'].join(' ');
+  const passed = { type: 'gate-finished', t: '2026-12-21T10:01:00Z', text: 'Security review passed: ' + detail,
+    data: { gate: 'security', status: 'passed', notes: [{ text: notes[0] }, { text: notes[1] }] } };
+  for (const html of [render.history(passed, [record]), render.checks({ key: 'security', detail }, [record])]) {
+    assert.match(html, /Follow-up notes[\s\S]*<li>\s*<p>First ordinary note without punctuation<\/p><\/li><li>\s*<p>Second ordinary note\.<\/p><\/li>/);
+    assert.match(html, /Device checks[\s\S]*<p>Open the task\.<\/p><\/li><li>\s*<p>Expand the result\.<\/p><\/li><\/ul><p>Reviewed by a different provider\.<\/p>/);
+    assert.equal(html.split('First ordinary note').length, 2);
+  }
+  assert.match(render.checks({ key: 'review', detail: '1 blocking finding: Fix the retry.' }, [
+    { gate: 'review', findings: [{ text: 'Fix the retry.' }], notes: [] },
+  ]), /Show details[\s\S]*Blocking findings[\s\S]*Fix the retry/);
+});
+
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
   const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const start = source.indexOf('      const stepLabels ='), end = source.indexOf('      const total =', start);
   const renderLog = runInNewContext('(events => {' + source.slice(start, end) + 'return log; })', {
-    live: null, friendlyTime, md, esc: String,
+    live: null, friendlyTime, md, esc: String, reviewHistoryEvent: () => "", data: {},
   });
   const events = Array.from({ length: 74 }, (_, i) => ({ t: 'same time', type: 'activity', text: String(i) }));
   const rows = () => [...String(renderLog(events)).matchAll(/<li data-key="([^"]+)"><time[^>]*>[^<]*<\/time><div class="prose"><p>(\d+)<\/p>/g)]
