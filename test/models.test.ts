@@ -91,3 +91,30 @@ test('expired on-disk model cache is rechecked and retains previous lists and no
   assert.equal(saved.previous.codex[0].id, 'one');
   assert.deepEqual((await json('/api/overview')).data.notices, [{ kind: 'models', text: 'New models are available: Unread model', href: '/settings' }]);
 });
+
+test('a pending coding default resolves after Codex recovers and survives a lost catalog', async t => {
+  const { store, dir, json, catalog } = await modelsFixture(t);
+  const markPending = () => store.writeSettings(settings => ({ ...settings, coding_default_pending: true }));
+  await markPending();
+  await writeFile(join(dir, 'codex.out'), 'invalid JSON');
+  await json('/api/models?refresh=1');
+  assert.equal((await store.readSettings()).coding_default_pending, true);
+
+  await catalog(['gpt-6.1-sol', 'gpt-6.2-sol'].map(slug => ({
+    slug, display_name: slug, description: 'Coding model', visibility: 'list',
+  })));
+  await json('/api/models?refresh=1');
+  await store.writeModelCache('{}');
+  const resolved = await store.readSettings();
+  assert.equal(resolved.coding_default_pending, undefined);
+  assert.ok(!Array.isArray(resolved.model_rules));
+  assert.deepEqual(resolved.model_rules.execute, { agent: 'codex', model: 'gpt-6.2-sol' });
+
+  await json('/api/settings', 'PUT', { model_rules: { execute: { agent: 'codex', model: '' } } });
+  await markPending();
+  const choice = await json('/api/settings', 'PUT', { model_rules: { execute: { agent: 'codex', model: '' } } });
+  assert.equal(choice.status, 200);
+  await json('/api/models?refresh=1');
+  assert.equal((await store.readSettings()).coding_default_pending, undefined);
+  assert.equal((await json('/api/settings')).data.model_rules.execute.model, '');
+});

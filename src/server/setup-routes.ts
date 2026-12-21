@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Models } from '../core/models.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { ForemanError } from '../core/types.ts';
 import { setupStatus } from './first-run.ts';
@@ -12,12 +13,14 @@ function requireMac(req: IncomingMessage) {
   if (!fromThisMac(req)) throw new ForemanError('Open setup on this Mac to do that.', 403);
 }
 
-export function setupRoutes(store: ForemanStore, loginItem: LoginItem, host: Host) {
+export function setupRoutes(store: ForemanStore, loginItem: LoginItem, models: Models, host: Host) {
   const setupFix = new SetupFix();
   return {
     async status(req: IncomingMessage, res: ServerResponse, url: URL) {
       const brief = url.searchParams.has('finished'), local = fromThisMac(req);
-      const status = await setupStatus(store, loginItem, brief, local && url.searchParams.get('agents') === '1', local);
+      const refresh = local && url.searchParams.get('agents') === '1';
+      if (!brief && (await store.readSettings()).coding_default_pending) await models.get(refresh);
+      const status = await setupStatus(store, loginItem, brief, refresh, local);
       if (brief || !status.mac) return send(res, status);
       if (!local) return send(res, { ...status, local });
       const target = setupFix.restartTarget(), node = loginNode(loginItem.home);

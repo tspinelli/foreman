@@ -3,7 +3,7 @@ import test from 'node:test';
 import { clearedRule, modelTableHtml } from '../src/ui/model-table.js';
 import { storedTable } from '../src/core/model-table-load.ts';
 import type { ModelTable } from '../src/core/model-table.ts';
-import type { ModelCatalog } from '../src/core/models.ts';
+import { defaultCodingModel, type ModelCatalog } from '../src/core/models.ts';
 import { TASK_CATEGORIES, type Category } from '../src/core/task-kinds.ts';
 import type { ModelRule, Project, Settings, Step, Task } from '../src/core/types.ts';
 import { criticRule, escalationLadder, fallbackRule, modelRule, resolveEffort, reviewRule } from '../src/worker/config.ts';
@@ -256,4 +256,19 @@ test('stored Research model still routes the research step', () => {
       assert.deepEqual(fallbackRule(configured, scope, step, size, from, kind), beforeFallbackRule(configured, scope, step, size, from, kind), `${label} fallback from ${from.agent}`);
     }
   }
+});
+
+test('fresh coding defaults use only reported Sol models and escalation prefers the newest listed Astra', () => {
+  const codexModels = ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.3-astra', 'gpt-6.2-astra']
+    .map(id => ({ id, name: id, about: '' }));
+  for (const [reported, coding, escalation] of [
+    [codexModels, 'gpt-6.2-sol', 'gpt-6.3-astra'],
+    [codexModels.filter(model => !['gpt-6.2-sol', 'gpt-6.3-astra'].includes(model.id)), 'gpt-6.1-sol', 'gpt-6.2-astra'],
+  ] as const) {
+    assert.equal(defaultCodingModel(reported), coding);
+    const fresh = { ...settings, model_rules: { execute: codex(coding) } };
+    const ladder = escalationLadder(fresh, {} as Project, 'large', { claude: [], codex: reported });
+    assert.equal(ladder.at(-1)?.model, escalation);
+  }
+  assert.equal(defaultCodingModel([]), '');
 });

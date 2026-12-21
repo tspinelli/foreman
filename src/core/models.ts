@@ -39,6 +39,21 @@ function codexModels(output: string): Model[] {
     return { ...(levels.length ? { efforts: levels } : {}), id: row.slug, name: row.display_name, about: row.description, isNew: false };
   });
 }
+export function defaultCodingModel(models: readonly { id: string }[]): string {
+  return ['gpt-6.2-sol', 'gpt-6.1-sol'].find(id => models.some(model => model.id === id)) ?? '';
+}
+
+async function discoverModels(agent: Agent, command: string, args: string[], cwd: string) {
+  const query = agent === 'codex' ? ['debug', 'models'] : ['--help'];
+  const { stdout } = await run(command, [...args, ...query],
+    { env: subscriptionEnvironment(), cwd, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
+  return agent === 'codex' ? codexModels(stdout) : claudeModels(stdout);
+}
+
+export function initialCodexModels(cwd: string) {
+  return discoverModels('codex', 'codex', [], cwd).catch(() => undefined);
+}
+
 function claudeModels(output: string): Model[] {
   const modelHelp = output.match(/--model\b([\s\S]*?)(?=\n\s*-\w|\n\s*--|$)/)?.[1] ?? '';
   // Full model identifiers are examples too; only read the alias part of the help.
@@ -68,10 +83,8 @@ export class Models {
       if (refresh || enabled.join() !== (cache.enabled ?? agents).join() || !cache.checked || Date.now() - Date.parse(cache.checked) >= 86_400_000) {
         const results = await Promise.allSettled(enabled.map(async agent => {
           const executable = settings.worker?.executables?.[agent];
-          const args = agent === 'codex' ? ['debug', 'models'] : ['--help'];
-          const { stdout } = await run(this.options[agent] ?? executable?.command ?? agent,
-            [...(this.options[agent] ? [] : executable?.args ?? []), ...args], { env: subscriptionEnvironment(), cwd: this.store.root, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
-          return agent === 'codex' ? codexModels(stdout) : claudeModels(stdout);
+          return discoverModels(agent, this.options[agent] ?? executable?.command ?? agent,
+            this.options[agent] ? [] : executable?.args ?? [], this.store.root);
         }));
         cache.stale = results.some(result => result.status === 'rejected');
         for (const [index, agent] of enabled.entries()) {
@@ -88,6 +101,18 @@ export class Models {
         cache.enabled = enabled;
         cache.checked = new Date().toISOString();
         await this.store.writeModelCache(JSON.stringify(cache, null, 2) + '\n');
+      }
+      if (settings.coding_default_pending && cache.agents.codex && enabled.includes('codex')) {
+        const model = defaultCodingModel(cache.agents.codex);
+        await withLock(this.store.root + '/public-settings', () => this.store.writeSettings(current => {
+          if (!current.coding_default_pending) return;
+          delete current.coding_default_pending;
+          const rules = current.model_rules;
+          if (!Array.isArray(rules) && rules.execute?.agent === 'codex' && rules.execute.model === '' && !rules.execute.effort) {
+            rules.execute = { agent: 'codex', model };
+          }
+          return current;
+        }));
       }
       const list = (agent: Agent) => [{ id: '', name: `${agent === 'codex' ? 'Codex' : 'Claude'}'s own default`, about: '', isNew: false }, ...cache.agents[agent] ?? []];
       return { checked: cache.checked, agents: { codex: list('codex'), claude: list('claude') }, ...(cache.stale ? { stale: true } : {}) };
@@ -127,7 +152,9 @@ function catalog(cache: Partial<Cache>, historical: boolean, reportedOnly: boole
   return Object.fromEntries(agents.map(agent => {
     const list = cache.agents?.[agent] ?? (reportedOnly ? [] : fallback[agent]);
     return [agent, [{ id: '', name: "CLI's own default", about: '' }, ...list,
-      ...(historical ? [...fallback[agent], ...(cache.known?.[agent] ?? []), ...(cache.previous?.[agent] ?? [])] : [])]];
+      ...(historical ? [...fallback[agent],
+        ...(agent === 'codex' ? [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', about: 'Everyday coding model.' }] : []),
+        ...(cache.known?.[agent] ?? []), ...(cache.previous?.[agent] ?? [])] : [])]];
   })) as ModelCatalog;
 }
 function parseModelCache(source: string) {

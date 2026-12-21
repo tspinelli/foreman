@@ -136,7 +136,7 @@ Start with **Settings** and **Project settings**. Global settings are stored in 
 | Setting | Default and use |
 | --- | --- |
 | `providers` | Both providers are enabled unless switched off. A provider must also be installed and signed in. |
-| `model_rules` | Claude Opus for planning and review, and Codex `gpt-6.1-sol` for coding. Research normally uses the planning choice. Independent review can choose a different provider or model. |
+| `model_rules` | Claude Opus for planning and review, and Codex `gpt-6.2-sol` for coding on fresh installs when the CLI lists it. Foreman falls back to `gpt-6.1-sol` if listed, or lets Codex choose its own default. If Codex is unavailable during setup, Foreman resolves the coding default when it first reads the model list, provided you have not set a coding model. Research normally uses the planning choice. Independent review can choose a different provider or model. |
 | `model_rules_small`, `model_rules_by_category` | No overrides on a fresh install. Use the model table to choose by task size, kind or project. |
 | `budget`, `deep_review_budget` | Regular work starts at 45 minutes and 2,000,000 tokens. Deep review starts at 240 minutes and 10,000,000 tokens. |
 | `ceilings` | Pause new use of a provider when its reported allowance usage reaches the ceiling. Codex defaults to 90% and Claude has no preset ceiling. |

@@ -22,7 +22,7 @@ test('a fresh board shows seven setup cards and already has the recommended valu
   assert.match(html, /The recommended settings are already in place/);
   assert.match(html, /See what this sets/);
   assert.doesNotMatch(html, /Use the recommended settings|Go to the board/);
-  for (const rule of Object.values(defaultSettings.model_rules)) assert.ok(html.includes(rule.model));
+  for (const field of status.recommended.fields) assert.equal(field.state, 'matching');
   assert.deepEqual(status.recommended.quickChangeLimits, quickChangeLimits);
   assert.equal((await json('/api/setup?finished')).data.finished, false);
 });
@@ -89,6 +89,7 @@ test('apply fills missing routing and budget values while keeping custom choices
   const minutes = defaultSettings.budget.minutes + 1;
   settings.budget = { minutes };
   const { plan, execute, review } = defaultSettings.model_rules;
+  await store.writeModelCache(JSON.stringify({ agents: { codex: [{ id: execute.model }] } }));
   for (const stored of [{ execute }, [{ ...execute, step: 'code' }]]) {
     settings.model_rules = stored;
     await atomicWrite(file, JSON.stringify(settings));

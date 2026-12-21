@@ -270,7 +270,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
-  const guard = remoteGuard(store), setup = setupRoutes(store, loginItem, {
+  const guard = remoteGuard(store), setup = setupRoutes(store, loginItem, models, {
     idle: async setup => !(setup && (activeRequests > 1 || restartBusy())) && await idle(),
     reserve() {
       if (restartDraining) throw new ForemanError('Foreman is waiting to restart. Try again in a moment.', 409);

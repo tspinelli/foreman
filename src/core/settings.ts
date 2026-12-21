@@ -233,6 +233,7 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.model_rules_by_category !== undefined) settings.model_rules_by_category = mergeCategoryRules(settings.model_rules_by_category, input.model_rules_by_category, await modelCatalog(store, false, true));
     const catalog = await modelCatalog(store);
     for (const key of ['model_rules', 'model_rules_small'] as const) if (input[key] !== undefined) {
+      if (key === 'model_rules' && object(input[key]) && Object.hasOwn(input[key], 'execute')) delete settings.coding_default_pending;
       settings[key] = mergeModelRules(key === 'model_rules' ? (await publicSettings(store)).model_rules : settings[key], input[key], catalog);
     }
     await store.writeSettings(settings); return publicSettings(store);

@@ -37,7 +37,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   try {
     const data = resolve(process.env.FOREMAN_DATA || './data');
     const primary = port === 4317 && data === fileURLToPath(new URL('../../data', import.meta.url));
-    store = await ForemanStore.open(data, { cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
+    store = await ForemanStore.open(data, { discoverCodingDefault: true, cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
     captureDecisions(store);
     jira = new Jira(store);
     telegram = new Telegram(store, jira, { live: () => worker?.live() });

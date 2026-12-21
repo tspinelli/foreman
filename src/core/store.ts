@@ -22,7 +22,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { checkShares, taskIdForNumber } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess, taskCreationKind, alsoReadError } from './validation.ts';
-import { modelCatalog, type ModelCatalog } from './models.ts';
+import { defaultCodingModel, initialCodexModels, modelCatalog, type ModelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { lstatSync, watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
@@ -95,21 +95,26 @@ export class ForemanStore {
   #lastActivity = new Map<string, ActivityLine>();
   constructor(root: string) { this.root = resolve(root); }
 
-  static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean; cache?: string } = {}): Promise<ForemanStore> {
+  static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean; cache?: string; discoverCodingDefault?: boolean } = {}): Promise<ForemanStore> {
     const store = new ForemanStore(root);
-    await store.init(options.cache);
+    await store.init(options.cache, options.discoverCodingDefault);
     if (options.watch !== false) store.startWatching();
     return store;
   }
-  async init(cache?: string): Promise<void> {
+  async init(cache?: string, discoverCodingDefault = false): Promise<void> {
     await mkdir(this.root, { recursive: true }); this.root = await realpath(this.root);
     await withLock(join(this.root, '.init'), async () => {
       const existing = await entries(this.root);
       // launchd needs its log directory before it can start the first server process.
       if (existing.every(entry => entry.name === 'logs' && entry.isDirectory())) {
+        const codex = discoverCodingDefault ? await initialCodexModels(this.root) : undefined;
         await run('git', ['init', '--quiet', this.root], { timeout: 10000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
         await this.#write(await this.path('.gitignore'), 'secrets.json\nlogs/\n.*.tmp\n');
-        await this.#write(await this.path('foreman.json'), JSON.stringify(defaultSettings, null, 2) + '\n');
+        const execute = { ...defaultSettings.model_rules.execute, model: defaultCodingModel(codex ?? []) };
+        const settings: Settings = { ...defaultSettings, model_rules: { ...defaultSettings.model_rules, execute },
+          ...(discoverCodingDefault && !codex ? { coding_default_pending: true } : {}) };
+        await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n');
+        if (codex) await this.writeModelCache(JSON.stringify({ agents: { codex } }) + '\n');
       } else { await this.readSettings(); }
       const ignoreFile = await this.path('.gitignore');
       const ignores = await readFile(ignoreFile, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
