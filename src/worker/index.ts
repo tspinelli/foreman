@@ -1,3 +1,4 @@
+import { codexFixPrompt, codexFixSession, codexFixTokens, removeCodexFixSessions } from './codex-fix.ts';
 import { planSpec, stageSpecs } from '../core/standing-spec.ts';
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
@@ -177,6 +178,7 @@ export class Worker {
   #paused = false;
   #nextProviderCheck = 0;
   #nextSample = 0;
+  #codexCleaned = new Set<string>();
   #cleaned = new Set<string>();
   #unlandedChecked = new Map<string, Task['state']>();
   #cleanup?: Promise<unknown>;
@@ -291,6 +293,7 @@ export class Worker {
         if (this.#closed) break;
         if (task.state !== 'done' && task.state !== 'cancelled') {
           this.#cleaned.delete(task.id);
+          this.#codexCleaned.delete(task.id);
           this.#finishedProposals.reset(task.id);
         }
         if (task.state !== 'done' && task.state !== 'decision') this.#unlandedChecked.delete(task.id);
@@ -319,6 +322,15 @@ export class Worker {
           await this.#event(task.id, 'undo-landed', `Undid ${task.reverts.task}.`);
         }
         if (task.proposal_id && !this.#active.has(task.id)) await this.#finishedProposals.settle(this.store, task);
+        if ((task.state === 'done' || task.state === 'cancelled') && !waiting.has(task.id) &&
+            !this.#active.has(task.id) && !this.#recovering.has(task.id) && !this.#codexCleaned.has(task.id)) {
+          try {
+            await removeCodexFixSessions(await this.store.readRuns(task.id));
+            this.#codexCleaned.add(task.id);
+          } catch (error) {
+            this.store.changes.emit('warning', `Could not remove Codex threads for ${task.id}: ${firstLine(error)}`);
+          }
+        }
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
           if (chat) { chat.controller.abort(); await chat.promise; continue; }
@@ -1367,7 +1379,9 @@ export class Worker {
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
-    const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, independence_reason: pauseDetail, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+    const codexResumable = rule.agent === 'codex' && !ctx.teamTurn && !continuation && !instructionsOnly && !ctx.reask &&
+      (step === 'code' || step === 'fix');
+    const receipt: RunReceipt = { ...(instructionsOnly ? { instructions_only: true } : {}), ...(codexResumable ? { codex_resumable: true } : {}), ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, independence_reason: pauseDetail, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: 0, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     const transcript = await claimRun(this.store, ctx.id, receipt, prompt);
     await ctx.teamTurn?.claimed?.(receipt);
@@ -1416,6 +1430,8 @@ export class Worker {
       if (task.also_read?.length) { prompt += alsoReadPrompt(also); await this.store.writeRun(ctx.id, receipt, { prompt }); }
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       const reask = ctx.reask;
+      const fixSession = codexResumable && step === 'fix' && extra && !reask && !gitRetry &&
+        !extra.startsWith('FOREMAN_MERGE_RESOLVE') ? codexFixSession(receipts, receipt) : undefined;
       if (reask) { prompt += reask.text; await this.store.writeRun(ctx.id, receipt, { prompt }); }
       const probes = step === 'research' && !filesOnly;
       let earlier: RunReceipt['tokens'] = { input: 0, cached: 0, output: 0 };
@@ -1426,12 +1442,15 @@ export class Worker {
         alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
         ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(reportRuns(task, receipts), rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: ctx.teamTurn || probes ? turn.web : undefined, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
+        ...(codexResumable ? { codexResumable: true, sessionId: fixSession } : {}),
+        ...(fixSession ? { prompt: codexFixPrompt(extra) } : {}),
         ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.first_process_started ??= receipt.process_started; receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); await ctx.teamTurn?.started?.(); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
           if (!turn.fresh) receipt.session_id = parser.sessionId;
-          receipt.tokens = { input: earlier.input + parser.tokens.input, cached: earlier.cached + parser.tokens.cached, output: earlier.output + parser.tokens.output };
+          const tokens = codexFixTokens(receipts, turn.fresh ? undefined : fixSession, parser.sessionId, parser.tokens);
+          receipt.tokens = { input: earlier.input + tokens.input, cached: earlier.cached + tokens.cached, output: earlier.output + tokens.output };
           const first = earlier.first_request ?? parser.tokens.first_request;
           if (first) receipt.tokens.first_request = first;
           if (parser.usage) receipt.usage = parser.usage;

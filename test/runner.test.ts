@@ -209,13 +209,14 @@ test('research CLI tool arguments are read-only and web access stays out of codi
     }
   }
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'review', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
+    const codexResumable = agent === 'codex' && mode === 'code' && Boolean(sessionId);
     const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline', probes = mode === 'offline';
     const taskReadOnly = research && mode !== 'auxiliary';
     const readOnlyShell = agent === 'codex' && taskReadOnly && !web && !probes;
     const worktree = mode === 'auxiliary' ? undefined : dir;
     const gitDir = worktree ? join(dir, '.git') : undefined;
     const hasGit = report || Boolean(gitDir);
-    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, taskReadOnly, web, probes, probeReadOnly: probes ? [baseline] : undefined, costStore: probes ? store : undefined, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, taskReadOnly, web, probes, probeReadOnly: probes ? [baseline] : undefined, costStore: probes ? store : undefined, research: report || mode === 'auxiliary', worktree, gitDir, readDirectories: [join(dir, 'notes')], sessionId, codexResumable, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args: string[] = JSON.parse(outcome.parser.final);
     const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
     assert.equal(args.includes(effortFlag), !research);
@@ -270,8 +271,12 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       for (const rule of deny) assert.ok(settings.permissions.deny.includes(rule));
     } else {
       assert.ok(args.includes('--ignore-user-config'));
-      assert.ok(args.includes('--ephemeral'));
-      assert.ok(!args.includes('resume'));
+      assert.equal(args.includes('--ephemeral'), !codexResumable);
+      assert.equal(args.includes('resume'), codexResumable);
+      if (codexResumable) {
+        assert.deepEqual(args.slice(-3), ['resume', sessionId, '-']);
+        assert.ok(!args.includes('--output-schema'));
+      }
       assert.equal(args[args.indexOf('plugins') - 1], '--disable');
       assert.ok(!args.includes('--search'));
       assert.equal(args.includes('web_search="live"'), web);
@@ -657,4 +662,33 @@ test('reference folders reach every run read-only with the SQLite query tool', a
   await symlink(dir, join(target, 'outside'));
   await assert.rejects(run('claude', true), /assets\/outside is a link/);
   assert.equal((await lstat(marker)).size, before);
+});
+
+test('a missing saved Codex thread retries with the full prompt in a new session', async t => {
+  const { writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { fixture } = await import('./context-fixture.ts');
+  const { runAgent } = await import('../src/worker/runner.ts');
+  const { repo: cwd } = await fixture(t);
+  const cli = join(cwd, 'codex-missing.mjs');
+  const oldThread = '11111111-2222-3333-4444-555555555555';
+  const newThread = '11111111-2222-3333-4444-555555555556';
+  await writeFile(cli, `
+    import { readFileSync } from 'node:fs';
+    const prompt = readFileSync(0, 'utf8');
+    if (process.argv.includes('resume')) {
+      console.error(prompt === 'short fix' ? 'invalid thread-store request: no rollout found for thread id ${oldThread}' : 'Unexpected resume prompt');
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: '${newThread}' }));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: prompt } }));
+  `);
+  const result = await runAgent({
+    agent: 'codex', model: '', readonly: false, codexResumable: true, sessionId: oldThread,
+    prompt: 'short fix', historyPrompt: 'full fix', cwd, transcript: join(cwd, 'codex-fix.jsonl'),
+    executable: { command: process.execPath, args: [cli] }, signal: AbortSignal.timeout(5000), onEvent() {},
+  });
+  assert.equal(result.exit, 0);
+  assert.equal(result.parser.sessionId, newThread);
+  assert.equal(result.parser.final, 'full fix');
 });

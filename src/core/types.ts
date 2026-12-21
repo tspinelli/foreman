@@ -335,6 +335,7 @@ export interface RunReceipt {
   run: number; agent: Agent; model: string; step: Step | 'critic' | 'arbiter' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number; first_request?: { input: number; cached: number } };
   commits: string[]; session_id: string; probe_files?: string[];
+  codex_resumable?: boolean; instructions_only?: boolean;
   effort_requested?: Effort | null; effort_reported?: string | null;
   effort_source?: 'auto' | 'owner' | 'default' | 'trial' | 'escalation'; effort_reason?: string;
   process_pid?: number; process_identity?: string; process_started?: string;

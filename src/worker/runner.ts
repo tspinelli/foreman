@@ -455,7 +455,7 @@ async function executeAgent(options: {
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
-  gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
+  gitDir?: string; codexResumable?: boolean; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
   taskReadOnly?: boolean; alsoRead?: AlsoRead[]; probeReadOnly?: string[];
 }): Promise<{ parser: EventParser; exit: number }> {
   if (options.noTools && (!options.readonly || options.web || options.probes || options.taskReadOnly || options.gitDir ||
@@ -469,7 +469,7 @@ async function executeAgent(options: {
   // A run never has both a shell and web tools. Foreman runs web research as a separate turn.
   const web = Boolean(options.web && !probes);
   // Ephemeral Codex runs stay out of desktop history and cannot be resumed. Replay the full prompt instead.
-  if (options.agent === 'codex' && options.sessionId) {
+  if (options.agent === 'codex' && options.sessionId && !options.codexResumable) {
     options = { ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt };
   }
   const parser = new EventParser(options.agent, options.cwd, options.worktree, !options.sessionId); parser.sessionId = options.sessionId ?? '';
@@ -606,10 +606,10 @@ async function executeAgent(options: {
     '--restricted', '--disable-slash-commands', '--permission-mode', !shell && !mcp ? 'plan' : 'dontAsk',
     '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
-    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []),
+    ['-a', 'never', 'exec',
       ...(options.noTools || readOnlyShell || probes || options.research && options.web === false ? ['-c', 'web_search="disabled"']
         : research && options.readonly && web ? ['-c', 'web_search="live"'] : []),
-      '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins',
+      '--json', ...(options.codexResumable ? [] : ['--ephemeral']), '--ignore-user-config', '--disable', 'plugins',
       ...(!shell && !options.noTools ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && !shell && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
   if (!options.noTools && options.agent === 'codex' && (research || alsoRead.length)) {
@@ -683,7 +683,7 @@ async function executeAgent(options: {
   }
   if (options.noTools && options.agent === 'codex') args.push('--strict-config', '--disable', 'multi_agent', '--disable', 'apps', '-c', 'tools.view_image=false',
     '-c', 'default_permissions="foreman"', '-c', 'permissions.foreman.filesystem={":root"="deny"}');
-  if (options.agent === 'codex') args.push('-');
+  if (options.agent === 'codex') args.push(...(options.sessionId ? ['resume', options.sessionId] : []), '-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
   const writerDone = finished(writer); writerDone.catch(() => {});
   const interrupted = new AbortController();
@@ -776,7 +776,7 @@ async function executeAgent(options: {
   }
   if (reportGitMissing) return { parser, exit: result.exit || 1 };
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
-  if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
+  if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no rollout found|no (?:saved )?(?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
     return executeAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });
   }
   return { parser, exit: result.exit };
