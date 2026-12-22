@@ -731,7 +731,7 @@ const updateSentence = tasks => {
   if (!tasks.length) return "The latest changes are now running.";
   return tasks.length === 1 ? `Now running: ${tasks[0].title}.` : `${tasks.length} finished tasks are now running.`;
 };
-const updateList = (tasks, id) => recentRows(tasks, t => `<li><a href="/t/${esc(t.id)}" title="${esc(t.title)}">${tnum(t.id)}${esc(t.title)}</a></li>`,
+const updateList = (tasks, id) => recentRows(tasks, t => `<li><a href="/t/${esc(t.id)}" title="${esc(t.title)}">${esc(t.title)} ${tnum(t.id)}</a></li>`,
   "rows update-list", id, tasks.length <= 6 ? 6 : 5, `Show all ${tasks.length}`);
 const selfUpdateCard = (u) => {
   if (!u) return "";
@@ -740,7 +740,7 @@ const selfUpdateCard = (u) => {
     if (u.dismissed) return "";
     const time = new Date(u.updates > 1 ? u.since || u.at : u.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const stamp = u.updates > 1 ? `${u.updates} updates since ${time}` : `Foreman updated at ${time}`;
-    return `<section class="card board-update" aria-label="Updates"><span>${esc(stamp)}${tasks.length ? `, ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}` : ""}.</span>
+    return `<section class="card board-update" aria-label="Updates"><h2>Foreman updates</h2><span>${esc(stamp)}${tasks.length ? `, ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}` : ""}.</span>
       <details class="adv" data-key="update-changes"><summary>What changed</summary>${tasks.length ? updateList(tasks, "update-more") : '<p class="hint">No finished tasks in this update.</p>'}
         <p class="hint">Version ${esc(u.current.slice(0, 7))}, previous ${esc(u.previous.slice(0, 7))}</p></details>
       ${u.actions?.includes("go-back") ? '<button data-self-update="go-back">Go back to the previous version</button>' : ""}
@@ -1228,16 +1228,16 @@ function row(t, { move = false, where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const waiting = ["inbox", "queued"].includes(t.state) && store.waiting.has(t.id);
   const line = waiting ? statusSentence(t) : sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || ["inbox", "queued"].includes(t.state) && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
-  return `<li data-key="${esc(t.id)}">
-    <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
+  return `<li data-key="${esc(t.id)}" class="action-row">
+    <div><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
-    <span class="sub">${t.deep_review ? esc(deepReviewLabel(t)) + ". " : ""}${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
+    <span class="sub">${tnum(t.id)}${t.deep_review ? esc(deepReviewLabel(t)) + ". " : ""}${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span></div>
     ${move ? backlogAction(t) : ""}${move && store.errors.has(t.id) ? `<span class="inline-error" role="alert">${esc(store.errors.get(t.id))}</span>` : ""}
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
-  return `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>
-    <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) : ""}${t.deep_review ? (where ? ". " : "") + esc(deepReviewLabel(t)) : ""}</span></li>`;
+  return `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>
+    <span class="sub">${tnum(t.id)}${where ? pdot(t.project) + esc(projectName(t.project)) : ""}${t.deep_review ? (where ? ". " : "") + esc(deepReviewLabel(t)) : ""}</span></li>`;
 }
 function recentRows(items, render, cls, id, limit = 5, label) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;

@@ -107,13 +107,13 @@ export function baseTrySection(state, esc, primary = false) {
   const count = copy?.newer;
   const button = `<button class="${primary ? "primary" : "quiet"}" type="button" data-base-try>${copy?.moved ? "Refresh the copy" : `Try ${esc(branch)} as it is now`}</button>`;
   return `<section class="card project-summary">
-    ${primary ? "<h2>Try the base branch</h2>" : button}
+    ${primary ? "<h2>Try the base branch</h2>" : copy?.moved ? "" : button}
     <p class="hint">Fetch the branch and open Try it in a separate copy.</p>
     ${copy ? `<p>${copy.running ? "The copy is running. " : ""}<a href="/t/${esc(copy.id)}#try-it">Open the Try it copy</a></p>` : ""}
-    ${copy?.moved ? `<p class="hint">${branchName} has ${count == null ? "" : esc(count) + " "}newer commit${count === 1 ? "" : "s"} since this copy was made.</p>` : ""}
+    ${copy?.moved ? `<div class="action-row"><p class="hint">${branchName} has ${count == null ? "" : esc(count) + " "}newer commit${count === 1 ? "" : "s"} since this copy was made.</p>${button}</div>` : ""}
     ${remote ? "" : '<p class="hint">The remote branch could not be reached. Use the button to try fetching it again.</p>'}
     <p class="hint" role="status"></p>
-    ${primary ? button : ""}
+    ${primary && !copy?.moved ? button : ""}
   </section>`;
 }
 

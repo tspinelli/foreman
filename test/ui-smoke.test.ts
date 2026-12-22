@@ -377,14 +377,14 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const endpoint = '/api/projects/ibird-react/release';
     const cuts: { feature?: string; notes?: string }[] = [], notes: { feature?: string }[] = [];
     const fetchPage = globalThis.fetch;
-    let releasePatch: ((data: any) => object) | undefined;
+    let releasePatch: ((data: any) => object) | undefined = data => ({ ...data, notes_file: 'notes.json' });
     subtest.mock.method(globalThis, 'fetch', (url: string, options?: RequestInit) => {
       if (url === '/api/projects/ibird-react/base-try') return Promise.resolve(Response.json({ targets: ['iPhone'], branch: 'main' }));
       if (url === endpoint + '/checks') return Promise.resolve(Response.json({ checks: [] }));
       if (options?.method === 'POST' && [endpoint, endpoint + '/notes'].includes(url)) {
         const body = JSON.parse(String(options.body));
         (url.endsWith('/notes') ? notes : cuts).push(body);
-        return Promise.resolve(Response.json({ notes: 'Try the species list.', left_out: [] }));
+        return Promise.resolve(Response.json({ notes: '- Try the species list (BIRD-23).', left_out: [] }));
       }
       if (url === endpoint && releasePatch) {
         const patch = releasePatch;
@@ -421,6 +421,17 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const checks = editor.closest('#release-notes')?.nextElementSibling;
     assert.ok(checks?.querySelector('[data-release-check]'));
     assert.equal(checks?.nextElementSibling, baseButton().parentNode);
+    await subtest.test('Release previews normalized notes and keeps closed raw JSON synchronized after edits', () => {
+      const preview = view.querySelector('#rel-preview')!;
+      const raw = view.querySelector('#rel-notes-file')!;
+      assert.equal(raw.open, false);
+      assert.equal(preview.textContent, 'Try the species list.');
+      editor.value = '- Open photos (BIRD-42)\n- Browse species';
+      (editor as Element & { oninput: () => void }).oninput();
+      assert.equal(preview.textContent, 'Open photos.\n\nBrowse species.');
+      assert.deepEqual(JSON.parse(raw.querySelector('code')!.textContent).notes, ['Open photos.', 'Browse species.']);
+      assert.equal(raw.open, false);
+    });
     editor.value = 'Try <photos> in the species list.';
     (editor as Element & { oninput: () => void }).oninput();
     page.releaseClick(baseButton(), page);
@@ -446,7 +457,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     await activeRelease.refresh();
     paintFrame();
     const base = view.querySelectorAll('#rel .card').find(card =>
-      /tasks? (in this release|ready to go out)/.test(card.querySelector('h2')?.textContent ?? ''))!.textContent;
+      /tasks? (in this release|ready to go out)/.test(card.querySelector('.sec-head .n')?.textContent ?? ''))!.textContent;
     const baseRelease = view.querySelector('#rel')!.textContent;
     const runningFeature = view.querySelector('#feature-builds')!;
     assert.ok(runningFeature.querySelector('.release-steps'));

@@ -131,7 +131,7 @@ export const release = {
     const leadEl = document.getElementById("rel-lead");
     leadEl.hidden = !command || !this.lead;
     const pending = this.data.jira_pending || [];
-    const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.jira_key)}: ${esc(t.title)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
+    const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)} (${esc(t.jira_key)}) ${tnum(t.id)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
     if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings?section=release">Add one under Try it and release in Project settings</a>.</p>${jira}`);
     const feature = this.data.feature_state;
     const featureRun = feature?.running && !s?.running ? this.data.features?.find(f => f.branch === feature.branch)?.name || feature.branch : "";
@@ -141,7 +141,7 @@ export const release = {
     const build = baseLive?.build || n;
     const label = build ? "Build " + build : "Next build";
     const listed = baseLive ? baseLive.tasks.map(id => waiting.find(t => t.id === id) || { id, title: id }) : waiting;
-    const list = listed.length ? recentRows(listed, t => `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${t.jira_key ? `<span class="sub">${esc(t.jira_key)}</span>` : ""}</li>`, "rows", "release-more-tasks", 3)
+    const list = listed.length ? recentRows(listed, t => `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}${t.title === t.id ? "" : " " + tnum(t.id)}</a>${t.jira_key ? `<span class="sub">${esc(t.jira_key)}</span>` : ""}</li>`, "rows", "release-more-tasks", 3)
       : `<p class="empty">${baseLive ? "There are no base-branch tasks in this release." : "Accept a task to include it in the next build."}</p>`;
     const failed = this.checks?.some(c => c.status === "fail");
     const warned = !failed && this.checks?.some(c => c.status === "warn");
@@ -157,19 +157,21 @@ export const release = {
       ${s.notes ? `<p class="source-text">${esc(s.notes)}</p>` : `<p class="empty">${s.notes === "" ? "No tester notes were included." : "Tester notes are unavailable for this build."}</p>`}</div>` : `<div class="form" id="release-notes">
       <div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="4">${esc(notesText)}</textarea><p class="hint">Handed to the release command as the notes for this build.</p>
         ${entry ? `<p id="rel-notes-file-warning" class="hint source-text" role="status" ${warning ? "" : "hidden"}>${esc(warning)}</p>` : ""}</div>
-        ${entry ? `<div><details class="adv" id="rel-notes-file" data-live open><summary>Saved to ${esc(notesFile)}${n ? ` for build ${esc(n)}` : ""}</summary>
-          ${n ? `<pre class="log source-text"><code>${esc(JSON.stringify(entry, null, 2))}</code></pre>` : '<p class="hint">Foreman needs a build number before it can preview the entry.</p>'}
+        ${entry ? `<div><div class="sec-head"><h3>Release notes preview</h3></div>
+          ${n ? `<p class="source-text" id="rel-preview">${esc(entry.notes.join("\n\n") || "Add notes above to preview them.")}</p>` : '<p class="hint">Foreman needs a build number before it can preview the entry.</p>'}
+          <details class="adv" id="rel-notes-file" data-live><summary>Raw entry for ${esc(notesFile)}${n ? ` for build ${esc(n)}` : ""}</summary>
+          ${n ? `<pre class="log source-text"><code>${esc(JSON.stringify(entry, null, 2))}</code></pre>` : ""}
           <p class="hint">Foreman adds this at the top of the file in the version commit. Headings, list marks, Jira keys and task ids are left out. Edit the notes above to change it.</p></details></div>` : ""}
         ${waiting.length ? `<div><button class="quiet" data-rewrite-notes ${this.drafting ? "disabled" : ""}>Rewrite the notes</button><p class="hint">An agent writes a short list of changes users will notice. Rewrite replaces what is in the box, including your edits.</p>
         ${this.drafting ? '<p class="hint" role="status">Writing notes for testers… You can edit the notes meanwhile. Your edits are kept.</p>' : ""}
         ${this.draftError ? `<p class="hint" role="alert">Couldn't write tester notes: ${esc(this.draftError)} ${this.edits.has(this.p) ? "Your edits are kept." : "The box shows the task titles instead."} Edit the notes or press Rewrite to try again.</p>` : ""}</div>` : ""}
-        ${this.draft?.left_out.length ? `<details class="adv" id="rel-left-out"><summary>Not mentioned to testers (${this.draft.left_out.length})</summary><p class="hint">These tasks are waiting for the build. See why each one was left out of the draft.</p><ul class="rows">${this.draft.left_out.map(t => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><p>${esc(t.why)}</p></li>`).join("")}</ul></details>` : ""}
+        ${this.draft?.left_out.length ? `<details class="adv" id="rel-left-out"><summary>Not mentioned to testers (${this.draft.left_out.length})</summary><p class="hint">These tasks are waiting for the build. See why each one was left out of the draft.</p><ul class="rows">${this.draft.left_out.map(t => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}${t.title === t.id ? "" : " " + tnum(t.id)}</a><p>${esc(t.why)}</p></li>`).join("")}</ul></details>` : ""}
       </div>`;
     const [status, tone] = baseLive ? ["Building", "info"] : failed ? ["Checks failed", "bad"]
       : s?.ok === false ? ["Last build failed", "bad"]
       : !listed.length ? ["Nothing to send", "quiet"] : ["Ready", "good"];
     const stepper = releaseStepper(progress, !!baseLive, s?.output);
-    const summary = `<section class="card stack"><div class="actions"><h2 id="release-status" tabindex="-1">${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</h2>
+    const summary = `<section class="card stack"><div class="sec-head"><h2 id="release-status" tabindex="-1">${esc(label)}</h2><span class="n">${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</span>
       <span class="state tone-${tone}">${status}</span></div><p class="hint">Usually about ${duration(progress.total_ms)}.</p>
       ${releaseProgress}${baseLive ? `${this.releaseAction ? "" : stepper}<div class="actions">${stop}</div>` : ""}
       ${list}${notes}
@@ -260,6 +262,8 @@ export const release = {
       if (alert) {
         const edited = notesEntry(n, ta.value, new Date(), notesTimeZone);
         const code = el.querySelector("#rel-notes-file code");
+        const preview = el.querySelector("#rel-preview");
+        if (preview) preview.textContent = edited.notes.join("\n\n") || "Add notes above to preview them.";
         if (code) code.textContent = JSON.stringify(edited, null, 2);
         alert.textContent = repoNotesWarning(edited);
         alert.hidden = !alert.textContent;

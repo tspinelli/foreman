@@ -1186,7 +1186,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Press Try again with a note because the failed check needs a correction/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><div class="prose"><p>Tests failed\.<\/p>/);
-  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 2 stuck<\/p>/);
+  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><span class="n">0 in motion<\/span><span class="n">2 stuck<\/span>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
   const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
@@ -1378,10 +1378,10 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   };
   const html = boardSections(overview, deps, now);
   const blocked = { ...task, stages: [{ ...stages[2], waiting_reason: 'Waiting for the test copy for db-0112 to stop.' }] };
-  assert.match(boardSections({ ...overview, running: [blocked] }, deps, now), /href="\/t\/db-0112#try-it">Open test copy controls<\/a>/);
+  assert.match(boardSections({ ...overview, running: [blocked], scheduler_waiting: [blocked.id] }, deps, now), /class="row-actions"> <a href="\/t\/db-0112#try-it">Open test copy controls<\/a><button [^>]*data-board-front=[^>]*>Move to front<\/button><\/div>/);
   const [needed, moving] = ['needs-you', 'now'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
   assert.ok(html.indexOf(needed) < html.indexOf(moving));
-  assert.match(needed, /href="\/p\/Demo"><span class="pdot"><\/span>Demo<\/a> <span class="hint">4<\/span>[\s\S]*Review first[\s\S]*Waiting 30 min[\s\S]*Review later[\s\S]*Review flagged[\s\S]*Review stage-wait[\s\S]*href="\/p\/Other%20project"><span class="pdot"><\/span>Other project<\/a> <span class="hint">2<\/span>[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*Review a skill/);
+  assert.match(needed, /href="\/p\/Demo"><span class="pdot"><\/span>Demo<\/a> <span class="count">4<\/span>[\s\S]*Review first[\s\S]*Waiting 30 min[\s\S]*Review later[\s\S]*Review flagged[\s\S]*Review stage-wait[\s\S]*href="\/p\/Other%20project"><span class="pdot"><\/span>Other project<\/a> <span class="count">2<\/span>[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*Review a skill/);
   const rows = needed.match(/<li .*?<\/li>/gs) || [];
   assert.equal(rows.length, 6);
   assert.match(rows[4], /<a class="t" href="\/t\/other">Review other<\/a>[\s\S]*<span>other<\/span><span>Waiting 10 min<\/span>[\s\S]*<a class="btn" href="\/t\/other" aria-label="Review result for Review other">Review result<\/a>/);
@@ -1397,10 +1397,10 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(needed, /Verify, 3 of 5/);
   assert.match(moving, /4 in motion.*Estimated queue time/);
   assert.match(moving, /class="board-row" href="\/t\/demo-1"/);
-  assert.match(moving, /Verify<\/strong>: Tests, about 4 min left/);
+  assert.match(moving, /class="board-activity">Tests, about 4 min left/);
   assert.match(moving, /Deep review with claude fable, up to 4 h and 10M tokens/);
-  assert.match(moving, /Ship<\/strong>: Waiting for other tasks to land first, 2 ahead<\/span>/);
-  assert.match(moving, /Verify<\/strong>: Tests, less than a minute left<\/span>/);
+  assert.match(moving, /class="board-activity">Waiting for other tasks to land first, 2 ahead<\/span>/);
+  assert.match(moving, /class="board-activity">Tests, less than a minute left<\/span>/);
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
   assert.doesNotMatch(html, /Next for you|Stage rail:/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
@@ -1410,9 +1410,9 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   const [awake, group] = renderWait(now).split('<details class="adv" data-key="snoozed">');
   assert.doesNotMatch(awake, /Review sleeping/);
   assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*Snoozed until [^<\d]+\d{1,2}[^<\d:]+\d{1,2}:\d{2}(?: [^<\d:]+)?<\/span>[\s\S]*data-snooze="wake"/);
-  assert.match(group, /0 in motion, 0 stuck/);
+  assert.match(group, /0 in motion<\/span><span class="n">0 stuck/);
   assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*class="snooze-meta"><span>Waiting [^<]+<\/span><details class="adv snooze-control"><summary>Snooze<\/summary>[\s\S]*data-snooze="day"/);
-  assert.match(renderWait(now + 1000), /0 in motion, 1 stuck/);
+  assert.match(renderWait(now + 1000), /0 in motion<\/span><span class="n">1 stuck/);
   assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
   assert.doesNotMatch(renderWait(now + 1000), /class="needs-project"/);
 
@@ -1633,12 +1633,14 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   }
 });
 
-test('opened research reports remain reachable on the project page until finished', async () => {
+test('opened research reports remain reachable on the project page until finished', async context => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const projectSource = await readFile(new URL('../src/ui/page-project.js', import.meta.url), 'utf8');
   const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
   const afterList = { dataset: { ids: '' }, innerHTML: '', querySelectorAll: () => [], dispatchEvent() {} };
   const featureSelect = { value: '', options: [{ value: '' }] };
+  const running = { id: 'check', stages: [{ name: 'Verify', current: true, remaining_ms: 240000 }] };
+  const overview = { running: [] as typeof running[] };
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  };')) + '}).paint', {
     document: { getElementById: (id: string) => {
       if (id === 'c-after-list') return afterList;
@@ -1646,12 +1648,12 @@ test('opened research reports remain reachable on the project page until finishe
       return { id, querySelector: () => ({}), querySelectorAll: () => [] };
     }, title: '' },
     Event, location: { hash: '' }, featureProgress() {}, pdot: () => '',
-    projectTabs, snoozed, clearTimeout, projectNeedsRow: (t: { id: string }) => t.id,
+    projectTabs, duration, snoozed, clearTimeout, projectNeedsRow: (t: { id: string }) => t.id,
     api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
-    tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
+    tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview, activity: new Map() }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
-    ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
+    ticket: (t: { id: string }) => t.id, row: (t: { id: string }, { sub }: { sub?: string }) => sub || t.id,
     finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
     featuresModule: { showFeatures() {} },
     patch: (element: { id?: string }, html: string) => {
@@ -1665,14 +1667,31 @@ test('opened research reports remain reachable on the project page until finishe
   const page = { p: 'trial', data: { project: { name: 'Trial', checks: ['test'] }, tasks: [task] } };
   paint.call(page);
   assert.match(rendered, /Needs you:<ul class="rows project-needs">research-report<\/ul>/);
-  assert.match(afterList.innerHTML, /type="checkbox" value="research-report"[^>]*> research-report Research report/);
+  assert.match(afterList.innerHTML, /type="checkbox" value="research-report"[^>]*> Research report research-report/);
   task.needs_you = false;
   paint.call(page);
   assert.match(rendered, /In motion:<p class="hint">0 tasks built and not yet landed \(limit 4\)\. At the limit, other tasks wait their turn\.<\/p><ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /Needs you:/);
+  await context.test('Project shows the running check and only matching Board time while preserving specific waits', () => {
+    const check = { ...task, id: 'check', state: 'checking', kind: undefined,
+      stages: [{ name: 'Verify', state: 'in progress', label: 'Tests', expected_ms: 600000 }] };
+    const draw = () => paint.call({ p: 'trial', data: { ...page.data, tasks: [check] } });
+    overview.running.push({ ...running, id: 'other' });
+    draw();
+    assert.match(rendered, /<ul class="rows">Tests<\/ul>/);
+    overview.running.push(running);
+    draw();
+    assert.match(rendered, /Tests, about 4 min left/);
+    const queued = { ...check, state: 'queued', stages: [{ waiting_reason: 'Waiting for other tasks to land first.' }] };
+    paint.call({ p: 'trial', data: { ...page.data, tasks: [
+      { ...queued, id: 'dependency', after: ['research-report'] }, { ...queued, id: 'shared', overlap: { task: 'other', files: ['index.js'] } },
+    ] } });
+    assert.match(rendered, /dependencyshared/);
+    assert.doesNotMatch(rendered, /Waiting for other tasks to land/);
+  });
   task.state = 'done';
   paint.call(page);
-  assert.match(rendered, /<summary>Research reports<\/summary>\s*<ul class="rows">research-report<\/ul>/);
+  assert.match(rendered, /<summary>Research reports \(1 shown\)<\/summary>\s*<ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /In motion:(?:<p class="hint">[^<]*<\/p>)?<ul/);
   assert.match(afterList.innerHTML, /No open tasks to wait for/);
 

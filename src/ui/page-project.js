@@ -3,7 +3,7 @@ import { agentsField } from "./team.js";
 import { projectTabs } from "./project-tabs.js";
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow, bind, boardStopAdvice, paintNav } from "./app.js";
 import { needsRow, snoozed } from "./needs-row.js";
-import { compactStageRail } from "./stage-rail.js";
+import { compactStageRail, duration } from "./stage-rail.js";
 import { picturesStep, picturesTask } from "./page-task-stop.js";
 import { imagePreview } from "./ui-helpers.js";
 import { esc, api, section, tokens } from "./view-helpers.js";
@@ -322,7 +322,7 @@ export const project = {
       const candidateIds = candidates.map(t => t.id).sort().join(" ");
       if (afterList.dataset.ids !== candidateIds) {
         const selected = new Set([...afterList.querySelectorAll("input:checked")].map(input => input.value));
-        patch(afterList, candidates.map(t => `<label data-key="${esc(t.id)}" class="pick"><input type="checkbox" value="${esc(t.id)}" ${selected.has(t.id) ? "checked" : ""}> ${tnum(t.id)}${esc(t.title)}</label>`).join("") || `<p class="empty">No open tasks to wait for.</p>`);
+        patch(afterList, candidates.map(t => `<label data-key="${esc(t.id)}" class="pick"><input type="checkbox" value="${esc(t.id)}" ${selected.has(t.id) ? "checked" : ""}> ${esc(t.title)} ${tnum(t.id)}</label>`).join("") || `<p class="empty">No open tasks to wait for.</p>`);
         afterList.dataset.ids = candidateIds;
         afterList.dispatchEvent(new Event("change"));
       }
@@ -345,7 +345,16 @@ export const project = {
       const limit = project.gates?.landing_limit ?? 4;
       const onTheWay = tasks.filter(t => !t.backlog && !t.kind && ["checking", "ready", "landing"].includes(t.state)).length;
       const landingHint = limit ? `<p class="hint">${onTheWay} ${onTheWay === 1 ? "task" : "tasks"} built and not yet landed (limit ${limit}). At the limit, other tasks wait their turn.</p>` : "";
-      const queueLine = t => t.stages?.find(stage => stage.waiting_reason?.startsWith("Waiting: "))?.waiting_reason;
+      const queueLine = t => {
+        if (["inbox", "queued"].includes(t.state) && (t.overlap || t.after?.length)) return;
+        const stage = t.stages?.find(s => s.waiting_reason || s.state === "in progress");
+        if (stage?.waiting_reason) return stage.waiting_reason;
+        if (t.state !== "checking") return;
+        const label = stage?.label || store.activity.get(t.id) || "";
+        const live = store.overview.running?.find(task => task.id === t.id)?.stages?.find(s => s.current && s.name === stage?.name);
+        const left = live?.waiting_reason ? undefined : live?.remaining_ms;
+        return left > 0 && !/\bleft\b/i.test(label) ? `${label ? label + ", " : ""}${left < 60000 ? "less than a minute" : "about " + duration(left)} left` : label;
+      };
       const finishedRows = (items) => `<ul class="rows">${items.map(t => finishedRow(t, { where: false })).join("")}</ul>`;
       patch(body, `
         ${awake.length || ownerItems.length ? section("Needs you", awake.length + ownerItems.length, needsRows([...awake, ...ownerItems]), "section-group") : ""}
@@ -365,14 +374,13 @@ export const project = {
       patch(more, `
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true, sub: queueLine(t) }), "rows", "waiting-more")) : ""}
         <p id="project-backlog" data-key="Backlog"><a href="${base}/tickets">Open Backlog and Jira</a></p>
-        <details class="adv" data-key="Done this week"><summary>Done this week</summary>
+        <details class="adv" data-key="Done this week"><summary>Done this week, ${thisWeek.length}${this.data.finished_count > finished.length ? " shown" : thisWeek.length === 1 ? " task" : " tasks"}</summary>
           ${thisWeek.length ? finishedRows(thisWeek) : '<p class="empty">No completed tasks this week.</p>'}
           ${older.length ? `<details class="adv"><summary>Earlier or cancelled tasks</summary>${finishedRows(older)}</details>` : ""}</details>
-        <details class="adv" data-key="Research reports"><summary>Research reports</summary>
+        <details class="adv" data-key="Research reports"><summary>Research reports (${reports.length} shown)</summary>
           ${reports.length ? finishedRows(reports) : '<p class="empty">Finished research reports will appear here.</p>'}</details>
-        ${this.data.finished_count > finished.length ? `<button class="quiet" type="button" data-more-finished ${this.finishedBusy ? "disabled" : ""}>${this.finishedBusy ? "Loading finished tasks…" : "Show more finished tasks and reports"}</button>` : ""}
+        ${this.data.finished_count > finished.length ? `<button type="button" data-more-finished ${this.finishedBusy ? "disabled" : ""}>${this.finishedBusy ? "Loading finished tasks…" : "Show more finished tasks and reports"}</button>` : ""}
         ${this.finishedError ? `<p class="inline-error" role="alert">${esc(this.finishedError)} Try Show more finished tasks and reports again.</p>` : ""}
-        ${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}
         ${this.data.local_base ? `<p class="hint" role="status">${esc(this.data.local_base.text)}</p>` : ""}
         ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="${base}/settings#pf-setup-review">Set them up</a></p>` : ""}`);
       const moreFinished = more.querySelector("[data-more-finished]");
