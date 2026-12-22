@@ -35,7 +35,9 @@ test('landing updates cited requirements and stages only the feature design and 
   task.requirements = [{ text: 'Match names', note: 0 }, { text: 'Obsolete', note: 0, replacedBy: 'plan' }];
   await store.updateTask(task.id, current => ({ ...current, feature: task.feature, spec: task.spec, requirements: task.requirements, state: 'landing' }));
   assert.equal((await store.transition(task.id, 'landed')).ok, true);
-  await planSpec(store, task, { ...draft });
+  const afterLanding = { ...draft };
+  await planSpec(store, task, afterLanding);
+  assert.doesNotMatch(afterLanding.plan_markdown, /^Feature design: .*remote index/m);
   await recordSpec(store, task);
   const path = await store.path('projects', 'trial', 'specs', 'search.md');
   await assert.rejects(readFile(path), { code: 'ENOENT' });
