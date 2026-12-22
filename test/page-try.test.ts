@@ -15,7 +15,7 @@ test('Try it shows the full-build fallback when a fast launch has no confirmatio
 });
 
 test('the web Try it card shows startup, the wait reason and the test copy link', () => {
-  const task = { id: 'web-1', state: 'ready', trying: {
+  const task = { id: 'web-1', project: 'site', state: 'ready', trying: {
     target: 'Browser', mode: 'fast', running: true, testCopy: true, reason: 'Starting the test copy',
   } };
   const render = () => tryHtml(task, { try: [{ name: 'Browser' }] }, { esc: String, webLinks, folderPath: String, pending: false });
@@ -28,6 +28,12 @@ test('the web Try it card shows startup, the wait reason and the test copy link'
   assert.match(row, />Running<\/span>/);
   assert.match(row, /Running at http:\/\/localhost:4501\//);
   assert.match(row, /<a href="http:\/\/localhost:4501\/" target="_blank" rel="noopener">Open<\/a><button[^>]*data-try-stop/);
+  Object.assign(task.trying, { running: false, exit: 1, step: 'Failed: Missing build.',
+    no_build: { message: 'Missing build.', command: 'npm run build && npx next start -p {port}' } });
+  const failed = render().split('<li data-key="target-Browser">')[1].split('</li>')[0];
+  assert.match(failed, /class="inline-error"[^>]*>Missing build\./);
+  assert.match(failed, /<details class="adv"><summary>Suggested command<\/summary><code>npm run build && npx next start -p \{port\}<\/code>/);
+  assert.match(failed, /href="\/p\/site\/settings\?section=release">Open Project settings to use this command/);
 });
 
 test('a device run shows its step, elapsed time, device states and bounded live log', () => {

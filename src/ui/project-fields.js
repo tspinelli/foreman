@@ -77,7 +77,8 @@ export function projectFieldGroups(pr, branches) {
     targets: `<div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" aria-describedby="pf-try-hint" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast || "", x.native?.join(", ") || "", x.clean_flag || ""].join(" | ")).join("\n"))}</textarea>
       <p id="pf-try-hint" class="hint">Use one line per target with these fields in order. Name | full command | optional faster command that loads code into an installed app | optional comma-separated native paths | optional clean build flag. Leave native paths empty to use detected defaults.
       Foreman fills {port} with a free local port. Use {device} in one full command and leave the faster command empty to build once and install on all selected devices.
-      To offer a clean build, add its flag in the fifth field. Foreman puts the flag at {clean}, if present, or at the end of the command.</p></div>
+      To offer a clean build, add its flag in the fifth field. Foreman puts the flag at {clean}, if present, or at the end of the command.</p>
+      <div class="hint" role="status" data-try-suggestion hidden></div></div>
       ${pr.id ? `<div data-android-command ${pr.android_command ? "" : "hidden"}><label for="pf-android-command">Android command</label>
         <input id="pf-android-command" class="path" maxlength="2000" value="${esc(pr.android_command || "")}" aria-describedby="pf-android-command-hint">
         <p id="pf-android-command-hint" class="hint"><span data-android-detected></span> Leave this empty to use the detected command. For your own script, include {port} for Metro and {device} for the selected emulator.</p></div>` : ""}

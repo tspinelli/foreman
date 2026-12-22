@@ -12,6 +12,7 @@ import { ForemanError } from '../core/index.ts';
 import { missing } from '../core/files.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
+import { noBuildFailure } from '../core/web-try.ts';
 import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
 import { TryDevices, deviceScript, deviceProgress, finishDevices, buildFailureLine, deviceBuildFailure } from './try-devices.ts';
 import { tryPort } from '../core/repositories.ts';
@@ -609,7 +610,9 @@ export class TryManager {
               ctx.value.build_failure = buildFailureLine(ctx.buffer);
             await this.#recordBuild(ctx, ok ? 'ok' : 'failed');
           }
-          const reason = failure || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
+          if (exit && !ctx.stopping && !issue && !failure && ctx.value.testCopy)
+            ctx.value.no_build = await noBuildFailure(stripVTControlCharacters(ctx.buffer), cwd);
+          const reason = failure || ctx.value.no_build?.message || ctx.value.devices?.find(d => d.message)?.message || ctx.buffer.trim().split('\n').at(-1) || 'The command exited.';
           if (!ctx.stopping && !issue) ctx.value.step = ctx.value.exit === 0 ? 'Done'
             : ctx.value.build_failure && !failure ? 'Build failed' : 'Failed: ' + reason;
           if (ctx.value.android && !ctx.stopping && ctx.value.exit === 0 && androidBuild?.kind === 'custom')

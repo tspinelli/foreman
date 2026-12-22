@@ -24,6 +24,7 @@ import { openCache } from './cache-storage.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { checkShares, taskIdForNumber } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
+import { checkWebTry } from './web-try.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess, taskCreationKind, alsoReadError } from './validation.ts';
 import { defaultCodingModel, initialCodexModels, modelCatalog, type ModelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
@@ -412,6 +413,7 @@ export class ForemanStore {
     if (!object(input)) throw new ForemanError('Send project details as an object.');
     return withLock(join(this.root, 'project-input'), async () => {
       const candidate: any = id ? await this.getProject(id) : { standing_spec: true, subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
+      const previousTargets = candidate.try ?? [];
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'rule_budget_kb', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
         'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
@@ -438,6 +440,7 @@ export class ForemanStore {
       if (candidate.jira !== undefined && jiraFlows.some((flow: any) => !object(flow) || typeof flow.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(flow.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => flow[key] !== undefined && typeof flow[key] !== 'string'))) throw new ForemanError('Enter Jira project keys such as HELP, separated by commas.');
       if (candidate.jira !== undefined && new Set(jiraFlows.map((flow: any) => flow.project.toUpperCase())).size !== jiraFlows.length) throw new ForemanError('Each Jira project key can be listed once.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
+      if (input.try !== undefined) await checkWebTry(candidate, previousTargets);
       if (candidate.exports !== undefined && (!Array.isArray(candidate.exports) || candidate.exports.some((item: any) => !object(item) || ['name', 'command', 'file'].some(key => typeof item[key] !== 'string' || !item[key].trim()) || isAbsolute(item.file) || item.file.split(/[\\/]/).includes('..')) || new Set(candidate.exports.map((item: any) => item.name)).size !== candidate.exports.length)) throw new ForemanError('Each thing to make needs its own name, a command, and the file it produces (a path inside the project).');
       if (candidate.color !== undefined && candidate.color !== '' && !PROJECT_COLORS.includes(candidate.color)) throw new ForemanError('Choose one of the project colours.');
       if (candidate.color === '') delete candidate.color;

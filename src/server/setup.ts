@@ -5,6 +5,7 @@ import { join, resolve, relative, basename, isAbsolute } from 'node:path';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { repoCheck, setupInventory, ignored } from '../core/repositories.ts';
+import { checkWebTry } from '../core/web-try.ts';
 import { sharePath } from '../core/shared.ts';
 import { inspectPreparation, preparationStorage } from '../worker/preparation.ts';
 import { releaseLaunchBuild } from '../worker/release-launch.ts';
@@ -25,6 +26,7 @@ export async function projectPreparation(store: ForemanStore, id: string) {
   const release_launch = await releaseLaunchBuild({ ...project, release_launch_command: undefined }, cwd);
   return {
     android_command: (await androidProject(cwd))?.command,
+    ...await checkWebTry(project),
     build_gate_suggestion: suggestion?.build_gate, test_files: suggestion?.test_files, build_gate_ms: latest?.ms, release_launch,
     ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project),
     try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms,

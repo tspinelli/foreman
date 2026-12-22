@@ -136,8 +136,10 @@ export const projectSettings = {
       };
       let savedJira = project.jira;
       const write = async (body, undo = false) => {
-        const { project: updated } = await api(url, { method: "PUT", body });
+        const result = await api(url, { method: "PUT", body });
+        const updated = result.project;
         if (!root.isConnected) return;
+        setupModule.showTrySuggestion(form, result);
         if (Object.hasOwn(body, "project_map")) {
           enabled = updated.project_map;
           void this.mapRefresh();

@@ -138,7 +138,7 @@ function testCopyAddress(output = "") {
   return output.match(loopback)?.[0];
 }
 
-function targetRow(target, info, run, project, local, disabled, esc, startStyle) {
+function targetRow(target, info, run, project, local, disabled, esc, startStyle, projectId) {
   const { name } = target;
   const active = !run?.android && !run?.devices && run?.target === name ? run : undefined;
   const web = active?.testCopy ?? info?.testCopy;
@@ -166,7 +166,11 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle)
   if (active?.running) detail = address && !active.queued ? "Running at " + esc(address)
     : [esc(active.reason || ""), elapsedSpan(active.since, esc)].filter(Boolean).join(" ");
   const reason = local.statusError || info?.reason;
+  const noBuild = web && failed && active.no_build;
   const details = `${active?.verification === "failed" ? '<p class="inline-error" role="alert">The app did not load this task’s code. Build and try to install a fresh copy.</p>' : ""}
+    ${noBuild ? `<p class="inline-error" role="alert">${esc(noBuild.message)}</p>
+      <details class="adv"><summary>Suggested command</summary><code>${esc(noBuild.command)}</code>
+      <p class="hint"><a href="/p/${encodeURIComponent(projectId)}/settings?section=release">Open Project settings to use this command</a></p></details>` : ""}
     ${active?.confirmed_at ? `<p role="status">The app loaded this task’s code at <time datetime="${esc(active.confirmed_at)}">${esc(new Date(active.confirmed_at).toLocaleString())}</time>.</p>` : ""}
     ${!web && active && !active.queued ? `<details class="adv"><summary>Steps</summary><ol>${trySteps(info || {}, active).map(([step, value]) => `<li>${step}. <strong>${value}.</strong></li>`).join("")}</ol></details>` : ""}`.trim();
   return `<li data-key="target-${esc(name)}"><div><strong>${esc(name)}</strong>${reason && !active?.running ? `<p class="hint">${esc(reason)}</p>` : ""}</div>
@@ -283,7 +287,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
     primaryAvailable = false;
     return "primary";
   };
-  const rows = targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc, startStyle)).join("")
+  const rows = targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc, startStyle, task.project)).join("")
     + androidRow(local.targets?.find(target => target.android), run, id, local, disabled, esc, startStyle);
   const devices = connectedDevices(local, run, project, task.project, esc, disabled, deviceFirst, deviceFirst || primaryAvailable ? "primary" : "quiet");
   const steps = task.check_steps || [];

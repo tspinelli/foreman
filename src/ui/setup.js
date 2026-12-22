@@ -45,6 +45,33 @@ function hint(field, changed = false) {
   p.textContent = `${changed ? 'Changed by the agent. ' : ''}${field.why}`;
   input.insertAdjacentElement('afterend', p);
 }
+export function showTrySuggestion(form, { try_suggestion: suggestion, try_warning: warning }) {
+  const hint = form.querySelector('[data-try-suggestion]');
+  const input = form.querySelector('#pf-try');
+  hint.dataset.trySuggestion = 'loaded';
+  hint.hidden = !suggestion && !warning;
+  hint.textContent = warning || '';
+  if (!suggestion) return;
+  const { command, reason, target } = suggestion;
+  hint.insertAdjacentHTML('beforeend', ` ${esc(reason)} <code>${esc(command)}</code>
+    <button type="button" class="quiet">Use this</button> ${target ? `Saves this command for ${esc(target)}.` : 'Adds and saves a web target.'}`);
+  hint.querySelector('button').onclick = () => {
+    const rows = input.value.split('\n');
+    const names = rows.map(row => row.split('|')[0].trim());
+    const index = names.indexOf(target);
+    if (index >= 0) {
+      const fields = rows[index].split('|');
+      fields[1] = ' ' + command + (fields.length > 2 ? ' ' : '');
+      rows[index] = fields.join('|');
+    } else {
+      let name = 'Web';
+      for (let n = 2; names.includes(name); n++) name = 'Web ' + n;
+      rows.push(name + ' | ' + command);
+    }
+    input.value = rows.join('\n').trim();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+}
 export function mountSetup(host, { api, mountDiff, folder, project, initial, adding = false }) {
   host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Foreman checks how this project is built and tested, and suggests changes. Look again re-reads the files for free; Ask an agent uses one read-only agent run. ${adding ? "Suggestions are saved when you add the project." : "Choose Use this to save an individual suggestion."}</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div><div class="form" data-preparation-info></div>`;
   const apply = (input, value) => {
@@ -67,6 +94,9 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
     const { folderPath } = await import("./app.js");
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
     testPickers(info.test_files);
+    const form = host.closest('form');
+    // A save can finish before this initial inspection.
+    if (form?.querySelector('[data-try-suggestion=""]')) showTrySuggestion(form, info);
     const android = host.closest('form')?.querySelector('[data-android-command]');
     if (android && info.android_command) {
       android.hidden = false;

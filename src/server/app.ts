@@ -106,6 +106,7 @@ import { draftRule } from './rules.ts';
 import { draftReleaseNotes } from './release-notes.ts';
 import { androidReleaseRoutes, duringBaseNotesDraft, withReleaseCut } from './release-android-routes.ts';
 import { draftSetup, projectPreparation } from './setup.ts';
+import { checkWebTry } from '../core/web-try.ts';
 import { buildDetails, diagnoseBuild, repairBuild, finishAgentBuild } from './builds.ts';
 import { buildDirectoryPath, preparationStorage, clearPrepared } from '../worker/preparation.ts';
 import { fileHash } from '../core/skill-files.ts';
@@ -667,7 +668,10 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (method === 'GET') return send(res, { learned: learnedIsolation(await store.getProject(match[1])) });
       if (method === 'POST') return send(res, { learned: await store.undoTestIsolation(match[1], (await body(req)).file) });
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') {
+      const project = await store.saveProject(await body(req), match[1]);
+      return send(res, { project, ...await checkWebTry(project) });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const id = match[1];
       const records = () => store.listTaskSummaries(id, task => task);
