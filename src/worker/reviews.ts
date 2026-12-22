@@ -118,9 +118,10 @@ export async function noteTrimOnStart<T>(host: ReviewHost, ctx: Context, step: '
   try { return await run(); }
   finally {
     const after = await latest();
-    const trim = after?.independence === 'fresh-session' ? freshTrim.get(ctx) : fitted;
+    const trim = after?.independence === 'fresh-session' ? freshTrim.get(ctx) ?? fitted : fitted;
     freshTrim.delete(ctx);
-    if (after?.process_started && after.run !== before?.run && trim?.summarised) {
+    const questionOnly = ctx.reask?.session && !ctx.reask.fullPromptStarted;
+    if (!questionOnly && after?.process_started && after.run !== before?.run && trim?.summarised) {
       await noteTrim(host, ctx, step, trim);
       onNoted?.();
     }

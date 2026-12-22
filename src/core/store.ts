@@ -38,7 +38,7 @@ import { WatchedReads } from './watched-reads.ts';
 import { needsStopAdvice, recordedStopAdvice } from './stop-advice.ts';
 import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
-import { landingNetworkRecovered, taskStop } from './task-stop.ts';
+import { landingCheckStop, landingNetworkRecovered, taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskInput, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { dropStaleSnooze, storedSettings, settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
@@ -953,10 +953,14 @@ export class ForemanStore {
           const ruled = arbitration?.scoped_review_id === review.id && arbitrationAnswer >= 0;
           const correctedRetry = action === 'retry' && gate.status === 'pending' &&
             gate.detail === 'An owner marked a finding wrong. Try again to rerun this check.';
-          if (!scoped && !ruled && !correctedRetry && !(action !== 'choose' && gate.status === 'failed')) continue;
+          const failedDecision = gate.status === 'failed' && (action === 'accept-anyway' || action === 'retry' && (
+            task.needs_you_reason.startsWith(`${gate.name} still fails`) ||
+            task.needs_you_reason.startsWith(`${landingCheckStop} ${gate.name} still fails`)));
+          if (!scoped && !ruled && !correctedRetry && !failedDecision) continue;
           const scope = result.task.review_scope?.[gate.key];
           const newWaivers = scope?.waived?.filter(id => !task.review_scope?.[gate.key as 'review' | 'security']?.waived?.includes(id));
           recordReviewOutcomes(result.task, review, (finding, index) => {
+            if (finding.correction?.by === 'arbiter') return;
             const item = review.classified?.blocking[index];
             if (action === 'accept-anyway' || ruled && arbitrationAnswer === 1 || finding.correction?.by === 'owner'
                 || scoped && item && (scope?.waived?.includes(item.id) || scope?.block_only === 'P1' && item.priority !== 'P1' && !/^W-[0-9a-f]{6} /.test(item.text)))

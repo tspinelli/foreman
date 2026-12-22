@@ -148,7 +148,7 @@ export interface Context {
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
   specSnapshot?: Map<string, string>;
   skipPictures?: boolean;
-  reask?: { session: string; text: string }; teamTurn?: TeamTurn;
+  reask?: { session: string; text: string; fullPromptStarted?: boolean }; teamTurn?: TeamTurn;
 }
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
@@ -1305,7 +1305,7 @@ export class Worker {
       if (requiredReview) {
         const state = availability[requiredReview.agent];
         if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
-          return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.why }, false);
+          return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.atCapacity ? 'Waiting for another provider turn.' : state.why }, false);
         if (state.problem === 'auth' && state.since !== undefined && Date.now() < state.since + this.#authGraceMs)
           return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.since + this.#authGraceMs, why: state.why }, false);
         if (!state.on || state.problem) throw new Error('High-risk review needs ' + providerName(requiredReview.agent) + '. ' + state.why + ' Make it available, then choose Try again.');
@@ -1408,8 +1408,8 @@ export class Worker {
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
-    const codexResumable = rule.agent === 'codex' && !ctx.teamTurn && !continuation && !instructionsOnly && !ctx.reask &&
-      (step === 'code' || step === 'fix');
+    const codexResumable = rule.agent === 'codex' && !ctx.teamTurn && !continuation && !instructionsOnly &&
+      (step === 'review' || step === 'security' || !ctx.reask && (step === 'code' || step === 'fix'));
     const receipt: RunReceipt = { ...(instructionsOnly ? { instructions_only: true } : {}), ...(codexResumable ? { codex_resumable: true } : {}), ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, independence_reason: pauseDetail, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: 0, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     const transcript = await claimRun(this.store, ctx.id, receipt, prompt);
@@ -1472,16 +1472,19 @@ export class Worker {
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         alsoRead: also.ok, withheld: also.withheld ?? withheldPaths(project),
         ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(reportRuns(task, receipts), rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: ctx.teamTurn || probes ? turn.web : undefined, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
-        ...(reask?.session && !requiredReview ? { sessionId: reask.session, prompt: reask.text }
-          : reask && requiredReview ? { prompt: prompt + reask.text } : {}),
         ...(codexResumable ? { codexResumable: true, sessionId: fixSession } : {}),
+        ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
         ...(fixSession ? { prompt: codexFixPrompt(extra) } : {}),
         ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),
-        onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.first_process_started ??= receipt.process_started; receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); await ctx.teamTurn?.started?.(); },
+        onSpawn: async (pid, resuming) => {
+          if (reask && !resuming) reask.fullPromptStarted = true;
+          receipt.process_started = new Date().toISOString(); receipt.first_process_started ??= receipt.process_started; receipt.process_pid = pid;
+          receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); await ctx.teamTurn?.started?.();
+        },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
           if (!turn.fresh) receipt.session_id = parser.sessionId;
-          const tokens = codexFixTokens(receipts, turn.fresh ? undefined : fixSession, parser.sessionId, parser.tokens);
+          const tokens = codexFixTokens(receipts, turn.fresh || !codexResumable ? undefined : reask?.session ?? fixSession, parser.sessionId, parser.tokens);
           receipt.tokens = { input: earlier.input + tokens.input, cached: earlier.cached + tokens.cached, output: earlier.output + tokens.output };
           const first = earlier.first_request ?? parser.tokens.first_request;
           if (first) receipt.tokens.first_request = first;

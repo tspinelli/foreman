@@ -7,6 +7,7 @@ import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
+import { providerLevels } from '../src/worker/provider-levels.ts';
 import { fixture, until } from './worker-fixture.ts';
 
 test('a repeated stuck retry keeps the coding rule without a reported model catalog', async t => {
@@ -344,6 +345,42 @@ test('project policy requires cheap gates, medium review and sensitive security 
   assert.deepEqual(requiredGates(project, { ...task, requested_gates: ['security'] }, []).map(g => g.key), ['types', 'lint', 'tests', 'check-0', 'security']);
 });
 
+
+test('required Codex review explains a capacity wait in the pause event', async t => {
+  const f = await fixture(t, 'sensitive-order', true);
+  const levels = await providerLevels(f.store);
+  const view = levels.view.bind(levels);
+  f.store.changes.on('change', ({ event }) => {
+    if (event?.type === 'gate-started' && event.data.gate === 'review') {
+      t.mock.method(levels, 'view', (agent: 'claude' | 'codex') => ({ ...view(agent), blocked: agent === 'codex' }));
+    }
+  });
+  await f.start();
+  const pause = await until(async () => (await f.store.readEvents(f.task.id)).find(e => e.type === 'limit-paused'));
+  assert.equal(pause.data.agent, 'codex');
+  assert.equal(pause.text, 'Waiting for another provider turn.');
+});
+
+test('required Codex review reports a trimmed diff once', async t => {
+  const f = await fixture(t, 'sensitive-order review-trimmed', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, files: ['answer.js'] }));
+  await f.start();
+  const ready = await f.state('ready');
+  const trims = (await f.store.readEvents(ready.id)).filter(e => e.type === 'prompt-trimmed' && e.data.step === 'review');
+  assert.deepEqual(trims.map(e => e.data), [{ step: 'review', summarised: 1, total: 4 }]);
+});
+
+test('required reviewers resume Codex for format and Claude for note severity', async t => {
+  const f = await fixture(t, 'sensitive-order bad-owner-check security-note', true);
+  await f.start();
+  const ready = await f.state('ready');
+  const runs = await f.store.readRuns(ready.id);
+  assert.deepEqual(runs.map(r => r.step), ['code', 'review', 'review', 'security', 'security']);
+  assert.notEqual(runs[1].session_id, runs[0].session_id);
+  assert.equal(runs[2].session_id, runs[1].session_id);
+  const asks = (await f.store.readEvents(ready.id)).filter(e => e.type === 'review-severity-asked');
+  assert.deepEqual(asks.map(e => e.data), [{ gate: 'security', asked: 1, blocking: 0 }]);
+});
 
 test('a small sensitive change runs ordered command gates, full logs and isolated security', async t => {
   const f = await fixture(t, 'sensitive-order long-review', true);

@@ -159,3 +159,23 @@ test('high-risk Codex review pairs a fresh top-ranked model with Claude and coun
   assert.deepEqual(Object.keys(saved.review_outcomes ?? {}), ['first', 'second']);
   assert.deepEqual(reviewerUpholdShares([saved]), [{ ...author, upheld: 1, decided: 2, share: 0.5 }]);
 });
+
+test('high-risk retry counts only the stopped review and skips arbiter corrections', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Review retry', request: '' });
+  const at = new Date().toISOString();
+  const identity = { commit: 'abc', content_hash: 'diff', context_hash: 'ctx' };
+  await store.appendReview(task.id, { ...identity, id: 'review-1', step: 'review', gate: 'review', round: 2, at,
+    agent: 'codex', model: 'model-a', effort: 'high', result: 'failed', notes: [],
+    findings: [{ id: 'open', text: 'Still open' }, { id: 'wrong', text: 'Already resolved', correction: { kind: 'wrong', at, by: 'arbiter' } }] });
+  for (const reason of ['Ran out of its time budget.', 'Review still fails after two fix attempts: 1 blocking finding.']) {
+    await store.updateTask(task.id, current => ({ ...current,
+      review_risk: { level: 'high', reason: 'Sensitive change' },
+      gates: [{ ...identity, key: 'review', name: 'Review', status: 'failed', rounds: 2, why: '', detail: 'Blocked' }] }));
+    assert.ok((await store.transition(task.id, 'stuck', reason)).ok);
+    const retry = await store.transition(task.id, 'retry');
+    assert.ok(retry.ok);
+    assert.deepEqual(retry.task.review_outcomes ?? {}, reason.startsWith('Review')
+      ? { open: { agent: 'codex', model: 'model-a', outcome: 'upheld' } } : {});
+  }
+});

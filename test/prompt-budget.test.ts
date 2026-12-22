@@ -59,6 +59,26 @@ test('the whole review including its round diff and reserve fits the prompt budg
   });
 });
 
+test('a reviewer follow-up reports trimming only when the full prompt is replayed', async t => {
+  const ctx = { id: 'review', reask: { session: 'reviewer', text: 'x'.repeat(2_000) } } as Context;
+  const runs: RunReceipt[] = [];
+  const event = t.mock.fn(async () => {});
+  const host = { store: { readRuns: async () => runs }, event } as unknown as Parameters<typeof noteTrimOnStart>[0];
+  const whole = patch('large.ts', 'x'.repeat(10_000));
+  const fixed = PROMPT_LIMIT_CHARS - RESERVE_CHARS - whole.length;
+  const fit = (extra: number) => fitReviewPrompt({ fixed: fixed + extra, whole, round: '', keep: [], rounds: 0 });
+  assert.equal(fit(0).summarised, 0);
+  const replay = fit(ctx.reask!.text.length);
+  assert.equal(replay.summarised, 1);
+  for (const fullPromptStarted of [false, true]) {
+    await noteTrimOnStart(host, ctx, 'review', replay, async () => {
+      runs.push({ run: runs.length + 1, step: 'review', agent: 'codex', independence: 'fresh-session', process_started: 'started' } as RunReceipt);
+      if (fullPromptStarted) ctx.reask!.fullPromptStarted = true;
+    });
+    assert.equal(event.mock.callCount(), fullPromptStarted ? 1 : 0);
+  }
+});
+
 test('a fresh review keeps the full planned diff before other files and records the trim', async t => {
   const { repo, git, store } = await fixture(t);
   const project = { ...await store.getProject('trial'), subdir: 'app' };

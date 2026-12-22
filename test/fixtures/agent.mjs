@@ -64,7 +64,8 @@ if (claude && args.includes('--resume') && !step && prompt.includes('You describ
   done({ verdicts: [{ n: 1, verdict: 'not blocking', reason: 'Only the scratch copy is lost.' }] });
   process.exit(0);
 }
-if (claude && args.includes('--resume') && !step && prompt.includes('fix only the result') && existsSync('.fake-bad-owner-check')) {
+if (args.includes(claude ? '--resume' : 'resume') && !step && prompt.includes('fix only the result') && existsSync('.fake-bad-owner-check')) {
+  if (prompt.split('Rejected JSON:').length !== 2) throw new Error('Repeated format question.');
   const { requirements } = JSON.parse(prompt.split('Rejected JSON:\n')[1].split('\n')[0]);
   done(readFileSync('.fake-bad-owner-check', 'utf8') === 'twice' ? { blocking: [], notes: [], owner_checks: ['  '] } : { blocking: [], notes: [], requirements });
   process.exit(0);
@@ -290,7 +291,12 @@ if (prompt.startsWith('Probe background sleep')) {
     !prompt.includes('-export const answer = 0;\n+export const answer = 42;\n')
   )) throw new Error('The planned answer change must be first and whole.');
   if (step === 'review' && claude && request.includes('prompt-too-long')) { emit({ type: 'result', is_error: true, result: 'Prompt is too long' }); process.exit(1); }
+  if (step === 'security' && request.includes('security-note')) {
+    done({ blocking: [], notes: ['The draft copy is permanently lost.'] });
+    process.exit(0);
+  }
   if (step === 'review' && request.includes('bad-owner-check')) {
+    if (args.includes('--ephemeral')) throw new Error('The reviewer session must be resumable.');
     writeFileSync('.fake-bad-owner-check', request.includes('bad-owner-check-twice') ? 'twice' : 'once');
     done({ blocking: [], notes: [], owner_checks: ['  '] });
     process.exit(0);

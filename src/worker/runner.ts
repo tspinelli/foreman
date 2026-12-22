@@ -453,7 +453,7 @@ async function executeAgent(options: {
   prompt: string; transcript: string; signal: AbortSignal;
   codexOutsideRepo?: boolean; gitHistoryRetry?: boolean; onRestrictedPrompt?: (prompt: string) => Promise<void>;
   onEvent: (parser: EventParser, activity?: Activity) => void;
-  onSpawn?: (pid: number) => Promise<void>;
+  onSpawn?: (pid: number, resuming: boolean) => Promise<void>;
   onRunning?: () => () => void;
   gitDir?: string; codexResumable?: boolean; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
   taskReadOnly?: boolean; alsoRead?: AlsoRead[]; probeReadOnly?: string[];
@@ -742,7 +742,8 @@ async function executeAgent(options: {
     await preflight(options.cwd, undefined, [reportGit, files, reference.sqlite]);
     result = await runProcess(executable, [...options.executable?.args ?? [], ...args], {
       job: agentJob(options), sweepGroup: probes, env: probeGit ? { ...subscriptionEnvironment(), ...await probeGitEnvironment(probeGit) } : undefined,
-      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn, onRunning: options.onRunning,
+      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onRunning: options.onRunning,
+      onSpawn: options.onSpawn && (pid => options.onSpawn!(pid, Boolean(options.sessionId))),
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
