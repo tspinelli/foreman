@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
 import { memoryPressureBusy, readMachine } from './machine.ts';
-import { trackedProcessGroups } from './job-needs.ts';
+import { runningProcesses, trackedProcessGroups } from './job-needs.ts';
 import { machineJobs } from './machine-jobs.ts';
 import { defaultCoresShareWhileActive } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -21,6 +21,9 @@ type Reading = {
   freeDiskBytes: number;
   ownerActive: boolean;
   allowed: { cores: number; memoryBytes: number };
+  elapsed?: number;
+  waitTimes?: Record<string, number>;
+  groupTime?: number;
   waiting?: string[];
   tasks?: { id: string; reason: string | null }[];
   processGroups?: Record<string, { count: number; cores: number }>;
@@ -28,7 +31,9 @@ type Reading = {
 };
 
 const day = 24 * 60 * 60 * 1000;
-const diskRetention = day + 60 * 60 * 1000;
+const minute = 60_000;
+const rawRetention = 120 * minute;
+const diskRetention = 7 * day;
 const historyFile = 'machine-readings.jsonl';
 type Store = Pick<ForemanStore, 'path' | 'root'> & Partial<Pick<ForemanStore, 'readSettings'>>;
 type State = {
@@ -37,13 +42,79 @@ type State = {
   failure?: { error: unknown };
   latest?: Reading;
   history?: Reading[];
-  oldestOnDisk?: number;
+  compactedAt?: number;
 };
 const states = new WeakMap<Store, State>();
 
 const dependencyWaits = new WeakMap<object, Map<string, string>>();
 export function recordDependencyWaits(store: object, waits: Map<string, string>) {
   dependencyWaits.set(store, waits);
+}
+
+export function readingWaits(row: Reading) {
+  return new Set([...(row.waiting ?? []), ...(row.tasks ?? []).flatMap(task => task.reason ? [task.reason] : [])]);
+}
+
+export function foldMachineReadings(history: Reading[], now: number) {
+  const cutoff = Math.floor((now - rawRetention) / minute) * minute;
+  const buckets = new Map<number, { row: Reading; ms: number }[]>();
+  const kept: Reading[] = [];
+  for (const [index, row] of history.entries()) {
+    if (row.at < now - diskRetention || !row.cores) continue;
+    if (row.elapsed !== undefined || row.at >= cutoff) {
+      kept.push(row);
+      continue;
+    }
+    const end = Math.min(row.at + minute, history[index + 1]?.at ?? now);
+    for (let at = row.at; at < end;) {
+      const bucket = Math.floor(at / minute) * minute;
+      const stop = Math.min(end, bucket + minute);
+      if (bucket >= cutoff) {
+        // Carry the last raw observation to the boundary until the next sample.
+        kept.push({ ...row, at });
+        break;
+      }
+      if (bucket < now - diskRetention) { at = stop; continue; }
+      const parts = buckets.get(bucket) ?? [];
+      parts.push({ row, ms: stop - at });
+      buckets.set(bucket, parts);
+      at = stop;
+    }
+  }
+  for (const [at, parts] of buckets) {
+    const last = parts.at(-1)!.row;
+    const elapsed = parts.reduce((sum, part) => sum + part.ms, 0);
+    const mean = (value: (row: Reading) => number) =>
+      parts.reduce((sum, part) => sum + part.ms * value(part.row), 0) / elapsed;
+    const usage = (key: 'cores' | 'memory'): Usage => ({
+      jobs: mean(row => row[key].jobs), server: mean(row => row[key].server),
+      other: mean(row => row[key].other), total: mean(row => row[key].total),
+    });
+    const tasks = new Map<string, string | null>();
+    const waitTimes = new Map<string, number>();
+    const groups = new Map<string, { count: number; cores: number }>();
+    let groupTime = 0;
+    for (const { row, ms } of parts) {
+      const reasons = [...readingWaits(row)];
+      for (const reason of reasons) waitTimes.set(reason, (waitTimes.get(reason) ?? 0) + ms / reasons.length);
+      for (const task of row.tasks ?? []) if (task.reason || !tasks.has(task.id)) tasks.set(task.id, task.reason);
+      if (!row.processGroups) continue;
+      groupTime += ms;
+      for (const [name, group] of Object.entries(row.processGroups)) {
+        const sum = groups.get(name) ?? { count: 0, cores: 0 };
+        groups.set(name, { count: sum.count + ms * group.count, cores: sum.cores + ms * group.cores });
+      }
+    }
+    kept.push({ ...last, at, elapsed, cores: usage('cores'), memory: usage('memory'),
+      allowed: { cores: mean(row => row.allowed.cores), memoryBytes: mean(row => row.allowed.memoryBytes) },
+      load1: last.load1 === undefined ? undefined : mean(row => row.load1 ?? last.load1!),
+      waiting: undefined, waitTimes: Object.fromEntries(waitTimes),
+      tasks: Array.from(tasks, ([id, reason]) => ({ id, reason })), groupTime,
+      processGroups: groupTime ? Object.fromEntries([...groups].map(([name, group]) =>
+        [name, { count: group.count / groupTime, cores: group.cores / groupTime }])) : undefined,
+    });
+  }
+  return kept.sort((a, b) => a.at - b.at);
 }
 
 function command(path: string, args: string[], probePids: Set<number>) {
@@ -157,6 +228,9 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     for (const job of sampledJobs) {
       if (job.task && (job.waiting || !tasks.has(job.task))) tasks.set(job.task, job.waiting ? job.reason : null);
     }
+    for (const process of runningProcesses(store)) {
+      if (process.task && !tasks.has(process.task)) tasks.set(process.task, null);
+    }
     const waitingJobs = sampledJobs.filter(job => job.waiting);
     const testsWaiting = waitingJobs.some(job => job.kind === 'test'
       || job.reason.startsWith('Waiting for the Mac to calm down before starting tests'));
@@ -198,21 +272,20 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     };
 
     const path = await store.path(historyFile);
-    const cutoff = at - day;
     if (!state.history) {
       const contents = await textFile(path, '');
       state.history = jsonLines<Reading>(contents.slice(0, contents.lastIndexOf('\n') + 1));
     }
-    const history = state.history;
-    const firstCurrent = history.findIndex(row => row.at >= cutoff);
-    const expired = firstCurrent === -1 ? history.length : firstCurrent;
     const line = JSON.stringify(reading) + '\n';
-    if (state.oldestOnDisk === undefined || at - state.oldestOnDisk >= diskRetention) {
-      await atomicWrite(path, history.slice(expired).map(row => JSON.stringify(row) + '\n').join('') + line);
-      state.oldestOnDisk = history[expired]?.at ?? at;
-    } else await appendFile(path, line);
-    if (expired) history.splice(0, expired);
-    history.push(reading);
+    if (state.compactedAt === undefined || at - state.compactedAt >= 5 * minute) {
+      const history = foldMachineReadings([...state.history, reading], at);
+      await atomicWrite(path, history.map(row => JSON.stringify(row) + '\n').join(''));
+      state.history = history;
+      state.compactedAt = at;
+    } else {
+      await appendFile(path, line);
+      state.history.push(reading);
+    }
     state.latest = reading;
     return reading;
   })();

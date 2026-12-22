@@ -1,6 +1,6 @@
 import { defaultCoresShareWhileActive } from '../core/types.ts';
 import type { ForemanStore } from '../core/index.ts';
-import { cachedMachineHistory, cachedMachineReading } from '../worker/machine-readings.ts';
+import { cachedMachineHistory, cachedMachineReading, readingWaits } from '../worker/machine-readings.ts';
 import { machineJobs } from '../worker/machine-jobs.ts';
 import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
@@ -41,36 +41,52 @@ function waitCategory(reason: string) {
   if (/^(Waiting for the Mac to calm down\b|The Mac is busy \(|Waiting for (a free core|free memory) \(the Mac is busy\))/.test(reason)) return 0;
   if (/^Waiting for [^:]+: both change /.test(reason)) return 1;
   if (reason.startsWith('Starts after ')) return 2;
-  return 3;
+  if (/shared resources| is in use by /.test(reason)) return 3;
+  if (reason.startsWith('Waiting for the release')) return 4;
+  if (/slots? (?:are )?full/i.test(reason)) return 5;
+  return 6;
+}
+
+function waitLabel(reason: string, category: number) {
+  if (category < 3) return ['for the Mac to calm down', 'for a shared file', 'for a preceding task'][category];
+  if (category === 3) return 'for shared resources';
+  if (category === 5) return 'for a free task slot';
+  if (reason.startsWith('saving ')) return 'for reserved resources';
+  if (reason.startsWith('Waiting for ')) return 'for ' + reason.slice(12).replace(/[.]$/, '');
+  return reason ? 'because ' + reason.replace(/[.]$/, '').replace(/^./, first => first.toLowerCase()) : 'for other reasons';
 }
 
 function minutePoint(at: number) {
   return { at, elapsed: 0, used: 0, server: 0, other: 0, allowed: 0, load: 0, loadTime: 0,
-    waited: 0, waitingOther: 0, waits: [0, 0, 0, 0], reasons: new Set<string>(),
+    stop: at, waited: 0, labels: new Map<string, number>(), waits: [0, 0, 0, 0, 0, 0, 0], reasons: new Set<string>(),
     tasks: new Map<string, string | null>(), hasTasks: false, groups: new Map<string, number>(), groupTime: 0 };
 }
 
-export function historySummary(readings: ReturnType<typeof cachedMachineHistory>, now: number) {
+export function historySummary(readings: ReturnType<typeof cachedMachineHistory>, now: number, width = minute) {
   const from = now - day;
-  const samples = readings.filter(sample => sample.at >= from && sample.at <= now);
+  const samples = readings.filter(sample => sample.at >= from - minute && sample.at <= now);
   const points: ReturnType<typeof minutePoint>[] = [];
   const waiting = new Map<string, number>();
   const changes = [];
   let used = 0, allowed = 0;
   for (const [index, sample] of samples.entries()) {
     const previous = samples[index - 1];
-    const elapsed = Math.max(0, Math.min(minute, (samples[index + 1]?.at ?? now) - sample.at));
-    const reasons = new Set(sample.waiting);
-    for (const task of sample.tasks ?? []) if (task.reason) reasons.add(task.reason);
-    const categories = new Set([...reasons].map(waitCategory));
-    for (let at = sample.at; at < sample.at + elapsed;) {
-      const end = Math.min(sample.at + elapsed, (Math.floor(at / minute) + 1) * minute);
+    const elapsed = sample.elapsed ?? Math.max(0, Math.min(minute, (samples[index + 1]?.at ?? now) - sample.at));
+    if (!elapsed || sample.at + elapsed <= from) continue;
+    const reasons = sample.waitTimes ? Object.entries(sample.waitTimes) :
+      [...readingWaits(sample)].map((reason, _, all) => [reason, elapsed / all.length] as const);
+    const origin = width === minute ? 0 : from;
+    const bucket = (at: number) => Math.floor((at - origin) / width);
+    for (let at = Math.max(from, sample.at); at < sample.at + elapsed;) {
+      const end = Math.min(sample.at + elapsed, now, origin + (bucket(at) + 1) * width);
+      if (end <= at) break;
       const ms = end - at;
       let point = points.at(-1);
-      if (!point || point.at + point.elapsed !== at || Math.floor(point.at / minute) !== Math.floor(at / minute)) {
+      if (!point || bucket(point.at) !== bucket(at)) {
         point = minutePoint(at);
         points.push(point);
       }
+      point.stop = end;
       point.elapsed += ms;
       point.used += ms * sample.cores.jobs;
       point.server += ms * sample.cores.server;
@@ -80,30 +96,34 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
         point.load += ms * sample.load1;
         point.loadTime += ms;
       }
-      if (categories.size) {
-        point.waited += ms;
-        point.waitingOther += ms * sample.cores.other;
-        for (const category of categories) point.waits[category] += ms;
-        for (const reason of reasons) point.reasons.add(reason);
+      for (const [reason, total] of reasons) {
+        const category = waitCategory(reason);
+        const label = waitLabel(reason, category);
+        const duration = total * ms / elapsed;
+        point.waited += duration;
+        point.waits[category] += duration;
+        point.labels.set(label, (point.labels.get(label) ?? 0) + duration);
+        point.reasons.add(reason);
       }
       point.hasTasks ||= sample.tasks !== undefined;
       for (const { id, reason } of sample.tasks ?? []) {
         if (reason || !point.tasks.has(id)) point.tasks.set(id, reason);
       }
       if (sample.processGroups) {
-        point.groupTime += ms;
+        const groupMs = ms * (sample.groupTime ?? elapsed) / elapsed;
+        point.groupTime += groupMs;
         for (const [name, group] of Object.entries(sample.processGroups)) {
-          point.groups.set(name, (point.groups.get(name) ?? 0) + ms * group.cores);
+          point.groups.set(name, (point.groups.get(name) ?? 0) + groupMs * group.cores);
         }
       }
       at = end;
     }
-    if (sample.waiting?.length || sample.cores.jobs >= 0.1) {
+    if (sample.waiting?.length || (sample.waitTimes && reasons.length) || sample.cores.jobs >= 0.1) {
       used += elapsed * sample.cores.jobs;
       allowed += elapsed * sample.allowed.cores;
     }
-    if (reasons.size) {
-      for (const reason of reasons) waiting.set(reason, (waiting.get(reason) ?? 0) + elapsed);
+    for (const [reason, total] of reasons) {
+      waiting.set(reason, (waiting.get(reason) ?? 0) + total * Math.min(elapsed, sample.at + elapsed - from) / elapsed);
     }
     if (sample.limits && previous?.limits && new Date(sample.at).toDateString() === new Date(now).toDateString()) {
       const before = previous.limits.test_files_at_once, after = sample.limits.test_files_at_once;
@@ -113,9 +133,9 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
   return {
     from, now,
     points: points.map(p => ({
-      at: p.at, elapsed: p.elapsed, used: p.used / p.elapsed, server: p.server / p.elapsed,
+      at: p.at, elapsed: p.stop - p.at, used: p.used / p.elapsed, server: p.server / p.elapsed,
       other: p.other / p.elapsed, allowed: p.allowed / p.elapsed, load: p.loadTime ? p.load / p.loadTime : null,
-      waits: p.waits, waited: p.waited, waitingOther: p.waitingOther, reasons: [...p.reasons],
+      waits: p.waits, waited: p.waited, labels: [...p.labels], reasons: [...p.reasons],
       tasks: p.hasTasks ? Array.from(p.tasks, ([id, reason]) => ({ id, reason })) : undefined,
       groups: p.groupTime ? Object.fromEntries([...p.groups].sort((a, b) => b[1] - a[1]).slice(0, 5)
         .map(([name, sum]) => [name, { cores: sum / p.groupTime }])) : undefined,
@@ -135,7 +155,7 @@ export async function machinePage(store: ForemanStore) {
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
   return { now, cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
-    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
+    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: { ...historySummary(cachedMachineHistory(store), now), overview: historySummary(cachedMachineHistory(store), now, 15 * minute).points },
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     file_sizes, projects: projects.map(({ id, name }) => ({ id, name })) };
 }

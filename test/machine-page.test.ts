@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Alerts } from '../src/server/alerts.ts';
+import { foldMachineReadings } from '../src/worker/machine-readings.ts';
 import { historySummary } from '../src/server/machine-page.ts';
 import { bindChart, chart, renderMachine } from '../src/ui/page-machine.js';
 import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
@@ -89,10 +90,16 @@ test('Machine history keeps minute peaks and idle waits while using raw readings
   ], start + 120_000);
 
   assert.deepEqual(summary.points.map(p => [p.at - start, p.elapsed, p.waited, p.reasons]), [
-    [5000, 55000, 5000, ['Slots full']], [60000, 15000, 0, []], [115000, 5000, 0, []],
+    [5000, 55000, 5000, ['Slots full']], [60000, 60000, 0, []],
   ]);
   assert.equal(summary.points[0].used, (5000 * 3.14159 + 45000 * 2) / 55000);
   assert.deepEqual(summary.waiting, [['Slots full', 5000]]);
+  const overview = historySummary([
+    reading(0, 1, 0, 2), reading(10_000, 3, 0, 4),
+  ], start + 30_000, 900_000);
+  assert.equal(overview.points.length, 1);
+  assert.equal(overview.points[0].used, 7 / 3);
+  assert.equal(overview.points[0].allowed, 10 / 3);
   const utilization = (3.14159 + 12 * 2 + 0.5) / (4.567 + 6.543 + 12 * 5 + 3.678);
   assert.ok(summary.utilization !== null && Math.abs(summary.utilization - utilization) < 1e-12);
 });
@@ -109,15 +116,31 @@ test('Machine chart bands and range summary distinguish scheduler wait messages'
     waiting: i === 2 ? [] : [reason], tasks: [{ id: 'app-0001', reason }],
   }));
   const history = historySummary(samples, now);
-  assert.deepEqual(history.points.map(p => p.waits.indexOf(60000)), [0, 1, 2, 3, 3]);
+  assert.deepEqual(history.points.map(p => p.waits.indexOf(60000)), [0, 1, 2, 3, 4]);
   const page = (range: number[]) => chart(history, 8, { range });
   const html = page([0, now]);
-  for (const token of ['pc-sage', 'pc-rose', 'pc-moss', 'soft']) {
+  for (const token of ['pc-sage', 'pc-rose', 'pc-moss', 'pc-clay', 'pc-ochre']) {
     assert.ok(html.includes(`Z" fill="var(--${token})"`));
   }
   assert.match(html, /H[\d.]+ V[\d.]+H/);
-  assert.match(html, /Work waited 5 min, most often for other reasons, and other apps used 4 cores/);
-  assert.match(page([90000, 120000]), /Work waited 30 sec, most often for a shared file/);
+  assert.match(html, /Work waited 5 min: 1 min for the Mac to calm down, 1 min for a shared file, 1 min for a preceding task\./);
+  assert.match(page([90000, 120000]), /Work waited 30 sec: 30 sec for a shared file/);
+});
+
+test('Machine chart uses one-minute buckets only when zoomed under two hours', () => {
+  const minute = 60_000;
+  const now = 1440 * minute;
+  const usage = { jobs: 1, server: 0, other: 0, total: 1 };
+  const samples = [0, minute].map(at => ({
+    at, cores: usage, memory: usage, logicalCores: 8, allowed: { cores: 2, memoryBytes: 0 },
+    pressure: 'normal' as const, freeDiskBytes: 0, ownerActive: true,
+  }));
+  const history = { ...historySummary(samples, now), overview: historySummary(samples, now, 15 * minute).points };
+  const bars = (range?: [number, number]) =>
+    (chart(history, 8, { range }).match(/<path d="([^"]*)" fill="var\(--pc-teal\)"/)?.[1].match(/Z/g) ?? []).length;
+  assert.equal(bars(), 1);
+  assert.equal(bars([0, 120 * minute]), 1);
+  assert.equal(bars([0, 120 * minute - 1]), 2);
 });
 
 test('Machine chart inspects linked tasks and process groups and moves the guide across zoomed ranges', () => {
@@ -156,4 +179,33 @@ test('Machine page shows learned provider levels', async t => {
     { agent: 'claude', level: null }, { agent: 'codex', level: null },
   ]);
   assert.match(renderMachine(modern), /Agent turns[\s\S]*Claude[\s\S]*No learned limit for this hour[\s\S]*Codex/);
+});
+
+test('Machine readings fold older minutes and keep recent rows, test process groups and wait time', () => {
+  const minute = 60_000;
+  const now = 8 * 1440 * minute;
+  const start = now - 121 * minute;
+  const reading = (at: number, jobs: number) => {
+    const usage = { jobs, server: 0, other: 0, total: jobs };
+    return { at, logicalCores: 8, cores: usage, memory: usage, allowed: { cores: 4, memoryBytes: 0 },
+      pressure: 'normal' as const, freeDiskBytes: 0, ownerActive: true };
+  };
+  const raw = reading(now - 1000, 2);
+  const wait = 'Waiting for the Mac to calm down before starting tests';
+  const folded = foldMachineReadings([
+    reading(0, 9),
+    { ...reading(start, 1), waiting: [wait], tasks: [{ id: 'app-0001', reason: wait }],
+      processGroups: { 'Owner apps': { count: 2, cores: 3 } } },
+    reading(start + 15_000, 3), reading(start + minute, 2), raw,
+  ], now);
+  assert.equal(folded.length, 3);
+  assert.equal(folded[0].cores.jobs, 2.5);
+  assert.deepEqual(folded[0].waitTimes, { [wait]: 15000 });
+  assert.deepEqual(folded[0].processGroups, { 'Owner apps': { count: 2, cores: 3 } });
+  assert.deepEqual(folded[0].tasks, [{ id: 'app-0001', reason: wait }]);
+  assert.equal(folded.at(-1), raw);
+  assert.equal(historySummary(folded, now).points[0].waited, 15000);
+  const waitingOnly = foldMachineReadings([{ ...reading(start, 0), waiting: [wait] }, raw], now);
+  assert.equal(waitingOnly[0].elapsed, minute);
+  assert.equal(historySummary(waitingOnly, now).utilization, 2000 / (4 * (minute + 1000)));
 });

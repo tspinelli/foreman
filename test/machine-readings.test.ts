@@ -121,10 +121,15 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   const recent = await readMachineReading(store, true, probes);
   assert.equal(recent.ownerActive, true);
   assert.equal(recent.allowed.cores, 2.5);
-  assert.equal((await readFile(file, 'utf8')).split('\n')[0], JSON.stringify(active));
-  at = active.at + 25 * 60 * 60 * 1000;
+  const folded = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(folded[0].elapsed > 0);
+  assert.equal(folded.at(-1).at, recent.at);
+  // Expire the newest bucket from the first burst while keeping the next day's reading.
+  at = folded.at(-2).at + 7 * 24 * 60 * 60 * 1000 + 1;
   const compacted = await readMachineReading(store, true, probes);
-  assert.equal(await readFile(file, 'utf8'), [recent, compacted].map(row => JSON.stringify(row) + '\n').join(''));
+  const retained = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(retained[0].at, Math.floor(recent.at / 60_000) * 60_000);
+  assert.equal(retained.at(-1).at, compacted.at);
 
   const check = Object.assign(new EventEmitter(), { pid: 90 });
   const trial = Object.assign(new EventEmitter(), { pid: 100 });
