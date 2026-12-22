@@ -369,6 +369,27 @@ function reviewFormatFault(review: any, gate: 'report' | ReviewGate, previous?: 
     return 'A previous finding cannot be both resolved and withdrawn.';
 }
 
+const verdictNotePrefix = 'Tony, no reviewer verdict was available for ';
+const missingRequirementVerdict = (text: string) =>
+  /^Requirement #\d+ \(.*\) needs a reviewer verdict with evidence\.$/s.test(text);
+
+export async function reviewRequirements(items: NonNullable<Task['requirements']>, initial: unknown,
+  options: Parameters<typeof checkRequirements>[2], ask: (text: string, sameReviewer: boolean) => Promise<unknown>) {
+  let answers = Array.isArray(initial) ? initial : [];
+  let checks = checkRequirements(items, answers, options);
+  for (const sameReviewer of [true, false]) {
+    if (!checks.missing.length) break;
+    const ids = new Set(checks.missing.map(item => item.id));
+    const reply = await ask('\n\nReview only these requirements:\n' + checks.missing.map(item => item.label).join('\n')
+      + '\nReturn only {"requirements":[{"id":1,"kind":"visual|behaviour|other","verdict":"met|not met|cannot tell|context|other task","evidence":"one line with evidence","test":"covering test name","task":"owner task ID for other task verdicts"}]} using the listed IDs.', sameReviewer);
+    answers = answers.filter(answer => !ids.has(answer?.id))
+      .concat(Array.isArray(reply) ? reply.filter(answer => ids.has(answer?.id)) : []);
+    checks = checkRequirements(items, answers, options);
+  }
+  return { ...checks, notes: checks.missing.map(item =>
+    verdictNotePrefix + item.label + '. Check that the change meets this requirement and that a test covers it if it changes behaviour.') };
+}
+
 export async function runReview(host: ReviewHost, ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     const step = gate === 'security' ? 'security' : 'review';
     if (gate === 'review') ctx.skipPictures = false;
@@ -404,9 +425,10 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') ?? [];
     const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
     const changes = prior && gate !== 'report' ? await reviewRoundChanges(task, project, prior.commit, stamp.commit, stamp.fork, signal) : undefined;
-    const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text)) ? match : undefined;
+    const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text) || missingRequirementVerdict(f.text)) ? match : undefined;
     let receipt: RunReceipt | ReviewRecord | undefined = reused;
     let review;
+    let verdictNotes = reused?.notes.filter(note => note.startsWith(verdictNotePrefix)) ?? [];
     let reviewerContext = () => ({ text: '', summarised: 0, total: 0 });
     let notedTrim = false;
     const ask = async () => {
@@ -427,7 +449,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const scanId = /^W-[0-9a-f]{6} /;
     const currentRisks = gate === 'review' ? task.test_weakening ?? [] : [];
     let reviewedRisks = currentRisks;
-    const legacy = (text: string) => missingTestReason(text) || missingTestVerdict(text);
+    const legacy = (text: string) => missingTestReason(text) || missingTestVerdict(text) || missingRequirementVerdict(text);
     const onTestFile = (f: ReviewFinding) => {
       if (gate !== 'review') return false;
       const file = f.file?.replace(/:\d+(?:[-–:]\d+)?$/, '') ?? '';
@@ -544,7 +566,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       const nonBlockingReason = ' (reviewer: not blocking,';
       if (fixReview && !reused) {
         for (const note of previous.classified?.notes ?? []) {
-          if (note.text.startsWith('Test updated: ') || scanId.test(note.text) || !describedDefect(note)) continue;
+          if (note.text.startsWith(verdictNotePrefix) || note.text.startsWith('Test updated: ') || scanId.test(note.text) || !describedDefect(note)) continue;
           const originalText = note.text.split(nonBlockingReason, 1)[0];
           const matches = (f: ReviewFinding) => f.id === note.id || f.text.split(nonBlockingReason, 1)[0] === originalText;
           if (classified.blocking.some(matches)) continue;
@@ -552,7 +574,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           if (!classified.notes.some(matches)) classified.notes.push({ ...note });
         }
       }
-      const candidates = classified.notes.filter(f => canBlockOnNote(f) && !f.text.includes(nonBlockingReason));
+      const candidates = classified.notes.filter(f => !f.text.startsWith(verdictNotePrefix) && canBlockOnNote(f) && !f.text.includes(nonBlockingReason));
       if (gate === 'review') {
         const notes = (task.test_updates ?? []).map(u => 'Test updated: ' + u.test + ' in ' + u.file + ' — ' + (u.reason.trim() || 'no reason given'));
         const reverted = currentRisks.filter(f => f.excused?.startsWith(revertExcuse));
@@ -598,9 +620,24 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         classified.notes = classified.notes.filter(f => !confirmed.includes(f));
       }
       if (gate === 'review' && task.requirements?.length && !reused) {
-        const checks = checkRequirements(task.requirements, review.requirements, {
+        const checks = await reviewRequirements(task.requirements, review.requirements, {
           task, tasks: await host.store.listTasks(task.project), findings: classified.blocking,
+        }, async (text, sameReviewer) => {
+          if (!('session_id' in receipt) || (sameReviewer && !receipt.session_id)) return;
+          ctx.reask = {
+            session: sameReviewer ? receipt.session_id : '', text,
+            reviewer: sameReviewer ? { agent: receipt.agent, model: receipt.model, independence: receipt.independence }
+              : reviewRule({ agent: receipt.agent, model: receipt.model }, receipt.agent),
+          };
+          try {
+            return (await host.agent(ctx, project, step, cwd, reviewerContext().text))?.requirements;
+          } finally { delete ctx.reask; }
+        }).catch(error => {
+          if (error instanceof Recheck) return undefined;
+          throw error;
         });
+        if (!checks) return;
+        verdictNotes = checks.notes;
         const findings = normalizeReview({ blocking: checks.blocking, notes: [] }).blocking;
         const scoped = classify(findings, open, lines, true, waived, scope?.block_only);
         classified.blocking.push(...scoped.blocking);
@@ -627,7 +664,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
       : [...ownerChecks].map(text => 'Needs a device check: ' + text);
-    record.notes = [...new Set<string>([...review.notes, ...ownerSteps])];
+    record.notes = [...new Set<string>([...review.notes, ...verdictNotes, ...ownerSteps])];
     if (ownerSteps.length) await host.save(ctx, current => {
       current.check_steps = ownerCheckSteps([...ownerSteps, ...(current.check_steps ?? [])]);
       if (current.worker!.result) current.worker!.result.check_steps = current.check_steps;

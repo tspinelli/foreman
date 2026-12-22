@@ -1,3 +1,4 @@
+import { reviewRequirements } from '../src/worker/reviews.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -70,7 +71,7 @@ test('later owner instructions can replace a contradiction without removing or r
   answers[0].test = 'restores saved settings';
   assert.deepEqual(checkRequirements(next.requirements!, answers).blocking, []);
   answers[1].evidence = ' ';
-  assert.match(checkRequirements(next.requirements!, answers).blocking[0], /#3 .*evidence/);
+  assert.deepEqual(checkRequirements(next.requirements!, answers).missing.map(item => item.id), [3]);
 });
 
 test('a revised plan retires old criteria and preserves owner answers without importing review or attachment instructions', () => {
@@ -91,7 +92,7 @@ test('a revised plan retires old criteria and preserves owner answers without im
   updateRequirements(next, task);
   assert.deepEqual(next.requirements!.map(i => i.replacedBy), [4, 'plan', undefined, undefined, undefined]);
   assert.equal(next.requirements!.at(-1)!.text, 'Save online');
-  assert.equal(checkRequirements(next.requirements!, []).blocking.length, 3);
+  assert.equal(checkRequirements(next.requirements!, []).missing.length, 3);
   const prior = { plan: task.plan, size: 'small' as const, files: ['local.js', 'view.js'] };
   const refreshed = { ...structuredClone(task), plan, replan: { ...prior, refresh: true, same_scope: true }, files: ['view.js'] };
   updateRequirements(refreshed, task);
@@ -103,7 +104,7 @@ test('a revised plan retires old criteria and preserves owner answers without im
     updateRequirements(revised, task);
     assert.match(checklist(revised, false), /2\. Save locally\n/);
     assert.equal(revised.requirements!.at(-1)!.text, 'Align boxes in replace mode');
-    assert.match(checkRequirements(revised.requirements!, []).blocking[0], /#2 .*needs a reviewer verdict/);
+    assert.equal(checkRequirements(revised.requirements!, []).missing[0].id, 2);
   }
 });
 
@@ -121,11 +122,11 @@ test('retry findings stay out of owner instructions and the reviewer can explain
   assert.match(checklist(task, true), /verdict "context"/);
   const answers = items.map((_, i) => i < 3 ? { id: i + 1, kind: 'visual', verdict: 'met', evidence: 'bar.png' }
     : { id: i + 1, kind: 'other', verdict: 'context', evidence: 'Explains the previous layout.' });
-  assert.deepEqual(checkRequirements(items, answers), { blocking: [], visual: [], covering: [] });
+  assert.deepEqual(checkRequirements(items, answers), { blocking: [], visual: [], missing: [], covering: [] });
   assert.equal(items[3].review?.verdict, 'context');
   answers[0] = { ...answers[3], id: 1 };
   answers[4].evidence = '';
-  assert.deepEqual(checkRequirements(items, answers).blocking.map(line => line.split(' (')[0]), ['Requirement #1', 'Requirement #5']);
+  assert.deepEqual(checkRequirements(items, answers).missing.map(item => item.id), [1, 5]);
 });
 
 test('no paragraph of a multi-line finding in the retry draft becomes a requirement', async () => {
@@ -213,8 +214,8 @@ test('foreman-0647 retires requirements owned by named sibling tasks across revi
   const options = { task: { ...task, plan: 'Also named: foreman-06500, foreman-0700, example-0001.' }, tasks };
   for (const owner of ['foreman-0700', task.id, 'foreman-0650', 'example-0001']) {
     const checks = checkRequirements(task.requirements!, [answer(1, owner), answer(2, owner)], options);
-    assert.equal(checks.blocking.length, 2);
-    assert.ok(checks.blocking.every(line => line.endsWith('needs a reviewer verdict with evidence.')));
+    assert.deepEqual(checks.blocking, []);
+    assert.deepEqual(checks.missing.map(item => item.id), [1, 2]);
   }
   assert.deepEqual(checkRequirements(task.requirements!, [answer(1, 'foreman-0649'), answer(2, 'foreman-0646')], options).blocking, []);
   assert.deepEqual(checkRequirements(task.requirements!, [], options).blocking, []);
@@ -247,8 +248,27 @@ test('foreman-0647 keeps the located Requirement #2 finding and suppresses only 
   const task = { id: 'foreman-0647', project: 'foreman', requirements: items };
   await runInNewContext('(async () => {\n' + source.slice(start, source.indexOf('\n      record.classified = classified;', start)) + '\n})()', {
     gate: 'review', task, reused: false, review: { requirements: answers }, host: { store: { listTasks: async () => [] } },
-    classified, checkRequirements, normalizeReview, classify, open: [], lines: new Map(), waived, scope: undefined,
+    classified, reviewRequirements, verdictNotes: [], normalizeReview, classify, open: [], lines: new Map(), waived, scope: undefined,
   });
   assert.equal(classified.notes[0]?.id, findings[0].id);
   assert.deepEqual(classified.blocking.map(f => f.text), ['Requirement #2 (' + nightly + ') is not met.', ...blocking]);
+});
+
+test('missing verdicts go to the same reviewer and then the alternate, with unresolved items left for Tony', async () => {
+  const calls: boolean[] = [];
+  const result = await reviewRequirements([{ text: 'Save locally', note: 0 }, { text: 'Show dates', note: 0 }],
+    [], undefined, async (prompt, sameReviewer) => {
+      calls.push(sameReviewer);
+      assert.match(prompt, /Requirement #2 \(Show dates\)/);
+      if (sameReviewer) {
+        assert.match(prompt, /Requirement #1 \(Save locally\)/);
+        return [{ id: 1, kind: 'behaviour', verdict: 'met', evidence: 'save.js:1', test: 'saves locally' }];
+      }
+      assert.doesNotMatch(prompt, /Requirement #1/);
+      return [{ id: 1, kind: 'behaviour', verdict: 'not met', evidence: 'save.js:1' }];
+    });
+  assert.deepEqual(calls, [true, false]);
+  assert.deepEqual(result.blocking, []);
+  assert.equal(result.notes.length, 1);
+  assert.match(result.notes[0], /Tony.*Requirement #2.*Show dates.*Check/);
 });

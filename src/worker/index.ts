@@ -86,7 +86,8 @@ import { planFindings, object } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
 import { dependencyIds, planSentBack, planWithRetry, validatePlan } from './plan-answer.ts';
 import { claimRun, reportRuns, runResearch, teamAttemptBudget, withdrawTeamTurn, type TeamTurn } from './team.ts';
-import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork, SleepRetryFailed } from './agent-network.ts';
+import { agentAttemptBudget, NetworkInterruption, researchFollowUpSession, retryAgentNetwork, SleepRetryFailed } from './agent-network.ts';
+import { ReferenceError } from './references.ts';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
 
 export { validatePlan };
@@ -149,7 +150,7 @@ export interface Context {
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
   specSnapshot?: Map<string, string>;
   skipPictures?: boolean;
-  reask?: { session: string; text: string; fullPromptStarted?: boolean }; teamTurn?: TeamTurn;
+  reask?: { session: string; text: string; fullPromptStarted?: boolean; reviewer?: Pick<RunReceipt, 'agent' | 'model' | 'independence'> }; teamTurn?: TeamTurn;
 }
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
@@ -1288,7 +1289,8 @@ export class Worker {
     const originalExtra = extra;
     let preferred = rule;
     const reviewing = judging || step === 'review' || step === 'security';
-    const availability = await routingState(this.store, settings, rule, reviewing);
+    let availability = await routingState(this.store, settings, rule, reviewing);
+    const verdictReviewer = ctx.reask?.reviewer;
     let requiredReview: ReturnType<typeof highRiskCodexReview>;
     const independentSecurity = step === 'security' && task.review_risk?.level === 'high';
     let author: Pick<RunReceipt, 'agent' | 'model'> | undefined;
@@ -1301,30 +1303,32 @@ export class Worker {
       const authorStep = step === 'critic' ? 'plan' : 'code';
       author = authorRun(receipts, authorStep)
         ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size, category) : { agent: task.agent, model: task.model });
-      if (independentSecurity) {
-        const other = reviewRule(rule, author.agent);
-        const state = availability[other.agent];
-        if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
-          return this.#waitForProvider(ctx, other.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.atCapacity ? 'Waiting for another provider turn.' : state.why }, false);
-        if (state.problem) throw new Error('High-risk security review needs the other provider. ' + state.why + ' Make it available, then choose Try again.');
-      }
-      const catalog = await modelCatalog(this.store, false, true);
-      requiredReview = highRiskCodexReview(task, step, author, rule, catalog);
-      if (requiredReview) {
-        const state = availability[requiredReview.agent];
-        if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
-          return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.atCapacity ? 'Waiting for another provider turn.' : state.why }, false);
-        if (state.problem === 'auth' && state.since !== undefined && Date.now() < state.since + this.#authGraceMs)
-          return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.since + this.#authGraceMs, why: state.why }, false);
-        if (!state.on || state.problem) throw new Error('High-risk review needs ' + providerName(requiredReview.agent) + '. ' + state.why + ' Make it available, then choose Try again.');
-      }
-      preferred = availability[rule.agent].problem ? rule : reviewRule(rule, author.agent);
-      const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog, category) : reviewRule(rule, author, availability, catalog);
-      rule = requiredReview ?? review;
-      if (requiredReview) preferred = requiredReview;
-      if (!optional && availability[preferred.agent].problem === 'auth') {
-        const signIn = usableRule(settings, project, configuredStep, task.size, preferred, availability, Date.now(), this.#authGraceMs);
-        if ('wait' in signIn) return this.#waitForProvider(ctx, preferred.agent, availability, signIn, false);
+      if (!verdictReviewer) {
+        if (independentSecurity) {
+          const other = reviewRule(rule, author.agent);
+          const state = availability[other.agent];
+          if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
+            return this.#waitForProvider(ctx, other.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.atCapacity ? 'Waiting for another provider turn.' : state.why }, false);
+          if (state.problem) throw new Error('High-risk security review needs the other provider. ' + state.why + ' Make it available, then choose Try again.');
+        }
+        const catalog = await modelCatalog(this.store, false, true);
+        requiredReview = highRiskCodexReview(task, step, author, rule, catalog);
+        if (requiredReview) {
+          const state = availability[requiredReview.agent];
+          if (state.problem === 'limit' || state.problem === 'ceiling' || !state.problem && state.atCapacity)
+            return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.until ?? Date.now() + (state.atCapacity ? 1000 : 15 * 60000), why: state.atCapacity ? 'Waiting for another provider turn.' : state.why }, false);
+          if (state.problem === 'auth' && state.since !== undefined && Date.now() < state.since + this.#authGraceMs)
+            return this.#waitForProvider(ctx, requiredReview.agent, availability, { wait: state.since + this.#authGraceMs, why: state.why }, false);
+          if (!state.on || state.problem) throw new Error('High-risk review needs ' + providerName(requiredReview.agent) + '. ' + state.why + ' Make it available, then choose Try again.');
+        }
+        preferred = availability[rule.agent].problem ? rule : reviewRule(rule, author.agent);
+        const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog, category) : reviewRule(rule, author, availability, catalog);
+        rule = requiredReview ?? review;
+        if (requiredReview) preferred = requiredReview;
+        if (!optional && availability[preferred.agent].problem === 'auth') {
+          const signIn = usableRule(settings, project, configuredStep, task.size, preferred, availability, Date.now(), this.#authGraceMs);
+          if ('wait' in signIn) return this.#waitForProvider(ctx, preferred.agent, availability, signIn, false);
+        }
       }
     }
     let escalation: RunReceipt['escalation'];
@@ -1362,11 +1366,21 @@ export class Worker {
         }
       }
     }
+    if (verdictReviewer) {
+      rule = { ...rule, agent: verdictReviewer.agent, model: verdictReviewer.model };
+      while (availability[rule.agent].on && !availability[rule.agent].problem && availability[rule.agent].atCapacity) {
+        await this.store.activity(ctx.id, 'Waiting for the selected reviewer to become available.', true, 'queue');
+        await sleep(1000, undefined, { signal: ctx.controller.signal });
+        if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) throw new Recheck();
+        availability = await routingState(this.store, await this.store.readSettings(), rule, reviewing);
+      }
+      if (!availability[rule.agent].on || availability[rule.agent].problem) return;
+    }
     const block = availability[rule.agent];
     if (ctx.teamTurn && (block.problem || block.atCapacity)) withdrawTeamTurn(ctx);
-    const capacity = !ctx.teamTurn && !independentSecurity && !requiredReview ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
+    const capacity = !verdictReviewer && !ctx.teamTurn && !independentSecurity && !requiredReview ? capacityFallback(task, settings, project, configuredStep, task.size, receipts.at(-1) ?? rule, availability, category) : undefined;
     if (capacity && 'stuck' in capacity) throw new Error(capacity.stuck);
-    const choice: ReturnType<typeof usableRule> = capacity ?? (paired ? pairedResearchChoice(rule, block)
+    const choice: ReturnType<typeof usableRule> = capacity ?? (verdictReviewer ? { use: rule } : paired ? pairedResearchChoice(rule, block)
       : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs));
     if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
@@ -1384,9 +1398,9 @@ export class Worker {
       await this.#event(ctx.id, 'allowance-fallback', reason);
       categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(selected));
     }
-    rule = step === 'review' && task.review_risk?.level === 'low'
+    rule = !verdictReviewer && step === 'review' && task.review_risk?.level === 'low'
       ? { ...selected, model: selected.agent === 'claude' ? 'haiku' : 'gpt-6-luna', effort: 'low' } : selected;
-    const independence = requiredReview?.independence ?? (!author ? undefined : rule.agent !== author.agent ? 'other-provider'
+    const independence = verdictReviewer?.independence ?? requiredReview?.independence ?? (!author ? undefined : rule.agent !== author.agent ? 'other-provider'
       : rule.model !== author.model ? 'other-model' : 'fresh-session');
     const other = rule.agent === 'claude' ? 'codex' : 'claude';
     const otherProblem = availability[other].problem;
@@ -1504,6 +1518,10 @@ export class Worker {
           }
         },
       }));
+        if (verdictReviewer && result.parser.referenceGuardFailed) {
+          receipt.exit = result.exit;
+          throw new ReferenceError(result.parser.error);
+        }
         if (rule.agent === 'codex' && taskReadOnly && !turnInterrupt.signal.aborted &&
             !result.parser.readOnlyToolSucceeded && sandboxLimit(lastJson(result.parser.final)) &&
             !(step === 'plan' && task.package_fact && !task.package_plan_done && packageRegistryAccess(result.parser.final))) {
@@ -1589,7 +1607,7 @@ export class Worker {
         await this.#saveRemainingChanges(ctx, task);
       }
     } catch (error) {
-      if (error instanceof NodeRuntimeRemoved) throw error;
+      if (error instanceof NodeRuntimeRemoved || error instanceof ReferenceError) throw error;
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted && (step !== 'research' || receipt.probe_files)) throw new Steered(receipt);
       if (error instanceof ReadOnlyToolsUnavailable && !optional) {
         const alternate = availability[other];
@@ -1603,7 +1621,7 @@ export class Worker {
         }
         if (alternate.problem) throw new Error(reason);
       }
-      if (!(error instanceof MissingProvider) && !retryGitRead) throw error;
+      if (!(error instanceof MissingProvider) && !(verdictReviewer && error instanceof NetworkInterruption) && !retryGitRead) throw error;
     } finally {
       if (chatImages) await rm(chatImages, { recursive: true, force: true });
       if (task.worktree && step !== 'research') {
@@ -1627,6 +1645,7 @@ export class Worker {
       if (failure.kind === 'auth') await recordProviderProbe(this.store, settings, rule.agent, { installed: true, version: availability[rule.agent].version, signed_in: false });
       if (failure.kind === 'auth') await this.store.pauseChat(rule.agent, { kind: failure.kind, until: failure.until ?? since + 15 * 60000, since });
     }
+    if (verdictReviewer && (!outcome || failure || outcome.exit !== 0 || outcome.parser.error)) return;
     if (!outcome || failure) {
       if (ctx.teamTurn?.opinion && failure?.kind === 'limit') withdrawTeamTurn(ctx, 'the other provider reached its limit');
       if (ctx.teamTurn) throw new Error('The research turn was unavailable.');
@@ -1644,7 +1663,7 @@ export class Worker {
     if (outcome.exit !== 0 || outcome.parser.error) throw await agentError(outcome, task, project, ctx.controller.signal);
     const answer = handOver ?? lastJson(outcome.parser.final);
     const value = step === 'code' || step === 'fix' ? agentResult(answer, outcome.parser.final, task) : answer;
-    if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
+    if (value === undefined && !verdictReviewer) throw new Error('The agent finished without the structured answer Foreman asked for.');
     if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent, pauseDetail), { independence, step });
     return value;
   }

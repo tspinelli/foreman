@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile, readdir } from 'node:fs/promises';
+import { appendFile, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { Gate } from '../src/core/types.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
@@ -428,14 +428,62 @@ test('scenario: db-0076 keeps all five notes through a fix and requires a verdic
   const ready = await f.state('ready');
   const [failed, passed] = await f.store.readReviews(ready.id);
   assert.equal(failed.result, 'failed');
-  assert.match(failed.findings[0].text, /Requirement #2 .*needs a reviewer verdict/);
-  assert.match(failed.findings[1].text, /Requirement #3 .*not met/);
-  assert.match(failed.findings[2].text, /Requirement #4 .*covering test/);
+  assert.equal(failed.findings.length, 2);
+  assert.match(failed.findings[0].text, /Requirement #3 .*not met/);
+  assert.match(failed.findings[1].text, /Requirement #4 .*covering test/);
+  assert.ok(failed.notes.some(note => /Tony, no reviewer verdict was available for Requirement #2/.test(note)));
   assert.equal(passed.result, 'passed');
   const fix = (await f.store.readRuns(ready.id)).filter(run => run.step === 'code')[1];
-  const list = (await f.store.readRunFiles(ready.id, fix.run)).prompt.split('Requirements checklist:\n')[1].split('\n\n')[0];
+  const { prompt } = await f.store.readRunFiles(ready.id, fix.run);
+  assert.doesNotMatch(prompt, /Requirement #2 .*needs a reviewer verdict/);
+  const list = prompt.split('Requirements checklist:\n')[1].split('\n\n')[0];
   const expected = ['The test passes.', notes[0], notes[1], ...controls, 'no blank band above My Bar.', notes[4]];
   assert.deepEqual(ready.requirements.map((item: { text: string }) => item.text), expected);
   assert.equal(list, expected.map((text, i) => (i + 1) + '. ' + text).join('\n'));
   assert.ok(ready.check_steps.some((step: string) => step.includes(notes[4])));
+});
+
+test('scenario: a failed verdict retry reaches the alternate reviewer and Ready without a coding fix', async t => {
+  const f = await fixture(t, 'db-0076 checklist review-needed verdict-only', true);
+  await f.store.updateTask(f.task.id, task => ({
+    ...task, size: 'medium', steps: ['code', 'check', 'review'], owner_notes: 'Prevent data loss in the saved draft with an interrupted stream',
+  }));
+  await f.start();
+  const ready = await f.state('ready');
+  const runs = await f.store.readRuns(ready.id);
+  const reviews = runs.filter(run => run.step === 'review');
+  assert.equal(reviews.length, 3);
+  assert.ok(reviews[0].session_id);
+  assert.equal(reviews[1].agent, reviews[0].agent);
+  assert.equal(reviews[1].independence, reviews[0].independence);
+  assert.equal(reviews[1].exit, 1);
+  assert.notEqual(reviews[2].agent, reviews[0].agent);
+  assert.equal(reviews[2].exit, 1);
+  for (const run of reviews.slice(1)) {
+    const { transcript } = await f.store.readRunFiles(ready.id, run.run);
+    assert.match(transcript, /stream disconnected before completion/);
+  }
+  assert.equal(runs.filter(run => run.step === 'code').length, 1);
+  const [record] = await f.store.readReviews(ready.id);
+  assert.equal(record.result, 'passed');
+  assert.deepEqual(record.findings, []);
+  assert.ok(record.notes.some(note => note.includes('Prevent data loss in the saved draft')));
+  assert.ok(!record.classified?.notes.some(note => note.text.includes('Prevent data loss in the saved draft')));
+});
+
+test('scenario: a reference guard failure during a verdict retry stops review', async t => {
+  const f = await fixture(t, 'db-0076 checklist review-needed verdict-only', true);
+  const reference = 'verdict-reference.txt';
+  await appendFile(join(f.repo, '.git', 'info', 'exclude'), `\n/${reference}\n`);
+  await writeFile(join(f.repo, reference), 'reference\n');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), reference: [reference] });
+  await f.store.updateTask(f.task.id, task => ({
+    ...task, size: 'medium', steps: ['code', 'check', 'review'], owner_notes: 'Prevent data loss in the saved draft with a changed reference file',
+  }));
+  await f.start();
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /changed verdict-reference\.txt.*reference files/);
+  const runs = await f.store.readRuns(stuck.id);
+  assert.equal(runs.filter(run => run.step === 'review').length, 2);
+  assert.equal(runs.filter(run => run.step === 'code').length, 1);
 });

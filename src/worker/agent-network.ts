@@ -8,11 +8,12 @@ import type { Context } from './index.ts';
 import { canResumeAfterSleep, sleepResumed, sleepTimeout } from './sleep-retry.ts';
 import { sleptBetween } from './power-watch.ts';
 import { BudgetStop, timeProcess } from './task-budget.ts';
+import { ReferenceError } from './references.ts';
 
 const networkFailure = /\b(?:ENOTFOUND|ENETUNREACH|EHOSTUNREACH|DNS|can't reach the API server|connection (?:reset|timed out)|workspace routing discovery failed)\b/i;
 const interruptedStream = /^(?:stream disconnected before completion|(?:Connection failed: )?error sending request|Reconnecting\.\.\. waiting for network|API Error: Connection error|Unable to connect to API|Request timed out)\b/i;
 
-class NetworkInterruption extends Error {
+export class NetworkInterruption extends Error {
   readonly agent: Agent;
   readonly snapshot: string;
   readonly afterSleep: boolean;
@@ -73,11 +74,12 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
       ctx.tokens = tokens + receipt.tokens.input - receipt.tokens.cached + receipt.tokens.output;
       if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
     },
-    async run<T extends { exit: number; parser: { error: string; pause?: unknown; final?: string; supplied?: string[]; cwd?: string } }>(agent: Agent, snapshot: string, run: () => Promise<T>) {
+    async run<T extends { exit: number; parser: { error: string; referenceGuardFailed?: boolean; pause?: unknown; final?: string; supplied?: string[]; cwd?: string } }>(agent: Agent, snapshot: string, run: () => Promise<T>) {
       started = undefined;
       let result: T;
       try { result = await run(); }
       catch (error) {
+        if (error instanceof ReferenceError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         const afterSleep = sleepTimedOut(message);
         if (error instanceof Environment && repeated(task, error)) throw new Error(error.issue.message);
@@ -88,7 +90,7 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
         }
         throw error;
       }
-      if (canRefund()) {
+      if (!result.parser.referenceGuardFailed && canRefund()) {
         const { error, final, pause } = result.parser;
         const afterSleep = sleepTimedOut(error);
         const failure = await environmentFailure(error || (final?.includes('"sandbox_blocked"') ? final : ''), result.parser.supplied, result.parser.cwd);

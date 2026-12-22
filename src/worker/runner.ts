@@ -10,7 +10,7 @@ import { commandCleanup, type CleanupOptions } from './process-cleanup.ts';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
-import { agentReferenceAccess, referenceFailure, within } from './references.ts';
+import { agentReferenceAccess, ReferenceError, referenceFailure, within } from './references.ts';
 import type { Project } from '../core/types.ts';
 import { looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +124,7 @@ export class EventParser {
   usage?: AgentUsage;
   pause?: Pause;
   error = '';
+  referenceGuardFailed?: boolean;
   #messages = new Map<string, Tokens>();
   #measureFirstRequest: boolean;
   constructor(agent: Agent, cwd = process.cwd(), root = cwd, measureFirstRequest = false) { this.agent = agent; this.cwd = cwd; this.root = root; this.#measureFirstRequest = measureFirstRequest; }
@@ -732,7 +733,7 @@ async function executeAgent(options: {
       if (block.type === 'tool_result') toolsInFlight.delete(block.tool_use_id);
     }
     if (options.interrupt?.aborted && parser.sessionId && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
-  let result, referenceError;
+  let result, referenceError, completed = false;
   const command = options.executable?.command;
   const agentNode = command === process.execPath;
   const executable = agentNode ? helperNode : command ?? options.agent;
@@ -756,6 +757,7 @@ async function executeAgent(options: {
       const failure = parser.error || (parser.final?.includes('"sandbox_blocked"') ? parser.final : result.exit ? stderr : '');
       if (failure) await verifyToolFailure(failure, options.cwd, [reportGit, files, reference.sqlite]);
     }
+    completed = true;
   } catch (error) {
     if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
       const missing = await environmentFailure(error.message, parser.supplied, options.cwd);
@@ -770,10 +772,15 @@ async function executeAgent(options: {
     writer.end();
     referenceError = await referenceFailure(reference.guard);
     await writerDone;
-    if (referenceError && !result) throw new Error(referenceError);
+    if (referenceError && !completed) throw new ReferenceError(referenceError);
   }
   if (!referenceError && (removedHelper || stderr.split('\n').some(helperFailure))) throw new NodeRuntimeRemoved();
-  if (referenceError) { parser.error = referenceError; parser.pause = undefined; return { parser, exit: 1 }; }
+  if (referenceError) {
+    parser.referenceGuardFailed = true;
+    parser.error = referenceError;
+    parser.pause = undefined;
+    return { parser, exit: 1 };
+  }
   if (taskReadOnly && result.exit &&
       /(?:required MCP|MCP (?:client|server)).{0,120}research_files|research_files.{0,120}(?:failed|timed out)/i.test(stderr + "\n" + parser.error)) {
     throw new ReadOnlyToolsUnavailable('Codex could not start its read-only file tools.');

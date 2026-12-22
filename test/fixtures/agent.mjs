@@ -24,8 +24,10 @@ const done = value => {
       Object.assign(value.requirements.at(-1), { kind: 'visual', verdict: 'cannot tell', test: '' });
       if (!prompt.includes('This is a fix review.')) {
         value.requirements.splice(1, 1);
-        value.requirements[1].verdict = 'not met';
-        value.requirements[2].test = '';
+        if (!request.includes('verdict-only')) {
+          value.requirements[1].verdict = 'not met';
+          value.requirements[2].test = '';
+        }
       }
     }
   }
@@ -56,6 +58,16 @@ const done = value => {
   if (claude) emit({ type: 'result', subtype: 'success', num_turns: 2, duration_ms: 1234, session_id: `claude-${Date.now()}`, result, total_cost_usd: 0.012, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } }, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
+if (prompt.includes('Review only these requirements:') && prompt.includes('Prevent data loss in the saved draft')) {
+  if (prompt.includes('with an interrupted stream')) {
+    emit({ type: 'error', message: 'stream disconnected before completion' });
+    process.exit(1);
+  }
+  if (prompt.includes('with a changed reference file')) appendFileSync('verdict-reference.txt', 'changed\n');
+  if (args.includes('--resume') || args.includes('resume')) process.exit(1);
+  done({ requirements: [] });
+  process.exit(0);
+}
 if (claude && args.includes('--resume') && !step && prompt.includes('You described these as notes:') && prompt.includes('saved note is permanently lost')) {
   done({ verdicts: [{ n: 1, verdict: 'blocking', reason: 'Saving discards the stored text.' }] });
   process.exit(0);
