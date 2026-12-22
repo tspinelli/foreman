@@ -9,7 +9,7 @@ import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, wit
 import { decisionLogNote } from './decision-log.ts';
 import { git } from './repositories.ts';
 import { listProposals } from './proposals.ts';
-import { baseFile, baseFiles } from './context-files.ts';
+import { baseFile, baseFiles, rulesBase } from './context-files.ts';
 import { repositoryRules, sharedProjects, importsAgents, ruleLines, rulesReviewPath } from './rules.ts';
 import { noteRetiringSoon, noteSettings, noteUsage, retiredNote } from './note-usage.ts';
 import { taskNote } from './topic-notes.ts';
@@ -92,8 +92,9 @@ export async function rulesInfo(project: Project, root?: string) {
   const path = join(project.subdir, 'AGENTS.md');
   let source = '', claude: string | null = null, read_error: string | undefined;
   try {
-    source = root ? await textFile(await repoPath(project, 'AGENTS.md', root), '') : await baseFile(project, 'AGENTS.md') ?? '';
-    claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '\x00') : await baseFile(project, 'CLAUDE.md');
+    const commit = root ? undefined : await rulesBase(project);
+    source = root ? await textFile(await repoPath(project, 'AGENTS.md', root), '') : await baseFile(project, 'AGENTS.md', undefined, commit) ?? '';
+    claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '\x00') : await baseFile(project, 'CLAUDE.md', undefined, commit);
   } catch { read_error = 'The base branch rules file could not be read.'; }
   return { path, managed: root && source.includes(start) ? managedRules(source) : project.rules, whole: source, whole_lines: lines(source), over_budget: lines(source) > 150, read_error,
     ...(claude !== null && claude !== '\x00' && !importsAgents(claude) ? { claude_warning: 'CLAUDE.md and AGENTS.md are separate files here. Foreman gives its agents both, so its own runs see the same rules; CLAUDE.md was left unchanged.' } : {}) };
@@ -132,7 +133,7 @@ export async function selectNotes(store: ForemanStore, project: Project, mode: '
   const active = notes.filter(n => {
     const pin = Object.hasOwn(pins, n.file) ? pins[n.file] : undefined;
     if (pin && 'folded' in pin) return false;
-    return pending || !retiredNote(n.updated, opened.get(n.file)?.last ?? null, pin);
+    return pending || !retiredNote(n, opened.get(n.file)?.last ?? null, pin);
   });
   const general = active.filter(n => !taskNote(n.file) && !n.file.startsWith('research/') &&
     ((opened.get(n.file)?.count ?? 0) >= 2 || Object.hasOwn(pins, n.file)))
@@ -335,14 +336,14 @@ export async function projectContext(store: ForemanStore, id: string) {
     row('map_index', 'Map index', ruleLines(map_index), 'Project map notes', 'Planning and coding get a short guide built from the files at the task’s base commit.'),
     row('skills_index', 'Skills index', ruleLines(skills_index), 'Project and Foreman skill folders', 'Enabled skill names, descriptions and paths.')];
   const shared_rules = shared ? { path: shared.path, content: shared.content, lines: ruleLines(shared.content), projects: (await sharedProjects(await store.listProjects(), shared.path)).map(({ id, name }) => ({ id, name })) } : null;
-  const rules_review = shared ? JSON.parse(await textFile(await rulesReviewPath(store, shared.path), 'null')) : null;
+  const rules_review = JSON.parse(await textFile(await rulesReviewPath(store, shared?.path ?? `project:${id}`), 'null'));
   const [noteHistory, notePrefs, allNotes] = await Promise.all([noteUsage(store, id), noteSettings(store, id), store.listNotes(id)]);
   const now = Date.now();
   const note_activity = allNotes.map(n => {
     const opened = noteHistory.opened.get(n.file), last = opened?.last ?? null, pin = notePrefs.pins[n.file];
     return { file: n.file, count: opened?.count ?? 0, last,
-      retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n.updated, last, pin, now),
-      retiring_soon: !noteHistory.pending && noteRetiringSoon(n.updated, last, pin, now) };
+      retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n, last, pin, now),
+      retiring_soon: !noteHistory.pending && noteRetiringSoon(n, last, pin, now) };
   });
   const map_refreshes = mapOn(project) ? allNotes.filter(n => isMapNote(n) && enabledNote(project, n)).map(note => {
     let header: Record<string, any> = {};
@@ -352,7 +353,7 @@ export async function projectContext(store: ForemanStore, id: string) {
   }) : [];
   const suggestion_impact = await readSuggestionImpact(store, id, await listProposals(store, id));
   return { standing_spec: project.standing_spec ? await specSummary(store, id) : undefined, map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
-    receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
+    receives, rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
     skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length,
     lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard, suggestion_impact };
 }

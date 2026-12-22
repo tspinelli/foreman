@@ -1145,8 +1145,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const now = Date.now();
       return send(res, { history_pending: pending, notes: await Promise.all(notes.map(async n => {
         const usage = opened.get(n.file), pin = pins[n.file], last = usage?.last ?? null;
-        const end = retirementDate(n.updated, last, pin);
-        const retired = Boolean(pin && 'folded' in pin) || !pending && retiredNote(n.updated, last, pin, now);
+        const end = retirementDate(n, last, pin);
+        const retired = Boolean(pin && 'folded' in pin) || !pending && retiredNote(n, last, pin, now);
         const kind = taskNote(n.file) ? 'Task facts' : n.file.startsWith('research/') ? 'Research'
           : n.file.startsWith('map/') ? 'Project map' : n.file.startsWith('sources/') ? 'Source' : 'Topic';
         const note = { ...n, kind, updated_by: await store.noteUpdater(id, n),

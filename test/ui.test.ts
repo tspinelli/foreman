@@ -895,10 +895,10 @@ test('Project settings save the base and quick lane separately, and Undo only th
 test('Context switches between four flat lists and updates the waiting count and prompt skills', async () => {
   const source = await readFile(new URL('../src/ui/page-context.js', import.meta.url), 'utf8');
   const receives = ['Project rules', 'Shared rules', 'Notes index', 'Map index', 'Skills index'].map(label => ({
-    label, path: label, bytes: 40, lines: 1,
+    label, path: label, bytes: label === "Project rules" ? 8193 : 40, lines: 1,
   }));
   const data = {
-    rules: { managed: '', whole: '', path: 'AGENTS.md', whole_lines: 0 }, receives, scorecard: [],
+    rules: { managed: '', whole: '', path: 'AGENTS.md', whole_lines: 0 }, receives, rule_budget_kb: { shared: 8, project: 8 }, scorecard: [],
     note_activity: [{ file: 'offline.md', count: 2, retiring_soon: true }],
     note_metrics: {
       before: { runs: 4, chars_per_prompt: 160, opened_runs: 1, tokens_per_day: 40 },
@@ -955,6 +955,8 @@ test('Context switches between four flat lists and updates the waiting count and
   assert.equal(focused, 'context-tab-rules');
   for (const label of ['Project rules', 'Shared rules', 'Notes list', 'Map list', 'Skills list', 'Hand-off files blocked']) assert.ok(active('rules').includes(label));
   assert.match(active('rules'), /About 10 tokens/);
+  assert.match(active('rules'), /Project rules<.*8 KB budget[\s\S]*Over budget/);
+  assert.equal(active('rules').match(/Over budget/g)?.length, 1);
   assert.match(active('rules'), /No skills are enabled/);
 
   handlers.get('click')!({ target: tabTarget('notes') });

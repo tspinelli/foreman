@@ -10,8 +10,7 @@ if (args.includes('models') && args.includes('debug')) {
 const claude = args.includes('-p');
 const prompt = readFileSync(0, 'utf8');
 const step = prompt.match(/FOREMAN_STEP: (\w+)/)?.[1];
-const freshReview = prompt.startsWith('FOREMAN_STEP: review\nReview read only.');
-const freshRequest = freshReview ? prompt.match(/\nRequest:\n([\s\S]*?)\nOwner's later instructions \(take precedence over the request and plan\):/)?.[1] : undefined;
+const freshRequest = step === 'review' ? prompt.match(/\nReview read only\.[\s\S]*?\nRequest:\n([\s\S]*?)\n(?:Owner's later instructions \(take precedence over the request and plan\):|Approved plan:)/)?.[1] : undefined;
 const request = freshRequest ?? prompt.match(/Request:\n([\s\S]*?)\n\nApproved plan:/)?.[1] ?? '';
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ? args[args.indexOf('resume') + 1] : `codex-${Date.now()}` });
@@ -208,7 +207,12 @@ if (prompt.startsWith('Probe background sleep')) {
     : { outcome: 'refresh', explanation: 'The newer text adds a rule to keep.', after: current + '\n' + approved });
 } else if (step === 'improve') {
   if (claude && !JSON.parse(args[args.indexOf('--settings') + 1]).permissions.additionalDirectories.some(dir => dir.endsWith('/notes'))) throw new Error('Missing project notes directory');
-  done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{
+  const movedRule = 'rules-12345678-1234-4234-8234-123456789abc.md';
+  done({ notes: [
+    { file: movedRule, content: 'Replace the moved rule.' },
+    { file: movedRule, content: null },
+    { file: 'stale.md', content: '# Current note\nUse project checks.\n' },
+  ], proposals: [{
     kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.',
     expected: 'Catch syntax errors in the answer module before landing.',
     after: 'Old rule.\nRun node --check answer.js before landing the answer changes.', tasks: ['trial-0002', 'trial-0003'],

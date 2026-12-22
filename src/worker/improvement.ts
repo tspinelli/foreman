@@ -1,4 +1,5 @@
 import { taskNote } from '../core/topic-notes.ts';
+import { isMovedRuleNote } from '../core/note-usage.ts';
 import { recordMapUsage } from '../core/map-usage.ts';
 import type { BuildRelease } from './build-queue.ts';
 import { withHeavy, weight } from './machine.ts';
@@ -95,7 +96,7 @@ Use the plan model to review project context READ ONLY. Smallest change that wor
 "proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-new|agent-update|agent-remove",
 "name":"skill name or agent filename without .md, when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id"],"after":"complete managed rules, SKILL.md or agent file, or null for skill/agent removal or promotion",
 "expected":"what should change","procedure":"short procedure name for skill-new","defect_class":"one sentence for agent-new","look_at":["file, folder or symbol for agent-new"]}]}
-Deduplicate, correct, merge or remove notes. Keep note bodies out of rules. Propose at most five items. Prefer no proposal when evidence is weak.
+Deduplicate, correct, merge or remove notes. Leave notes named rules-<proposal-id>.md untouched. Keep note bodies out of rules. Propose at most five items. Prefer no proposal when evidence is weak.
 For each new rule, skill or reviewer, cite finished tasks from the summary below that back its exact subject. Fill expected. Repeat a rejected suggestion only with newer supporting finished work. Omit role or expertise claims, including language and seniority personas.
 For rule-add, cite at least two tasks with a correction or blocking review signal about the same project convention. Give an actionable instruction. Send the entire revised managed block without markers, preserving existing lines. The block including markers has a 60-line limit.
 ${!managedBefore && ownerRules ? 'The managed block is empty. Project rules below are owner instructions. Do not copy them into the block.' : ''}
@@ -176,7 +177,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
         } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
       }
       for (const note of value.notes) {
-        if (!note || typeof note.file !== 'string' || taskNote(note.file) || /^(map|sources)\//.test(note.file) || note.content !== null && typeof note.content !== 'string') continue;
+        if (!note || typeof note.file !== 'string' || isMovedRuleNote(note.file) || taskNote(note.file) || /^(map|sources)\//.test(note.file) || note.content !== null && typeof note.content !== 'string') continue;
         const original = notes.find(n => n.file === note.file)?.content ?? '';
         if (note.content !== original && (note.content !== null || original)) changedNotes++;
         if (note.content === null) await store.deleteNote(project.id, note.file, original);

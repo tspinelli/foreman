@@ -402,16 +402,23 @@ export class ForemanStore {
       await this.writeProject({ ...project, load_flaky: [...byTest.values()] });
     });
   }
+  async addProjectCheck(id: string, command: string) {
+    return withLock(join(this.root, "project-input"), async () => {
+      const project = await this.getProject(id);
+      if (!project.checks.includes(command)) await this.writeProject({ ...project, checks: [...project.checks, command] });
+    });
+  }
   async saveProject(input: any, id?: string): Promise<Project> {
     if (!object(input)) throw new ForemanError('Send project details as an object.');
     return withLock(join(this.root, 'project-input'), async () => {
       const candidate: any = id ? await this.getProject(id) : { standing_spec: true, subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'rule_budget_kb', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
         'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.screen_proof !== undefined) candidate.screen_proof = input.screen_proof;
       validateProjectInput(candidate);
+      if (candidate.rule_budget_kb !== undefined && ![candidate.rule_budget_kb?.shared, candidate.rule_budget_kb?.project].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1024)) throw new ForemanError("Enter both rule budgets as whole numbers from 1 to 1024 KB.");
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
       if (candidate.standing_spec !== undefined && typeof candidate.standing_spec !== 'boolean') throw new ForemanError('Choose whether to keep a standing spec.');
       if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');

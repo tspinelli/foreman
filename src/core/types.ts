@@ -110,6 +110,7 @@ export interface Project {
   last_full_build_ms?: number;
   last_build?: string;
   disabled_skills?: string[];
+  rule_budget_kb?: { shared: number; project: number };
   shared_rules?: string; // omitted: detect ../AGENTS.md; empty: off
   exports?: { name: string; command: string; file: string }[]; // things to make from the released code, e.g. a simulator build to send to someone
   color?: string; // one of PROJECT_COLORS; chosen automatically until the owner picks

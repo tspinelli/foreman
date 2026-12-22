@@ -6,7 +6,7 @@ import { ForemanError } from './types.ts';
 import type { ForemanStore } from './store.ts';
 import { atomicWrite, textFile, withLock, missing, component, safePath } from './files.ts';
 import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
-import { baseFile } from './context-files.ts';
+import { baseFile, rulesBase } from './context-files.ts';
 import { constants } from 'node:fs';
 import { importsAgents, sharedRules, sharedProjects } from './rules.ts';
 import { git } from './repositories.ts';
@@ -15,9 +15,10 @@ import type { SkillFile } from './skill-files.ts';
 import type { EvidenceTask, PromptTokens, SuggestionMatch } from './suggestions.ts';
 
 export interface Proposal {
-  id: string; project: string; kind: 'context-list-off' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
+  id: string; project: string; kind: 'context-list-off' | 'project-check' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
   status: 'open' | 'applying' | 'approved' | 'rejected' | 'closed'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
+  moved_rules?: string;
   claude_link?: true;
   resolution?: string;
   refresh_of?: string;
@@ -67,14 +68,24 @@ function ownerOnlyRule(text: string) {
   return /must be observed|before acceptance|on a device|Try it[^.\n]*before|owner must approve/i.test(text);
 }
 
+function validateProjectCheck(command: string | null): asserts command is string {
+  if (!command?.trim() || command.length > 2000 || /[\x00-\x1f\x7f\p{Cf}]/u.test(command)) {
+    throw new ForemanError('Propose one project check command without control or invisible formatting characters.');
+  }
+}
+
 export async function propose(store: ForemanStore, projectId: string, input: {
   kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean;
-  before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean;
+  before?: string; moved_rules?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean;
 } & ProposalEvidence): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
-  if (input.kind === 'shared-rules-file') {
+  if (input.kind === 'project-check') {
+    path = 'Project checks'; before = '';
+    validateProjectCheck(input.after);
+    if (project.checks.includes(input.after)) throw new ForemanError('Propose one new project check command.');
+  } else if (input.kind === 'shared-rules-file') {
     const shared = await sharedRules(project);
     if (!shared) throw new ForemanError('This project has no shared rules file.');
     path = shared.path; before = shared.content;
@@ -89,7 +100,7 @@ export async function propose(store: ForemanStore, projectId: string, input: {
       why: input.why + ' Flag: no agent step can satisfy this rule; it should be an owner check under "how to check it".' };
   } else if (input.kind === 'rules-file' || ['agent-new', 'agent-update', 'agent-remove'].includes(input.kind)) {
     if (input.kind === 'rules-file') {
-      path = join(project.subdir, 'AGENTS.md'); before = await baseFile(project, 'AGENTS.md');
+      path = join(project.subdir, 'AGENTS.md'); before = await baseFile(project, 'AGENTS.md', undefined, await rulesBase(project));
       if (typeof input.after !== 'string') throw new ForemanError('Send the whole rules file as text.');
       protectMarkers(before ?? '', input.after);
     } else {
@@ -130,18 +141,29 @@ export async function propose(store: ForemanStore, projectId: string, input: {
       catch (error) { if (!missing(error)) throw error; file.before_sha256 = null; }
     }
   }
+  if (input.moved_rules !== undefined) {
+    const section = input.moved_rules, at = before?.indexOf(section) ?? -1;
+    const end = at + section.length;
+    if (!['rules-file', 'shared-rules-file'].includes(input.kind) || !section.trim() || /foreman:/i.test(section) || at < 0 ||
+        at > 0 && before![at - 1] !== "\n" || end < before!.length && !section.endsWith("\n") && before![end] !== "\n" ||
+        before!.indexOf(section, at + 1) >= 0 || input.after !== before!.slice(0, at) + before!.slice(at + section.length)) {
+      throw new ForemanError('A move must preserve one exact rules section in a note.');
+    }
+  }
   const after = ['skill-remove', 'skill-promote', 'agent-remove'].includes(input.kind) ? null : input.after;
   if (input.before !== undefined && input.before !== (before ?? '')) throw new ForemanError('The rules changed during the review; run it again.', 409);
   if (before === after && (!files || files.every(f => f.before_sha256 === f.sha256 && f.before_mode === f.mode))) throw new ForemanError('There is no change to propose.', 409);
   return withLock(input.kind === 'shared-rules-file' ? store.root + '/shared-rules/' + path : store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
-    const previous = (await listProposals(store, projectId)).find(p => (!input.retryRejected || p.status !== 'rejected') && p.kind === input.kind && p.path === path && p.after === after && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))) === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
+    const previous = (await listProposals(store, projectId)).find(p => (!input.retryRejected || p.status !== 'rejected')
+      && p.kind === input.kind && p.path === path && p.after === after && p.moved_rules === input.moved_rules && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode })))
+      === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
     if (previous) return previous;
     const id = randomUUID();
     if (files) await atomicWrite(await store.path('projects', projectId, 'proposals', id + '.files.json'), JSON.stringify(files));
     const { expected, key, evidence_tasks, match, prompt_tokens } = input;
     return saveProposal(store, { id, project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after,
-      created: new Date().toISOString(), status: 'open', expected, key, evidence_tasks, match, prompt_tokens,
+      created: new Date().toISOString(), status: 'open', moved_rules: input.moved_rules, expected, key, evidence_tasks, match, prompt_tokens,
       ...(files ? { files: files.map(({ base64, text, ...file }) => file) } : {}), ...(input.cautions ? { cautions: input.cautions } : {}),
       ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
   });
@@ -174,11 +196,27 @@ export async function requestImprovement(store: ForemanStore, id: string) {
     store.changes.emit('change', { path, project: id }); return { started: true };
   });
 }
+async function saveMovedRules(store: ForemanStore, proposal: Proposal, users: string[]) {
+  if (!proposal.moved_rules) return;
+  const file = `rules-${proposal.id}.md`;
+  const description = proposal.title.replace(/\s+/g, ' ').slice(0, 180);
+  const content = `---\ndescription: ${JSON.stringify(description)}\n---\n\n${proposal.moved_rules}`;
+  for (const project of users) {
+    const existing = await textFile(await store.path('projects', project, 'notes', file), '');
+    if (existing !== content) await store.writeNote(project, file, content, '');
+  }
+}
+
 export async function decideProposal(store: ForemanStore, id: string, approve: boolean) {
   return withLock(store.root + '/proposal/' + id, async () => {
     const proposal = await getProposal(store, id);
     if (proposal.status !== 'open') throw new ForemanError('That proposal has already been decided.', 409);
     if (!approve) return saveProposal(store, { ...proposal, status: 'rejected', decided: new Date().toISOString() });
+    if (proposal.kind === 'project-check') {
+      validateProjectCheck(proposal.after);
+      await store.addProjectCheck(proposal.project, proposal.after);
+      return saveProposal(store, { ...proposal, status: 'approved' });
+    }
     if (proposal.kind === 'context-list-off') {
       const list = contextLists.find(list => list === proposal.path);
       if (!list) throw new ForemanError('This proposal has an unknown context list.', 409);
@@ -212,6 +250,7 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
       await atomicWrite(shared, content);
       return saveProposal(store, { ...proposal, status: 'approved' });
     }
+    await saveMovedRules(store, proposal, [proposal.project]);
     const task = await store.createTask(proposal.project, { title: proposal.title, request: proposal.why, proposal_id: id });
     // Born in landing with its proposal metadata, so no coding run can race approval.
     return saveProposal(store, { ...proposal, status: 'applying', task: task.id, ...(proposal.kind.startsWith('rule-') ? { claude_link: true } : {}) });
@@ -221,6 +260,7 @@ export async function approveProposals(store: ForemanStore, project: string, ids
   const visible = new Map((await listProposals(store, project)).map(p => [p.id, p]));
   const selected = [...new Set(ids)];
   if (selected.some(id => !visible.has(id))) throw new ForemanError('A selected change could not be found in this project.', 404);
+  if (selected.some(id => visible.get(id)?.kind === 'project-check')) throw new ForemanError('Review and approve each project check on its own.');
   const proposals: Proposal[] = [], left_open: string[] = [], repo: string[] = [];
   const sharedPaths = new Set<string>();
   for (const id of selected) {
@@ -242,6 +282,7 @@ export async function approveProposals(store: ForemanStore, project: string, ids
       batch.push(p);
     }
     if (!batch.length) return;
+    for (const proposal of batch) await saveMovedRules(store, proposal, [project]);
     const task = await store.createTask(project, batch.length === 1
       ? { title: batch[0].title, request: batch[0].why, proposal_id: batch[0].id }
       : { title: `Apply ${batch.length} approved context changes`, request: batch.map(p => p.title + '\n' + p.why).join('\n\n'), proposal_ids: batch.map(p => p.id) });
@@ -280,6 +321,7 @@ async function applySharedRules(store: ForemanStore, proposal: Proposal) {
       while (offset < bytes.length) offset += (await handle.write(bytes, offset, bytes.length - offset, offset)).bytesWritten;
       await handle.truncate(bytes.length); await handle.sync();
     };
+    await saveMovedRules(store, proposal, users.map(p => p.id));
     await replace(proposal.after);
     if (repo) {
       try { await git(repo, '-c', 'core.hooksPath=/dev/null', '--literal-pathspecs', 'commit', '--only', '-m', 'Update shared agent rules (via Foreman)', '--', file); }

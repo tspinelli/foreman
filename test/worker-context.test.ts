@@ -38,6 +38,8 @@ test('fake improvement creates proposals, edits notes and approved rules land th
     assert.ok((await f.store.transition(task.id, 'landed')).ok);
   }
   await f.store.writeNote('trial', 'stale.md', '# Stale note\nOld information.\n');
+  const movedRule = 'rules-12345678-1234-4234-8234-123456789abc.md', movedContent = '# Moved rule\nKeep the original text.\n';
+  await f.store.writeNote('trial', movedRule, movedContent);
   const { requestImprovement, listProposals, decideProposal } = await import('../src/core/proposals.ts');
   await requestImprovement(f.store, 'trial');
   await f.start();
@@ -61,6 +63,7 @@ test('fake improvement creates proposals, edits notes and approved rules land th
   f.store.changes.emit('change', { path: statePath, project: 'trial' });
   await until(async () => { const state = JSON.parse(await readFile(statePath, 'utf8')); return !state.pending && state.last_pass !== older; });
   assert.equal((await listProposals(f.store, 'trial')).length, 1);
+  assert.equal((await f.store.readNote('trial', movedRule)).content, movedContent);
 });
 
 test('a cancelled context landing task returns its proposal to open', async t => {

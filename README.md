@@ -91,6 +91,8 @@ Planning and review run read-only. Claude has Read, Glob and Grep, with Foreman'
 
 Use a project's **Context** page to manage notes, rules, agents and skills. You can evaluate a skill link or fetch a skill without an evaluation. Foreman shows proposed changes and companion files for approval before applying them. Repository file proposals can become tasks that land through the normal checks.
 
+In **Context → Rules**, shared and project rules each have an editable 8 KB warning budget. The sizes count UTF-8 bytes. Task prompts start with shared rules, repository rules from the remote-tracking base branch (or the local base if the tracking ref is absent), and your Foreman rules. **Suggest rule moves and checks** can propose moving a section into an on-demand note or adding a check command to the project. Review each change under **Waiting for you**. Approval saves moved text before removing it from the always-loaded rules. These notes are exempt from automatic retirement and improvement passes leave them intact. You can edit, delete or retire them yourself. Project file changes take effect after landing. Check proposals show the command in the approval row and require individual approval. They keep the original rule in place while you verify the check.
+
 ## Releases
 
 An accepted Cut takes you to the live build status. Opening Release while a build runs takes you back to that status.

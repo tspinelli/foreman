@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { ForemanError } from './types.ts';
 import type { Project } from './types.ts';
-import { baseFile } from './context-files.ts';
+import { baseFile, rulesBase } from './context-files.ts';
 import { textFile, safePath } from './files.ts';
 
 export const ruleLines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
@@ -45,18 +45,23 @@ export async function sharedProjects(projects: Project[], path: string) {
   return result;
 }
 export interface RuleFile { label: string; path: string; content: string; note: string; included: boolean }
-/** Without root, show base-branch project files; runtime roots always read the task's worktree. */
-export async function repositoryRules(project: Project, root?: string): Promise<RuleFile[]> {
+/** Read the tracked base once, or use an explicitly selected checkout. */
+export async function repositoryRules(project: Project, root?: string, strict = false): Promise<RuleFile[]> {
   const shared = await sharedRules(project);
   const result: RuleFile[] = [{ label: 'Shared rules', path: shared?.path ?? (project.shared_rules ?? join(dirname(project.repo), 'AGENTS.md')), content: shared?.content ?? '', included: Boolean(shared), note: shared ? 'Included first, read-only.' : project.shared_rules === '' ? 'Turned off for this project.' : 'No shared rules file found.' }];
+  const unavailable = () => new ForemanError(`Could not read repository rules from the tracked base branch "${project.base}". Check that the branch is available locally.`);
+  const commit = root ? undefined : await rulesBase(project).catch(() => {
+    if (strict) throw unavailable();
+    return undefined;
+  });
   const dirs = [...new Set(['', project.subdir])];
   const files = [];
   for (const dir of dirs) for (const name of ['AGENTS.md', 'CLAUDE.md']) {
-    let content = '', readError = false;
-    try { content = root ? await textFile(await safePath(root, dir, name), '') : await baseFile({ ...project, subdir: dir }, name) ?? ''; }
-    catch (error) { if (root) throw error; readError = true; }
+    let content = '', readError = !root && !commit;
+    try { content = root ? await textFile(await safePath(root, dir, name), '') : commit ? await baseFile({ ...project, subdir: dir }, name, undefined, commit) ?? '' : ''; }
+    catch (error) { if (root) throw error; if (strict) throw unavailable(); readError = true; }
     const pointer = name === 'CLAUDE.md' && importsAgents(content);
-    files.push({ label: name === 'AGENTS.md' ? 'Project AGENTS.md' : 'CLAUDE.md', path: join(root ?? project.repo, dir, name), content, included: Boolean(content) && !pointer, note: readError ? 'Not included: the base branch file could not be read.' : pointer ? 'Not included: imports AGENTS.md.' : content ? name === 'CLAUDE.md' ? 'Included: legacy file does not import AGENTS.md.' : root ? 'Included from the task worktree.' : 'Included from the base branch; runs read their task worktree.' : 'Not included: file is absent or empty.' });
+    files.push({ label: name === 'AGENTS.md' ? 'Project AGENTS.md' : 'CLAUDE.md', path: join(root ?? project.repo, dir, name), content, included: Boolean(content) && !pointer, note: readError ? 'Not included: the base branch file could not be read.' : pointer ? 'Not included: imports AGENTS.md.' : content ? name === 'CLAUDE.md' ? 'Included: legacy file does not import AGENTS.md.' : root ? 'Included from the selected checkout.' : 'Included from the project base branch.' : 'Not included: file is absent or empty.' });
   }
   return [...result, ...files.filter(f => f.label === 'Project AGENTS.md'), ...files.filter(f => f.label === 'CLAUDE.md')];
 }

@@ -1,7 +1,7 @@
 import { atomicWrite, textFile, withLock } from './files.ts';
 import { recordMapUsage } from './map-usage.ts';
 import type { ForemanStore } from './store.ts';
-import { ForemanError, type Usage } from './types.ts';
+import { ForemanError, type Note, type Usage } from './types.ts';
 
 const day = 86400000;
 const jobs = new Set<string>();
@@ -15,18 +15,24 @@ export async function noteSettings(store: ForemanStore, project: string): Promis
   return { ...state, pins: Object.assign(Object.create(null), state.pins) };
 }
 
-export function retirementDate(updated: string, last: string | null, pin?: Pin) {
-  return Math.max(Date.parse(updated), Date.parse(last ?? '') || 0,
+// Approved moves already use this filename. Match case-insensitive filesystem aliases too.
+export function isMovedRuleNote(file: string) {
+  return /^rules-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.md$/i.test(file);
+}
+
+export function retirementDate(note: Pick<Note, 'file' | 'updated'>, last: string | null, pin?: Pin) {
+  if (isMovedRuleNote(note.file)) return Infinity;
+  return Math.max(Date.parse(note.updated), Date.parse(last ?? '') || 0,
     pin && 'restored' in pin ? Date.parse(pin.restored) || 0 : 0) + 30 * day;
 }
 
-export function retiredNote(updated: string, last: string | null, pin?: Pin, now = Date.now()) {
-  return Boolean(pin && 'folded' in pin) || retirementDate(updated, last, pin) <= now;
+export function retiredNote(note: Pick<Note, 'file' | 'updated'>, last: string | null, pin?: Pin, now = Date.now()) {
+  return Boolean(pin && 'folded' in pin) || retirementDate(note, last, pin) <= now;
 }
 
-export function noteRetiringSoon(updated: string, last: string | null, pin?: Pin, now = Date.now()) {
+export function noteRetiringSoon(note: Pick<Note, 'file' | 'updated'>, last: string | null, pin?: Pin, now = Date.now()) {
   if (pin && 'folded' in pin) return false;
-  const at = retirementDate(updated, last, pin);
+  const at = retirementDate(note, last, pin);
   return at > now && at <= now + 7 * day;
 }
 
@@ -88,9 +94,9 @@ export async function changeRetiredNote(store: ForemanStore, project: string, fi
     if (action !== 'retire') {
       const history = await noteUsage(store, project);
       const last = history.opened.get(file)?.last ?? null, pin = prefs.pins[file], now = Date.now();
-      const retired = (!history.pending || Boolean(pin && 'folded' in pin)) && retiredNote(note.updated, last, pin, now);
+      const retired = (!history.pending || Boolean(pin && 'folded' in pin)) && retiredNote(note, last, pin, now);
       if (action === 'keep') {
-        if (!retired && (history.pending || !noteRetiringSoon(note.updated, last, pin, now))) {
+        if (!retired && (history.pending || !noteRetiringSoon(note, last, pin, now))) {
           throw new ForemanError('This note is no longer due to retire soon. Refresh Context to see its current status.', 409);
         }
       } else if (!retired) {
