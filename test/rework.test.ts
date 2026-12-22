@@ -74,18 +74,26 @@ test('the same nightly failures turn red on the second night and clear after a p
   const report = (night: string, detail: string) => postSuiteFailureNotice(store, 'trial', 'Nightly',
     { title: 'Nightly tests failed', request: detail }, detail, Date.now(), night);
   const board = async () => boardNotices(await taskNotices(store));
-  await report('2026-12-19', 'not ok 1 - first\nnot ok 2 - second');
-  await report('2026-12-19', 'not ok 2 - second\nnot ok 3 - first');
+  const firstLocation = "\n  ---\n  location: 'test/a.test.ts:10:1'\n  ...";
+  await report('2026-12-19', `not ok 1 - first${firstLocation}\nnot ok 2 - second`);
+  await report('2026-12-19', `not ok 2 - second\nnot ok 3 - first${firstLocation}`);
   assert.match((await board()).suggestions, /Suggestions from Foreman <span class="hint">1<\/span>[\s\S]*Nightly tests: 2 failing/);
   assert.equal((await board()).waiting, '');
   t.mock.timers.tick(86_400_000);
-  await report('2026-12-20', 'not ok 2 - second\nnot ok 3 - first');
+  const movedReport = `not ok 2 - second\nnot ok 3 - first${firstLocation.replace(':10:1', ':14:1')}`;
+  await report('2026-12-20', movedReport);
+  assert.equal((await taskNotices(store)).length, 1);
   assert.match((await board()).waiting, /class="board-failed">Nightly tests: 2 failing/);
   await resolveNotices(store, 'trial', 'nightly');
   const passed = await board();
   assert.equal(passed.waiting, '');
   assert.match(passed.suggestions, /No open suggestions[\s\S]*class="state">Fixed itself/);
   assert.equal((await store.listTasks('trial')).length, 0);
+  t.mock.timers.tick(86_400_000);
+  await report('2026-12-21', movedReport);
+  const notices = await taskNotices(store);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0].finding, notices[1].finding);
 });
 
 test('suggestions can snooze for a day, a week, or until reopened and wake for newer evidence', async t => {

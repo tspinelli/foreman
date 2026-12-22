@@ -99,7 +99,7 @@ export async function postSuiteFailureNotice(store: ForemanStore, project: strin
   const count = failures.length;
   const first = failures[0]?.[1]?.trim();
   const countLabel = count >= tapSampleLimit ? `at least ${count}` : String(count);
-  return postNotice(store, project, { ...input, backlog: true }, input.title + (tapFailureKey(detail) ?? detail), undefined, at, {
+  return postNotice(store, project, { ...input, backlog: true }, input.title + (tapFailureKey(detail, true) ?? detail), undefined, at, {
     kind: source === 'Nightly' ? 'nightly' : 'pre-release',
     level: source === 'Nightly' ? 'suggestion' : 'needs-you',
     night,
