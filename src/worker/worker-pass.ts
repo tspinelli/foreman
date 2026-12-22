@@ -1,4 +1,8 @@
+import { relative } from 'node:path';
+import { json, textFile } from '../core/files.ts';
 import { ForemanError, type ForemanStore, type Task } from '../core/index.ts';
+import { finishedTask } from '../core/task-index.ts';
+import { recoverCheckActivity } from './build-queue.ts';
 import { getProposal, saveProposal, type Proposal } from '../core/proposals.ts';
 
 const safetyInterval = 10_000;
@@ -27,24 +31,61 @@ export class WorkerPass {
   }
 }
 
+export async function workerStartup(store: ForemanStore, recovering: Set<string>, finished: Set<string>) {
+  const inventory = await store.schedulerStartup();
+  for (const id of inventory.ids) recovering.add(id);
+  for (const id of inventory.finished) finished.add(id);
+  for (const id of inventory.checking) await recoverCheckActivity(store, await store.getTask(id));
+  return inventory.providerTasks;
+}
+
+export async function pendingTaskChats(store: ForemanStore, tasks: Task[], pending: Set<string>, active: ReadonlyMap<string, { chatId?: string }>) {
+  const tasksWithChat: Task[] = [];
+  for (const task of tasks) {
+    if (pending.has(task.id) && await store.pendingChat('task', task.id, active.get(task.id)?.chatId)) tasksWithChat.push(task);
+  }
+  return tasksWithChat;
+}
+
+export function finishWorkFor(task: Task, finished: Set<string>, state: { waiting: boolean; active: boolean; codexCleaned: boolean; cleaned: boolean; proposalPending: boolean }) {
+  if (!finishedTask(task) || !state.waiting && !state.active && state.codexCleaned &&
+      (state.cleaned || Boolean(task.unlanded) && task.state === 'done') && !state.proposalPending) finished.delete(task.id);
+}
+
 export class FinishedProposals {
   #settled = new Map<string, string>();
   #assignment = 0;
 
+  #wake?: (id: string) => void;
+  constructor(wake?: (id: string) => void) { this.#wake = wake; }
+
+  async externalChange(store: ForemanStore, path: string) {
+    const parts = relative(store.root, path).split('/');
+    if (parts.length !== 4 || parts[0] !== 'projects' || parts[2] !== 'proposals' || !/^[a-f0-9-]+\.json$/.test(parts[3])) return;
+    const proposal = json<Proposal | null>(await textFile(await store.path(...parts), 'null'), 'proposal');
+    if (proposal) this.changed(proposal);
+  }
+
   // Approval writes the proposal assignment after creating its task.
   changed = (proposal: Proposal) => {
-    if (proposal.status !== 'applying' || !proposal.task) return;
+    if (proposal.status !== 'applying' || typeof proposal.task !== 'string' || !proposal.task) return;
     this.#assignment++;
     this.reset(proposal.task);
+    this.#wake?.(proposal.task);
   };
 
   reset(id: string) { this.#settled.delete(id); }
 
+  pending(task: Task) {
+    return Boolean(task.proposal_id && finishedTask(task) && this.#settled.get(task.id) !== this.#key(task));
+  }
+
+  #key(task: Task) { return [task.state, ...(task.proposal_ids ?? [task.proposal_id])].join(':'); }
+
   async settle(store: ForemanStore, task: Task) {
-    if (!task.proposal_id || task.state !== 'done' && task.state !== 'cancelled') return;
+    if (!task.proposal_id || !this.pending(task)) return;
     const ids = task.proposal_ids ?? [task.proposal_id];
-    const key = [task.state, ...ids].join(':');
-    if (this.#settled.get(task.id) === key) return;
+    const key = this.#key(task);
     const assignment = this.#assignment;
     for (const id of ids) {
       const proposal = await getProposal(store, id).catch(error => {

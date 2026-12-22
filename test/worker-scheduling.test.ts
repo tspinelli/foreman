@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readdir } from 'node:fs/promises';
+import files, { writeFile, readdir } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import type { Change } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
@@ -305,4 +307,53 @@ test('a mentioned dependency holds a small plan for an explicit choice', async t
   const accepted = await f.store.editTask(plan.id, { after: plan.after_hint });
   assert.equal(accepted.after_hint, undefined);
   assert.deepEqual(accepted.after, [a.id]);
+});
+
+test('scenario: a scheduler pass reads a finished dependency and skips unrelated finished records', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const dependency = await f.store.createTask('trial', { title: 'Dependency', request: '' },
+    task => ({ ...task, state: 'done' }));
+  const unrelated = [];
+  for (let i = 0; i < 3; i++) {
+    unrelated.push(await f.store.createTask('trial', { title: 'Unrelated ' + i, request: '' },
+      task => ({ ...task, state: i === 0 ? 'cancelled' : 'done' })));
+  }
+  await f.store.writeProject({ ...await f.store.getProject('trial'), plan_critic: true });
+  await f.store.updateTask(f.task.id, task => ({ ...task, outcome: 'code', backlog: true, after: [dependency.id] }));
+  await writeFile(await f.store.path('projects', 'trial', 'improvement.json'), JSON.stringify({ retry_after: Date.now() + 60_000 }));
+  const worker = await f.start();
+  await until(async () => files.stat(await f.store.path('cleanup.json')).then(() => true, () => false));
+  // Releasing a backlog task checks open batches. Finish that owner action before measuring the pass.
+  assert.equal(await worker.pauseWhenIdle(), true);
+  await f.store.editTask(f.task.id, { backlog: false });
+  assert.equal(await worker.pauseWhenIdle(), true);
+
+  const unrelatedIds = new Set(unrelated.map(task => task.id));
+  const unrelatedFiles = await Promise.all(unrelated.map(task => f.store.taskFile(task.id)));
+  const reads: string[] = [];
+  const io = t.mock.method(files, 'readFile');
+  syncBuiltinESMExports();
+  f.store.observeTaskRead = id => reads.push(id);
+  let dependencyLanded = false;
+  const onDependencyLanded = ({ taskId, event }: Change) => {
+    if (taskId !== f.task.id || event?.type !== 'dependency-landed') return;
+    dependencyLanded = true;
+    worker.pauseForRestart();
+  };
+  f.store.changes.on('change', onDependencyLanded);
+  try {
+    worker.resume();
+    await until(async () => dependencyLanded && !(await f.store.getTask(f.task.id)).after?.length);
+    assert.equal(await worker.pauseWhenIdle(), true);
+    assert.ok(reads.includes(dependency.id));
+    assert.deepEqual(reads.filter(id => unrelatedIds.has(id)), []);
+    assert.deepEqual(io.mock.calls.filter(call => unrelatedFiles.includes(String(call.arguments[0]))), []);
+  } finally {
+    f.store.changes.off('change', onDependencyLanded);
+    f.store.observeTaskRead = undefined;
+    io.mock.restore();
+    syncBuiltinESMExports();
+  }
+  worker.resume();
+  await f.state('ready');
 });

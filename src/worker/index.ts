@@ -35,7 +35,7 @@ import { dependencyState } from '../core/suggested-tasks.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
-import { FinishedProposals, WorkerPass } from './worker-pass.ts';
+import { FinishedProposals, WorkerPass, finishWorkFor, pendingTaskChats, workerStartup } from './worker-pass.ts';
 import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat } from './task-budget.ts';
 import { planCheckFallback, PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
@@ -50,7 +50,6 @@ import { prepareCopy, PreparationError, preparationErrorLine } from './preparati
 import { recordDependencyWaits } from './machine-readings.ts';
 import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, finishTaskStart, runTaskStart } from './task-shadow.ts';
 import { MachineStillBusy, sample } from './machine.ts';
-import { recoverCheckActivity } from './build-queue.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, lstat, readFile, readdir, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative } from 'node:path';
@@ -179,7 +178,8 @@ export class Worker {
   #pumping = false;
   #sourceTidy = new AutomaticSourceTidy();
   #pass = new WorkerPass();
-  #finishedProposals = new FinishedProposals();
+  #finishedWork = new Set<string>();
+  #finishedProposals = new FinishedProposals(id => { this.#finishedWork.add(id); this.#pass.request(); });
   #paused = false;
   #nextProviderCheck = 0;
   #nextSample = 0;
@@ -221,11 +221,11 @@ export class Worker {
     if (!this.#closed) return;
     this.#closed = false; void startupShutdown(this.store, this.#simulator);
     void startupAndroidShutdown(this.store);
-    for (const task of await this.store.listTasks()) { this.#recovering.add(task.id); await recoverCheckActivity(this.store, task); }
+    const providerTasks = await workerStartup(this.store, this.#recovering, this.#finishedWork);
     this.store.changes.on('proposal', this.#finishedProposals.changed);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
     const settings = await this.store.readSettings();
-    await providerState(this.store, settings, true);
+    await providerState(this.store, settings, true, providerTasks);
     this.#nextProviderCheck = Date.now() + 15 * 60000;
     this.#pollMs = Math.max(20, settings.worker?.poll_ms ?? 250); this.#timer = setInterval(() => { void this.#pump(); }, this.#pollMs);
     this.#timer.unref();
@@ -246,7 +246,12 @@ export class Worker {
   }
   #chatEnded = (id: string) => { this.#endingChats.delete(id); };
   #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
-  #changed = (change: Change) => { if (change.path.endsWith('/improvement.json')) this.#improvements.wake(); if (!change.activity) { this.#pass.request(); void this.#pump(); } };
+  #changed = (change: Change) => {
+    if (change.path.endsWith('/improvement.json')) this.#improvements.wake();
+    if (change.external) void this.#finishedProposals.externalChange(this.store, change.path)
+      .catch(error => this.store.changes.emit('warning', firstLine(error)));
+    if (!change.activity) { this.#pass.request(); void this.#pump(); }
+  };
   async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
@@ -256,12 +261,11 @@ export class Worker {
     if (!this.#pass.begin(Boolean(this.#active.size || this.#chats.size || this.#improvements.active.size), this.#pollMs * 4)) return;
     this.#pumping = true;
     try {
-      let [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
+      const pending = new Set<string>();
+      const selection = { scheduler: true as const, include: this.#active.keys(), finished: this.#finishedWork, pending };
+      let [tasks, settings] = await Promise.all([this.store.listTasks(undefined, selection), this.store.readSettings()]);
       const pumpChat = async () => {
-        const pendingTasks: Task[] = [];
-        for (const task of tasks) {
-          if (await this.store.pendingChat('task', task.id, this.#active.get(task.id)?.chatId)) pendingTasks.push(task);
-        }
+        const pendingTasks = await pendingTaskChats(this.store, tasks, pending, this.#active);
         await pumpChats({
           store: this.store, paused: this.#paused, active: this.#active, chats: this.#chats, recovering: this.#recovering,
           ending: this.#endingChats, recovered: this.#recoveredChats, recover: id => this.#recoverProjectChat(id),
@@ -274,7 +278,7 @@ export class Worker {
         this.#nextSample = Date.now() + 60000;
         await sample(this.store).catch(error => this.store.changes.emit('warning', firstLine(error)));
       }
-      const featurePoll = this.#featureUpdates.poll(this.store, tasks, settings);
+      const featurePoll = this.#featureUpdates.poll(this.store, tasks, settings, () => this.store.listTasks(undefined, { ...selection, include: this.#active.keys() }));
       if (featurePoll) tasks = await featurePoll;
       const waiting = new Set<string>();
       for (const task of tasks) if (this.#recovering.has(task.id)) {
@@ -297,7 +301,9 @@ export class Worker {
       let finishedTasks = false;
       for (let task of tasks) {
         if (this.#closed) break;
-        if (task.state !== 'done' && task.state !== 'cancelled') {
+        const finished = task.state === 'done' || task.state === 'cancelled';
+        if (finished && !this.#finishedWork.has(task.id)) continue;
+        if (!finished) {
           this.#cleaned.delete(task.id);
           this.#codexCleaned.delete(task.id);
           this.#finishedProposals.reset(task.id);
@@ -321,9 +327,11 @@ export class Worker {
             this.store.changes.emit('warning', `Could not check ${task.id} for unlanded code: ${firstLine(error)}`);
           }
         }
-        if (task.state === 'done' && task.reverts && task.landed_commit && !tasks.find(t => t.id === task.reverts!.task)?.undone) {
+        const original = task.reverts && tasks.find(t => t.id === task.reverts!.task);
+        if (task.state === 'done' && task.reverts && task.landed_commit && !original?.undone) {
           const undone = { by: task.id, commit: task.landed_commit };
           await this.store.updateTask(task.reverts.task, original => ({ ...original, undone, jira_pending: undefined }));
+          if (original) original.undone = undone;
           await this.#event(task.reverts.task, 'undone', `Undone by ${task.id}.`);
           await this.#event(task.id, 'undo-landed', `Undid ${task.reverts.task}.`);
         }
@@ -370,15 +378,21 @@ export class Worker {
           this.#cleaned.add(task.id); finishedTasks = true;
           try {
             const project = await this.store.getProject(task.project);
-            if (!task.worktree) continue;
-            countRemoved(task, await removeBuildOutput(this.store, worktreeRoot(settings), task));
-            if (!task.landed_commit || task.trying?.running || (task.worker?.process || task.worker?.verify_processes?.length)) continue;
-            // No force: unexpected untracked work is kept and reported.
-            const { removed, branchRemoved: gone } = await removeCopy(this.store, project, { worktree: task.worktree, branch: task.branch, keepBranchUnlessPushed: true, taskId: task.id });
-            countRemoved(task, removed);
-            if (gone || removed.some(entry => entry.path === resolve(task.worktree!))) await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
+            if (task.worktree) {
+              countRemoved(task, await removeBuildOutput(this.store, worktreeRoot(settings), task));
+              if (task.landed_commit && !task.trying?.running && !task.worker?.process && !task.worker?.verify_processes?.length) {
+                // No force: unexpected untracked work is kept and reported.
+                const { removed, branchRemoved: gone } = await removeCopy(this.store, project, { worktree: task.worktree, branch: task.branch, keepBranchUnlessPushed: true, taskId: task.id });
+                countRemoved(task, removed);
+                if (gone || removed.some(entry => entry.path === resolve(task.worktree!))) await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
+              }
+            }
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
+        finishWorkFor(task, this.#finishedWork, {
+          waiting: waiting.has(task.id) || this.#recovering.has(task.id), active: this.#active.has(task.id),
+          codexCleaned: this.#codexCleaned.has(task.id), cleaned: this.#cleaned.has(task.id), proposalPending: this.#finishedProposals.pending(task),
+        });
       }
       if (finishedTasks) this.#cleanup = sweep(this.store, undefined, undefined, freed).catch(error => this.store.changes.emit('warning', firstLine(error)));
       await pumpChat();

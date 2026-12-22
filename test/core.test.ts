@@ -4,13 +4,16 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import syncFs from 'node:fs';
-import fs, { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { ForemanStore, transition, states, atomicWrite, withLock } from '../src/core/index.ts';
 import type { Task, Action } from '../src/core/index.ts';
+import { defaultSettings } from '../src/core/store.ts';
+import { TaskIndex } from '../src/core/task-index.ts';
+import { withBenchmarkFolder } from '../scripts/bench-scheduler.ts';
 import { mentionedWaits } from '../src/core/shared.ts';
 
 // Catches missing/extra edges, retry gating, and incorrect owner attention flags.
@@ -354,4 +357,135 @@ test('approved plans can wait in the backlog through a rename until released', a
     await store.updateTask(task.id, t => ({ ...t, state }));
     await assert.rejects(store.editTask(task.id, { backlog: true }), { status: 409, message: new RegExp(message) });
   }
+});
+
+test('scheduler index refreshes task and chat lists after edits, folder changes, restart and polling', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-task-index-'));
+  const store = new ForemanStore(root);
+  t.after(async () => {
+    store.close();
+    await rm(root, { recursive: true, force: true }).catch(error => { if (error.code !== 'EPERM') throw error; });
+  });
+  await mkdir(join(root, 'features'));
+  await store.writeSettings(defaultSettings);
+  const project = 'ibird-react';
+  await addSampleProject(store, root);
+  const first = await store.createTask(project, { title: 'Finish a feature', request: '' }, task => ({
+    ...task, state: 'done', feature_work: { action: 'finish', branch: 'feature/one' },
+  }));
+  const path = await store.taskFile(first.id);
+  const listeners = new Map<string, { changed: (event: 'rename', name: string) => void; watcher: EventEmitter }>();
+  const watch = t.mock.method(syncFs, 'watch', (folder: string, _options: unknown, changed: (event: 'rename', name: string) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { close() {} });
+    listeners.set(folder, { changed, watcher });
+    return watcher;
+  });
+  syncBuiltinESMExports();
+  try { store.startWatching(); } finally { watch.mock.restore(); syncBuiltinESMExports(); }
+  const projects = join(store.root, 'projects');
+  const changed = (file: string) => listeners.get(projects)!.changed('rename', relative(projects, file));
+  const pass = () => store.listTasks(undefined, { scheduler: true });
+  assert.deepEqual(await pass(), []);
+  assert.equal((await store.featureFinishes())(project, 'feature/one'), true);
+
+  const finished = new Set<string>();
+  const workerPass = () => store.listTasks(undefined, { scheduler: true, finished });
+  await workerPass();
+  finished.clear();
+  const reads: string[] = [];
+  store.observeTaskRead = id => reads.push(id);
+  await store.writeProject({ ...await store.getProject(project), name: 'Renamed project' });
+  changed(join(projects, project, 'project.md'));
+  assert.deepEqual(await workerPass(), []);
+  assert.deepEqual(reads, []);
+  store.observeTaskRead = undefined;
+
+  const message = { id: 'index-message', t: first.created, role: 'you', text: 'Question', state: 'sent' } as const;
+  await store.saveChat('task', first.id, message);
+  assert.deepEqual(await store.pendingTaskIds(), [first.id]);
+  assert.equal((await pass())[0]?.id, first.id);
+  await store.saveChat('task', first.id, { ...message, state: 'answered' });
+  assert.deepEqual(await pass(), []);
+
+  const commit = 'a'.repeat(40);
+  const undo = await store.createTask(project, { title: 'Undo', request: '' }, task => ({
+    ...task, state: 'done', reverts: { task: first.id, commit }, landed_commit: commit,
+  }));
+  const original = await readFile(path, 'utf8');
+  await store.updateTask(first.id, task => ({ ...task, undone: { by: undo.id, commit } }));
+  await workerPass();
+  finished.clear();
+  await writeFile(path, original);
+  changed(path);
+  await workerPass();
+  assert.ok(finished.has(undo.id));
+
+  await store.updateTask(first.id, current => ({ ...current, state: 'inbox' }));
+  assert.deepEqual(await store.listTaskSummaries(project, task => task.id, { unfinished: true }), [first.id]);
+  const record = await readFile(path, 'utf8');
+  await writeFile(path, record.replace('state: inbox', 'state: cancelled'));
+  changed(path);
+  assert.deepEqual(await pass(), []);
+  assert.equal((await store.featureFinishes())(project, 'feature/one'), false);
+
+  const added = join(dirname(dirname(path)), 'ibird-9999-external');
+  await mkdir(added);
+  await writeFile(join(added, 'task.md'), record.replace(first.id, 'ibird-9999'));
+  changed(added);
+  assert.deepEqual((await pass()).map(task => task.id), ['ibird-9999']);
+  const addedFile = join(added, 'task.md');
+  const queued = await readFile(addedFile, 'utf8');
+  const select = TaskIndex.prototype.schedulerRows;
+  const race = t.mock.method(TaskIndex.prototype, 'schedulerRows', function (this: TaskIndex, ...args: Parameters<typeof select>) {
+    const rows = select.apply(this, args);
+    syncFs.writeFileSync(addedFile, queued.replace('state: inbox', `state: inbox\nafter: [${first.id}]`));
+    changed(addedFile);
+    return rows;
+  });
+  try { await assert.rejects(pass(), /references changed/); } finally { race.mock.restore(); }
+  assert.ok((await pass()).some(task => task.id === first.id));
+  const dependency = await readFile(path, 'utf8');
+  await fs.unlink(path);
+  changed(path);
+  await assert.rejects(pass(), { code: 'NOT_FOUND' });
+  await writeFile(path, dependency);
+  assert.ok((await pass()).some(task => task.id === first.id));
+  await writeFile(addedFile, queued);
+  changed(addedFile);
+
+  const reopened = new ForemanStore(root);
+  t.after(() => reopened.close());
+  const chat = join(dirname(path), 'chat.jsonl');
+  const history = await readFile(chat, 'utf8');
+  await writeFile(chat, 'invalid\n' + JSON.stringify(message) + '\n');
+  assert.ok((await reopened.schedulerStartup()).ids.includes(first.id));
+  await assert.rejects(reopened.pendingTaskIds(), { code: 'INVALID_FILE' });
+  await writeFile(chat, JSON.stringify(message) + '\n');
+  assert.deepEqual(await reopened.pendingTaskIds(), [first.id]);
+  await writeFile(chat, history);
+  assert.deepEqual((await reopened.listTasks(undefined, { scheduler: true })).map(task => task.id), ['ibird-9999']);
+  listeners.get(projects)!.watcher.emit('error', new Error('Watcher stopped'));
+  await writeFile(path, record);
+  assert.deepEqual(new Set((await pass()).map(task => task.id)), new Set([first.id, 'ibird-9999']));
+  await rm(added, { recursive: true });
+  assert.deepEqual((await pass()).map(task => task.id), [first.id]);
+});
+
+test('scheduler benchmark isolates inherited paths and removes its temporary folder on failure', async () => {
+  const inherited = process.env.FOREMAN_DERIVED_DATA;
+  let folder = '';
+  await assert.rejects(withBenchmarkFolder(async root => {
+    folder = root;
+    assert.equal(dirname(root), tmpdir());
+    assert.equal(process.env.FOREMAN_DATA, join(root, 'data'));
+    assert.equal(process.env.FOREMAN_CACHE, join(root, 'data', 'cache'));
+    assert.equal(process.env.FOREMAN_BUILD_LOCK_DIR, join(root, 'build-lock'));
+    assert.equal(process.env.FOREMAN_DERIVED_DATA, join(root, 'derived-data'));
+    assert.equal(process.env.FOREMAN_PORT, '0');
+    assert.equal(process.env.FOREMAN_WORKER, 'off');
+    await mkdir(join(root, 'derived-data'));
+    throw new Error('Simulated benchmark failure');
+  }), /Simulated benchmark failure/);
+  assert.equal(process.env.FOREMAN_DERIVED_DATA, inherited);
+  await assert.rejects(fs.stat(folder), { code: 'ENOENT' });
 });

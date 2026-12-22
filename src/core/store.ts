@@ -35,6 +35,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative, isAbsolute, dirname, basename, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { TaskIndex } from './task-index.ts';
 import { WatchedReads } from './watched-reads.ts';
 import { needsStopAdvice, recordedStopAdvice } from './stop-advice.ts';
 import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
@@ -76,6 +77,8 @@ const creatingTasks = new Set<string>();
 const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
   'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
+type SchedulerRead = { scheduler: true; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string> };
+
 export class ForemanStore {
   suggestStopAdvice?: (task: Task) => Promise<string | undefined>;
   root: string;
@@ -94,6 +97,9 @@ export class ForemanStore {
   #projectDirectories = new WatchedReads<string[]>();
   #taskDirectories = new WatchedReads<{ paths: Set<string>; byId: Map<string, string> }>();
   #taskRecords = new WatchedReads<Task>();
+  #taskIndex = new TaskIndex();
+  #updatingTaskIndex = Promise.resolve();
+  observeTaskRead?: (id: string) => void;
   #fullTasks = new WatchedReads<Task>();
   #pendingChats = new WatchedReads<ChatMessage[]>();
   #lastActivity = new Map<string, ActivityLine>();
@@ -152,8 +158,15 @@ export class ForemanStore {
     return this.#watcher ? cache.read(key, load) : load();
   }
   #invalidateReads(path: string, external: boolean): void {
-    if (!this.#watcher) return;
     const [area, project, section, folder, file] = relative(this.root, path).split('/');
+    if (area === 'projects' && section === 'project.md') {
+      this.#taskIndex.projectChanged(project);
+    } else if (!area || area === 'projects' && (!project || !section)) {
+      this.#taskIndex.invalidate(project);
+    } else if (area === 'projects' && section === 'tasks') {
+      this.#taskIndex.invalidate(project, folder && join(this.root, area, project, section, folder), file);
+    }
+    if (!this.#watcher) return;
     if (external) this.#watchedPaths.invalidate(path, this.root);
     if (!area || area === 'projects' && (!project || !section)) {
       this.#projectDirectories.clear();
@@ -165,7 +178,7 @@ export class ForemanStore {
     }
     if (area !== 'projects') return;
     const projectDir = join(this.root, 'projects', project);
-    if (section === 'project.md' && !external) this.#projectDirectories.clear();
+    if (section === 'project.md') this.#projectDirectories.clear();
     if (section === 'chat.jsonl') this.#pendingChats.delete(projectDir);
     if (section !== 'tasks') return;
     const parent = join(projectDir, 'tasks');
@@ -185,6 +198,7 @@ export class ForemanStore {
     if (!file || file === 'chat.jsonl') this.#pendingChats.delete(dir);
   }
   #clearWatchedReads(): void {
+    this.#taskIndex = new TaskIndex();
     this.#watchedPaths.clear();
     this.#projectDirectories.clear();
     this.#taskDirectories.clear();
@@ -224,9 +238,14 @@ export class ForemanStore {
     const project = rel.match(/^projects\/([^/]+)/)?.[1];
     this.changes.emit('change', { path, ...(project ? { project } : {}), ...(match ? { taskId: match[2] } : {}), ...extra } satisfies Change);
   }
-  async #write(path: string, content: string | Uint8Array, extra: Partial<Change> = {}) { await atomicWrite(path, content); this.#notify(path, extra); }
+  async #write(path: string, content: string | Uint8Array, extra: Partial<Change> = {}) {
+    await atomicWrite(path, content);
+    if (basename(path) === 'task.md') creatingTasks.delete(dirname(path));
+    this.#notify(path, extra);
+  }
   startWatching(): void {
     if (this.#watcher || this.#pollTimer) return;
+    this.#taskIndex = new TaskIndex();
     const changed = (file: string) => {
       if (file.split('/').some(part => part.startsWith('.'))) return;
       this.#invalidateReads(join(this.root, file), true);
@@ -490,11 +509,15 @@ export class ForemanStore {
   }
   async taskFile(id: string): Promise<string> { return this.path(relative(this.root, await this.#findTaskDir(id)), 'task.md'); }
   async #insideTask(id: string, ...parts: string[]): Promise<string> { return this.path(relative(this.root, await this.#findTaskDir(id)), ...parts); }
-  #readTask = (dir: string): Promise<Task> => this.#watchedRead(this.#fullTasks, dir, async () => {
-    const task = await this.#readTaskRecord(dir);
-    const attachmentDir = await this.#readPath(relative(this.root, dir), 'attachments');
-    return { ...task, attachments: await this.#listAttachments(attachmentDir, task.id) };
-  });
+  #readTask = async (dir: string): Promise<Task> => {
+    const task = await this.#watchedRead(this.#fullTasks, dir, async () => {
+      const task = await this.#readTaskRecord(dir);
+      const attachmentDir = await this.#readPath(relative(this.root, dir), 'attachments');
+      return { ...task, attachments: await this.#listAttachments(attachmentDir, task.id) };
+    });
+    this.observeTaskRead?.(task.id);
+    return task;
+  };
   async #listAttachments(dir: string, id: string) {
     return (await entries(dir)).filter(entry => entry.isFile() && !entry.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => ({ name: entry.name, url: `/api/tasks/${id}/attachments/${encodeURIComponent(entry.name)}` }));
   }
@@ -508,8 +531,8 @@ export class ForemanStore {
   async getTaskSummary<T>(id: string, projectTask: (task: Readonly<Task>) => T): Promise<T> {
     return structuredClone(projectTask(await this.#taskRecord(await this.taskFile(id))));
   }
-  #taskRecord(path: string): Promise<Task> {
-    return this.#parsedFile(path, source => {
+  async #taskRecord(path: string): Promise<Task> {
+    const task = await this.#parsedFile(path, source => {
       const { header, body } = frontMatter(source);
       const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
       validateTask(task);
@@ -517,28 +540,90 @@ export class ForemanStore {
       if (needsStopAdvice(task) && task.stop_advice === undefined) task.stop_advice = recordedStopAdvice(task) ?? '';
       return task;
     });
+    this.observeTaskRead?.(task.id);
+    return task;
   }
-  async listTasks(project?: string): Promise<Task[]> {
+  async #refreshTaskIndex(startup = false): Promise<TaskIndex> {
+    const index = this.#taskIndex;
+    const refresh = this.#updatingTaskIndex.then(() => index.refresh({
+      projects: () => this.#projectIds(),
+      directories: async project => (await this.#taskDirs(project)).paths,
+      creating: dir => creatingTasks.has(dir),
+      read: dir => this.#readTaskRecord(dir).catch(async error => {
+        if (!(error instanceof ForemanError && error.code === 'NOT_FOUND')) throw error;
+        // An editor can remove task.md briefly while replacing it. Only a missing folder retires the row.
+        if (await lstat(dir).catch(cause => { if (!missing(cause)) throw cause; })) throw error;
+        return undefined;
+      }),
+      pending: startup ? undefined : async dir => (await this.#taskPendingChats(dir)).length > 0,
+      stamp: this.#watcher ? undefined : async (dir, file) => {
+        const info = await lstat(await this.path(relative(this.root, dir), file)).catch(error => { if (!missing(error)) throw error; });
+        return info ? `${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}` : 'missing';
+      },
+    }));
+    this.#updatingTaskIndex = refresh.catch(() => {});
+    await refresh;
+    return index === this.#taskIndex ? index : this.#refreshTaskIndex(startup);
+  }
+  async schedulerStartup() { return (await this.#refreshTaskIndex(true)).startup(); }
+  async pendingTaskIds() { return (await this.#refreshTaskIndex()).messages(); }
+  async featureFinishes() {
+    const index = await this.#refreshTaskIndex();
+    return (project: string, branch: string) => index.hasFinish(project, branch);
+  }
+  async listTasks(project?: string, selection?: SchedulerRead): Promise<Task[]> {
+    if (selection) {
+      const index = await this.#refreshTaskIndex();
+      if (selection.pending) {
+        selection.pending.clear();
+        for (const id of index.messages()) selection.pending.add(id);
+      }
+      const rows = index.schedulerRows(selection.include ?? [], selection.finished)
+        .filter(row => !project || row.project === project);
+      const tasks = await this.#readTasksIn(rows.map(row => row.dir), this.#readTask);
+      // A write between selection and loading can introduce a reference we didn't select.
+      const selected = new Map(rows.map(row => [row.id, row]));
+      for (const task of tasks) {
+        const row = selected.get(task.id);
+        if (!row || row.state !== task.state || task.after?.some(id => !row.after?.includes(id)) ||
+            task.overlap?.task !== row.overlap || task.reverts?.task !== row.reverts?.task || row.undone && !task.undone) {
+          if (row) index.invalidate(row.project, row.dir, 'task.md');
+          throw new Error('Task references changed while loading the scheduler pass');
+        }
+      }
+      return structuredClone(tasks);
+    }
     return structuredClone(await this.#listTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(), this.#readTask));
   }
-  async listTaskSummaries<T>(project: string | undefined, projectTask: (task: Readonly<Task>) => T): Promise<T[]> {
+  async listTaskSummaries<T>(project: string | undefined, projectTask: (task: Readonly<Task>) => T, options?: { unfinished: true }): Promise<T[]> {
+    if (options) {
+      const rows = (await this.#refreshTaskIndex()).unfinished().filter(row => !project || row.project === project);
+      return (await this.#readTasksIn(rows.map(row => row.dir), this.#readTaskRecord)).map(task => structuredClone(projectTask(task)));
+    }
     return this.#projectTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(), projectTask);
   }
   async #projectTaskRecords<T>(projects: Project[], projectTask: (task: Readonly<Task>) => T): Promise<T[]> {
     return (await this.#listTaskRecords(projects, this.#readTaskRecord)).map(task => structuredClone(projectTask(task)));
   }
-  #readTaskRecord = (dir: string): Promise<Task> => this.#watchedRead(this.#taskRecords, dir, async () => {
-    if (!this.#watcher) return this.#taskRecord(join(await safePath(dirname(dir), basename(dir)), 'task.md'));
-    try { return await this.#taskRecord(await this.#readPath(relative(this.root, dir), 'task.md')); }
-    catch (error) {
-      // A removal can be reported as a change to task.md before the folder event arrives.
-      if (error instanceof ForemanError && error.code === 'NOT_FOUND') this.#taskDirectories.delete(dirname(dir));
-      throw error;
-    }
-  });
+  #readTaskRecord = async (dir: string): Promise<Task> => {
+    const task = await this.#watchedRead(this.#taskRecords, dir, async () => {
+      if (!this.#watcher) return this.#taskRecord(join(await safePath(dirname(dir), basename(dir)), 'task.md'));
+      try { return await this.#taskRecord(await this.#readPath(relative(this.root, dir), 'task.md')); }
+      catch (error) {
+        // A removal can be reported as a change to task.md before the folder event arrives.
+        if (error instanceof ForemanError && error.code === 'NOT_FOUND') this.#taskDirectories.delete(dirname(dir));
+        throw error;
+      }
+    });
+    this.observeTaskRead?.(task.id);
+    return task;
+  };
   async #listTaskRecords(projects: Project[], read: (dir: string) => Promise<Task>): Promise<Task[]> {
     const groups = await Promise.all(projects.map(project => this.#taskDirs(project.id)));
-    const dirs = groups.flatMap(group => [...group.paths]).filter(dir => !creatingTasks.has(dir)), tasks: Task[] = [];
+    return this.#readTasksIn(groups.flatMap(group => [...group.paths]), read);
+  }
+  async #readTasksIn(paths: string[], read: (dir: string) => Promise<Task>) {
+    const dirs = paths.filter(dir => !creatingTasks.has(dir)), tasks: Task[] = [];
     // Bound concurrent opens when a large data folder is still cold.
     for (let i = 0; i < dirs.length; i += 32) tasks.push(...await Promise.all(dirs.slice(i, i + 32).map(read)));
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
@@ -1057,13 +1142,15 @@ export class ForemanStore {
     // Append-only updates retain the file contract while readers see each message's latest version.
     return [...new Map(lines.map(message => [message.id, message])).values()];
   }
+  #taskPendingChats(dir: string) {
+    return this.#watchedRead(this.#pendingChats, dir, async () =>
+      (await this.#readChat(await this.#readPath(relative(this.root, dir), 'chat.jsonl')))
+        .filter(message => message.role === 'you' && ['sent', 'waiting'].includes(message.state)));
+  }
   async pendingChat(scope: 'task' | 'project', id: string, currentId?: string): Promise<ChatMessage | undefined> {
-    const pending = (messages: ChatMessage[]) => messages.filter(message => message.role === 'you' && ['sent', 'waiting'].includes(message.state));
-    if (!this.#watcher) return pending(await this.readChat(scope, id)).find(message => message.id !== currentId);
     const dir = scope === 'task' ? await this.#findTaskDir(id) : join(this.root, 'projects', projectId(id));
-    const messages = await this.#watchedRead(this.#pendingChats, dir, async () =>
-      pending(await this.#readChat(await this.#readPath(relative(this.root, dir), 'chat.jsonl'))));
-    return structuredClone(messages.find(message => message.id !== currentId));
+    if (!this.#watcher && scope === 'project') await this.getProject(id);
+    return structuredClone((await this.#taskPendingChats(dir)).find(message => message.id !== currentId));
   }
   async #chatArchives(scope: 'task' | 'project', id: string) {
     return jsonLines<{ id: string; messages: ChatMessage[] }>(await textFile(await this.chatPath(scope, id, 'chat-archives.jsonl'), ''));

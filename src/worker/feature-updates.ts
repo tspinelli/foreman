@@ -1,5 +1,5 @@
 import { isSelfRepo, postNotice, prepareSync } from '../core/task-notices.ts';
-import { featuresFor, featureFinish } from '../core/features.ts';
+import { featuresFor } from '../core/features.ts';
 import { withLock } from '../core/files.ts';
 import type { ForemanStore, Project, Settings, Task } from '../core/index.ts';
 import { worktreeRoot } from './cleanup.ts';
@@ -8,6 +8,7 @@ import { firstLine } from './landing.ts';
 
 // When the base moves, each open feature gets an "Update <feature>" task that merges it in and runs the full checks.
 export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], settings: Settings) {
+  const hasFinish = await store.featureFinishes();
   for (const project of await store.listProjects()) {
     const path = await store.path('features', project.id + '.json');
     await withLock(path, async () => {
@@ -20,7 +21,7 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
       for (const feature of features) {
         const branch = feature.branch;
         const current = tasks.filter(task => task.project === project.id);
-        if (featureFinish(current, branch) || current.some(task => task.feature_work?.branch === branch &&
+        if (hasFinish(project.id, branch) || current.some(task => task.feature_work?.branch === branch &&
             task.feature_work.action === 'sync' && ['landing', 'stuck'].includes(task.state))) continue;
         const tip = await featureHead(project.repo, branch, signal);
         const common = await git(project.repo, ['merge-base', base, tip], signal);
@@ -47,10 +48,10 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
 export class FeatureUpdates {
   #nextPoll = 0;
 
-  poll(store: ForemanStore, tasks: Task[], settings: Settings) {
+  poll(store: ForemanStore, tasks: Task[], settings: Settings, readTasks = () => store.listTasks(undefined, { scheduler: true })) {
     if (Date.now() >= this.#nextPoll) {
       this.#nextPoll = Date.now() + 5000;
-      return queueFeatureUpdates(store, tasks, settings).then(() => store.listTasks());
+      return queueFeatureUpdates(store, tasks, settings).then(readTasks);
     }
   }
 
