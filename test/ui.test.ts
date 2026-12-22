@@ -2757,3 +2757,63 @@ test('generated reasons shorten machine paths inline and preserve original evide
   assert.ok(visible.includes('<code>node scripts/report.js --output=result.txt</code>'));
   assert.ok(details.includes(esc(source)));
 });
+
+test('choosing a decision replaces Queuing and the options before the overview refresh', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const task = { id: 'demo-0001', state: 'decision', current_stage: 'Build',
+    stages: [{ name: 'Build', state: 'waiting on you' }], decision: { choices: [{ label: 'Keep it', effect: 'Save it' }] } };
+  const store = { pending: new Map(), drafts: new Map(), errors: new Map() };
+  const empty = () => '';
+  const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const actionsHtml = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
+    part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
+    stopAdvice, planRiskActions, esc, decisionRows, mergeReady, retryNote, current: null, buildBox: () => ({}), store,
+  });
+  let html = '', fail = true;
+  const queued = { ...task, state: 'queued', decision: undefined, stages: [{ name: 'Build', state: 'in progress', label: 'Waiting for a worker' }] };
+  const paints: boolean[] = [];
+  const current = { id: task.id, data: { task }, paint(immediate = false) {
+    paints.push(immediate);
+    if (html && !immediate) return;
+    html = taskTop(this, { esc, clock: empty, md: empty, projectName: empty, stateWord: String, stateClass: empty,
+      breadcrumb: '', featureControls: '', updateHint: '', categoryControls: '', trialBadge: '',
+      latestRetry: null, reviewGate: null, activeRounds: [], live: false,
+      folderPath: empty, reviewFindings: empty, imagePreview: empty, tnum: empty,
+      statusSentence: () => 'Which guide?', agentNote: empty, backlogControls: empty, taskLinks: empty, taskEditor: empty,
+      actionsHtml: this.data.task.state === 'decision' ? actionsHtml : empty });
+  } };
+  const act = runInNewContext(source.slice(source.indexOf('async function act('), source.indexOf('\ndocument.addEventListener', source.indexOf('async function act('))) + '; act', {
+    current, store, knownTasks: new Map([[task.id, task]]), document: { getElementById: empty },
+    actionsFor: () => [{ key: 'choose-0', action: 'choose', label: 'Keep it', answer: 'Keep it — Save it', busy: 'Queuing…' }],
+    api: async () => {
+      assert.match(html, /Choose this[\s\S]*role="status">Queuing…/);
+      if (fail) throw new Error('Choice failed');
+      return { task: queued };
+    },
+    refreshAll: empty,
+  });
+  await act(task.id, 'choose-0');
+  assert.match(html, /Choose this[\s\S]*<\/ul><p class="inline-error" role="alert">Choice failed<\/p>/);
+  assert.doesNotMatch(html, /Queuing…|You chose/);
+
+  fail = false;
+  html = '';
+  await act(task.id, 'choose-0');
+  assert.match(html, /You chose "Keep it". Foreman is working on it. <a href="#task-stage-build">Current stage/);
+  assert.doesNotMatch(html, /Choose this|Queuing…/);
+
+  const page = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
+  const refresh = runInNewContext('({' + page.slice(page.indexOf('async refresh('), page.indexOf('    paint(immediate = false)')) + '}).refresh', {
+    current, URLSearchParams, LIVE: new Set(['running']), rememberDependencies: empty,
+    readTaskDecisions: async () => ({ entries: [] }), api: async () => ({ task: queued }),
+  });
+  // Another tab made the choice while this page still showed the options.
+  current.data = { task };
+  current.paint(true);
+  assert.match(html, /Choose this/);
+  paints.length = 0;
+  await refresh.call(current);
+  assert.match(html, /Waiting for a worker/);
+  assert.ok(paints.includes(true));
+  assert.doesNotMatch(html, /Choose this|Queuing…|You chose/);
+});

@@ -890,7 +890,8 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     if (list[0].hint) html += detail(`<p class="hint">${esc(list[0].hint)}</p>`);
   }
   const err = store.errors.get(t.id);
-  if (err && stagePart !== "side") html += detail(`<p class="inline-error" role="alert">${esc(err)}</p>`);
+  if (err && rows) optionRows.push(`<p class="inline-error" role="alert">${esc(err)}</p>`);
+  else if (err && stagePart !== "side") html += detail(`<p class="inline-error" role="alert">${esc(err)}</p>`);
   return html;
 }
 
@@ -997,8 +998,14 @@ async function act(taskId, key, note, trigger = document.activeElement) {
     }
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: { land_first: landFirst, ...(reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {})) } });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) diffModule?.clearComments(taskId);
+    if (a.action === "choose" && current.data?.task?.id === taskId) {
+      current.detailRequest = null;
+      current.selectedStage = null;
+      current.data.chosen = a.answer ? a.label : draft.text.trim();
+    }
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
+  if (a.action === "choose" && current.data?.task?.id === taskId) current.paint(true);
   await refreshAll();
 }
 

@@ -218,8 +218,11 @@ export const task = {
         const data = await request;
         if (current !== this || this.detailRequest !== request) return;
         if (this.data?.task.current_stage !== data.task.current_stage) this.selectedStage = null;
+        const decided = this.data?.task.state === "decision" && data.task.state !== "decision";
+        if (this.data?.chosen && (data.task.state === "queued" || LIVE.has(data.task.state))) data.chosen = this.data.chosen;
         this.data = data;
         this.detailTab = tab; this.tabError = this.error = null;
+        if (decided) this.paint(true);
       } catch (e) {
         if (current !== this || this.detailRequest !== request) return;
         if (tabOnly) this.tabError = e.message;

@@ -389,7 +389,8 @@ export function taskTop(page, {
     ${taskFeatureStatus(t, page.featureMove, esc)}
     ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
       controls: turn ? "" : stageControls, side: turn ? "" : stageSide, compact: turn })}
-    ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: acts, more, controls }) : turn ? actionArea({
+    ${data.chosen ? `<p role="status">You chose "${esc(data.chosen)}". Foreman is working on it. <a href="#task-stage-${esc(t.current_stage.toLowerCase().replaceAll(" ", "-"))}">Current stage</a></p>` : ""}
+    ${data.chosen && t.state === "decision" ? "" : approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: acts, more, controls }) : turn ? actionArea({
       ...turnCopy(t, { stop, reason: stageReason, mergeTitle: reviewingMerge && mergeReadyHeadline, hasTarget, pictureStop }), turn: true,
       lead: (optionRows?.join("") || "") + decisionChecks,
       body: tryArea + controls + stopDetails(t, stop, esc),
