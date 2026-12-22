@@ -352,7 +352,7 @@ export async function projectContext(store: ForemanStore, id: string) {
       reason: header.reason, description_stale: header.description_stale === true };
   }) : [];
   const suggestion_impact = await readSuggestionImpact(store, id, await listProposals(store, id));
-  return { standing_spec: project.standing_spec ? await specSummary(store, id) : undefined, map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
+  return { standing_spec: project.standing_spec ? await specSummary(store, id, 'status') : undefined, map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
     receives, rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
     skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length,
     lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard, suggestion_impact };

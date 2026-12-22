@@ -354,6 +354,10 @@ pre.log { max-height: 24rem; max-width: 100%; overflow: auto; }
 .context-tabs button.context-waiting { color: var(--wait-ink); background: var(--wait); border-color: var(--wait-line); }
 .context-rows > li { gap: var(--s1) var(--s4); }
 .context-rows > li .sub { margin: 0; }
+#spec-areas > li { display: block; padding-block: 0; overflow-wrap: anywhere; }
+#spec-areas summary .sub { white-space: nowrap; font-weight: normal; }
+#spec-areas ul { max-width: var(--prose); padding-left: var(--s5); margin-bottom: var(--s3); }
+#spec-areas ul li + li { margin-top: var(--s2); }
 .context-row-detail { grid-column: 1 / -1; }
 .context-row-detail[open] > :not(summary) { margin-top: var(--s2); }
 .context-row-action { grid-column: 2; grid-row: 1; justify-self: end; align-self: start; }

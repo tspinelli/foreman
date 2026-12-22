@@ -13,12 +13,30 @@ const tabs = [
   ["skills", "Skills", "Choose which skills this project's agents can use."],
 ];
 
+function contextTabs(data) {
+  return data.standing_spec ? [...tabs, ["spec", "Spec", "Open an area to read its requirements. Select a task title to see where a requirement came from."]] : tabs;
+}
+
+function specRows(areas, filter) {
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  return areas.map(({ name, requirements }) => {
+    const label = name[0].toUpperCase() + name.slice(1).replaceAll("-", " ");
+    const matches = requirements.filter(({ text }) => {
+      const content = (label + " " + text).toLowerCase();
+      return words.every(word => content.includes(word));
+    });
+    if (!matches.length) return "";
+    return `<li id="spec-row-${esc(name)}"><details class="adv" id="spec-area-${esc(name)}"><summary>${esc(label)} <span class="sub">${matches.length} ${matches.length === 1 ? "requirement" : "requirements"}</span></summary>
+      <ul>${matches.map(({ text, task, title }) => `<li>${esc(text)} ${title ? `<a href="/t/${esc(encodeURIComponent(task))}">${esc(title)}</a>` : ""}</li>`).join("")}</ul></details></li>`;
+  }).join("") || '<li class="empty">No matching requirements. Try fewer words or clear the filter.</li>';
+}
+
 export const context = {
     async load({ p }) {
       clearTimeout(this.timer);
       this.p = p; this.data = null; this.status = null; this.proposals = []; this.picked = new Set(); this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
       this.editor = null; this.expanded = new Set(); this.evaluation = null; this.selected = new Set(); this.evaluationLoaded = false; this.linkUrl = ""; this.linkSkill = null; this.linkError = null; this.linkBusy = null;
-      this.pageToken = {}; this.tab = "waiting";
+      this.pageToken = {}; this.tab = "waiting"; this.spec = null; this.specFilter = ""; this.specError = false;
       document.title = "Context — " + projectName(p);
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Context</h1></div><div id="context-body" class="stack"><p class="empty" role="status">Loading project context…</p></div>`;
       const body = document.getElementById("context-body");
@@ -31,6 +49,7 @@ export const context = {
       body.addEventListener("keydown", (e) => {
         const tab = e.target.closest("[data-context-tab]");
         if (!tab) return;
+        const tabs = contextTabs(this.data);
         const i = tabs.findIndex(([id]) => id === tab.dataset.contextTab);
         const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
         if (typeof next !== "number") return;
@@ -65,10 +84,24 @@ export const context = {
       }, true);
       await this.refresh();
     },
-    selectTab(id) {
+    async selectTab(id) {
       this.tab = id;
       this.paint();
       document.getElementById("context-tab-" + id)?.focus();
+      if (id === "spec" && (!this.spec || this.specError)) await this.loadSpec();
+    },
+    async loadSpec() {
+      const token = this.pageToken;
+      try {
+        const spec = await api(`/api/projects/${encodeURIComponent(this.p)}/context/spec`);
+        if (current !== this || this.pageToken !== token) return;
+        this.spec = spec;
+        this.specError = false;
+      } catch {
+        if (current !== this || this.pageToken !== token) return;
+        this.specError = true;
+      }
+      this.paint();
     },
     async refresh() {
       clearTimeout(this.timer); const p = this.p, token = this.pageToken;
@@ -147,22 +180,25 @@ export const context = {
         }
       } catch (e) { this.error = e.message; }
       if (current !== this || this.pageToken !== token) return;
+      if (action === "build-spec") {
+        await this.loadSpec();
+        if (current !== this || this.pageToken !== token) return;
+      }
       this.busy = null; await this.refresh();
       if (hadFocus && current === this && this.pageToken === token && this.tab === tab && document.activeElement === document.body) {
         (button.isConnected && !button.disabled ? button : document.getElementById("context-tab-" + tab))?.focus();
       }
     },
     specCard() {
-      const spec = this.data.standing_spec;
-      if (!spec) return "";
-      const { built, count, areas, failed } = spec;
-      const lines = areas.reduce((sum, area) => sum + area.lines, 0);
+      if (this.specError) return '<section class="card"><p class="inline-error" role="alert">Couldn’t load requirements. Select Spec to try again.</p></section>';
+      if (!this.spec) return '<section class="card"><p class="empty" role="status">Loading requirements…</p></section>';
+      const { built, count, areas, failed } = this.spec;
       return `<section class="card"><div class="sec-head"><h2>Standing spec</h2></div>
         ${failed ? '<p class="inline-error" role="alert">Foreman couldn’t build the spec. Check that the project records are readable and try again.</p>' : ""}
-        ${built ? `<p>Built from ${count} landed ${count === 1 ? "task" : "tasks"} on ${esc(new Date(built).toLocaleDateString())}</p>` : ""}
-        ${areas.length ? `<details class="adv"><summary>${areas.length} ${areas.length === 1 ? "area" : "areas"}, ${lines} ${lines === 1 ? "line" : "lines"}</summary>
-          <ul class="rows">${areas.map(area => `<li>${esc(area.name)} <span class="sub">${area.lines} ${area.lines === 1 ? "line" : "lines"}</span></li>`).join("")}</ul></details>` : '<p class="empty">0 areas, 0 lines. Build the spec after tasks with requirements land.</p>'}
-        <p class="hint">Build from active requirements in landed tasks. Planners can search the saved lines without adding them to prompts.</p>
+        ${built ? `<p>Built from ${esc(count)} landed ${count === 1 ? "task" : "tasks"} on ${esc(new Date(built).toLocaleDateString())}</p>` : ""}
+        ${areas.length ? `<label>Filter areas and requirements <input id="spec-filter" type="search" value="${esc(this.specFilter)}"></label>
+          <ul class="rows flat" id="spec-areas">${specRows(areas, this.specFilter)}</ul>` : '<p class="empty">No requirements yet. Build the spec after tasks with requirements land.</p>'}
+        <p class="hint">Build from active requirements in landed tasks. Planners can search the saved requirements without adding them to prompts.</p>
         <button class="quiet" data-context-action="build-spec" ${this.busy ? "disabled" : ""}>${this.busy === "build-spec" ? "Building…" : built || failed ? "Rebuild" : "Build the first spec"}</button></section>`;
     },
     closeChange(id) {
@@ -176,7 +212,10 @@ export const context = {
         return;
       }
       const open = this.proposals.filter(p => p.status === "open");
+      const tabs = contextTabs(this.data);
+      if (this.tab === "spec" && !this.data.standing_spec) this.tab = "waiting";
       const contents = {
+        spec: this.tab === "spec" ? this.specCard() : "",
         waiting: this.waitingPanel(open),
         rules: this.rulesPanel(),
         notes: contextNotes(this.data, this.busy, esc),
@@ -186,8 +225,12 @@ export const context = {
         ${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)} Refresh Context to see the latest state.</p>` : ""}
         <div id="context-notice" class="ok-line" role="status">${esc(this.notice || "")}</div>
         ${tabs.map(([id, , hint]) => `<div class="context-panel stack" id="context-panel-${id}" role="tabpanel" aria-labelledby="context-tab-${id}" tabindex="0"${this.tab === id ? "" : " hidden"}><p class="hint">${hint}</p>${contents[id]}</div>`).join("")}
-        ${this.specCard()}
         ${this.reviewCard()}`);
+      const filter = document.getElementById("spec-filter");
+      if (filter) filter.oninput = () => {
+        this.specFilter = filter.value;
+        patch(document.getElementById("spec-areas"), specRows(this.spec.areas, filter.value), undefined, true);
+      };
       const lu = document.getElementById("sk-url"); if (lu) lu.oninput = () => { this.linkUrl = lu.value; };
       const edit = document.getElementById("context-edit"); if (edit) edit.oninput = () => { this.editor.content = edit.value; };
       el.querySelectorAll("[data-candidate]").forEach(box => { box.onchange = () => { box.checked ? this.selected.add(box.dataset.candidate) : this.selected.delete(box.dataset.candidate); }; });

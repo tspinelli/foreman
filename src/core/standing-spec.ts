@@ -92,7 +92,8 @@ export async function planSpec(store: ForemanStore, task: Task, value: any, snap
 
 type Change = { id: string; spec: NonNullable<Task['spec']>; requirements: Task['requirements'] };
 
-const withoutSource = (row: string) => row.replace(/ <!-- task: [^ ]+ -->$/, '');
+const sourceComment = / <!-- task: ([^ ]+) -->$/;
+const withoutSource = (row: string) => row.replace(sourceComment, '');
 const isLandedRequirement = (item: Requirement) =>
   !item.replacedBy && item.review?.verdict !== 'context' && item.review?.verdict !== 'other task';
 
@@ -170,14 +171,21 @@ async function areaFiles(root: string) {
   return names.filter(name => name.endsWith('.md') && areaName.test(name.slice(0, -3)));
 }
 
-export async function specSummary(store: ForemanStore, project: string) {
+export async function specSummary(store: ForemanStore, project: string, mode: 'status' | 'summary' | 'read' = 'summary') {
   try {
     const root = await store.path('projects', project, 'specs');
     const status = JSON.parse(await textFile(await store.path('projects', project, 'spec-seed.json'), '{}'));
+    if (mode === 'status') return status;
+    const titles = mode === 'read' ? new Map(await store.listTaskSummaries(project, task => [task.id, task.title] as const)) : null;
     const areas = [];
     for (const name of await areaFiles(root)) {
       const content = await textFile(await safePath(root, name));
-      areas.push({ name: name.slice(0, -3), lines: content.match(/^- /gm)?.length ?? 0 });
+      const rows = content.match(/^- .*$/gm) ?? [];
+      const requirements = titles && rows.map(row => {
+        const task = sourceComment.exec(row)?.[1];
+        return { text: withoutSource(row.slice(2)), task, title: task && titles.get(task) };
+      });
+      areas.push({ name: name.slice(0, -3), lines: rows.length, ...(requirements && { requirements }) });
     }
     return { ...status, areas };
   } catch { return { failed: true, areas: [] }; }
