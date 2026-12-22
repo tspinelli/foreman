@@ -118,7 +118,8 @@ export function checkList(checks, row, classes = "rows", taskChecks = true) {
   const priority = status => status === "failed" ? 0 : ["running", "pending", "next", "yours"].includes(status) ? 1 : 2;
   const ordered = taskChecks ? [...checks].sort((a, b) => priority(a.status) - priority(b.status)) : checks;
   const list = `<ul class="${classes}">${ordered.map(row).join("")}</ul>`;
-  return taskChecks && checks.length && checks.every(c => ["passed", "skipped", "not needed"].includes(c.status))
+  return taskChecks && checks.length && checks.every(c =>
+    ["passed", "skipped", "not needed"].includes(c.status) && !(c.key === "layout" && c.status === "skipped"))
     ? `<details class="adv"><summary>All ${checks.length} ${checks.length === 1 ? "check" : "checks"} passed</summary>${list}</details>` : list;
 }
 

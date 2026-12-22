@@ -66,7 +66,10 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
       if (scenario === 'ui' || scenario === 'missing screenshots') {
         assert.equal(task.lane, 'fast');
         assert.deepEqual(runs.map(r => r.step), ['code']);
-        assert.deepEqual(task.gates?.map(g => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed']]);
+        assert.deepEqual(task.gates?.map(g => [g.key, g.status]), [
+          ['types', 'passed'], ['lint', 'passed'], ['tests', 'passed'],
+          ...(scenario === 'missing screenshots' ? [['layout', 'skipped']] : []),
+        ]);
         assert.deepEqual(opened, scenario === 'ui' ? ['before', 'after'] : ['before', 'after', 'before', 'after']);
         if (scenario === 'ui') {
           const names = [1280, 390, 768, 1920].flatMap(width => ['light', 'dark'].flatMap(theme =>
@@ -75,6 +78,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
           const ready = events.find(e => e.data.to === 'ready')!;
           t.diagnostic('Stub coding to Ready: ' + (Date.parse(ready.t) - Date.parse(task.started_at!)) + ' ms');
         } else {
+          assert.match(task.gates?.find(g => g.key === 'layout')?.detail ?? '', /^Warning: .*The browser stopped.*Check them in Try it\./);
           assert.match(events.find(e => e.type === 'page-check')!.text, /Page check did not finish: these pages were not checked: \/example\. The browser stopped/);
           assert.deepEqual(task.page_check?.unchecked, ['/example']);
           assert.equal(task.page_check?.screenshots.length, 15);

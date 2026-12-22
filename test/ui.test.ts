@@ -2528,6 +2528,13 @@ test('task checks collapse after passing and put failures and waiting work first
     '<ul class="rows"><li>failed</li><li>pending</li><li>running</li><li>passed</li><li>overridden</li></ul>');
 });
 
+test('a skipped page layout warning stays visible alongside passing task checks', () => {
+  const html = checkList([{ key: 'tests', status: 'passed', detail: 'Tests passed' },
+    { key: 'layout', status: 'skipped', detail: 'Warning: Check the changed pages in Try it.' }],
+  (check: { detail: string }) => `<li>${check.detail}</li>`);
+  assert.equal(html, '<ul class="rows"><li>Tests passed</li><li>Warning: Check the changed pages in Try it.</li></ul>');
+});
+
 test('plan approval shows steps, expected files, testing notes and separate follow-ups', () => {
   const task = {
     state: 'plan-ready', plan_findings: [{ problem: 'Contrast is low.', suggestion: 'Use a darker label.' }],

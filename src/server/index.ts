@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { macCacheRoot } from '../core/cache-storage.ts';
 import { providerNoticeDestinations } from '../core/settings.ts';
 import { createServer } from './app.ts';
+import { otherDataOwner, recordDataOwner } from './data-owner.ts';
 import { readMachineReading } from '../worker/machine-readings.ts';
 import { enableKeepAwake, setKeepAwakeSpawner, wantAwake } from '../worker/keep-awake.ts';
 import { powerSampleMs, powerTick } from '../worker/power-watch.ts';
@@ -25,8 +26,7 @@ const port = Number(process.env.FOREMAN_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('FOREMAN_PORT must be a port number between 1 and 65535.'); process.exitCode = 1;
 } else {
-  // Only one Foreman may own the data folder. If the port is taken, another copy is already running:
-  // stand down before opening the store, so a second copy (for example the login item retrying) changes nothing.
+  // Stand down before opening the store when the port is taken.
   const taken = await new Promise<boolean>(done => { const probe = netServer(); probe.once('error', () => done(true)); probe.listen(port, '127.0.0.1', () => probe.close(() => done(false))); });
   if (taken) { console.error(`Foreman is already running on port ${port}. This copy is standing down.`); await new Promise(wait => setTimeout(wait, 60000)); process.exit(0); }
   let store: ForemanStore | undefined;
@@ -38,6 +38,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   let shutdown: (() => Promise<void>) | undefined;
   try {
     const data = resolve(process.env.FOREMAN_DATA || './data');
+    const owner = await otherDataOwner(data, port);
+    if (owner) { console.error(`Another Foreman (process ${owner.pid}, port ${owner.port}) is already using the data folder ${data}. This copy did not open it.`); process.exit(1); }
     const primary = port === 4317 && data === fileURLToPath(new URL('../../data', import.meta.url));
     store = await ForemanStore.open(data, { discoverCodingDefault: true, cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
     captureDecisions(store);
@@ -54,10 +56,15 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     const server = createServer(store, { jira, telegram, trying, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let readingsTimer: ReturnType<typeof setInterval> | undefined;
     let stopping: Promise<void> | undefined;
+    let dataOwner: ReturnType<typeof recordDataOwner> | undefined;
     const stop = () => stopping ??= (async () => {
       try {
-        clearInterval(readingsTimer); selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close();
+        // Hold the port until the owner record is cleared so a same-port successor cannot publish early.
+        server.prependListener('connection', socket => socket.destroy());
+        clearInterval(readingsTimer); selfUpdate?.stop(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close();
+        await (await dataOwner)?.();
       } finally {
+        server.close();
         setKeepAwakeSpawner();
         wantAwake('jobs', false);
         wantAwake('live', false);
@@ -68,6 +75,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
     enableKeepAwake();
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+    if (!stopping) {
+      dataOwner = recordDataOwner(data, port);
+      await dataOwner;
+    }
     if (!stopping && process.env.FOREMAN_WORKER !== 'off') void seedSpecs(store, classifySpec).catch(() => console.warn('Could not start standing spec builds.'));
     if (!stopping) { jira.start(); telegram.start(); }
     if (!stopping) await selfUpdate.start();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -43,6 +43,24 @@ test('startup moves the cache by rename and leaves durable records with the data
   assert.equal(await readFile(await moved.path('job-costs.json'), 'utf8'), '[]');
   if (mac) assert.ok((await lstat(join(moved.cacheRoot, marker))).isFile());
   await assert.rejects(lstat(legacy), { code: 'ENOENT' });
+});
+
+test('startup uses the chosen cache when both caches already contain files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-existing-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const data = join(root, 'records'), cache = join(root, 'cache'), legacy = join(data, 'cache');
+  (await ForemanStore.open(data, { watch: false })).close();
+  await mkdir(cache);
+  await mkdir(legacy, { recursive: true });
+  await writeFile(join(legacy, 'snapshot'), 'trial copy');
+  await writeFile(join(cache, 'snapshot'), 'prepared copy');
+
+  const store = await ForemanStore.open(data, { watch: false, cache });
+  store.close();
+  assert.equal(store.cacheRoot, await realpath(cache));
+  assert.equal(store.cacheWarning, undefined);
+  assert.equal(await readFile(await store.path('cache', 'snapshot'), 'utf8'), 'prepared copy');
+  assert.equal(await readFile(join(legacy, 'snapshot'), 'utf8'), 'trial copy');
 });
 
 test('data folder health fails at both limits and skips project records and directory symlinks', async t => {

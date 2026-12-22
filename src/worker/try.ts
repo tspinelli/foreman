@@ -486,12 +486,15 @@ export class TryManager {
       }
       let androidBuild: Awaited<ReturnType<typeof androidProject>>;
       let env = subscriptionEnvironment();
+      for (const key of Object.keys(env)) {
+        if (key.startsWith('FOREMAN_')) delete env[key];
+      }
       if (android) {
         androidBuild = await androidProject(cwd, project.android_command) ?? sourceAndroid;
         if (!androidBuild || androidBuild.reason) throw new Error(androidBuild?.reason ?? 'This copy has no Android app to build.');
         if (android.phones?.length && androidBuild.phoneReason) throw new Error(androidBuild.phoneReason);
         await checkAndroidBuild(cwd, { ...androidBuild, native: androidBuild.native || Boolean(sourceAndroid?.native) });
-        const tools = await androidTools(process.env, undefined, signal);
+        const tools = await androidTools(env, undefined, signal);
         if (!tools.devices) throw new Error(tools.reason);
         const serial = android.name ? await bootAndroid(tools, android.name, cwd, ctx.value.log!, signal, async run => {
           Object.assign(android, run);

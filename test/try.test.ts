@@ -277,6 +277,28 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   await until(async () => (await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
 });
 
+test('Try it drops inherited Foreman settings and honors a setting in the command', async t => {
+  const f = await repoFixture(t, false), { store, dir, beforeClose } = await fixture(t, undefined, { inMemory: true });
+  const settings = { FOREMAN_DATA: dir, FOREMAN_CACHE: join(dir, 'cache'), FOREMAN_PORT: '14317', FOREMAN_WORKER: 'off', FOREMAN_EXTRA: 'inherited' };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const manager = new TryManager(store);
+  beforeClose(() => manager.close());
+  const fast = "printf 'inherited=<%s><%s><%s><%s><%s>\\n' \"$FOREMAN_DATA\" \"$FOREMAN_CACHE\" \"$FOREMAN_PORT\" \"$FOREMAN_WORKER\" \"$FOREMAN_EXTRA\"; FOREMAN_WORKER=off printenv FOREMAN_WORKER";
+  await store.writeProject({ ...f.project, share: [], try: [{ name: 'Environment', fast, full: fast }] });
+  const task = await store.createTask('trial', { title: 'Check Try it environment', request: '' });
+  await store.updateTask(task.id, current => ({ ...current, state: 'ready', worktree: f.tree, base: f.base }));
+  await manager.start(task.id, { target: 'Environment' });
+  for (let i = 0; i < 1200 && manager.alive; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  const result = (await store.getTask(task.id)).trying!;
+  assert.equal(result.mode, 'fast');
+  assert.equal(result.exit, 0, result.output);
+  assert.match(result.output, /inherited=<><><><><>\noff/);
+});
+
 test('Try recovery preserves a pid-less demo run and fails an ordinary run without a command', async t => {
   const { store, beforeClose } = await fixture(t);
   const manager = new TryManager(store);

@@ -37,7 +37,10 @@ export async function openCache(data: string, location?: string): Promise<{ root
       destination = join(await realpath(dirname(destination)), basename(destination));
       if (contains(data, destination) || contains(destination, data)) throw new Error('Choose a cache folder separate from the data folder.');
       if (await exists(destination) && !(await lstat(destination)).isDirectory()) throw new Error('The destination exists and is not a regular directory.');
-      if (await exists(legacy)) await rename(legacy, destination);
+      if (await exists(legacy)) await rename(legacy, destination).catch(error => {
+        // A populated destination already contains the selected cache.
+        if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+      });
       else await mkdir(destination, { recursive: true });
     }
   } catch (error) {

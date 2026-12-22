@@ -362,6 +362,7 @@ export async function checkPages(store: ForemanStore, project: Project, task: Ta
     if (existing.length > 20) check.notes.push(`and ${existing.length - 20} more, all listed under Already there before this change on the Page check.`);
   }
   const count = `${added.length} new layout problem${added.length === 1 ? '' : 's'}`;
+  const incompleteNote = check?.notes.findLast(note => /^(?:Page check could not run|Page check did not finish)/.test(note));
   let gate: Gate | undefined, stop: string | undefined;
   if (check?.layout && !check.incomplete) {
     gate = { key: 'layout', name: 'Page layout', why: 'Checks the changed pages against the base copy.', rounds: 0,
@@ -369,12 +370,15 @@ export async function checkPages(store: ForemanStore, project: Project, task: Ta
         ? `${added.length} new problems: ${added.slice(0, 20).map(layoutDetail).join('\n')}`
         : `No new problems (${existing.length} were already there before this change).` };
     if (added.length) stop = `${pageLayoutStop} ${count}. First: ${layoutDetail(added[0])}`;
+  } else if (check?.incomplete) {
+    gate = { key: 'layout', name: 'Page layout', why: 'Checks the changed pages against the base copy.', rounds: 0,
+      status: 'skipped', detail: `Warning: ${incompleteNote ?? 'The page check did not finish.'} The changed pages were not fully checked. Check them in Try it.` };
   }
   if (check || task.page_check || task.gates?.some(g => g.key === 'layout')) task = await save(current => {
     const gates = current.gates?.filter(g => g.key !== 'layout') ?? [];
     return { ...savePageCheck(current, check), gates: gate ? [...gates, gate] : gates };
   });
-  if (check) await event(stop ?? check.notes.findLast(note => /^(?:Page check could not run|Page check did not finish)/.test(note)) ??
+  if (check) await event(stop ?? incompleteNote ??
     check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
   return { task, stop };
 }
