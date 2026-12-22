@@ -659,7 +659,7 @@ test('feature builds leave the base release alone and Jira resolves only in the 
   assert.deepEqual(state.tickets, ['HELP-1']);
   assert.match(state.unpushed!, /remote refuses feature version commit/);
   assert.equal(state.result, `Feature build 2 of Background Assets (${branch} at ${storyCommit.slice(0, 8)}) went out, but its version commit is not on ${branch} yet. Press Push it now before the next build of this feature. Jira was not updated.`);
-  assert.match(releaseText(project.name, state), new RegExp(`Feature build: Background Assets at ${storyCommit.slice(0, 8)}`));
+  assert.match(releaseText(project.name, state), new RegExp(`<b>Feature build</b>\nBackground Assets at ${storyCommit.slice(0, 8)}`));
   assert.deepEqual(featureBuild.features.map(feature => 'ahead' in feature && { ahead: feature.ahead, behind: feature.behind }), [{ ahead: 1, behind: 0 }]);
   await assert.rejects(releases.start('trial', '', branch), /Push it first/);
   assert.equal(featureBuild.state, undefined);

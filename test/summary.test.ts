@@ -4,9 +4,11 @@ import { writeFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './server-fixture.ts';
 import { Telegram } from '../src/integrations/telegram.ts';
+import { bullet, fitSections, plain } from '../src/integrations/telegram-presentation.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { updateSecrets } from '../src/core/settings.ts';
 import { Alerts } from '../src/server/alerts.ts';
+import { TaskStages } from '../src/server/task-stages.ts';
 
 test('summary derives recent completions, owner decisions, releases and new tokens from files', async t => {
   const { dir, store, json } = await fixture(t);
@@ -72,36 +74,89 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterday�
   assert.ok((await store.transition(stuck.id, 'stuck', 'Checks failed.')).ok);
   await store.appendEvent(stuck.id, { t: at(10), type: 'stuck', text: 'Checks failed.', data: { from: 'checking', to: 'stuck' } });
   const task = await store.createTask('ibird-react', { title: 'Accepted change', request: '' });
-  await store.updateTask(task.id, record => ({ ...record, state: 'done', landed_commit: 'abcdef1' }));
+  const change = 'Updated the photo viewer '.repeat(8).trim() + '.';
+  const why = 'Only a small checked file change.';
+  const undoTask = 'ibird-0088';
+  await store.updateTask(task.id, record => ({ ...record, state: 'done', landed_commit: 'abcdef1',
+    low_risk: { at: at(60), files: 1, lines: 1, fixed: false, why },
+    undone: { by: undoTask, commit: 'a'.repeat(40) },
+    change_report: { plain_words: change, file_reasons: [], tests_added: 0, outside_request: '' },
+  }));
   await store.appendEvent(task.id, { t: at(60), type: 'done', text: 'Landed.', data: { from: 'landing', to: 'done', action: 'landed' } });
   const report = await store.createTask('ibird-react', { title: 'Finished report', request: '', kind: 'research' });
   await store.updateTask(report.id, task => ({ ...task, state: 'done' }));
   const active = await store.createTask('ibird-react', { title: 'Building a fix', request: '' });
   await store.updateTask(active.id, task => ({ ...task, state: 'running' }));
+  const estimating = await store.createTask('ibird-react', { title: 'Sorting background photos', request: '' });
+  await store.updateTask(estimating.id, task => ({ ...task, state: 'running' }));
   const sleeping = await store.createTask('ibird-react', { title: 'Snoozed plan', request: '' });
   await store.updateTask(sleeping.id, task => ({ ...task, state: 'plan-ready', needs_you: true, needs_you_reason: 'Review the plan.',
     snooze: { state: 'plan-ready', reason: 'Review the plan.' } }));
-  for (let i = 0; i < 40; i++) {
-    const pending = await store.createTask('ibird-react', { title: `Approve plan ${i} ` + 'birds '.repeat(20), request: '' });
-    await store.updateTask(pending.id, task => ({ ...task, state: 'plan-ready', needs_you: true }));
-    await store.appendEvent(pending.id, { t: at(20), type: 'plan-ready', text: 'Review the plan.', data: { from: 'planning', to: 'plan-ready' } });
+  const plans = [];
+  for (const [state, title, age] of [
+    ['questions', 'Pick a screen', 12], ['decision', 'Choose a fix', 180],
+    ['plan-ready', 'Restore Merge drops a newer photo species assignment when the same photo is restored', 42180],
+    ['plan-ready', 'Review the viewer', 90], ['ready', 'Check region switching', 480],
+  ] as const) {
+    const pending = await store.createTask('ibird-react', { title, request: '' });
+    await store.updateTask(pending.id, task => ({ ...task, state, needs_you: true, ...(state === 'decision' && {
+      decision: { report: 'The viewer can open either image by default.', choices: [
+        { label: 'Open the original', effect: 'Show the image at its full size.', action: 'code' },
+        { label: 'Open the preview', effect: 'Show a smaller image first.', action: 'code' },
+      ] },
+    }) }));
+    await store.appendEvent(pending.id, { t: new Date(+now - age * 60000).toISOString(), type: state, text: 'Needs you.', data: { to: state } });
+    plans.push(pending);
   }
   await store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: at(-5), ended: at(7), exit: 0, tokens: { input: 1000, cached: 600, output: 100 }, commits: [], session_id: '' });
   await writeFile(await store.path('projects', 'ibird-react', 'release.json'), JSON.stringify({ running: false, ok: true, history: [
     { build: '238', at: at(-1) }, { build: '239', at: at(61) }, { build: '240', at: at(62) },
   ] }));
   await updateSecrets(store, secrets => { secrets.bots = { fixture: { token: 'fake-only' } }; secrets.projects = { 'ibird-react': { telegram: { bot: 'fixture', owner_id: 1, chat_id: 10 } } }; });
-  await store.writeSettings({ ...await store.readSettings(), morning_summary: '08:00' });
-  assert.equal((await new MorningSummary(store, telegram).tick(now)).sent, 1);
-  assert.equal(messages.length, 1); assert.ok(messages[0].text.length <= 4000);
-  const text = messages[0].text;
-  assert.ok(text.startsWith(`iBird React\n41 things need you\n\nNeeds you\n${stuck.id} Broken &lt;build&gt; &amp; co\nStuck in Verify, waiting ${(+now - Date.parse(at(10))) / 60000} min`));
-  assert.match(text, /And \d+ more\. Open Foreman to see them/);
-  assert.doesNotMatch(text, /Snoozed plan/);
-  assert.match(text, /Landed since yesterday \(1\)\nBuild 239 is out\nBuild 240 is out/);
-  assert.doesNotMatch(text, /Build 238/);
-  assert.ok(text.includes(`In motion\n${active.id} Building a fix\nBuild, No time estimate yet`));
-  assert.ok(text.includes(`Yesterday's tokens and working time\n${task.id}, 500 new tokens, 7 min working`));
+  const address = 'https://board.example.com';
+  await store.writeSettings({ ...await store.readSettings(), board_address: address, morning_summary: '08:00' });
+  const stages = new TaskStages(store, () => false);
+  const detail = stages.detail.bind(stages);
+  t.mock.method(stages, 'detail', async (...args: Parameters<TaskStages['detail']>) => {
+    const reply = await detail(...args);
+    if (args[0].id === estimating.id) {
+      const running = reply.staged.stages.find(stage => stage.name === reply.staged.current_stage)!;
+      running.expected_ms = running.working_ms + 12 * 60_000;
+    }
+    return reply;
+  });
+  assert.equal((await new MorningSummary(store, telegram, undefined, stages).tick(now)).sent, 1);
+  assert.equal(messages.length, 1);
+  assert.ok(plain(messages[0].text).length <= 4000);
+  assert.doesNotMatch(messages[0].text, /Snoozed plan|Build 238|Finished report/);
+  assert.equal(messages[0].parse_mode, 'HTML');
+  assert.deepEqual(messages[0].reply_markup.inline_keyboard, [[{ text: 'Open the board', url: address + '/' }]]);
+  const row = (item: { id: string; title: string }, detail?: string) =>
+    `• <a href="${address}/t/${item.id}">${item.title}</a>${detail ? ', ' + detail : ''}`;
+  assert.equal(messages[0].text, [
+    '<b>iBird React: 6 things need you</b>',
+    '<b>Answer a question (1)</b>\n' + row(plans[0], '12 min'),
+    '<b>Make a decision (1)</b>\n' + row(plans[1], '3 hours'),
+    ['<b>Approve a plan (2)</b>', row(plans[2], '29 days'), row(plans[3], '1 hour')].join('\n'),
+    '<b>Check a result (1)</b>\n' + row(plans[4], '8 hours'),
+    '<b>Stuck (1)</b>\n' + row({ ...stuck, title: 'Broken &lt;build&gt; &amp; co' }, '1 day'),
+    ['<b>Working now (2)</b>', row(active, 'No time estimate yet'), row(estimating, 'about 12 min left')].join('\n'),
+    '<b>Landed yesterday (1)</b>\n' + row(task),
+    '<b>Builds that went out (2)</b>\n• Build 239 is out\n• Build 240 is out',
+    '<b>Landed without waiting for you (1)</b>\n' + row(task, `Updated the photo viewer Updated the photo viewer Updated the photo viewer Updated the photo viewer… ${why} Undone by ${undoTask}.`),
+    'Yesterday: 1 task, 500 tokens, 7 min of work',
+  ].join('\n\n'));
+  await t.test('the morning digest shows about 12 min left beside a linked working task', () => {
+    assert.ok(messages[0].text.split('\n').includes(row(estimating, 'about 12 min left')));
+  });
+  const busy = fitSections('<b>Morning summary</b>', [
+    ['Approve a plan', Array.from({ length: 36 }, (_, i) => bullet(`Plan ${i} ${'bird '.repeat(23)}`))],
+    ['Working now', [bullet('Working on the viewer')]],
+    ['Landed yesterday', [bullet('Landed a fix')]],
+  ], 'Yesterday: 1 task, 500 tokens, 7 min of work');
+  assert.ok(plain(busy).length <= 4000);
+  assert.match(busy, /and \d+ more$/);
+  assert.doesNotMatch(busy, /Working now|Landed yesterday/);
 });
 
 test('morning summaries send once per local day and paired project across restarts, skipping empty projects', async t => {
@@ -135,7 +190,7 @@ test('morning summaries send once per local day and paired project across restar
   await morning.tick(now);
   assert.equal(messages.length, 2);
   assert.ok(messages.every(message => message.chat_id === 10 && /stuck/i.test(message.text)));
-  assert.ok(messages[0].text.startsWith('iBird React\n1 thing needs you\n'));
+  assert.ok(messages[0].text.startsWith('<b>iBird React: 1 thing needs you</b>\n'));
   await Promise.all([morning.tick(now), new MorningSummary(store, telegram).tick(now)]);
   assert.equal(messages.length, 2);
   now.setDate(now.getDate() + 1); await new MorningSummary(store, telegram).tick(now);
@@ -178,5 +233,5 @@ test('provider notices retry and deduplicate outages across shared chats, with s
   await store.writeSettings({ ...settings, morning_summary: '', providers: { codex: { off: true } } });
   await tick(); await tick();
   assert.equal(messages.length, 2);
-  assert.match(messages[1], /Agent unavailable: Codex is turned off/);
+  assert.match(messages[1], /^<b>Foreman: Alert. Check Foreman<\/b>\n\nAgent unavailable: Codex is turned off/);
 });

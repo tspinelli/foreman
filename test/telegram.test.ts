@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
-import { Telegram, html } from '../src/integrations/telegram.ts';
+import { Telegram } from '../src/integrations/telegram.ts';
+import { chatAnswer, plain, proposalText, taskTitle } from '../src/integrations/telegram-presentation.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { ForemanError } from '../src/core/index.ts';
@@ -58,7 +59,7 @@ async function telegramFixture(t: test.TestContext, forum = false) {
   telegram.start();
   push(message('/pair 000000', {}, 2)); push(message('/pair ' + connection.pairing_code));
   await until(async () => (await readSecrets(store)).projects?.['ibird-react']?.telegram?.owner_id === 1);
-  await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Paired.</b>'));
+  await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text.startsWith('<b>Paired.</b>')));
   const callback = (data: string, message_id: number, owner = 1) => updates.push({ update_id: updateId++, callback_query: { id: 'cb-' + updateId, from: { id: owner }, data, message: message('', { message_id }) } });
   return { live, jiraRequests, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; }, setLimited: (check?: (method: string, body: any) => boolean) => { limited = check; } };
 }
@@ -90,9 +91,18 @@ test('Telegram uses the board address for notice, chosen, card and proposal butt
   const url = `${address}/t/${task.id}`;
   const open = (body: any) => body.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Open the board');
   await f.store.transition(task.id, 'start-planning');
+  await f.store.updateTask(task.id, record => ({ ...record, plan: '## Context\n\nCheck the linked board page.' }));
   await f.store.transition(task.id, 'plan-ready'); await f.telegram.idle();
   const notice = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes(task.id))!.body;
-  assert.equal(notice.text.split('\n').at(-1), `Open the board: ${url}`);
+  assert.equal(notice.text, [
+    '<b>Plan ready for you. Review the plan</b>',
+    `<a href="${url}">Check the board link</a>\niBird React`,
+    '<b>Plan in brief</b>\nCheck the linked board page.',
+    '<blockquote expandable><b>Context</b>\n\nCheck the linked board page.</blockquote>',
+    task.id,
+  ].join('\n\n'));
+  assert.equal(taskTitle({ title: 'x'.repeat(130) + ' rest of title' }, url), `<a href="${url}">…</a>`);
+  assert.ok(!plain(notice.text).includes(url));
   assert.deepEqual(open(notice), { text: 'Open the board', url });
 
   await f.store.transition(task.id, 'approve'); await f.telegram.idle();
@@ -100,7 +110,7 @@ test('Telegram uses the board address for notice, chosen, card and proposal butt
   assert.deepEqual(open(chosen), { text: 'Open the board', url });
   const from = f.calls.length;
   f.push(f.message('/task ' + task.id));
-  const card = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.text.includes(`Open the board: ${url}`)));
+  const card = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.text.includes(`<a href="${url}">Check the board link</a>`)));
   assert.deepEqual(open(card.body), { text: 'Open the board', url });
 
   const { propose } = await import('../src/core/proposals.ts');
@@ -121,9 +131,11 @@ test('Telegram acknowledges a queued chat once in the same thread and sends the 
   });
   const replies = () => f.calls.filter(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === incoming.message_id);
   await until(async () => replies().length);
-  const received = 'Received. Foreman has your message.';
+  const received = '<b>Received. No reply needed yet</b>\n\nForeman has your message.';
+  const updateText = (text: string) => '<b>Chat update. No reply needed yet</b>\n\n' + text;
   assert.deepEqual(replies().map(c => c.body.text), [received]);
-  const reason = 'Waiting for a test run to finish (usually about 6 minutes).';
+  const reason = 'Waiting for a test run to finish (usually about 42180 min).';
+  const displayedReason = reason.replace('42180 min', '29 days');
   await f.store.saveChat('project', 'ibird-react', { ...message, state: 'waiting', waiting_reason: reason });
   await f.store.saveChat('project', 'ibird-react', { ...message, state: 'waiting', waiting_reason: 'Getting the code ready.' });
   await f.telegram.idle();
@@ -141,14 +153,31 @@ test('Telegram acknowledges a queued chat once in the same thread and sends the 
   await update(reason);
   await update(reason);
   await update(ready);
-  assert.deepEqual(replies().map(c => c.body.text), [received, reason, ready]);
+  assert.deepEqual(replies().map(c => c.body.text), [received, updateText(displayedReason), updateText(ready)]);
   await f.store.saveChat('project', 'ibird-react', { ...message, state: 'answered' });
   const paragraph = 'Here is the full explanation. '.repeat(12) + 'End of answer.';
-  const code = '    return  result;';
-  const answer = [paragraph, '', code, '| Step | Result |', '| --- | --- |', '| Check | Passed · ready✅ |'].join('\n');
+  const code = '    return  result; // old → new 🪶';
+  const answer = [paragraph, '', '- **Run `node · <files>🪶` now** at [the board](https://example.com?a=1&b=2).',
+    '- **CHECK THE RESULTS**',
+    '- [Unsafe link](javascript:alert(1))', '', '```js', code, '```',
+    '| Step | Result |', '| --- | --- |', '| Check | Passed · ready✅ |'].join('\n');
   await f.store.saveChat('project', 'ibird-react', { ...message, id: 'reply', role: 'agent', state: 'answered', text: answer, reply_to: message.id });
   await f.telegram.idle();
-  assert.deepEqual(replies().map(c => c.body.text), [received, reason, ready, ['iBird React', paragraph, '', code, 'Step, Result', 'Check, Passed, ready'].join('\n')]);
+  assert.deepEqual(replies().map(c => c.body.text), [received, updateText(displayedReason), updateText(ready),
+    ['<b>iBird React: Chat reply. Reply if needed</b>', '', paragraph, '', '• <b>Run </b><code>node, &lt;files&gt;</code><b> now</b> at <a href="https://example.com/?a=1&amp;b=2">the board</a>.',
+      '• <b>Check the results</b>', '• Unsafe link', '', '<pre>    return  result; // old, new </pre>', 'Step, Result', 'Check, Passed, ready'].join('\n')]);
+});
+
+test('Telegram chat shows 42180 min as 29 days in prose and preserves code and link destinations', () => {
+  const answer = chatAnswer('iBird React', [
+    'Waiting 42180 min. **180 minutes** left. [12 min](https://example.com/42180%20min)',
+    '`42180 min`', '```', '180 minutes', '```',
+  ].join('\n'));
+  assert.equal(answer, [
+    '<b>iBird React: Chat reply. Reply if needed</b>', '',
+    'Waiting 29 days. <b>3 hours</b> left. <a href="https://example.com/42180%20min">12 min</a>',
+    '<code>42180 min</code>', '<pre>180 minutes</pre>',
+  ].join('\n'));
 });
 
 test('Telegram pairs once, ignores non-owner, sends needs-you once and applies board buttons', async t => {
@@ -172,12 +201,12 @@ test('Telegram pairs once, ignores non-owner, sends needs-you once and applies b
   const answered = f.calls.find(c => c.method === 'editMessageText' && c.body.message_id === questionMessage.message && c.body.text.includes('Chosen:'))!;
   assert.deepEqual(answered.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
   await assertOpenLink(f, questionMessage.message, answered.body.reply_markup.inline_keyboard[0][0].callback_data, '/t/' + task.id);
-  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Plan:'))!;
+  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('<b>Plan in brief</b>'))!;
   assert.equal(sent.body.message_thread_id, 77); assert.match(sent.body.text, /Fix scroll/);
   assert.equal(f.calls.filter(c => c.method === 'createForumTopic').length, 1);
   assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Approve plan', 'Approve to backlog', 'To backlog', 'Open']);
   await f.store.activity(task.id, 'Reading a file'); await f.telegram.idle();
-  assert.equal(f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Plan:')).length, 1);
+  assert.equal(f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('<b>Plan in brief</b>')).length, 1);
   f.push(f.message('/new Unauthorized', { message_thread_id: 77 }, 2));
   await new Promise(resolve => setTimeout(resolve, 80)); assert.equal((await f.store.listTasks()).length, 1);
   assert.equal((await f.json('/api/projects/ibird-react/telegram', 'DELETE')).data.configured, false);
@@ -187,7 +216,6 @@ test('Telegram plan-ready notice shows the plan in brief and approves from the p
   const f = await telegramFixture(t, true);
   const context = 'Show the whole picture when it opens, then let you tap to zoom.';
   const finding = '- Keep the existing swipe gesture.';
-  const approval = ['- Keep the original image.', 'Control, Effect', 'Zoom, Opens the original'];
   const plan = ['## Before you approve', finding, '## Outcome', 'Code changes', '## Context', context,
     '## Needs approval', '- Keep the **original** image.', '| Control | Effect |', '| --- | --- |', '| `Zoom` | [Opens the original](https://example.com) |',
     '## Done when', 'Earlier draft.', '## Files expected to change', '- image.ts', '- image.test.ts', '## Done when', 'The picture can be zoomed.'].join('\n\n');
@@ -212,8 +240,16 @@ test('Telegram plan-ready notice shows the plan in brief and approves from the p
   const task = await create();
   const { ref, messages: [notice], buttons } = await publish(task.id);
   const open = `Open on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}/t/${task.id}`;
-  assert.deepEqual(notice.text.split('\n').filter(Boolean).slice(3), ['Before you approve:', finding, `What it will do: ${context}`, 'Needs approval:',
-    ...approval, 'Plan: Code changes', 'Files expected to change: 2', 'Done when: The picture can be zoomed.', open]);
+  const quotedPlan = [
+    '<b>Before you approve</b>', '• Keep the existing swipe gesture.', '<b>Outcome</b>', 'Code changes', '<b>Context</b>', context,
+    '<b>Needs approval</b>', '• Keep the original image.', 'Control, Effect\n\n\nZoom, Opens the original',
+    '<b>Done when</b>', 'Earlier draft.', '<b>Files expected to change</b>', '• image.ts', '• image.test.ts',
+    '<b>Done when</b>', 'The picture can be zoomed.',
+  ].join('\n\n');
+  assert.equal(notice.text, [
+    '<b>Plan ready for you. Review the plan</b>', 'Show the whole picture\niBird React', '<b>Plan in brief</b>\n' + context,
+    'Expand the details to read the findings before approving.', '<blockquote expandable>' + quotedPlan + '</blockquote>', open, task.id,
+  ].join('\n\n'));
   assert.deepEqual(buttons.map((b: any) => b.text), ['Approve plan', 'Approve to backlog', 'To backlog', 'Open']);
   assert.equal(await press(ref, buttons[0]), undefined);
   await f.telegram.idle();
@@ -225,19 +261,26 @@ test('Telegram plan-ready notice shows the plan in brief and approves from the p
   const replan = await create();
   const old = await publish(replan.id);
   await f.store.transition(replan.id, 'change-plan');
-  const longFinding = '<&>🪶'.repeat(350);
+  const longFinding = '<&>🪶'.repeat(950);
   const plan_findings = [{ problem: 'Review the gesture', suggestion: 'Keep swiping. '.repeat(140).trim() }, { problem: 'Review all the marked samples', suggestion: longFinding }];
-  await f.store.updateTask(replan.id, task => ({ ...task, plan_findings, plan: plan.replace(context, `${context} ${'Keep the images in order. '.repeat(35).trim()}`) }));
+  const savedFindings = [finding, ...plan_findings.map(({ problem, suggestion }) => `- ${problem} — Suggested fix: ${suggestion}`)].join('\n');
+  await f.store.updateTask(replan.id, task => ({ ...task, plan_findings,
+    plan: plan.replace(finding, savedFindings).replace(context, `${context} ${'Keep the images in order. '.repeat(35).trim()}`),
+  }));
   const current = await publish(replan.id);
   assert.ok(current.messages.length > 1);
-  assert.ok(current.messages.every(body => body.parse_mode === 'HTML' && body.text.length <= 4000));
+  assert.ok(current.messages.every(body => body.parse_mode === 'HTML' && plain(body.text).length <= 4000));
+  assert.ok(current.messages.some(body => body.text.length > 4000));
   assert.ok(current.messages.slice(1).every(body => !body.reply_markup && body.reply_parameters.message_id === current.ref.message && body.message_thread_id === 77));
-  const text = current.messages.map(body => body.text).join('\n');
-  for (const { problem, suggestion } of plan_findings) {
-    assert.ok(text.replaceAll('\n', '').includes(html(`- ${problem} — Suggested fix: ${suggestion}`)));
-  }
-  assert.match(text, /^What it will do: .*More on the board\.$/m);
-  assert.ok(text.indexOf('Before you approve:') < text.indexOf('What it will do:'));
+  const detail = current.messages.map(body => plain(body.text.match(/<blockquote expandable>([\s\S]+)<\/blockquote>/)![1])).join(' ');
+  assert.match(detail, /Review the gesture — Suggested fix: Keep swiping\./);
+  assert.equal(detail.match(/Review the gesture/g)?.length, 1);
+  assert.equal(detail.match(/Keep the existing swipe gesture/g)?.length, 1);
+  assert.match(detail, /Review all the marked samples — Suggested fix: <&>/);
+  assert.equal(detail.match(/Review all the marked samples/g)?.length, 1);
+  assert.equal(detail.match(/<&>/g)?.length, 950);
+  assert.ok(!detail.includes('🪶'));
+  assert.match(current.messages[0].text, /More on the board\./);
   // A notice whose keyboard has not been disabled must still fail the version check.
   const routes = await routing(f.store);
   routes.messages.find((r: any) => r.id === old.ref.id).active = true;
@@ -254,8 +297,9 @@ test('Telegram plan-ready notice shows the plan in brief and approves from the p
   await f.store.updateTask(task.id, task => ({ ...task, result: `${context}\nSwipe still goes to the next photo.\n\nHow to check it:\nSee the steps.\n\nBranch: viewer`, check_steps }));
   await f.store.transition(task.id, 'ready'); await f.telegram.idle();
   const ready = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Ready for you'))!.body;
-  assert.ok(ready.text.includes(`${context}\nSwipe still goes to the next photo.\nHow to check it:\n1. ${check_steps[0]}\n2. ${check_steps[1]}`));
-  assert.ok(ready.text.endsWith(open));
+  assert.ok(ready.text.includes(`${context}\nSwipe still goes to the next photo.`));
+  assert.ok(ready.text.includes(`<blockquote expandable><b>How to check it</b>\n1. ${check_steps[0]}\n2. ${check_steps[1]}</blockquote>`));
+  assert.ok(ready.text.endsWith(open + '\n\n' + task.id));
   assert.deepEqual(ready.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
 });
 
@@ -314,7 +358,12 @@ test('Telegram sends a single short Verify stop with the full review available t
 
   const messages = f.calls.slice(before).filter(c => c.method === 'sendMessage').map(c => c.body);
   assert.equal(messages.length, 1);
-  assert.equal(messages[0].text, html(`${task.id} (${name})\nStuck in Verify\nLong review\n${headline}\n${next}\nNo recommendation yet.\nOpen on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}/t/${task.id}`));
+  assert.equal(messages[0].text, [
+    '<b>Stuck in Verify. Check what stopped</b>', 'Long review\nReview &lt;project&gt;', headline + ' ' + next,
+    'Open the task to see what failed.',
+    '<blockquote expandable><b>Findings</b>\n• src/first.ts:10:…\n• src/second.ts:20: Second finding.</blockquote>',
+    `Open on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}/t/${task.id}`, task.id,
+  ].join('\n\n'));
   const open = messages[0].reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Open');
   const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id && r.state === 'stuck');
   f.callback(open.callback_data, ref.message);
@@ -402,7 +451,7 @@ test('Telegram reconnects after polling failure and ignores another pairing atte
   f.setFailed(false);
   f.push(f.message('/pair 123456', {}, 2));
   f.push(f.message('/status'));
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Needs you')));
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.startsWith('<b>iBird React: Status. Nothing needs you</b>')));
   assert.equal((await readSecrets(f.store)).projects?.['ibird-react']?.telegram?.owner_id, 1);
 });
 
@@ -414,6 +463,9 @@ test('Telegram links to proposals in the project topic', async t => {
   await f.telegram.idle();
   const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Use project checks'));
   assert.ok(sent); assert.equal(sent.body.message_thread_id, 77);
+  const long = proposalText('iBird React', { ...p, before: 'Old contents '.repeat(500), after: 'New contents '.repeat(500) }, '');
+  assert.ok(plain(long).length <= 4000);
+  assert.match(long, /<blockquote expandable>[\s\S]*<b>Before<\/b>\nOld contents[\s\S]*More on the board\.[\s\S]*<b>After<\/b>\nNew contents[\s\S]*More on the board\.<\/blockquote>$/);
   assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
   const ref = (await routing(f.store)).messages.find((r: any) => r.proposal === p.id);
   for (const action of ['approve', 'reject']) {
@@ -490,7 +542,7 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   assert.equal(hint.body.reply_markup, undefined);
   f.push(f.message('/new second: Plain task'));
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Plain task' && task.project === 'second'));
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && /Saved second-\d+ to the backlog: Plain task/.test(c.body.text)));
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.startsWith('<b>Saved to the backlog. Start when you’re ready</b>\n\nPlain task')));
   assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Fix it'));
   await f.json('/api/projects/second/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
@@ -508,11 +560,11 @@ test('Telegram retries rejected HTML once as plain text, preserving literal text
       ? new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: can't parse entities" }), { status: 400 })
       : new Response(JSON.stringify({ ok: true, result: { message_id: 900 } }));
   } });
-  assert.equal(await telegram.sendProjectMessage('ibird-react', '<b>Title &amp; &lt;literal&gt;</b>', { html: true }), true);
+  assert.equal(await telegram.sendProjectMessage('ibird-react', '<b>Title &amp; &lt;literal&gt;</b>\n\n<blockquote expandable>• <a href="https://example.com">Read the plan</a></blockquote>', { html: true }), true);
   assert.equal(calls.length, 2);
   assert.equal(calls[0].parse_mode, 'HTML');
   assert.equal(calls[1].parse_mode, undefined);
-  assert.equal(calls[1].text, 'Title & <literal>');
+  assert.equal(calls[1].text, 'Title & <literal>\n\n• Read the plan');
   assert.equal(calls[1].chat_id, calls[0].chat_id);
 });
 
@@ -532,7 +584,11 @@ test('Telegram puts the portal recommendation first and applies that decision', 
   }
   await f.store.transition(task.id, 'decide', undefined, undefined, { ask }); await f.telegram.idle();
   const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Recommended: Try the fallback'))!;
-  assert.equal(sent.body.text, `${task.id} (iBird React)\nNeeds your decision\nPick a fix\nThe current approach is blocked.\nThe old service is unavailable.\nRecommended: Try the fallback\nPatch it: Change the broken part.\nTry the fallback: Use the stable path.\nOpen on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}/t/${task.id}`);
+  assert.equal(sent.body.text, [
+    '<b>Needs your decision</b>', 'Pick a fix\niBird React', 'The current approach is blocked', 'Recommended: Try the fallback',
+    '<blockquote expandable>The old service is unavailable.\n\nName, N\n\n<b>Choices</b>\n• Patch it: Change the broken part.\n• Try the fallback: Use the stable path.</blockquote>',
+    `Open on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}/t/${task.id}`, task.id,
+  ].join('\n\n'));
   assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Try the fallback', 'Patch it', 'Open']);
   const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id && r.state === 'decision');
   f.callback(sent.body.reply_markup.inline_keyboard[0][0].callback_data, ref.message);
@@ -543,14 +599,15 @@ test('Telegram puts the portal recommendation first and applies that decision', 
 test('Telegram announces only the finished successful release in the project topic', async t => {
   const f = await telegramFixture(t, true);
   const start = f.calls.length;
-  const release = { running: false, build: '240', carried: ['ibird-react-0010'], ok: true };
+  const carried = await f.store.createTask('ibird-react', { title: 'Fix the viewer', request: '' });
+  const release = { running: false, build: '240', carried: [carried.id], ok: true };
   f.store.changes.emit('release', 'ibird-react', { ...release, running: true });
   f.store.changes.emit('release', 'ibird-react', { ...release, ok: false });
   f.store.changes.emit('release', 'ibird-react', release);
   await f.telegram.idle();
   const sent = f.calls.slice(start).filter(c => c.method === 'sendMessage');
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].body.text, 'ibird-react-0010 (iBird React)\nBuild 240 is out');
+  assert.equal(sent[0].body.text, '<b>iBird React: Build 240 is out. No action needed</b>\n\n<b>Included in the build (1)</b>\n• Fix the viewer');
   assert.equal(sent[0].body.message_thread_id, 77);
 });
 
@@ -566,7 +623,7 @@ test('Telegram backlog pages keep their order and refresh the same message', asy
   const from = f.calls.length;
   f.push(f.message('/backlog'));
   const unknown = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'));
-  assert.equal(unknown.body.text, 'I don’t know /backlog. Send /help to see what I can do.');
+  assert.equal(unknown.body.text, '<b>I don’t know /backlog.</b>\n\nSend /help to see what I can do.');
   assert.equal(unknown.body.reply_markup, undefined);
   for (const action of ['page-1', 'page-2', 'page-3', 'page-4', 'refresh', 'refresh', 'start-0']) {
     const reply = await pressOldButton(f, list, action);
@@ -600,10 +657,10 @@ test('Telegram moves tasks through cards, lists, commands and confirmed stop pro
     const route = await until(async () => (await routing(f.store)).messages.find((r: any) => move.callback_data.startsWith('f:' + r.id + ':')));
     f.callback(move.callback_data, route.message, 2);
     f.push(f.message('/help', { message_thread_id: 77 }));
-    await until(async () => f.calls.slice(from).some(c => c.method === 'sendMessage' && c.body.text.includes('What you can send here:')));
+    await until(async () => f.calls.slice(from).some(c => c.method === 'sendMessage' && c.body.text.includes('<b>Foreman help for ')));
     assert.ok(!(await f.store.getTask(task.id)).backlog);
     f.callback(move.callback_data, route.message);
-    const edited = await until(async () => f.calls.slice(from).find(c => c.method === 'editMessageText' && c.body.message_id === route.message && c.body.text.includes('moved to the backlog')));
+    const edited = await until(async () => f.calls.slice(from).find(c => c.method === 'editMessageText' && c.body.message_id === route.message && c.body.text.includes('Moved to the backlog')));
     assert.deepEqual(edited.body.reply_markup.inline_keyboard, []);
     assert.equal((await f.store.getTask(task.id)).backlog, true);
     assert.equal((await f.store.readEvents(task.id)).at(-1)?.type, 'backlogged');
@@ -637,14 +694,14 @@ test('Telegram moves tasks through cards, lists, commands and confirmed stop pro
   const number = String(Number(task.id.split('-').at(-1)));
   for (const command of ['/running', '/needs', '/next', '/backlog_task ' + number, '/backlog-task ' + number, '/stop ' + number, '/stop', '/stop all']) {
     const reply = await send(command);
-    assert.equal(reply.text, `I don’t know ${command.split(' ')[0]}. Send /help to see what I can do.`);
+    assert.equal(reply.text, `<b>I don’t know ${command.split(' ')[0]}.</b>\n\nSend /help to see what I can do.`);
     assert.equal(reply.reply_markup, undefined);
   }
   const status = await send('/status');
-  assert.match(status.text, /Working now/);
+  assert.match(status.text, /No tasks are running/);
   assert.equal(status.reply_markup, undefined);
   const phrases = [task.id, 'stop everything on iBird', 'stop ibird ' + number + ' and put it back on the backlog', 'pause the upgrade task', 'start ' + task.id];
-  for (const phrase of phrases) assert.match((await send(phrase)).text, /^Received\./);
+  for (const phrase of phrases) assert.match((await send(phrase)).text, /^<b>Received\. No reply needed yet<\/b>/);
   assert.deepEqual((await f.store.readChat('project', project)).map(m => m.text), phrases);
   assert.deepEqual(await f.store.listTasks(), tasks);
   assert.deepEqual(await f.store.readEvents(task.id), events);
@@ -670,7 +727,7 @@ test('Telegram starts a fresh backlog task once from a receipt, card or chat ans
     return { text: answer.body.text, reply: f.calls.slice(from).find(c => c.method === 'sendMessage')?.body.text };
   };
   const unavailable = 'That action is no longer available.';
-  const approveReply = 'Started. It will plan and then ask you to approve.';
+  const approveReply = '<b>Started. No action needed yet</b>\n\nIt will plan and then ask you to approve.';
 
   const receipt = await send('/new full: Add a footer note');
   assert.deepEqual(buttons(receipt), ['Start now']);
@@ -713,7 +770,7 @@ test('Telegram starts a fresh backlog task once from a receipt, card or chat ans
   assert.equal((await routeFor(refreshed)).active, true);
 
   const quick = await f.store.createTask(project, { title: 'Quick footer edit', request: '', backlog: true, lane: 'fast' });
-  assert.match((await send('start ' + quick.id)).text, /^Received\./);
+  assert.match((await send('start ' + quick.id)).text, /^<b>Received\. No reply needed yet<\/b>/);
   assert.equal((await f.store.getTask(quick.id)).backlog, true);
   const [owner] = await f.store.readChat('project', project);
   assert.equal(owner.text, 'start ' + quick.id);
@@ -721,7 +778,7 @@ test('Telegram starts a fresh backlog task once from a receipt, card or chat ans
   await f.telegram.idle();
   const reply = f.calls.find(c => c.method === 'sendMessage' && c.body.text.endsWith('The task is in the backlog.'))!.body;
   assert.deepEqual(buttons(reply), ['Start now']);
-  assert.deepEqual(await press(await routeFor(reply)), { text: undefined, reply: 'Started. It will come back when it is ready to accept.' });
+  assert.deepEqual(await press(await routeFor(reply)), { text: undefined, reply: '<b>Started. No action needed yet</b>\n\nIt will come back when it is ready to accept.' });
   assert.equal((await f.store.getTask(quick.id)).backlog, false);
 
   const research = await f.store.createTask(project, { title: 'Research footer options', request: '', kind: 'research', backlog: true });
@@ -747,7 +804,7 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
     f.push(f.message(text, extra));
     return (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
   };
-  const notice = (task: string, text: string) => f.calls.find(c => c.method === 'sendMessage' && c.body.text.startsWith(task + ' (') && c.body.text.includes(text))!.body;
+  const notice = (task: string, text: string) => f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes(task) && c.body.text.includes(text))!.body;
   const photo = [{ file_id: 'fixture-photo' }];
   const task = await f.store.createTask(project, { title: 'Waiting to retry', request: 'Fix it', jira_key: 'HELP-57' });
   const reason = 'Ran out of its time budget.';
@@ -818,7 +875,7 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
 
   for (const old of [prompt, rename, intake, draft]) {
     const reply = await send(old === prompt ? 'Please change this.' : '/new https://example.com/old-reply', { reply_to_message: { message_id: old.message }, photo });
-    if (old === draft) assert.match(reply.text, /^Send \/new with the whole description/);
+    if (old === draft) assert.match(reply.text, /^<b>Description needed<\/b>\n\nSend \/new with the whole description/);
     else {
       assert.ok(reply.text.includes(board));
       assert.ok(reply.text.endsWith('/t/' + task.id));
@@ -830,7 +887,7 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   assert.equal((await f.store.listTasks()).length, 4);
 
   const plain = ['stop ' + task.id, 'pause it', 'start ' + task.id, task.id, 'what needs me', "what's running"];
-  for (const text of plain) assert.match((await send(text)).text, /^Received\./);
+  for (const text of plain) assert.match((await send(text)).text, /^<b>Received\. No reply needed yet<\/b>/);
   const projectChat = await f.store.readChat('project', project);
   assert.deepEqual(projectChat.map(message => message.text), plain);
   assert.equal((await f.store.getTask(task.id)).state, 'stuck');
@@ -855,17 +912,22 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   assert.deepEqual((await f.store.getTask(task.id)).attachments, []);
   assert.ok(!f.calls.some(c => c.method === 'getFile'));
 
+  await f.store.appendEvent(landing.id, { t: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    type: 'stuck', text: 'Waiting for the landing check.', data: { from: 'landing', to: 'stuck' } });
+  await f.store.updateTask(landing.id, record => ({ ...record, needs_you_reason: 'Waiting 42180 min.' }));
   const status = await send('/status ibird-react');
   assert.equal(status.reply_markup, undefined);
-  assert.equal(status.parse_mode, undefined);
-  assert.match(status.text, /Working now \(0\)\nNone\.\nNeeds you \(4\)/);
+  assert.equal(status.parse_mode, 'HTML');
+  assert.match(status.text, /^<b>iBird React: Status\. 4 tasks need you<\/b>/);
+  assert.match(status.text, /<b>Make a decision \(2\)<\/b>\n• Pick a path[^\n]+\n• Review gate[^\n]+/);
+  assert.ok(status.text.includes(`<b>Stuck (2)</b>\n• Waiting to land, 3 days. Waiting 29 days. (${landing.id})\n• Waiting to retry,`));
   assert.ok(status.text.includes(task.id));
   assert.deepEqual(f.calls.find(c => c.method === 'setMyCommands')?.body.commands.map((c: any) => c.command), ['status', 'task', 'new', 'help']);
-  assert.equal((await send('/help')).text.split('\n')[0], 'You can simply write to Foreman in plain words.');
-  assert.equal((await send('/start')).text, "To connect this chat, send /pair and the six-digit code from the project's Telegram settings.");
-  assert.equal((await send('/task')).text, 'No matching task. Send a task number such as ibird-0042.');
+  assert.equal((await send('/help')).text.split('\n')[0], '<b>Foreman help. No action needed</b>');
+  assert.equal((await send('/start')).text, "<b>Connect Foreman to this chat</b>\n\nTo connect this chat, send /pair and the six-digit code from the project's Telegram settings.");
+  assert.equal((await send('/task')).text, '<b>No matching task.</b>\n\nSend a task number such as ibird-0042.');
   for (const removed of ['/research', '/tickets', '/running', '/needs', '/backlog', '/next', '/stop', '/backlog_task', '/start_task']) {
-    assert.equal((await send(removed)).text, `I don’t know ${removed}. Send /help to see what I can do.`);
+    assert.equal((await send(removed)).text, `<b>I don’t know ${removed}.</b>\n\nSend /help to see what I can do.`);
   }
   const request = 'Could the board show more details?\n  Keep this spacing. ';
   const createdReply = await send('', { caption: '/new full: ' + request, photo });
@@ -877,7 +939,7 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   assert.equal(created.state, 'inbox');
   assert.equal(created.backlog, true);
   assert.deepEqual(created.attachments, []);
-  assert.match(createdReply.text, /Saved .* to the backlog:.*\nNothing starts until you tap Start now or start it on the board\./);
+  assert.match(createdReply.text, /^<b>Saved to the backlog\. Start when you’re ready<\/b>\n\nCould the board show more details\?\n\nNothing starts until you tap Start now or start it on the board\./);
   assert.match(createdReply.text, /The picture was not saved/);
   assert.deepEqual(keyboard(createdReply), ['Start now']);
 
@@ -903,7 +965,7 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   assert.equal(saved.state, 'inbox');
   assert.equal(saved.backlog, true);
   assert.equal(saved.project, project);
-  const savedReceipt = await until(async () => f.calls.find(c => c.method === 'sendMessage' && c.body.text.startsWith(`Saved ${saved.id} to the backlog:`)));
+  const savedReceipt = await until(async () => f.calls.find(c => c.method === 'sendMessage' && c.body.text.startsWith('<b>Saved to the backlog. Start when you’re ready</b>') && c.body.text.includes(saved.id)));
   assert.deepEqual(keyboard(savedReceipt.body), ['Start now']);
   await until(async () => f.calls.some(c => c.method === 'editMessageReplyMarkup' && c.body.message_id === saveRoute.message));
   const beforeRepeat = f.calls.length;
@@ -918,6 +980,9 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   f.callback(`f:${stuck.id}:retry`, stuck.message);
   await until(async () => f.calls.slice(from).some(c => c.method === 'answerCallbackQuery' && c.body.text === 'That action is no longer available.'));
   assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  const held = await send('/task ' + landing.id);
+  assert.match(held.text, /<b>Stuck in [^<]+\. Check what stopped<\/b>[\s\S]*Waiting 29 days\./);
+  assert.doesNotMatch(held.text, /42180 min/);
   const card = await send('/task ' + task.id);
   assert.deepEqual(keyboard(card), ['Give it more time', 'Try again', 'Open']);
   const retry = card.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Try again');
@@ -939,5 +1004,5 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   await f.store.updateTask(landing.id, t => ({ ...t, state: 'landing' }));
   await f.store.transition(landing.id, 'landed');
   await f.telegram.idle();
-  assert.deepEqual(keyboard(notice(landing.id, '\nLanded\n')), ['Open']);
+  assert.deepEqual(keyboard(notice(landing.id, '<b>Landed. No action needed</b>')), ['Open']);
 });

@@ -136,17 +136,21 @@ export class Alerts {
     }
     if (onBoard && before !== JSON.stringify(this.#boardLines())) this.#deps.changed?.();
     const saved = this.#save();
-    if (send && text) await this.#send(state, sendRecovery ? text : this.message(id, text));
+    if (send && text) {
+      const action = this.#definitions.get(id)?.action ?? 'Nothing to do.';
+      const heading = sendRecovery ? 'Recovered. No action needed' : action === 'Nothing to do.' ? 'Alert. No action needed' : 'Alert. Check Foreman';
+      await this.#send(state, sendRecovery ? text : this.message(id, text), heading);
+    }
     await saved;
   }
 
-  async #send(state: State, message: string) {
+  async #send(state: State, message: string, title: string) {
     const attempt = Symbol();
     this.#sending.set(state, attempt);
     try {
       const destinations = await (this.#deps.destinations?.() ?? providerNoticeDestinations(this.#store));
       if (state.silenced) return;
-      const results = await Promise.allSettled([...destinations.values()].map(project => this.#telegram.sendForemanNotice(project, message)));
+      const results = await Promise.allSettled([...destinations.values()].map(project => this.#telegram.sendForemanNotice(project, message, title)));
       if (results.some(result => result.status === 'fulfilled' && result.value)) {
         state.lastSentAt = this.#now();
         await this.#save();

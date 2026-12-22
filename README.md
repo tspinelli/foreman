@@ -143,7 +143,9 @@ In **Project settings → Jira and Telegram**, connect your Jira Cloud site, ema
 
 Bot menu commands: `/status`, `/task`, `/new`, `/help`.
 
-`/status` shows work in progress and tasks that need you. Use `/task <task-number>` for a task card and `/new <description>` to save work to the backlog. Telegram messages can also carry notes and task actions. Keep Foreman running to receive them. It polls Telegram over an outbound connection.
+`/status` groups tasks by what you need to do, with the oldest waits first in each group, then shows work in progress. Use `/task <task-number>` for a task card and `/new <description>` to save work to the backlog. Telegram messages can also carry notes and task actions. Keep Foreman running to receive them. It polls Telegram over an outbound connection.
+
+The morning summary groups tasks by what you need to do, with the oldest wait first in each group. It lists current work, landed tasks and builds, then totals yesterday’s tokens and working time. Task titles link to their pages when the board has an HTTPS address. Use the buttons to act and expand the quoted details to read longer plans and findings.
 
 ## Settings and machine
 

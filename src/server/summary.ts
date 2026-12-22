@@ -11,12 +11,12 @@ import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
 import { boardOrigin, projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
-import { telegramBuild, telegramLine, telegramMinutes, telegramState, type Telegram } from '../integrations/telegram.ts';
+import type { Telegram } from '../integrations/telegram.ts';
+import { agesInText, bullet, fitSections, heading, messageBody, openLine, ownerSections, sections, taskItem, taskURL, telegramAge, telegramBuild, telegramLine, waitStarted } from '../integrations/telegram-presentation.ts';
 import type { ReleaseState } from '../worker/release.ts';
 import { TaskStages } from './task-stages.ts';
 import { isSnoozed } from './snooze.ts';
 import { lowRiskDigest } from './low-risk.ts';
-import { httpsOrigin } from '../core/validation.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
@@ -120,30 +120,37 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
   }));
   const builds = releases.flatMap(({ history }) => history.filter(entry => recent(entry.at)))
     .sort((a, b) => a.at.localeCompare(b.at)).map(({ build }) => telegramBuild(build));
-  const tokens = new Map<string, number>();
+  const tasks = (await store.listTasks(project.id)).sort((a, b) => a.id.localeCompare(b.id));
+  const ids = new Set(tasks.map(task => task.id));
+  let tokens = 0, working = 0;
+  const worked = new Set<string>();
   for (const run of await store.readUsage({ project: project.id, to: today.toISOString() })) {
     const at = Date.parse(run.ended ?? run.started);
-    if (at >= +yesterday && at < +today) tokens.set(run.task, (tokens.get(run.task) ?? 0) + run.tokens.input - run.tokens.cached + run.tokens.output);
+    if (at >= +yesterday && at < +today && ids.has(run.task)) {
+      tokens += run.tokens.input - run.tokens.cached + run.tokens.output;
+      worked.add(run.task);
+    }
   }
-  const needs: { age: number; text: string }[] = [], motion: string[] = [], usage: string[] = [];
-  const tasks = (await store.listTasks(project.id)).sort((a, b) => a.id.localeCompare(b.id));
-  const recentLowRisk = lowRiskDigest(tasks, now).yesterday;
-  const origin = recentLowRisk.length ? httpsOrigin((await store.readSettings()).board_address) : '';
-  const lowRisk = recentLowRisk.map(item => {
-    const undo = origin ? `Undo: ${origin}/t/${encodeURIComponent(item.id)}` : 'Undo it on its task page in Foreman';
+  const needs: { age: number; state: Task['state']; text: string }[] = [], motion: string[] = [];
+  const landedYesterday: string[] = [], landedToday: string[] = [];
+  const origin = boardOrigin(await store.readSettings());
+  const lowRisk = lowRiskDigest(tasks, now).yesterday.map(item => {
     const change = telegramLine(item.change, 100);
-    return `${item.id} ${change}${/[.!?…]$/.test(change) ? '' : '.'} ${item.why} ${item.undone ? 'Undone by ' + item.undone + '.' : undo}`;
+    const action = item.undone ? 'Undone by ' + item.undone + '.' : 'Undo on the task page.';
+    return taskItem(item, taskURL(origin, item.id), [change, telegramLine(item.why, 240), action].join(' '));
   });
-  let landed = 0;
   for (const task of tasks) {
     const { history, events } = await stages.history(task);
     const completion = events.findLast(event => event.data.to === 'done' || event.type === 'done');
-    if (task.state === 'done' && (completion?.data.action === 'landed' || task.landed_commit) && recent(completion?.t ?? task.updated)) landed++;
-    const current = history.current.stage, title = telegramLine(task.title, 70);
+    const url = taskURL(origin, task.id);
+    const completedAt = completion?.t ?? task.updated;
+    if (task.state === 'done' && (completion?.data.action === 'landed' || task.landed_commit) && recent(completedAt)) {
+      (Date.parse(completedAt) < +today ? landedYesterday : landedToday).push(taskItem(task, url));
+    }
+    const current = history.current.stage;
     if (task.needs_you || task.state === 'stuck') {
-      const entered = events.findLast(event => (event.data.to ?? event.type) === task.state && event.data.from !== task.state);
-      const age = +now - (entered ? Date.parse(entered.t) : Date.parse(task.updated));
-      if (!isSnoozed(task, +now)) needs.push({ age, text: `${task.id} ${title}\n${telegramState(task, current)}, waiting ${telegramMinutes(age)}` });
+      const age = +now - waitStarted(task, events);
+      if (!isSnoozed(task, +now)) needs.push({ age, state: task.state, text: taskItem(task, url, telegramAge(age)) });
     } else if (!task.backlog && (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state)
       || task.state === 'inbox' && task.after?.length
       || task.state === 'done' && releases.some(({ state }) => state?.running && state.tasks?.includes(task.id)))) {
@@ -152,35 +159,24 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
       const check = stage.checks?.find(check => check.status === 'running');
       const left = check && 'remaining_ms' in check && typeof check.remaining_ms === 'number' ? check.remaining_ms
         : (stage.expected_ms ?? 0) - stage.working_ms;
-      const estimate = stage.waiting_reason ? telegramLine(stage.waiting_reason, 80)
-        : left > 0 ? `about ${telegramMinutes(Math.max(60000, left))} left` : 'No time estimate yet';
-      motion.push(`${task.id} ${title}\n${stage.name}, ${estimate}`);
+      const estimate = stage.waiting_reason ? telegramLine(agesInText(stage.waiting_reason), 80)
+        : left > 0 ? `about ${telegramAge(Math.max(60000, left))} left` : 'No time estimate yet';
+      motion.push(taskItem(task, url, estimate));
     }
-    const working = await stages.workingTime(task, +yesterday, +today);
-    if (tokens.has(task.id) || working) usage.push(`${task.id}, ${(tokens.get(task.id) ?? 0).toLocaleString('en-US')} new tokens, ${telegramMinutes(working)} working`);
+    const time = await stages.workingTime(task, +yesterday, +today);
+    working += time;
+    if (time) worked.add(task.id);
   }
-  if (!needs.length && !landed && !builds.length && !lowRisk.length && !motion.length && !usage.length) return '';
-  const heading = `${telegramLine(project.name, 80)}\n${needs.length === 1 ? '1 thing needs you' : `${needs.length} things need you`}`;
-  const groups: [string, string[]][] = [
-    ['Needs you', needs.sort((a, b) => b.age - a.age).map(item => item.text)],
-    [`Landed since yesterday (${landed})`, builds],
-    ['In motion', motion],
-    ["Yesterday's tokens and working time", usage],
-  ];
-  if (lowRisk.length) groups.splice(2, 0, [`Landed without waiting for you (${lowRisk.length})`, lowRisk]);
-  const text = [heading, ...groups.map(([label, lines]) => [label, ...lines].join('\n'))].join('\n\n');
-  if (text.length <= 4000) return text;
-  // Give each section room when a busy project exceeds Telegram's single-message limit.
-  return [heading, ...groups.map(([label, lines]) => {
-    let section = label, count = 0;
-    for (const line of lines) {
-      if (section.length + line.length > Math.min(920, Math.floor((3800 - heading.length) / groups.length))) break;
-      section += '\n' + line;
-      count++;
-    }
-    return count === lines.length ? section : `${section}\nAnd ${lines.length - count} more. Open Foreman to see them.`;
-  })].join('\n\n');
+  if (!needs.length && !landedYesterday.length && !landedToday.length && !builds.length && !lowRisk.length && !motion.length && !worked.size) return '';
+  const count = needs.length === 1 ? '1 thing needs you' : needs.length ? `${needs.length} things need you` : 'Nothing needs you';
+  const owner = ownerSections(needs.sort((a, b) => b.age - a.age), item => item.text);
+  const name = heading(`${telegramLine(project.name, 80)}: ${count}`);
+  const totals = `Yesterday: ${worked.size} ${worked.size === 1 ? 'task' : 'tasks'}, ${tokens.toLocaleString('en-US')} tokens, ${telegramAge(working)} of work`;
+  return fitSections(name, [...owner, ['Working now', motion], ['Landed yesterday', landedYesterday],
+    ['Landed today', landedToday], ['Builds that went out', builds.map(build => bullet(messageBody(build)))],
+    ['Landed without waiting for you', lowRisk]], totals);
 }
+
 interface Digest { projects: Record<string, { day: string; at: string }> }
 const localDay = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
@@ -214,14 +210,18 @@ export class MorningSummary {
         for (const id of gone) delete sent[id];
         if (gone.length) await atomicWrite(path, JSON.stringify(sent));
       }
-      for (const { item, phase, text } of dueNotices(items, sent, now, boardOrigin(await this.store.readSettings()))) {
+      const origin = boardOrigin(await this.store.readSettings());
+      for (const { item, phase } of dueNotices(items, sent, now, origin)) {
         if (!(await projectConnections(this.store, item.project)).telegram.paired) continue;
         // Reserve before delivery, as for the daily digest.
         (sent[item.id] ??= {})[phase] = now.toISOString();
         await atomicWrite(path, JSON.stringify(sent));
         const name = telegramLine((await this.store.getProject(item.project)).name, 80);
-        const body = text.split('\n').map(line => telegramLine(line, 240)).join('\n');
-        try { await this.telegram.sendProjectMessage(item.project, `${name}\nNeeds you\n${body}`, { projectHeader: true }); }
+        const label = phase === 'reminder' ? 'Reminder. Review needed' : 'Review needed';
+        const url = origin + item.href;
+        const text = sections(heading(`${name}: ${label}`), taskItem(item, url, telegramAge(+now - Date.parse(item.since))),
+          messageBody(agesInText(item.blocked)), origin.startsWith('https://') ? '' : openLine(url));
+        try { await this.telegram.sendProjectMessage(item.project, text, { html: true, projectHeader: true }); }
         catch { this.store.changes.emit('warning', 'Telegram could not deliver the waiting notice for ' + item.id); }
       }
     });
@@ -256,7 +256,7 @@ export class MorningSummary {
           state.projects[p.id] = { day: localDay(now), at: now.toISOString() };
           await atomicWrite(path, JSON.stringify(state, null, 2) + '\n');
         }
-        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text, { projectHeader: true })) sent++; } catch { failed++; }
+        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text, { html: true, projectHeader: true, boardButton: true })) sent++; } catch { failed++; }
       }
       return { sent, ...(failed ? { failed } : {}) };
     });

@@ -1,6 +1,7 @@
 import type { Agent, ForemanStore, Project, Task } from '../core/index.ts';
 import type { Worker } from '../worker/index.ts';
 import { modelRule } from '../worker/config.ts';
+import { agesInText, fitSections, heading, ownerSections, sections, taskItem, taskURL, telegramAge, telegramLine, waitStarted } from './telegram-presentation.ts';
 
 export type Live = ReturnType<Worker['live']>;
 export function parseRequest(input: string): { kind: 'status' | 'card'; arg: string } | undefined {
@@ -17,7 +18,7 @@ export function scope(projects: Project[], filter: string, topic?: string) {
 }
 export const inBacklog = (t: Task) => !!t.backlog && ['inbox', 'queued'].includes(t.state);
 const workingState = (t: Task) => ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'].includes(t.state);
-export async function collect(store: ForemanStore, projects: Project[], live?: Live, visible = projects) {
+export async function collect(store: ForemanStore, projects: Project[], live?: Live, visible = projects, includeWaits = false) {
   const [all, settings, pauses] = await Promise.all([store.listTasks(), store.readSettings(), store.chatPauses()]);
   const tasks = all.filter(t => projects.some(p => p.id === t.project));
   const active = new Set(live?.active);
@@ -52,32 +53,36 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
   const working = tasks.filter(t => active.has(t.id) && workingState(t));
   const since = new Map(await Promise.all(working.map(async t => [t.id, Date.parse((await store.readEvents(t.id)).findLast(e => e.data.to === t.state)?.t ?? t.created)] as const)));
   working.sort((a, b) => since.get(a.id)! - since.get(b.id)!);
-  const priority = ['stuck', 'questions', 'decision', 'plan-ready', 'ready'];
-  const needs = tasks.filter(t => t.needs_you || t.state === 'stuck').sort((a,b) => priority.indexOf(a.state) - priority.indexOf(b.state) || a.updated.localeCompare(b.updated));
-  return { reason, working, needs, since, off: !live || live.closed };
+  const needs = tasks.filter(t => t.needs_you || t.state === 'stuck');
+  const waiting = includeWaits ? new Map(await Promise.all(needs.map(async task => [
+    task.id, waitStarted(task, await store.readEvents(task.id).catch(() => [])),
+  ] as const))) : new Map<string, number>();
+  needs.sort((a, b) => waiting.get(a.id)! - waiting.get(b.id)!);
+  return { reason, working, needs, since, waiting, off: !live || live.closed };
 }
 
 type Board = Awaited<ReturnType<typeof collect>>;
-type Section = [string, Task[], (t: Task) => string];
-export function render(board: Board, projects: Project[]) {
+export function render(board: Board, projects: Project[], origin: string) {
   const { working, needs } = board;
-  const running: Section = ['Working now', working, t => (t.state === 'inbox' ? 'planning' : t.state === 'queued' ? 'running' : t.state) + ', ' + Math.max(0, Math.floor((Date.now() - board.since.get(t.id)!) / 60000)) + ' min'];
-  const owner: Section = ['Needs you', needs, t => t.title + ' — ' + (t.needs_you_reason || t.state)];
-  const lines: string[] = [];
-  if (board.off) lines.push("Foreman isn't running tasks right now. Its worker is off on the Mac.");
-  for (const [heading, tasks, detail] of [running, owner]) {
-    const rows = tasks.slice(0, 3);
-    lines.push(heading + ' (' + tasks.length + ')');
-    if (!tasks.length) lines.push('None.');
-    const groups = Map.groupBy(rows, t => t.project);
-    for (const [id, group] of groups) {
-      if (projects.length > 1) {
-        lines.push(projects.find(p => p.id === id)!.name.slice(0, 80));
-      }
-      for (const t of group) {
-        lines.push(t.id + ' ' + detail(t).replace(/\s+/g,' ').slice(0, 130));
-      }
-    }
-  }
-  return lines.join('\n');
+  const title = projects.length === 1 ? telegramLine(projects[0].name, 80) + ': ' : '';
+  const count = needs.length === 1 ? '1 task needs you' : needs.length ? `${needs.length} tasks need you` : 'Nothing needs you';
+  const first = heading(title + 'Status. ' + count);
+  const row = (task: Task, detail: string, forReply = false) => {
+    const project = projects.find(p => p.id === task.project)?.name ?? '';
+    const context = projects.length > 1 ? telegramLine(project, 60) + '. ' : '';
+    const description = context + detail + (forReply ? ' (' + task.id + ')' : '');
+    return taskItem(task, taskURL(origin, task.id), description);
+  };
+  const now = Date.now();
+  const owner = ownerSections(needs, task => {
+    const age = telegramAge(now - (board.waiting.get(task.id) ?? Date.parse(task.updated)));
+    const reason = telegramLine(agesInText(task.needs_you_reason), 100);
+    return row(task, reason ? age + '. ' + reason : age, true);
+  });
+  const running = working.map(task => {
+    const state = task.state === 'inbox' ? 'planning' : task.state === 'queued' ? 'running' : task.state;
+    return row(task, state + ', ' + telegramAge(now - board.since.get(task.id)!));
+  });
+  const off = board.off ? "Foreman’s worker is off on the Mac." : '';
+  return fitSections(sections(first, off), [...owner, ['Working now', running]], working.length ? '' : 'No tasks are running.');
 }
