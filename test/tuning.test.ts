@@ -267,6 +267,22 @@ test('worker prompts keep rules before task text', async t => {
   }
 });
 
+test('coding and fix prompts allow only the configured type check before handoff', async t => {
+  const { store } = await contextFixture(t), project = await store.getProject('trial');
+  const task = await store.createTask(project.id, { title: 'Check types', request: 'Update the footer.' });
+  const unsafe = ['npm run build', 'tsc --noEmit && npm test'];
+  const suppressionRule = 'Do not silence type errors with any, @ts-ignore or @ts-expect-error.';
+  for (const step of ['plan', 'code', 'fix'] as const) {
+    const prompt = await promptFor(store, { ...project, checks: [...unsafe, 'npm run types'] }, task, step);
+    assert.equal(prompt.includes('the configured type check "npm run types" at most twice in this run'), step !== 'plan');
+    assert.equal(prompt.includes(suppressionRule), step !== 'plan');
+    if (step !== 'plan') {
+      assert.ok(prompt.includes('the configured type check "npm run types" at most twice in this run, provided it only checks types and never builds, installs, runs a simulator or runs the full test suite. ' + suppressionRule));
+    }
+    assert.doesNotMatch(await promptFor(store, { ...project, checks: unsafe }, task, step), /the configured type check|Do not silence type errors/);
+  }
+});
+
 test('a failed history write restores project settings instead of leaving an unrecorded Apply', async t => {
   const { store, json } = await fixture(t); await evidence(store);
   const before = await store.getProject('ibird-react'), write = store.writeProject.bind(store);
