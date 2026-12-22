@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatMessage, ForemanStore, Project, Task } from '../core/index.ts';
 import { buildBlockerKind } from './build-queue.ts';
+import { PreparationError } from './preparation.ts';
 import { firstLine } from './landing.ts';
 
 // Typical check minutes measured Nov 22.
@@ -96,7 +97,17 @@ export async function pumpChats(host: ChatHost, tasks: Task[]) {
         return;
       }
       await store.saveChat(scope, id, { ...message, state: 'failed' });
-      await store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: `Could not answer: ${firstLine(error)}.`, state: 'failed', reply_to: message.id });
+      const fix = scope === 'project' && error instanceof PreparationError ? error.ignoreFix : undefined;
+      const folders = fix?.folders.join(' and ');
+      const text = fix
+        ? `${fix.missingFile ? 'This project has no .gitignore' : "This project's ignore rules are missing entries"}, so Git could include ${folders} in a commit. Create the task below to update the ignore rules.`
+        : `Could not answer: ${firstLine(error)}.`;
+      const title = fix?.missingFile ? `Add a .gitignore with ${folders}` : `Ignore ${folders} in .gitignore`;
+      const suggestions: ChatMessage['suggestions'] = fix ? [{
+        type: 'task', title: title.length <= 70 ? title : 'Add missing rules to .gitignore',
+        request: `Add ${fix.folders.map(folder => '/' + folder).join(' and ')} to the repository root .gitignore, creating the file if needed. Preserve existing rules and verify Git ignores each folder.`,
+      }] : undefined;
+      await store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text, suggestions, repair_ignored_output: fix?.folders, state: 'failed', reply_to: message.id });
     }).finally(() => { chats.delete(key); host.wake(); });
     chats.set(key, { controller, promise, messageId: message.id });
   }

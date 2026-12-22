@@ -81,6 +81,45 @@ test('decision chat stores a read-only reply without changing state or files', a
   assert.equal((await f.store.getTask(ready.id)).state, 'ready');
 });
 
+test('project chat offers a task for missing ignore rules and converts only the conversation', async t => {
+  const f = await fixture(t);
+  const git = (...args: string[]) => execFileSync('git', ['-C', f.repo, ...args]);
+  git('rm', '.gitignore');
+  await writeFile(join(f.repo, 'package-lock.json'), '{"lockfileVersion":3}');
+  git('add', 'package-lock.json');
+  git('commit', '-qm', 'Track a lockfile without ignore rules');
+  await f.store.writeProject({ ...await f.store.getProject('trial'),
+    prepare: { generated: ['.next'], install_command: 'mkdir -p node_modules .next' },
+  });
+  await f.start();
+  const { message } = await f.store.sendChat('project', 'trial', 'Please update answer.js.');
+  const failed = await until(async () => (await f.store.readChat('project', 'trial')).find(m => m.reply_to === message.id));
+  const { projectChatTask } = await import('../src/worker/index.ts');
+  const task = await projectChatTask(f.store, 'trial');
+  assert.equal(task.title, message.text);
+  assert.equal(task.request, `you: ${message.text}`);
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.text, /This project has no \.gitignore, so Git could include node_modules\/ and \.next\/ in a commit/);
+  assert.deepEqual(failed.suggestions, [{
+    type: 'task', title: 'Add a .gitignore with node_modules/ and .next/',
+    request: 'Add /node_modules/ and /.next/ to the repository root .gitignore, creating the file if needed. Preserve existing rules and verify Git ignores each folder.',
+  }]);
+  const { suggestedTasks } = await import('../src/server/suggested-tasks.ts');
+  const selection = await suggestedTasks(f.store, 'project', 'trial', 'chat', failed.id, { indexes: [0] });
+  assert.ok('tasks' in selection);
+  const repair = selection.tasks[0];
+  assert.deepEqual(repair.repair_ignored_output, ['node_modules/', '.next/']);
+  await f.store.updateTask(repair.id, current => ({ ...current, state: 'queued', backlog: false,
+    plan_version: PLAN_VERSION, size: 'small', plan: 'Add the two required ignore rules.' }));
+  const prepared = await until(async () => {
+    const current = await f.store.getTask(repair.id);
+    assert.notEqual(current.state, 'stuck', JSON.stringify(current));
+    return current.worktree && (await readdir(current.worktree).catch((): string[] => [])).includes('.next') && current;
+  });
+  assert.equal(await readFile(join(prepared.worktree!, '.gitignore'), 'utf8'), '/node_modules/\n/.next/\n');
+  await assert.rejects(readFile(join(f.repo, '.gitignore')), { code: 'ENOENT' });
+});
+
 test('project chat edits its copy and hands it to a task through every gate', async t => {
   const f = await fixture(t, 'unused'); await f.store.transition(f.task.id, 'cancel');
   await f.store.writeProject({ ...await f.store.getProject('trial'), agent: 'claude' });

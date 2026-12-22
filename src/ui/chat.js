@@ -146,7 +146,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
       <section class="card stack"><h3>What this conversation can do</h3>
         <p class="hint">${scope === "project" ? "Foreman can read the project’s main code and make small changes in its own copy." : "Foreman can read this task’s plan, changes and results. Use the task’s controls to change the work."}</p>
         <p class="hint">${created.length ? `Tasks created so far ${created.map(id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`).join(", ")}` : "No tasks have been created in this conversation yet."}</p>
-        ${onConvert && !state.earlier && list.length ? `<button type="button" class="quiet" data-convert ${disabled ? "disabled" : ""}>${state.changes ? "Turn these changes into a task" : "Turn this into a task"}</button>` : ""}
+        ${onConvert && !state.earlier && list.some(m => m.role === "you") ? `<button type="button" class="quiet" data-convert ${disabled ? "disabled" : ""}>${state.changes ? "Turn these changes into a task" : "Turn this into a task"}</button>` : ""}
         <button type="button" class="quiet" data-conversation="new" ${disabled || pendingTask || !state.messages?.length ? "disabled" : ""}>Start a new conversation</button>
         <p class="hint">${pendingTask ? "Wait for Foreman to finish before starting fresh." : "Starting fresh saves the current messages under Earlier conversations."}</p>
       </section>
@@ -173,12 +173,12 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
           ${state.earlier ? archivedSuggestions(m) : `
           ${(m.suggestions || []).map((s, i) => createsTask(s) ? "" : suggestionCard(s, m, i)).join('')}
           ${m.suggestions?.some(createsTask) ? suggestionList(scope === "task" ? "tasks" : "projects", id, "chat", m.id) : ""}
-          ${m.role !== "you" ? `<div class="actions compact msg-acts">
+          ${m.role !== "you" && (scope !== "project" || (m.state !== "failed" && !/^\s*Could not answer\b/i.test(m.text))) ? `<div class="actions compact msg-acts">
             <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button>
             <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>
             ${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}`}
-          ${m.role === "you" && m.state === "failed" ? `<p class="inline-error">Foreman could not answer this message. Try sending it again.</p>` : ""}</li>`).join("")}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
+          ${m.role === "you" && m.state === "failed" ? `<p class="inline-error">Foreman could not answer this message. ${scope === "project" ? "See the reply for details." : "Try sending it again."}</p>` : ""}</li>`).join("")}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         ${jump ? `<button type="button" class="chat-jump">New reply</button>` : ""}
         ${state.earlier ? `<p class="hint">This is a saved transcript. Choose Current conversation to send a message.</p>` : `<form class="chat-form card"><label for="chat-${esc(scope)}-text">Message</label><p class="hint" id="chat-${esc(scope)}-hint">${esc(typeof hint === "function" ? hint() : hint)}</p>
           <textarea id="chat-${esc(scope)}-text" rows="2" aria-describedby="chat-${esc(scope)}-hint" ${state.sending || state.switching ? "disabled" : ""}>${esc(state.draft)}</textarea>

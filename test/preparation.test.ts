@@ -85,6 +85,38 @@ test('a stray yarn.lock does not trigger package setup or preparation', async t 
   await assert.rejects(prepareCopy(f.store, f.project, tree), /node_modules\/ because of yarn\.lock at the top level.*Project settings, Preparation/);
 });
 
+test('ignore repair preserves existing .gitignore bytes when appending and rolling back', async t => {
+  const f = await fixture(t);
+  const previous = Buffer.concat([Buffer.from('/other-output/\n# Existing comment '), Buffer.from([0xff])]);
+  await writeFile(join(f.repo, '.gitignore'), previous);
+  const tree = await f.tree('repair-ignore');
+  const ignoreFile = join(tree, '.gitignore');
+  const project = { ...f.project, prepare: { generated: ['nested/output'] } };
+  const stop = new Error('Stop after ignore verification');
+  const options = { repairIgnoredOutput: ['nested/output/'], log: async () => { throw stop; } };
+  await mkdir(join(tree, 'nested'));
+  await writeFile(join(tree, 'nested/.gitignore'), '!unrelated/\n');
+  await assert.rejects(prepareCopy(f.store, project, tree), error => {
+    assert.ok(error instanceof PreparationError);
+    assert.deepEqual(error.ignoreFix, { folders: ['nested/output/'], missingFile: false });
+    return true;
+  });
+
+  await assert.rejects(prepareCopy(f.store, project, tree, options), error => error === stop);
+  assert.deepEqual(await readFile(ignoreFile), Buffer.concat([previous, Buffer.from('\n/nested/output/\n')]));
+
+  await writeFile(ignoreFile, previous);
+  await writeFile(join(tree, 'nested/.gitignore'), '!output/\n');
+  await assert.rejects(prepareCopy(f.store, project, tree), error => {
+    assert.ok(error instanceof PreparationError);
+    assert.match(error.message, /a nested \.gitignore overrides the root rule for nested\/output\//);
+    assert.equal(error.ignoreFix, undefined);
+    return true;
+  });
+  await assert.rejects(prepareCopy(f.store, project, tree, options), /Git still does not ignore nested\/output\//);
+  assert.deepEqual(await readFile(ignoreFile), previous);
+});
+
 test('CocoaPods restores only rewritten tracked files, preserving task edits, and caches generated output', async t => {
   const f = await fixture(t);
   await mkdir(join(f.repo, 'ios'));

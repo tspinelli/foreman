@@ -49,6 +49,8 @@ Foreman checks risk again after edits and keeps the higher tier once a review ha
 
 Foreman prepares dependencies and generated files in a disposable Git worktree based on the project's base branch. The default worktree root is `~/Development/foreman-worktrees`. The agent edits that copy and returns a result with suggested checks. When a task in **Starts after** or a shared-file wait resumes after the other task lands, Foreman updates its existing copy to include the landed work before running the agent. Shared-file waits list only the files that cause the wait. Documentation eligible for the landing rule below does not cause a shared-file wait. If the update fails, Foreman explains the stop and holds back Ready and Try it.
 
+In project chat, **Turn this into a task** appears after you send a message and uses your messages and successful replies. If preparation stops because Git does not ignore a generated folder, the failed reply explains the problem. When a root `.gitignore` edit can fix it, **Make this a task** creates a repair task that applies the rules in its own copy before normal preparation. If a nested `.gitignore` overrides the root rule, the reply directs you to update the nested rule.
+
 Foreman runs the gates. Planner requests can add checks to the project's policy.
 
 - **Types, lint and related tests.** Foreman runs configured type and lint commands. It selects tests linked to the change when the project has a supported related-test setup. The task shows what ran and why. Before review starts, Foreman removes and logs newly untracked files left by its own checks.

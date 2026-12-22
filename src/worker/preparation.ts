@@ -8,13 +8,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { aborted } from 'node:util';
 import { clearStalePods, missingLocalSpecs, podChanges, podConflict, podTable, podsToMove, readPodFacts, staleLocalSpecs, validPod, withoutGemNoise } from './pods.ts';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite, ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project, WaitKind } from '../core/index.ts';
 import { firstLine, Interrupted } from './landing.ts';
 import { buildCopyPath } from './build-copy.ts';
-import { git, workdir } from './git.ts';
+import { git, streamGit, workdir } from './git.ts';
 import { isLandingLock, seedPackageLock, seedYarnOrPnpmLock } from './lock-merge.ts';
 import { readMergeStages } from './merge-state.ts';
 import type { Job } from './job-needs.ts';
@@ -23,7 +23,11 @@ import { Paused } from './verify-jobs.ts';
 
 export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; locks?: string[]; key?: string; log?: string; redone?: string[] }
 export class PreparationError extends ForemanError {
-  constructor(message: string) { super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED'); }
+  readonly ignoreFix?: { folders: string[]; missingFile: boolean };
+  constructor(message: string, ignoreFix?: PreparationError['ignoreFix']) {
+    super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED');
+    this.ignoreFix = ignoreFix;
+  }
 }
 export class MergePreparationError extends PreparationError {}
 class PodNetworkError extends PreparationError {
@@ -190,6 +194,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 type PrepareOptions = {
   kind?: 'try-owner' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare';
   pageCheckState?: string; podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  repairIgnoredOutput?: string[];
   shareLog?: (text: string) => Promise<void>;
 };
 
@@ -204,6 +209,41 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     if (!merging || signal.aborted || error instanceof Paused || error instanceof Interrupted || (error instanceof Error && error.name === 'AbortError')) throw error;
     throw new MergePreparationError(`Could not prepare the copy during the merge: ${firstLine(error)}`);
   }
+}
+
+async function ignoresFolder(cwd: string, folder: string, signal: AbortSignal, probeOf?: string) {
+  const context = probeOf ? [`--git-dir=${join(probeOf, '.git')}`, `--work-tree=${cwd}`] : [];
+  const result = await streamGit(cwd, [...context, 'check-ignore', '--quiet', ...(probeOf ? ['--no-index'] : []), '--', folder],
+    AbortSignal.any([signal, AbortSignal.timeout(20000)]), () => {});
+  signal.throwIfAborted();
+  if (result.exit === 0) return true;
+  if (result.exit === 1) return false;
+  throw new PreparationError(`Could not check Git ignore rules for ${folder}.`);
+}
+
+async function nestedIgnoreOverride(store: ForemanStore, tree: string, folders: string[], proposed: Buffer, signal: AbortSignal) {
+  const nestedIgnores = new Set<string>();
+  for (const folder of folders) {
+    for (let dir = dirname(folder); dir !== '.'; dir = dirname(dir)) {
+      const path = join(dir, '.gitignore');
+      if (nestedIgnores.has(path)) continue;
+      const file = await lstat(join(tree, path)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (file?.isFile()) nestedIgnores.add(path);
+    }
+  }
+  if (!nestedIgnores.size) return;
+  await mkdir(await store.path('cache'), { recursive: true });
+  const probe = await mkdtemp(await store.path('cache', 'ignore-probe-'));
+  try {
+    // Use the proposed root file and existing nested files without editing the worktree.
+    await writeFile(join(probe, '.gitignore'), proposed);
+    for (const path of nestedIgnores) {
+      const destination = join(probe, path);
+      await mkdir(dirname(destination), { recursive: true });
+      await copyFile(join(tree, path), destination);
+    }
+    for (const folder of folders) if (!await ignoresFolder(probe, folder, signal, tree)) return folder;
+  } finally { await rm(probe, { recursive: true, force: true }).catch(() => {}); }
 }
 
 async function prepare(store: ForemanStore, project: Project, tree: string, options: PrepareOptions, signal: AbortSignal, merging: boolean): Promise<PreparationInfo> {
@@ -221,17 +261,46 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
   const state = join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.json');
   const logFile = options.taskId ? join(dirname(await store.taskFile(options.taskId)), 'preparation.log') : join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.log');
   const artifacts = [...info.packages.map(folder => join(folder, 'node_modules')), ...info.pods.map(folder => join(folder, 'Pods')), ...info.generated];
+  const unignored = new Map<string, string>();
   for (const path of artifacts) {
     if (resolve(root, path) === root || path.split(sep).some(part => part === '.git' || /^\.env(?:\.|$)/.test(part) || part === 'secrets.json')) throw new PreparationError('Prepared output must be an ignored folder inside this copy, never project files.');
-    if (await git(root, ['ls-files', '-z', '--', path], signal)) throw new PreparationError(`Cannot replace ${path}: it contains tracked project files.`);
-    try { await git(root, ['check-ignore', '--quiet', '--', path.replace(/\/$/, '') + '/'], signal); }
-    catch {
+    if (await git(root, ['--literal-pathspecs', 'ls-files', '-z', '--', path], signal)) throw new PreparationError(`Cannot replace ${path}: it contains tracked project files.`);
+    const folder = path.replace(/\/$/, '') + '/';
+    if (!await ignoresFolder(root, folder, signal)) unignored.set(relative(actual, resolve(root, path)) + '/', folder);
+  }
+  if (unignored.size) {
+    const folders = [...unignored.keys()];
+    const ignoreFile = join(actual, '.gitignore');
+    const file = await lstat(ignoreFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    const canRepair = (!file || file.isFile()) && folders.every(folder => !folder.startsWith('.gitignore/') && !/[\x00-\x1f\x7f]/.test(folder));
+    const previous = canRepair && !merging && file ? await readFile(ignoreFile) : Buffer.alloc(0);
+    const rules = folders.map(folder => '/' + folder.replace(/[\\*?\[\] ]/g, '\\$&')).join('\n') + '\n';
+    const separator = previous.length && previous.at(-1) !== 0x0a ? '\n' : '';
+    const proposed = Buffer.concat([previous, Buffer.from(separator + rules)]);
+    if (canRepair && !merging && folders.every(folder => options.repairIgnoredOutput?.includes(folder))) {
+      await atomicWrite(ignoreFile, proposed);
+      try {
+        for (const folder of unignored.values()) {
+          if (!await ignoresFolder(root, folder, signal)) throw new PreparationError(`Git still does not ignore ${folder}. Check for rules in a nested .gitignore that override the root file.`);
+        }
+      } catch (error) {
+        if (file) await atomicWrite(ignoreFile, previous);
+        else await rm(ignoreFile);
+        throw error;
+      }
+    } else {
+      if (canRepair && !merging) {
+        const overridden = await nestedIgnoreOverride(store, actual, folders, proposed, signal);
+        if (overridden) throw new PreparationError(`A rule in a nested .gitignore overrides the root rule for ${overridden}. Update the nested rule so Git ignores that folder, then try again.`);
+      }
+      const folder = unignored.values().next().value!;
+      const path = folder.slice(0, -1);
       const pod = info.pods.find(dir => join(dir, 'Pods') === path || (!project.prepare?.generated && join(dir, 'build/generated') === path));
       const podLock = pod === undefined ? undefined : join(pod, 'Podfile.lock');
       const lock = info.locks?.find(file => join(dirname(file), 'node_modules') === path)
         ?? (podLock && await exists(join(root, podLock)) ? podLock : undefined);
       const reason = lock ? ` because of ${dirname(lock) === '.' ? basename(lock) + ' at the top level' : lock}` : '';
-      throw new PreparationError(`Foreman expects to prepare ${path}/${reason}. Add ${path}/ to this project's ignore rules, or turn that folder off under Project settings, Preparation.`);
+      throw new PreparationError(`Foreman expects to prepare ${folder}${reason}. Add ${folders.join(', ')} to this project's ignore rules, or turn those folders off under Project settings, Preparation.`, canRepair ? { folders, missingFile: !file } : undefined);
     }
   }
   await mkdir(dirname(logFile), { recursive: true });

@@ -229,6 +229,7 @@ export interface Task {
   deep_review?: ModelRule;
   second_opinion?: ModelRule;
   team?: ResearchTeam; team_choice?: TeamChoice;
+  repair_ignored_output?: string[];
   suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
   suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };
@@ -361,6 +362,7 @@ export type ChatSuggestion = (
 export interface ChatMessage {
   id: string; t: string; role: 'you' | 'agent'; text: string;
   state: 'sent' | 'waiting' | 'answered' | 'failed'; run?: number;
+  repair_ignored_output?: string[];
   attachments?: Attachment[]; suggestions?: ChatSuggestion[]; source?: 'telegram';
   suggest_action?: 'change-plan' | 'request-changes' | 'retry'; waiting_reason?: string; reply_to?: string;
 }

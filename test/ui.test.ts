@@ -2201,6 +2201,24 @@ async function loadChatInSandbox(globals: Record<string, unknown>) {
   return runInNewContext(script + '\nObject.assign(mountChat, { chatEvent })', { ...globals, fitText, imagePreview, suggestionList });
 }
 
+test('project chat with only a preparation failure offers its fix without conversation conversion', async () => {
+  const host = { innerHTML: '', querySelector: () => null, addEventListener() {} };
+  const mount = await loadChatInSandbox({ addEventListener() {} });
+  mount(host, {
+    scope: 'project', id: 'trial', title: 'Chat', hint: 'Message', onConvert() {},
+    async api() {
+      return { messages: [{
+        id: 'failed', t: '2026-12-21T14:00:00Z', role: 'agent', state: 'failed',
+        text: 'This project has no .gitignore.',
+        suggestions: [{ type: 'task', title: 'Add a .gitignore with node_modules/' }],
+      }] };
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(host.innerHTML, /suggested-tasks\/chat\/failed/);
+  assert.doesNotMatch(host.innerHTML, /data-convert|New task from this|Research this/);
+});
+
 test('chat shows the receipt before the reply and switches to and from a saved conversation', async () => {
   const listeners = new Map<string, Function[]>();
   const textarea = { value: '', style: {}, scrollHeight: 60, offsetHeight: 62, clientHeight: 60, focus() {} };

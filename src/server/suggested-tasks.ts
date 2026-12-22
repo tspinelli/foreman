@@ -158,6 +158,8 @@ export async function suggestedTasks(store: ForemanStore, scope: Scope, id: stri
         request: source.research ? `${row.request}\n\nFrom research: ${source.task!.title} (${id})` : row.request,
         kind: row.kind, feature, after, backlog: true, links: scope === 'task' ? [id] : [], attachments,
       }, t => ({ ...t, ...(row.size ? { size: row.size } : {}), ...(source.research ? { from_research: id } : {}),
+        ...(scope === 'project' && source.message?.state === 'failed' && source.message.repair_ignored_output
+          ? { repair_ignored_output: source.message.repair_ignored_output } : {}),
         suggested_from: { source: source.key, index: row.index, selection: signature, ...(batch ? { position: position + 1, total: selected.length } : {}) } }));
       created.push(task);
     }

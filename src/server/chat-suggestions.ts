@@ -57,7 +57,9 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
           if (earlier.done !== 'Done') after.push(earlier.done);
         }
       }
-      task = await store.createTask(target, { after, links: scope === 'task' ? [id] : [], title: s.title.length > 70 ? fallbackTitle(s.title) : s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
+      const repair = scope === 'project' && message.state === 'failed' && s.type === 'task' ? message.repair_ignored_output : undefined;
+      task = await store.createTask(target, { after, links: scope === 'task' ? [id] : [], title: s.title.length > 70 ? fallbackTitle(s.title) : s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) },
+        repair ? t => ({ ...t, repair_ignored_output: repair }) : undefined); done = task.id;
       if (scope === 'task') await store.updateTask(id, t => ({ ...t, suggestion_links: [...(t.suggestion_links ?? []), done] }));
       if (s.title.length > 70) void retitleLater(store, task, intake(store, target, s.request));
     } else if (s.type === 'amend') {

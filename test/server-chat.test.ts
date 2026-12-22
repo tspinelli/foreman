@@ -55,6 +55,40 @@ test('chat images, suggestions and task amendments use stored owner actions', as
 });
 
 
+test('the repair button on a failed project chat reply creates a task that can prepare its copy', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const project = 'ibird-react';
+  const title = 'Add a .gitignore with node_modules/ and .next/';
+  const request = 'Add /node_modules/ and /.next/ to the root .gitignore and verify Git ignores both folders.';
+  await store.saveChat('project', project, {
+    id: 'preparation-failed', t: new Date().toISOString(), role: 'agent', state: 'failed',
+    text: 'This project has no .gitignore, so Git could pick up node_modules/ and .next/.',
+    repair_ignored_output: ['node_modules/', '.next/'], suggestions: [{ type: 'task', title, request }],
+  });
+
+  const base = `/api/projects/${project}/chat`;
+  assert.equal((await json(`${base}/task`, 'POST', {})).status, 409);
+  const { message } = await store.sendChat('project', project, 'Please update the homepage.');
+  await store.saveChat('project', project, { ...message, state: 'failed' });
+  await store.saveChat('project', project, {
+    id: 'old-failure', t: message.t, role: 'agent', state: 'answered', text: 'Could not answer: Could not get the project ready.',
+  });
+  await store.saveChat('project', project, {
+    id: 'answer', t: message.t, role: 'agent', state: 'answered', text: 'The homepage uses the shared layout.',
+  });
+  const converted = await json(`${base}/task`, 'POST', {});
+  assert.equal(converted.status, 200);
+  assert.equal(converted.data.task.title, message.text);
+  assert.equal(converted.data.task.request, `you: ${message.text}\n\nagent: The homepage uses the shared layout.`);
+
+  const repaired = await json(`${base}/suggestions/preparation-failed/0`, 'POST', {});
+  assert.equal(repaired.status, 200);
+  assert.equal(repaired.data.task.title, title);
+  assert.equal(repaired.data.task.request, request);
+  assert.deepEqual((await store.getTask(repaired.data.task.id)).repair_ignored_output, ['node_modules/', '.next/']);
+  assert.equal(repaired.data.message.suggestions[0].done, repaired.data.task.id);
+});
+
 test('dependent chat suggestions require the earlier task and save its id', async t => {
   const { store, json } = await fixture(t);
   const suggestions = chatSuggestions([

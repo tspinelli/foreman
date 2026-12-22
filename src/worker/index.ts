@@ -1094,7 +1094,7 @@ export class Worker {
         } else if (!task.worker?.result) task = await freshStart(this.#landingHost(), ctx, project, task, checkedBase);
         task = await this.#copyFromBranch(ctx, task);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
-        await this.#prepareTaskCopy(ctx, project, task);
+        await this.#prepareTaskCopy(ctx, project, task, undefined, task.repair_ignored_output);
         await this.#prepareNpm(ctx, project, task);
       } catch (error) {
         if (error instanceof MissingPackageFact || error instanceof Interrupted || error instanceof Paused) throw error;
@@ -1671,11 +1671,12 @@ export class Worker {
   async #gateSave(ctx: Context, key: string, update: Partial<Gate>) {
     return this.#save(ctx, task => { Object.assign(task.gates!.find(g => g.key === key)!, update); return task; });
   }
-  async #prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin) {
+  async #prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin, repairIgnoredOutput?: string[]) {
     const alreadyWaitingForSlot = ctx.building !== undefined;
     const waitMessage = landingCheckWait(origin, task.landing?.checks_pending);
     await prepareCopy(this.store, project, task.worktree!, {
       shareLog: oncePerRun(ctx.parallelParent ?? ctx, this.#event.bind(this, ctx.id, 'share')),
+      repairIgnoredOutput,
       kind: origin, base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id,
       log: text => this.#event(ctx.id, 'setup-started', text),
       onWait: waitMessage ? (reason, _holder, kind) => this.store.activity(ctx.id, kind === 'queue' ? waitMessage : reason, true, kind) : undefined,
@@ -1800,8 +1801,10 @@ export async function endProjectChat(store: ForemanStore, id: string): Promise<v
 export async function projectChatTask(store: ForemanStore, id: string, title?: string): Promise<Task> {
   return withLock(await store.chatPath('project', id, 'chat-control'), async () => {
     if (title !== undefined && (typeof title !== 'string' || !title.trim())) throw new ForemanError('Enter a task title.');
-    const messages = await idleProjectChat(store, id);
-    if (!messages.length) throw new ForemanError('Start a project conversation first.', 409);
+    const messages = (await idleProjectChat(store, id)).filter(m => m.role === 'you' ||
+      (m.state !== 'failed' && !/^\s*Could not answer\b/i.test(m.text)));
+    const owner = messages.find(m => m.role === 'you');
+    if (!owner) throw new ForemanError('Start a project conversation first.', 409);
     const session = await store.readChatSession(id);
     const changes = session && await chatCopyPresent(session) && await hasChanges(session as Task, AbortSignal.timeout(20000));
     if (changes) {
@@ -1812,7 +1815,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
       await store.writeChatSession(id, session);
     }
     const attachments = await Promise.all(messages.flatMap(m => m.attachments ?? []).map(async a => ({ name: a.name, base64: (await store.readChatAttachment('project', id, a.name)).toString('base64') })));
-    const task = await store.createTask(id, { attachments, title: title?.trim() || session?.title?.trim() || messages.find(m => m.role === 'you')!.text.slice(0, 100) || 'Chat images', request: session?.request?.trim() || messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
+    const task = await store.createTask(id, { attachments, title: title?.trim() || owner.text.slice(0, 100) || 'Chat images', request: messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
       ...task, state: 'checking', plan_version: PLAN_VERSION, steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
       plan: '## Done when\nThe requested change passes the project gates.',
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run checks. Review the diff.', learned: [], check_steps: [], watch_for: [] } },
