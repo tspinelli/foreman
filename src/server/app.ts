@@ -14,7 +14,7 @@ import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
 import { Environment, problems, repair } from '../worker/environment.ts';
-import { machinePage } from './machine-page.ts';
+import { machineLive, machinePage } from './machine-page.ts';
 import { batteryNotice } from '../worker/power-watch.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
@@ -384,11 +384,16 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       return send(res, { task: await requestTidy(store, (await body(req)).file) });
     }
     if (path === '/api/machine/page' && method === 'GET') {
-      const [page, reading, warnings] = await Promise.all([machinePage(store), readMachine(), alerts.view()]);
+      const mode = url.searchParams.get('refresh');
+      const measurements = readMachine().then(reading => ({
+        cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess,
+      }));
+      if (mode === 'live') return send(res, { ...machineLive(store), ...await measurements });
+      const [page, reading, warnings] = await Promise.all([machinePage(store, mode !== 'panels'), measurements, alerts.view()]);
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
       })));
-      return send(res, { ...page, environment: problems(store, await store.listTaskSummaries(undefined, task => task)), cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
+      return send(res, { ...page, environment: problems(store, await store.listTaskSummaries(undefined, task => task)), ...reading, cache: cacheHealth.report,
         prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings, cli_updates: cliUpdates.view(),
         node_warning: nodeHealthCheck.message(), node_restarts: await nodeHealthCheck.history() });
     }

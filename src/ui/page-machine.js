@@ -360,11 +360,23 @@ export const machine = {
     const feedback = root.querySelector("#machine-feedback");
     let timer, busy = false, moved = false;
     const chartState = { hidden: new Set() };
+    let data, nextHistory = 0, panelsChanged = false;
     const refresh = async () => {
       if (document.hidden || !root.isConnected || busy || moved) return;
       busy = true;
       try {
-        const data = await api("/api/machine/page");
+        const full = Date.now() >= nextHistory;
+        const panels = panelsChanged;
+        panelsChanged = false;
+        const update = full ? await api("/api/machine/page")
+          : panels ? await api("/api/machine/page?refresh=panels")
+          : await api("/api/machine/page?refresh=live");
+        if (full) nextHistory = Date.now() + 60000;
+        if (full) data = update;
+        else if (panels) data = { ...update, history: data.history };
+        // JSON omits optional readings and notices once they clear.
+        else data = { ...data, scheduler_notice: undefined, reading_error: undefined, reading: undefined,
+          top_process: undefined, cpu_percent: undefined, load_one: undefined, ...update };
         if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement) && !document.activeElement.matches("[data-upgrade-test]")) return;
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
         this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data, chartState), undefined, true);
@@ -401,12 +413,13 @@ export const machine = {
         select.disabled = false;
         moved = false;
         if (root.isConnected) { feedback.tabIndex = -1; feedback.focus({ preventScroll: true }); }
+        panelsChanged = true;
         void refresh();
       }
     });
     content.addEventListener("click", async event => {
       const upgrade = event.target.closest("[data-upgrade-test]");
-      if (upgrade) { await testUpgrade(upgrade); return; }
+      if (upgrade) { await testUpgrade(upgrade); panelsChanged = true; return; }
       const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache], [data-tidy-file]");
       if (!button) return;
       if (moved) { feedback.textContent = "Wait for the current Machine action to finish."; return; }
@@ -445,6 +458,7 @@ export const machine = {
         moved = false;
         button.disabled = false;
         if (root.isConnected) { feedback.tabIndex = -1; feedback.focus({ preventScroll: true }); }
+        panelsChanged = true;
         void refresh();
       }
     });

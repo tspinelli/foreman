@@ -137,15 +137,14 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
   };
 }
 
-export async function machinePage(store: ForemanStore) {
-  const now = Date.now();
-  const file_sizes = tidyReport(store);
-  const [costs, projects, levels, settings] = await Promise.all([
-    machineCosts(store), store.listProjects(),
-    providerLevels(store), store.readSettings(),
-  ]);
+export function machineLive(store: ForemanStore, now = Date.now()) {
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
+  return { now, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
+    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs };
+}
+
+async function machineHistory(store: ForemanStore, now: number) {
   const history = historySummary(cachedMachineHistory(store), now);
   const ids = new Set(history.points.flatMap(point => point.tasks?.map(task => task.id) ?? []));
   for (const point of history.points) for (const reason of point.reasons) {
@@ -155,8 +154,18 @@ export async function machinePage(store: ForemanStore) {
   }
   const titles = Object.fromEntries(await Promise.all([...ids].map(async id =>
     [id, await store.getTask(id).then(task => task.title, () => 'Unavailable task')] as const)));
-  return { now, cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
-    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: { ...history, titles, overview: historySummary(cachedMachineHistory(store), now, 15 * minute).points },
+  return { ...history, titles, overview: historySummary(cachedMachineHistory(store), now, 15 * minute).points };
+}
+
+export async function machinePage(store: ForemanStore, includeHistory = true) {
+  const now = Date.now();
+  const file_sizes = tidyReport(store);
+  const [costs, projects, levels, settings] = await Promise.all([
+    machineCosts(store), store.listProjects(),
+    providerLevels(store), store.readSettings(),
+  ]);
+  return { ...machineLive(store, now), cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive,
+    history: includeHistory ? await machineHistory(store, now) : undefined,
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     file_sizes, projects: projects.map(({ id, name }) => ({ id, name })) };
 }

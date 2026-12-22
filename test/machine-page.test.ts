@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Alerts } from '../src/server/alerts.ts';
 import { foldMachineReadings } from '../src/worker/machine-readings.ts';
 import { historySummary } from '../src/server/machine-page.ts';
-import { bindChart, chart, renderMachine } from '../src/ui/page-machine.js';
+import { bindChart, chart, machine, renderMachine } from '../src/ui/page-machine.js';
 import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
 import { fixture } from './server-fixture.ts';
 
@@ -213,6 +213,41 @@ test('Machine chart inspects linked tasks and process groups and moves the guide
   assert.equal(state.at, day / 100 - 60000);
   figure.onclick({ target: { closest: () => ({ dataset: {}, hasAttribute: () => true }) } });
   assert.equal(state.range, undefined);
+});
+
+test('Machine loads history on open and only once per minute during five-second refreshes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (path: string) => {
+    requests.push(path);
+    return Response.json({});
+  });
+  // Keep focus inside the page so polling runs without repainting the chart.
+  const root = { isConnected: true, querySelector: () => root, addEventListener() {}, contains: () => true };
+  Object.assign(globalThis, { document: {
+    getElementById: () => root, activeElement: { matches: () => false },
+    addEventListener() {}, removeEventListener() {},
+  } });
+  const page = { ...machine };
+  t.after(() => { page.unmount(); Reflect.deleteProperty(globalThis, 'document'); });
+
+  await page.load();
+  const full = '/api/machine/page';
+  assert.deepEqual(requests, [full]);
+  for (let tick = 1; tick <= 24; tick++) {
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, tick + 1);
+    assert.equal(requests[tick], tick % 12 === 0 ? full : full + '?refresh=live');
+  }
+});
+
+test('Machine regular refresh omits history', async t => {
+  const { json } = await fixture(t, undefined, { inMemory: true });
+  const { status, data } = await json('/api/machine/page?refresh=live');
+  assert.equal(status, 200);
+  assert.ok(!('history' in data));
+  assert.ok(Array.isArray(data.running) && Array.isArray(data.waiting));
 });
 
 test('Machine page shows learned provider levels', async t => {
