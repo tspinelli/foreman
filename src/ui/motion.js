@@ -71,7 +71,7 @@ function tick(el, now) {
   const text = el.lastChild;
   if (text?.nodeType !== 3) return;
   const expected = Number(el.dataset.tickOf);
-  const suffix = expected > 0 ? " of about " + duration(expected) : el.hasAttribute("data-tick-of") ? " so far" : " elapsed";
+  const suffix = expected > 0 ? " working. Typical working time: " + (expected < 60000 ? "under a minute" : duration(expected)) + "." : el.hasAttribute("data-tick-of") ? " working so far" : " elapsed";
   const label = " " + tickText(elapsed) + suffix;
   if (text.data !== label) text.data = label;
   const bar = el.querySelector(".stage-bar > span");

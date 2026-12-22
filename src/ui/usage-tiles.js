@@ -9,8 +9,7 @@ const tiles = [
   ["New tokens", "count", row => row.new_tokens, "New input plus output. Cached input is excluded."],
   ["Tokens per landed task", "count", row => row.tokens_per_landed, "Tokens used this period by tasks that landed this period, divided by the number of those tasks."],
   ["Rework share", "percent", row => row.rework_share, "Share of new tokens spent on fix rounds and changes you requested."],
-  ["Time per task", "time", row => row.average_time && row.average_time.working_ms + row.average_time.waiting_ms, "Average working and waiting time for tasks that landed."],
-  ["Cache savings", "money", row => savings(row.cache), "Estimated savings from cache hits after write costs, using known model list prices."],
+  ["Working time per landed task", "time", row => row.median_time?.working_ms, "Median recorded working time for tasks that landed. The median waiting time is shown separately and excludes time parked in the backlog."],
 ];
 
 function sparkline(values) {
@@ -45,9 +44,9 @@ export function usageFigures(current, days) {
     const spark = sparkline(series);
     const trend = spark ? `Daily values range from ${short(Math.min(...known), kind)} to ${short(Math.max(...known), kind)}.` : "";
     const missing = Number.isFinite(value) ? "" : kind === "money" ? "Requires cache activity with a known price."
-      : kind === "percent" ? "No new tokens this period." : "Land a task to see this average.";
-    const split = kind === "time" && current.average_time
-      ? `<p class="hint">${figure(current.average_time.working_ms, "time")} working, ${figure(current.average_time.waiting_ms, "time")} waiting</p>` : "";
+      : kind === "percent" ? "No new tokens this period." : "Land a task to see this measure.";
+    const split = kind === "time" && current.median_time
+      ? `<p class="hint">Median waiting time: ${figure(current.median_time.waiting_ms, "time")}</p>` : "";
     return `<div class="card"><dt>${label}</dt><dd>${figure(value, kind)}</dd>${split}<p class="hint">${missing ? missing + " " : ""}${delta}.</p>
       ${spark ? `<div role="img" aria-label="${trend}" title="${trend}">${spark}</div>` : ""}</div>`;
   });

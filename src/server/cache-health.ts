@@ -9,6 +9,13 @@ import { fileEntries, timeMachineStatus } from './disk-health.ts';
 
 const minute = 60_000, hour = 60 * minute;
 
+export function cacheSizeWarningValue(bytes: number | undefined) {
+  if (bytes === undefined) return;
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
+  if (bytes >= 1e6) return (bytes / 1e6).toFixed(1) + ' MB';
+  return (bytes / 1e3).toFixed(1) + ' KB';
+}
+
 export class CacheHealth {
   processes?: ProcessReading[];
   files?: number;
@@ -99,7 +106,7 @@ export class CacheHealth {
     this.cleanupError = await this.#cleanupFailure();
     if (!this.#timer) return;
     const path = this.#store.cacheRoot, { backup, indexing, bytes, cleanupError } = this;
-    const size = bytes === undefined ? undefined : (bytes / 1e9).toFixed(1) + ' GB';
+    const size = cacheSizeWarningValue(bytes);
     let backupText: string | undefined;
     if (backup === 'included' && (!this.#inventoryPending || this.files !== undefined)) {
       const estimated = this.files?.toLocaleString('en-US', { notation: 'compact', compactDisplay: 'long', maximumFractionDigits: 1 });

@@ -4,7 +4,7 @@ import { api, esc, friendlyTime, md } from "./view-helpers.js";
 import { ago } from "./number-format.js";
 
 const number = value => Number.isFinite(value) ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value) : "Measuring";
-const cores = value => value == null ? "Measuring" : number(value) + " cores";
+const cores = value => value == null ? "Measuring" : number(value) + (number(value) === "1" ? " core" : " cores");
 const memory = value => value == null ? "Measuring" : number(value / 1024 ** 3) + " GB";
 const percent = value => value == null ? "Unavailable" : number(value * 100) + "%";
 const time = value => new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -47,7 +47,7 @@ function nowPanel(reading, cpuPercent, loadOne, sleptToday) {
   };
   return `<dl class="totals machine-grid">${meter("Cores", reading.cores, reading.logicalCores, reading.allowed.cores, cores)}
     ${meter("Memory", reading.memory, reading.totalMemoryBytes, reading.allowed.memoryBytes, memory)}</dl>
-    ${current}<p class="hint">Your activity: ${reading.ownerActive ? "Active" : "Away"}.</p>`;
+    ${current}<p class="hint">${reading.ownerActive ? "Foreman uses the active CPU limit when the Mac reports input in the last five minutes or input timing is unavailable." : "The Mac reports no keyboard or pointer input for at least five minutes."}</p>`;
 }
 
 function activeCpuControl(share, reading) {
@@ -296,6 +296,11 @@ export function renderMachine({ environment = [], now, reading, running = [],
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
   const restarts = rows => `<ul class="rows">${rows.map(row =>
     `<li><time datetime="${esc(row.at)}">${esc(friendlyTime(row.at))}</time> ${esc(row.text)}</li>`).join("")}</ul>`;
+  if (Number.isFinite(reading?.at) && now - reading.at < 120000) {
+    alerts = alerts.map(alert => alert.id === "machine-reading"
+      ? { ...alert, firing: false, title: "Machine readings", value: `Latest reading ${ago(reading.at, now)}` }
+      : alert);
+  }
   const warnings = warningsPanel(alerts, now);
   const needsLook = alerts.some(a => a.firing || (a.trial && a.trial.endedAt == null && a.trial.days.length >= 3));
   const lastWarning = alerts.reduce((last, a) => Math.max(last, a.lastFiredAt ?? 0), 0);

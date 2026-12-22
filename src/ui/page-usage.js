@@ -47,7 +47,7 @@ function savedCard(data, cache) {
   const amount = dollars !== null ? figure(dollars, "money")
     : cacheActivity.length ? "List prices unavailable" : cantTell;
   const cacheHint = dollars !== null
-    ? "Estimates use known list prices for cache hits and five-minute writes, with Opus 5.5 rates for runs recorded as Opus. Older runs may lack write counts."
+    ? "This compares API list prices with and without caching. Subscription charges are unchanged. The estimate includes known five-minute write prices and uses Opus 5.5 prices for runs recorded as Opus. Older runs may lack write counts."
     : cacheActivity.length ? "Foreman has no list prices for the models with cache activity in this period."
     : "No cache hits or writes were recorded. Choose a longer period to see earlier work.";
   const activity = group => `${figure(group.offered)} offered, ${figure(group.opened)} opened`;
@@ -71,7 +71,7 @@ function savedCard(data, cache) {
       <dl class="totals usage-figures">
         <div><dt>Cached input tokens</dt><dd>${data.totals.input ? figure(cache.read) : cantTell}</dd></div>
         <div><dt>Share of input cached</dt><dd>${data.totals.input ? figure(cache.ratio, "percent") : cantTell}</dd></div>
-        <div><dt>Estimated net cache savings</dt><dd>${amount}</dd></div>
+        <div><dt>Estimated API cache price difference</dt><dd>${amount}</dd></div>
       </dl>
       <p class="hint">${cacheHint}</p>
       ${cache.read > 0 ? dayChart(data.days, true) : ""}
@@ -108,12 +108,12 @@ function usageReadings({ metrics, titles }) {
 }
 
 function timeChart(stages) {
-  const longest = stages.reduce((best, stage) => !best || stage.waiting_ms > best.waiting_ms ? stage : best, null);
+  const longest = stages.filter(stage => stage.name !== "Waiting to start").reduce((best, stage) => !best || stage.waiting_ms > best.waiting_ms ? stage : best, null);
   const max = Math.max(1, ...stages.map(stage => stage.working_ms + stage.waiting_ms));
   return `<section class="card stack"><h2>Where the time went</h2>${stages.length
-    ? `<p class="hint">${longest.waiting_ms ? `${esc(longest.name)} waited longest, at ${figure(longest.waiting_ms, "time")} across landed tasks.` : "No waiting time was recorded for these tasks."}</p>
+    ? `<p class="hint">${longest?.waiting_ms ? `${esc(longest.name)} waited longest, at ${figure(longest.waiting_ms, "time")} across landed tasks. Waiting to start is shown separately. Time parked in the backlog is excluded.` : "No stage waiting time was recorded."}</p>
       <ul class="usage-time-legend hint" aria-label="Stage time legend"><li>Working</li><li>Waiting</li></ul>
-      <ul class="ins-bars">${stages.map(stage => stageTimeBar(stage, max, esc, timeSplit)).join("")}</ul>`
+      <ul class="ins-bars">${stages.map(stage => stageTimeBar(stage, max, esc, ["You", "Waiting to start"].includes(stage.name) ? (_, wait) => `${figure(wait, "time")} waiting` : timeSplit)).join("")}</ul>`
     : '<p class="empty">No tasks landed in this period. Choose a longer period to see earlier work.</p>'}</section>`;
 }
 

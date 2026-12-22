@@ -49,7 +49,8 @@ export function duration(ms = 0) {
 }
 const measured = ({ working_ms, waiting_ms }) => `${duration(working_ms)} working, ${duration(waiting_ms)} waiting`;
 const ownerWait = stage => stage.waiting_ms == null ? "Waiting on you." : `Waiting on you for ${duration(stage.waiting_ms)}.`;
-const stageLabel = stage => stage.waiting_reason ? stage.label
+const landedShip = stage => stage.state === "done" && stage.landed_at;
+const stageLabel = stage => landedShip(stage) ? "Done" : stage.waiting_reason ? stage.label
   : stage.label.replace(/(^Done, took |, )(\d+) min( left)?$/, (_, prefix, minutes, suffix = "") =>
     prefix + duration(Number(minutes) * 60000) + suffix);
 const statusWords = {
@@ -98,11 +99,12 @@ export function taskHeading(task, breadcrumb, { esc, featureName, projectName, s
 }
 
 function stageTime(stage, actual = measured(stage)) {
+  if (landedShip(stage)) return "";
   if (stage.expected_ms == null || stage.state === "waiting on you") return `${actual}.`;
-  const expected = `Usually takes ${duration(stage.expected_ms)}`;
+  const expected = `Usually takes ${estimateDuration(stage.expected_ms)}`;
   const left = stage.expected_ms - (stage.working_ms || 0);
   return stage.state === "in progress" && !stage.waiting_reason && left > 0
-    ? `${actual}. About ${duration(left)} left.` : `${actual}. ${expected}.`;
+    ? `${actual}. ${left < 60000 ? "Under a minute" : "About " + duration(left)} left.` : `${actual}. ${expected}.`;
 }
 
 function stageLine(stage, status) {
@@ -131,10 +133,12 @@ function checkRow(check, esc) {
   </li>`;
 }
 
+const estimateDuration = ms => ms < 60000 ? "under a minute" : duration(ms);
+
 function checkTime(check) {
   const elapsed = check.duration_ms == null ? "" : duration(check.duration_ms);
-  const estimate = check.remaining_ms != null ? `about ${duration(check.remaining_ms)} left`
-    : check.expected_ms != null && ["next", "running"].includes(check.status) ? `usually ${duration(check.expected_ms)}` : "";
+  const estimate = check.remaining_ms != null ? `${check.remaining_ms < 60000 ? "under a minute" : "about " + duration(check.remaining_ms)} left`
+    : check.expected_ms != null && ["next", "running"].includes(check.status) ? `usually ${estimateDuration(check.expected_ms)}` : "";
   if (elapsed && check.status === "yours") return `waiting ${elapsed}`;
   if (elapsed && estimate) return `${elapsed} so far, ${estimate}`;
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
@@ -147,19 +151,19 @@ function runningHeader(task, stage, activity, live, controls, esc) {
   const who = agent ? agent[0].toUpperCase() + agent.slice(1) + (stage.holder.model ? ` (${stage.holder.model})` : "")
     : stage.holder === "you" ? "You" : "Foreman";
   const work = stage.working_ms || 0;
-  const elapsed = duration(work), usual = duration(stage.expected_ms);
-  const tick = stage.waiting_reason ? "" : ` data-tick="${esc(work)}" data-tick-of="${esc(stage.expected_ms || 0)}"`;
+  const elapsed = duration(work), usual = estimateDuration(stage.expected_ms);
+  const tick = stage.waiting_reason || !live || stage.timing_live === false ? "" : ` data-tick="${esc(work)}" data-tick-of="${esc(stage.expected_ms || 0)}"`;
   const timing = stage.expected_ms > 0
     ? `<span class="stage-bar ins-track" aria-hidden="true"><span style="width:${Math.min(100, work / stage.expected_ms * 100)}%"></span></span>
-       ${/^\d+ min$/.test(usual) ? elapsed.replace(/^(\d+) min$/, "$1") : elapsed} of about ${usual}`
-    : `${elapsed} so far`;
+       ${elapsed} working. Typical working time: ${usual}.`
+    : `${elapsed} working so far`;
   const fallback = stage.waiting_reason || "Getting started.";
   const batch = stage.name === "Ship" && task.batch_activity;
   const watchStyle = /<(?:button|a)\b[^>]* class="(?:primary|btn board-primary)"/.test(controls) ? "quiet" : "primary";
   return `<div class="head-row"><h2>${heading}</h2>${live ? `<button type="button" class="${watchStyle}" data-task-open="console-detail">Watch the agent</button>` : ""}</div>
     <p class="stage-live" role="status"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}${tryWaitLink(batch || activity || fallback)}</span></p>
     <div class="stage-timing sec-head hint"${tick} data-key="stage-timing-${esc(task.id)}">${timing}</div>
-    <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
+    <p class="hint">${esc(who)}.${stage.queue_ms > 0 ? ` Queue time: ${estimateDuration(stage.queue_ms)}.` : ""}</p>`;
 }
 
 export function stopDetails(task, stop, esc) {
@@ -218,7 +222,9 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         const holderLine = slim && stage.state === "waiting on you" ? ownerWait(stage)
           : `Held by ${holder}. ${stageTime(stage, slim && !stage.working_ms ? duration(stage.waiting_ms) + " waiting" : measured(stage))}`;
         const activeStop = present(stage) && stop;
-        const explanation = activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took ");
+        const landing = landedShip(stage)
+          ? `Landed ${friendlyTime(stage.landed_at)}${stage.landing_attempts > 1 ? ` in ${stage.landing_attempts} attempts` : ""}` : "";
+        const explanation = landing || (activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took "));
         const step = {
           key: "step", name: stage.name === "You" ? "Review the result" : stage.name,
           status: mergeWait(stage) ? "yours" : failed(stage) ? "failed" : ({
@@ -234,8 +240,8 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         }
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
           ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
-          ${showHolder && !activeStop ? `<p class="hint">${esc(holderLine)}</p>` : ""}
-          ${!(decisionTurn && activeStop) && (showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}${tryWaitLink(explanation)}</p>` : ""}
+          ${showHolder && !activeStop && !landing ? `<p class="hint">${esc(holderLine)}</p>` : ""}
+          ${!(decisionTurn && activeStop) && (landing || showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}${tryWaitLink(explanation)}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
           ${stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
@@ -260,7 +266,7 @@ export function releaseRail(progress, selected, reason, side, esc) {
   }));
   return stageRail({ stages, current_stage: progress.current_stage }, selected, {
     esc, reason, side, subject: "Release", showHolder: false, showExplanation: false,
-    labelFor: (stage, status) => `${progress.estimated && stage.name === progress.current_stage ? "About here, " : ""}${status}, usually about ${duration(stage.expected_ms)}`,
+    labelFor: (stage, status) => `${progress.estimated && stage.name === progress.current_stage ? "About here, " : ""}${status}, usually ${estimateDuration(stage.expected_ms)}`,
   });
 }
 

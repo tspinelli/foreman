@@ -10,10 +10,10 @@ export function releaseStepper(progress, running, output) {
     nextStart = start + expected_ms;
     let fill = "";
     let timing = "Time not recorded";
-    if (state === "not started") timing = `Usually about ${minutes(expected_ms)} min`;
+    if (state === "not started" && expected_ms > 0) timing = expected_ms < 60000 ? "Usually under a minute" : `Usually about ${minutes(expected_ms)} min`;
     else if (running && state === "in progress" && Number.isFinite(start)) {
       const elapsed = Date.now() - start;
-      timing = `${minutes(elapsed)} of about ${minutes(expected_ms)} min`;
+      timing = expected_ms > 0 ? `${minutes(elapsed)} min elapsed. Usually ${expected_ms < 60000 ? "under a minute" : `about ${minutes(expected_ms)} min`}.` : `${minutes(elapsed)} min elapsed`;
       if (expected_ms > 0) fill = ` style="--fill:${Math.max(0, Math.min(100, elapsed / expected_ms * 100))}%"`;
     } else if (duration_ms != null) timing = duration_ms < 60000 ? `Took ${Math.round(duration_ms / 1000)} s` : `Took ${minutes(duration_ms)} min`;
     return `<li${fill} title="${esc(step)}"><strong>${esc(name)}</strong> <span class="state tone-${tone}">${esc(state)}</span><div class="hint">${timing}</div></li>`;

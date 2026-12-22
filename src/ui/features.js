@@ -242,7 +242,7 @@ export function baseCutButton(page, warned, disabled, esc) {
   const build = page.data.next_build ? "build " + esc(page.data.next_build) : "the next build";
   const confirming = page.lead && page.confirmBase;
   const label = confirming ? `Cut from ${base} anyway` : `Cut ${build} from ${base}${warned && !page.lead ? " anyway" : ""}`;
-  return `<button class="${page.lead ? "quiet" : "primary"}" data-release-start="${warned ? "anyway" : ""}" ${disabled ? "disabled" : ""}>${label}</button>
+  return `<button class="${page.lead || page.data.waiting?.length === 0 ? "quiet" : "primary"}" data-release-start="${warned ? "anyway" : ""}" ${disabled ? "disabled" : ""}>${label}</button>
     ${confirming ? `<span class="hint" role="status">This cuts from ${base}, not from ${esc(page.lead.name)}.</span>` : ""}`;
 }
 

@@ -56,10 +56,10 @@ function projectRelease(href, release, count, error) {
   }));
   const running = runningStatus(release);
   return `<section class="card project-summary"><h2>Release</h2>
-    <p>${build ? `Build ${esc(build)}, ` : ""}${count} ${count === 1 ? "task" : "tasks"} ready to go out</p>
+    <p>${build ? `Build ${esc(build)}, ` : ""}${count ? `${count} ${count === 1 ? "task" : "tasks"} ready to go out` : "There is nothing new to send."}</p>
     ${compactStageRail(stages, esc)}
     <p class="hint${release?.state?.ok === false && !running ? " board-failed" : ""}">${error ? "Could not load build status. Open Release to try again." : !release ? "Loading build status…" : running ? "A build is running." : release.state?.ok === false ? "The last build failed. Open Release for details." : lastBuild ? `Build ${esc(lastBuild)} went out.` : "Open Release to review checks and notes."}</p>
-    <a class="btn board-primary" href="${href}${running ? "#" + running : ""}">${running ? "View release" : build ? `Cut build ${esc(build)}` : "Open Release"}</a></section>`;
+    <a class="btn${running || count ? " board-primary" : ""}" href="${href}${running ? "#" + running : ""}">${running ? "View release" : build && count ? `Cut build ${esc(build)}` : "Open Release"}</a></section>`;
 }
 
 function featureProgress(stories) {

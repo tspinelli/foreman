@@ -8,7 +8,8 @@ import { installMotion, quiet } from "./motion.js";
 import { installJump } from "./jump.js";
 import { decisionRows, toggleDecision, selectedAnswers } from "./decision-options.js";
 import { mergeReady } from "./stage-rail.js";
-import { snoozed } from "./needs-row.js";
+import { boardWaiting, snoozed } from "./needs-row.js";
+import { boardOwnerNotices } from "./notice-row.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planRiskActions, planApprovalActions } from "./page-plan-approval.js";
@@ -1637,7 +1638,7 @@ function updateNav() {
   document.getElementById("mac-status").textContent = boardMac(store.overview);
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
-  const n = store.overview.needs_you.filter(t => !snoozed(t)).length + (store.overview.waiting?.length || 0) + Number(store.overview.notices?.some(row => row.kind === "node-upgrade") ?? false);
+  const n = boardWaiting(store.overview).filter(t => !snoozed(t)).length + boardOwnerNotices(store.overview.task_notices || []).length;
   patch(nav, `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
     <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`);

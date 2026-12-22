@@ -65,9 +65,11 @@ function waitsForOwner(notice) {
   ].includes(notice.input.title);
 }
 
+export const boardOwnerNotices = notices => notices.filter(n => !n.task && !n.dismissed && !n.resolved && waitsForOwner(n));
+
 export function boardNotices(notices, now = Date.now(), models = []) {
   const open = notices.filter(n => !n.task && !n.dismissed && !n.resolved);
-  const waiting = open.filter(waitsForOwner);
+  const waiting = boardOwnerNotices(notices);
   const sleeping = open.filter(n => !waitsForOwner(n) && snoozed(n, now));
   const suggestions = open.filter(n => !waitsForOwner(n) && !snoozed(n, now));
   const groups = Map.groupBy(suggestions, n => {

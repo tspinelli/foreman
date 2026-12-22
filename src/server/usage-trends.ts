@@ -25,14 +25,17 @@ export function periodFigures(runs: Usage[], landings: Landing[], rework: Set<Us
     if (rework.has(run)) fixes += count;
     if (ids.has(run.task)) landed += count;
   }
-  const time = { working_ms: 0, waiting_ms: 0 };
-  for (const landing of landings) for (const stage of landing.stages) {
-    time.working_ms += stage.working_ms;
-    time.waiting_ms += stage.waiting_ms;
-  }
+  const times = landings.map(landing => landing.stages.reduce((total, stage) => ({
+    working_ms: total.working_ms + stage.working_ms,
+    waiting_ms: total.waiting_ms + stage.waiting_ms,
+  }), { working_ms: 0, waiting_ms: 0 }));
+  const median = (key: 'working_ms' | 'waiting_ms') => {
+    const values = times.map(time => time[key]).sort((a, b) => a - b);
+    return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
+  };
   return {
     new_tokens: total, tokens_per_landed: ids.size ? landed / ids.size : null, rework_share: total ? fixes / total : null,
-    average_time: ids.size ? { working_ms: time.working_ms / ids.size, waiting_ms: time.waiting_ms / ids.size } : null,
+    median_time: times.length ? { working_ms: median('working_ms'), waiting_ms: median('waiting_ms') } : null,
     cache: cacheByModel(runs),
   };
 }

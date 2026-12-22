@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ForemanStore } from '../src/core/store.ts';
 import type { Project, RunReceipt, Task, TaskEvent, Usage } from '../src/core/types.ts';
-import { estimates, stageHistory, stageSummary, taskStages, TaskStages } from '../src/server/task-stages.ts';
+import { completedStageTimes, estimates, stageHistory, stageSummary, taskStages, TaskStages } from '../src/server/task-stages.ts';
+import { periodFigures } from '../src/server/usage-trends.ts';
 import { usageHeadlines } from '../src/server/usage-summary.ts';
 import { watchAdmission } from '../src/worker/machine-jobs.ts';
 
@@ -259,7 +260,7 @@ test('usage figures share the token basis and aggregate stage working and waitin
     async id => [id === current.task.id ? currentRun : prior]);
   assert.equal(summary.previous.new_tokens, 100);
   assert.equal(summary.previous.rework_share, 1);
-  assert.deepEqual(summary.previous.average_time, summary.average_time);
+  assert.deepEqual(summary.previous.median_time, summary.median_time);
   assert.deepEqual(summary.series.map(day => [day.date, day.new_tokens, day.tokens_per_landed, day.rework_share]), [['1970-01-01', 250, 200, 0.2]]);
   assert.equal(summary.series[0].cache[0].tokens.cached, 40);
   assert.equal(summary.new_tokens, 250);
@@ -267,7 +268,46 @@ test('usage figures share the token basis and aggregate stage working and waitin
   assert.equal(summary.previous_tokens_per_landed, 100);
   assert.equal(summary.change, 1);
   assert.equal(summary.rework_share, 0.2);
-  assert.deepEqual(summary.average_time, { working_ms: 3 * minute, waiting_ms: 7 * minute });
+  assert.deepEqual(summary.median_time, { working_ms: 3 * minute, waiting_ms: 7 * minute });
   assert.deepEqual(summary.stages.map(stage => [stage.name, stage.working_ms / minute, stage.waiting_ms / minute]),
-    [['Plan', 0, 1], ['Build', 3, 1], ['Verify', 0, 0], ['You', 0, 4], ['Ship', 0, 1]]);
+    [['Waiting to start', 0, 1], ['Plan', 0, 0], ['Build', 3, 1], ['Verify', 0, 0], ['You', 0, 4], ['Ship', 0, 1]]);
+});
+
+test('usage excludes parked time, separates the queue and uses medians across landed tasks', () => {
+  const row: Task = { ...task, state: 'done', updated: at(110) };
+  const events = [
+    event(1, 'approved', { from: 'inbox', to: 'queued', action: 'approve-later' }),
+    event(100, 'released'), move(103, 'queued', 'running'), move(105, 'running', 'ready'),
+    move(107, 'ready', 'landing'), move(108, 'landing', 'stuck'), move(109, 'stuck', 'landing'),
+    event(110, 'done', { from: 'landing', to: 'done', action: 'landed' }),
+  ];
+  const stages = completedStageTimes(row, events, []);
+  assert.deepEqual(stages.slice(0, 3), [
+    { name: 'Waiting to start', working_ms: 0, waiting_ms: 4 * minute },
+    { name: 'Plan', working_ms: 0, waiting_ms: 0 },
+    { name: 'Build', working_ms: 0, waiting_ms: 2 * minute },
+  ]);
+  const view = taskStages(row, project, stageHistory(row, events, []));
+  assert.equal(view.stages.find(stage => stage.name === 'Plan')?.queue_ms, minute);
+  assert.equal(view.stages.find(stage => stage.name === 'Build')?.queue_ms, 3 * minute);
+  const quick = { ...row, lane: 'fast' } as const;
+  const quickView = taskStages(quick, project, stageHistory(quick, events, []));
+  assert.equal(quickView.stages.find(stage => stage.name === 'Build')?.queue_ms, 4 * minute);
+  const ship = view.stages.find(stage => stage.name === 'Ship');
+  assert.equal(ship?.landing_attempts, 2);
+  assert.equal(ship?.landed_at, at(110));
+  const landings = [1, 2, 100].map(n => ({ id: String(n), at: at(110),
+    stages: [{ name: 'Build', working_ms: n * minute, waiting_ms: n * 2 * minute }] }));
+  assert.deepEqual(periodFigures([], landings, new Set()).median_time, { working_ms: 2 * minute, waiting_ms: 4 * minute });
+});
+
+test('Ship counts batch attempts that fall back to individual landing', () => {
+  const row: Task = { ...task, state: 'done', updated: at(4) };
+  for (const retry of ['landing-batch-dropped', 'landing-batch-retry']) {
+    const events = [move(1, 'ready', 'landing'), event(2, retry),
+      event(4, 'done', { from: 'landing', to: 'done', action: 'landed' })];
+    const ship = taskStages(row, project, stageHistory(row, events, [])).stages.find(stage => stage.name === 'Ship');
+    assert.equal(ship?.landing_attempts, 2, retry);
+    assert.equal(ship?.landed_at, at(4));
+  }
 });

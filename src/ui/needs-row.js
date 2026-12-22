@@ -53,3 +53,9 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
       ${item.href ? "" : `<span>${esc(item.id)}</span>`}${timing}</div>
     <a class="btn" href="${href}" aria-label="${esc(action + " for " + item.title)}">${esc(action)}</a></li>`;
 }
+
+export function boardWaiting(o) {
+  const items = [...new Map([...o.needs_you, ...(o.waiting || [])].map(t => [t.id, t])).values()];
+  const ids = new Set(items.map(t => t.id));
+  return items.concat(o.running.filter(t => !ids.has(t.id) && (t.needs_you || t.stages?.some(stage => stage.current && stage.state === "waiting on you"))));
+}

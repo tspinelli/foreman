@@ -142,7 +142,7 @@ export const release = {
     const label = build ? "Build " + build : "Next build";
     const listed = baseLive ? baseLive.tasks.map(id => waiting.find(t => t.id === id) || { id, title: id }) : waiting;
     const list = listed.length ? recentRows(listed, t => `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}${t.title === t.id ? "" : " " + tnum(t.id)}</a>${t.jira_key ? `<span class="sub">${esc(t.jira_key)}</span>` : ""}</li>`, "rows", "release-more-tasks", 3)
-      : `<p class="empty">${baseLive ? "There are no base-branch tasks in this release." : "Accept a task to include it in the next build."}</p>`;
+      : `<p class="empty">${baseLive ? "There are no base-branch tasks in this release." : "There is nothing new to send. You can still cut a build."}</p>`;
     const failed = this.checks?.some(c => c.status === "fail");
     const warned = !failed && this.checks?.some(c => c.status === "warn");
     const unpushed = s?.ok && s.unpushed;

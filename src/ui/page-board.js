@@ -2,8 +2,8 @@ import { bindModelCards } from "./model-recommendation.js";
 import { boardNotices } from "./notice-row.js";
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, boardStopAdvice, paintNav, finishedRow, bind, go } from "./app.js";
-import { compactStageRail, mergeReady, stageText } from "./stage-rail.js";
-import { needsRow, snoozed } from "./needs-row.js";
+import { compactStageRail, stageText } from "./stage-rail.js";
+import { boardWaiting, needsRow, snoozed } from "./needs-row.js";
 import { api, esc, section, deepReviewLabel, tryWaitLink } from "./view-helpers.js";
 import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
@@ -221,12 +221,6 @@ export const home = {
     },
   };
 
-function boardWaiting(o) {
-  const items = [...o.needs_you, ...(o.waiting || [])];
-  const ids = new Set(items.map(t => t.id));
-  return items.concat(o.running.filter(t => !ids.has(t.id) && (t.needs_you || t.stages?.some(stage => stage.current && stage.state === "waiting on you"))));
-}
-
 const duration = ms => {
   const minutes = Math.max(0, Math.round(ms / 60000));
   if (minutes >= 1440) return plural(Math.floor(minutes / 1440), "day");
@@ -260,7 +254,6 @@ export function boardSections(o, { esc, pdot, projectName, activity, front }, no
     <div data-key="needs-project-${esc(id)}"><h3 class="needs-project">
       <a href="/p/${encodeURIComponent(id)}">${project(id)}</a> <span class="count">${items.length}</span>
     </h3>${rows(items, false)}</div>`).join("")}</div>` : rows(awake);
-  const stuck = awake.filter(t => t.state === "stuck" && !mergeReady(t)).length;
   const active = t => t?.stages?.find(stage => stage.current);
   const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
   const estimated = pending.length && pending.every(stages => stages.length && stages.every(stage => Number.isFinite(stage.remaining_ms ?? stage.expected_ms)));
@@ -273,7 +266,7 @@ export function boardSections(o, { esc, pdot, projectName, activity, front }, no
     const ahead = stage?.queue_ahead;
     const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
       : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
-    const elapsed = stage?.state === "in progress" && Number.isFinite(stage.working_ms) && !stage.waiting_reason
+    const elapsed = stage?.state === "in progress" && Number.isFinite(stage.working_ms) && stage.timing_live !== false && !stage.waiting_reason
       ? `<span class="hint" data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "";
     const actions = tryWaitLink(label) + (o.scheduler_waiting?.includes(t.id) ? `<button type="button" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}" ${front?.frontBusy ? "disabled" : ""}>Move to front</button>` : "");
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}"><span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)} ${id(t)}</span></span>
@@ -287,7 +280,7 @@ export function boardSections(o, { esc, pdot, projectName, activity, front }, no
         : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</div></section>
     ${notices.suggestions}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
-    <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><span class="n">${running.length} in motion</span><span class="n">${stuck} stuck</span>${running.length ? `<p class="hint">${clear}</p>` : ""}</div>
+    <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><span class="n">${running.length} in motion</span>${running.length ? `<p class="hint">${clear}</p>` : ""}</div>
       ${front?.frontError ? `<p id="board-front-status" class="inline-error" role="alert">${esc(front.frontError)} Try Move to front again.</p>`
         : o.scheduler_waiting?.length || front?.frontStatus ? `<p id="board-front-status" class="hint" role="status">${esc(front?.frontStatus || "Move a waiting task to the front. It starts when its resources are free.")}</p>` : ""}
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>`;

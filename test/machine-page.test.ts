@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cacheSizeWarningValue } from '../src/server/cache-health.ts';
 import { Alerts } from '../src/server/alerts.ts';
 import { foldMachineReadings } from '../src/worker/machine-readings.ts';
 import { historySummary } from '../src/server/machine-page.ts';
@@ -7,16 +8,30 @@ import { bindChart, chart, machine, renderMachine } from '../src/ui/page-machine
 import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
 import { fixture } from './server-fixture.ts';
 
+test('Machine cache-size warning displays measured MB and KB', () => {
+  const usage = { jobs: 0, server: 0, other: 0, total: 0 };
+  const reading = { at: 0, logicalCores: 1, totalMemoryBytes: 1024 ** 3, cores: usage, memory: usage,
+    ownerActive: true, allowed: { cores: 1, memoryBytes: 1024 ** 3 } };
+  for (const [bytes, expected] of [[46500000, '46.5 MB'], [46500, '46.5 KB']] as const) {
+    const value = cacheSizeWarningValue(bytes);
+    assert.equal(value, expected);
+    const html = renderMachine({ now: 0, reading, history: { points: [], waiting: [], changes: [] },
+      alerts: [{ id: 'cache-size', title: 'Cache size', measure: 'Limit 25 GB', value }] });
+    assert.ok(html.includes(`Limit 25 GB. ${expected}`));
+  }
+});
+
 test('Machine renders Mac readings, jobs and history', () => {
   const now = Date.UTC(2026, 10, 27, 12);
   const usage = { jobs: 2, server: 0.2, other: 1, total: 3.2 };
   const job = { id: 'job', task: 'guide-0001', kind: 'code', project: 'guide', at: now - 90000, cores: 2, bytes: 1024 ** 3 };
   const point = { at: now - 30000, used: 2, allowed: 5, server: 0.2, idle: false };
   const html = renderMachine({
-    now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, reading: { logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
-    cache: { files: 600000, processes: [{ name: 'fseventsd', cpu: 95, bytes: 3 * 1024 ** 3 }], warning: 'The cache needs attention.' },
+    now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
+    alerts: [{ id: "machine-reading", title: "Machine readings unavailable", value: "No reading yet", firing: true }],
+    cache: { bytes: 46500000, files: 600000, processes: [{ name: 'fseventsd', cpu: 95, bytes: 3 * 1024 ** 3 }], warning: 'The cache needs attention.' },
     prepared_pruning: [{ project: 'Field Guide', before: 4 * 1024 ** 3, after: 1024 ** 3, at: now }],
-    running: [job], waiting: [{ ...job, label: 'First job', waiting: true, front: true, reason: 'Waiting for resources.' },
+    running: [{ ...job, cores: 1 }], waiting: [{ ...job, label: 'First job', waiting: true, front: true, reason: 'Waiting for resources.' },
       { ...job, id: 'next', label: 'Next job', waiting: true, reason: 'Waiting for another job.' }],
     history: { from: now - 86400000, now, utilization: 0.4, waiting: [['Task slots are full.', 30000]],
       points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'test_files_at_once', before: 2, after: 3 }] },
@@ -25,6 +40,11 @@ test('Machine renders Mac readings, jobs and history', () => {
     file_sizes: [{ file: 'src/ui/styles.css', size: 92558, growth: 5000, suggest: true, can_tidy: true, findings: ["Line 10: 8 duplicate lines with src/ui/other.js at line 2."] }],
   });
 
+  assert.match(html, /Latest reading just now/);
+  assert.doesNotMatch(html, /Machine readings unavailable/);
+  assert.match(html, /Cache size is 46\.5 MB/);
+  assert.match(html, /1 core, 1 GB/);
+  assert.match(html, /input in the last five minutes/);
   assert.equal((html.match(/<line x1=/g) || []).length, 2);
   assert.ok(html.indexOf('<h2>Running') < html.indexOf('<h2>Waiting'));
   assert.match(html, /Largest source files[\s\S]*14 days[\s\S]*src\/ui\/styles\.css[\s\S]*\+5\D?000 bytes\.[\s\S]*1 scan findings[\s\S]*8 duplicate lines[\s\S]*Tidy this file/);

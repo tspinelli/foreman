@@ -12,7 +12,7 @@ import { confirmAction } from '../src/ui/confirm-dialog.js';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage, wireTeamChoice } from '../src/ui/page-research.js';
 import { projectTeamField } from '../src/ui/team.js';
-import { acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
+import { baseCutButton, acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import * as stopActionsModule from '../src/ui/stop-actions.js';
 const { retryNote, stopAdvice } = stopActionsModule;
 import { bindBacklog } from '../src/ui/backlog-rows.js';
@@ -30,11 +30,11 @@ import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
-import { needsRow, snoozed } from "../src/ui/needs-row.js";
+import { boardWaiting, needsRow, snoozed } from "../src/ui/needs-row.js";
 import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, tryWaitLink, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
-import { boardNotices } from '../src/ui/notice-row.js';
+import { boardNotices, boardOwnerNotices } from '../src/ui/notice-row.js';
 import { renderMachine } from '../src/ui/page-machine.js';
 import { testUpgrade, upgradeNotices } from '../src/ui/upgrade-notice.js';
 
@@ -184,7 +184,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
   const insights = {
     headlines: {
       new_tokens: 68.7e6, tokens_per_landed: 68.7e6, previous: { tokens_per_landed: 68.7e6 / 1.25 }, series: [{ new_tokens: 100 }], rework_share: 0.2,
-      average_time: { working_ms: 120250, waiting_ms: 10800000 },
+      median_time: { working_ms: 120250, waiting_ms: 10800000 },
       stages: [
         { name: 'Plan', working_ms: 250, waiting_ms: 0 },
         { name: 'Build', working_ms: 120000, waiting_ms: 10800000 },
@@ -230,15 +230,15 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.match(headlines, /New tokens<\/dt><dd>68\.7M/);
   assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
   assert.match(headlines, /Rework share<\/dt><dd>20%/);
-  assert.match(headlines, /Time per task<\/dt><dd>3\.03 h<\/dd>[\s\S]*?2 min working, 3 h waiting/);
-  assert.match(headlines, /Cache savings<\/dt><dd>\$7\.1/);
+  assert.match(headlines, /Working time per landed task<\/dt><dd>2 min<\/dd>[\s\S]*?Median waiting time: 3 h/);
+  assert.doesNotMatch(headlines, /\$7\.1/);
   assert.doesNotMatch(headlines, /role="img" aria-label="Daily values range from/);
   assert.match(headlines, /What these mean[\s\S]*?popover/);
   assert.match(headlines, /Busiest day: 2026-11-25, 68\.7M new tokens/);
   assert.match(headlines, /usage-axis[\s\S]*tabindex="0"[\s\S]*Wed/);
   assert.match(time, /<section class="card stack" id="usage-saved"><h2>Saved<\/h2>/);
   assert.match(time, /Share of input cached<\/dt><dd>2\.86%/);
-  assert.match(time, /Estimated net cache savings<\/dt><dd>\$7\.1/);
+  assert.match(time, /Estimated API cache price difference<\/dt><dd>\$7\.1/);
   assert.match(time, /Cached input by day<\/summary>[\s\S]*?2M cached input tokens/);
   assert.match(time, /Field Guide<\/th><td>5 offered, 3 opened<\/td><td>5 offered, 2 opened/);
   assert.match(time, /-3 file reads, \+1 search, -100 new tokens/);
@@ -265,12 +265,12 @@ test('Usage loads demo totals through the router and switches the token breakdow
   data.cache.push({ model: 'opus-5-5', tokens: { input: 0, cached: 0, written: 0 } });
   route.paint();
   const unpriced = html('usage-time');
-  assert.match(unpriced, /Estimated net cache savings<\/dt><dd>List prices unavailable/);
+  assert.match(unpriced, /Estimated API cache price difference<\/dt><dd>List prices unavailable/);
   assert.match(unpriced, /Foreman has no list prices for the models with cache activity in this period/);
   data.cache[0].tokens = { input: 70e6, cached: 0, written: 0 };
   data.days[0].c = 0;
   route.paint();
-  assert.match(html('usage-time'), /Estimated net cache savings<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
+  assert.match(html('usage-time'), /Estimated API cache price difference<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
 });
 
 test('task durations use minutes, hours and days', () => {
@@ -284,7 +284,7 @@ test('the running stage card shows one headline, a live line, one timing and qui
   const backlogControls = runInNewContext(source.slice(source.indexOf('function backlogWaits'), source.indexOf('let knownTasks')) + '; backlogControls', { esc: String });
   const empty = () => '';
   const stage = { name: 'Build', label: 'Build in progress', state: 'in progress', working_ms: 60000,
-    expected_ms: 180000, waiting_ms: 180000, holder: { agent: 'codex', model: 'gpt-6.2-sol' } };
+    expected_ms: 180000, queue_ms: 180000, waiting_ms: 180000, holder: { agent: 'codex', model: 'gpt-6.2-sol' } };
   const task = { id: 'trial-0001', current_stage: 'Build', state: 'running', stages: [stage] };
   const panel = (activity?: string, live = true, latest_activity?: string) => taskTop({ data: { task, latest_activity } }, {
     esc: String, md: empty, clock: empty, projectName: empty, stateWord: String, stateClass: empty, breadcrumb: '', featureControls: '', updateHint: '',
@@ -300,8 +300,8 @@ test('the running stage card shows one headline, a live line, one timing and qui
   const html = panel('Editing src/worker/ship.ts', true, saved);
   assert.deepEqual(html.match(/<h2>.*?<\/h2>/g), ['<h2>Building</h2>']);
   assert.match(html, /data-activity="trial-0001"[^>]*>Editing src\/worker\/ship.ts<\/span>/);
-  assert.match(html, /data-key="stage-timing-trial-0001">[\s\S]*?class="stage-bar[^"]*"[\s\S]*?1 of about 3 min/);
-  assert.match(html, /Codex \(gpt-6\.2-sol\)\. Waited 3 min for a free slot before starting\./);
+  assert.match(html, /data-key="stage-timing-trial-0001">[\s\S]*?class="stage-bar[^"]*"[\s\S]*?1 min working. Typical working time: 3 min./);
+  assert.match(html, /Codex \(gpt-6\.2-sol\)\. Queue time: 3 min\./);
   assert.doesNotMatch(html, /Held by|usually|left|so far|stage-checks/);
   assert.deepEqual([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]),
     ['Watch the agent', 'Add a note', 'Move to backlog', 'Cancel and clean up']);
@@ -317,7 +317,7 @@ test('the running stage card shows one headline, a live line, one timing and qui
   stage.waiting_ms = 29999;
   const elapsed = panel('');
   assert.match(elapsed, />Getting started\.<\/span>/);
-  assert.match(elapsed, />1 min so far<\/div>/);
+  assert.match(elapsed, />1 min working so far<\/div>/);
   assert.doesNotMatch(elapsed, /stage-bar|Waited|of about/);
   task.state = 'queued';
   const queued = panel('', false);
@@ -589,7 +589,8 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
 
   const running = rail('running', 'Build', 'Verify', {
     Build: { state: 'in progress', label: 'Building', expected_ms: 120000 },
-    Verify: { checks: [{ key: 'tests', name: 'Tests', status: 'running', duration_ms: 30000, remaining_ms: 60000 }] },
+    Verify: { checks: [{ key: 'tests', name: 'Tests', status: 'running', duration_ms: 30000, remaining_ms: 60000 },
+      { key: 'security', name: 'Security review', status: 'next', expected_ms: 23000 }] },
   });
   assert.equal((running.match(/data-task-stage=/g) || []).length, 5);
   assert.match(running, /class="stage-track stage-steps"/);
@@ -598,6 +599,8 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   assert.match(running, /<\/div>\s*<p class="stage-current hint">About 2 min left<\/p>/);
   assert.match(running, /data-task-stage="Verify"[\s\S]*?aria-pressed="true"/);
   assert.match(running, /data-check-status="running">Running[\s\S]*?Tests[\s\S]*?1 min so far, about 1 min left/);
+
+  assert.match(running, /Security review[\s\S]*?Usually under a minute/);
 
   const ready = rail('ready', 'You', null, {
     You: { state: 'waiting on you', holder: 'you', waiting_ms: 9 * 86400000, label: 'Waiting for your review.' },
@@ -634,6 +637,12 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?1 min working/);
   assert.match(landed, /<p class="stage-current hint">Done, took 1 min<\/p>/);
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?<p>Took 1 min\.<\/p>/);
+  const recovered = rail('done', 'Ship', null, {
+    Ship: { state: 'done', label: 'Done, took 31 min', working_ms: 31 * 60000,
+      landed_at: '2026-12-22T18:00:00Z', landing_attempts: 2 },
+  }).split('id="task-stage-ship-panel"')[1];
+  assert.match(recovered, /<p>Landed .* in 2 attempts\.<\/p>/);
+  assert.doesNotMatch(recovered, /Held by|Took 31 min/);
 });
 
 test('knowledge results group tasks first, render safe matches and disclose overflow', () => {
@@ -1072,7 +1081,7 @@ test('a saved update has its own board strip and adds nothing to either decision
     boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('export function boardSections')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
     'home.paint(); paintNav();',
   ].join('\n'), {
-    clearTimeout, snoozed, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}, { snooze: {} }], running: [], recent: [], projects: [] } },
+    clearTimeout, snoozed, boardWaiting, boardOwnerNotices, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{ id: 'a' }, { id: 'b', snooze: {} }], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : { querySelectorAll: () => [] }, querySelectorAll: () => [] }, location: { pathname: '/' },
     landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
     lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
@@ -1164,7 +1173,7 @@ test('board and project render statuses, actions and backlog from task summaries
   ].join('\n'), {
     stopAdvice,
     store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk, cli_updates }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    projectTabs, clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    projectTabs, clearTimeout, snoozed, boardWaiting, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
@@ -1186,7 +1195,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Press Try again with a note because the failed check needs a correction/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><div class="prose"><p>Tests failed\.<\/p>/);
-  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><span class="n">0 in motion<\/span><span class="n">2 stuck<\/span>/);
+  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><span class="n">0 in motion<\/span><\/div>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
   const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
@@ -1214,7 +1223,7 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('function boardWaiting')).replaceAll('export function', 'function') + '\nboardSections', { boardNotices, compactStageRail, deepReviewLabel, tryWaitLink, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
+  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { boardWaiting, boardNotices, compactStageRail, deepReviewLabel, tryWaitLink, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
 }
 
 test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
@@ -1280,10 +1289,13 @@ test('dismissing a board notice repaints at once', async () => {
   assert.match(handler, /this\.paint\(true\)/);
 });
 
-test('open suggestions add nothing to the Board number', async () => {
-  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
-  const boardWaiting = runInNewContext(source.slice(source.indexOf('function boardWaiting'), source.indexOf('const duration')) + '\nboardWaiting');
-  assert.equal(boardWaiting({ needs_you: [], running: [], task_notices: [boardNotice('n', 'Suggestion')] }).length, 0);
+test('open suggestions add nothing to the Board number', () => {
+  const suggestion = boardNotice('n', 'Suggestion');
+  const report = { ...boardNotice('r', 'Second opinion ready'), level: 'needs-you' };
+  assert.equal(boardOwnerNotices([suggestion, report]).length, 1);
+  assert.match(boardNotices([suggestion, report]).waiting, /Second opinion ready/);
+  const task = { id: 't' };
+  assert.equal(boardWaiting({ needs_you: [task], waiting: [task], running: [] }).length, 1);
 });
 
 test('board groups review follow-ups by their first linked task', () => {
@@ -1410,9 +1422,9 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   const [awake, group] = renderWait(now).split('<details class="adv" data-key="snoozed">');
   assert.doesNotMatch(awake, /Review sleeping/);
   assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*Snoozed until [^<\d]+\d{1,2}[^<\d:]+\d{1,2}:\d{2}(?: [^<\d:]+)?<\/span>[\s\S]*data-snooze="wake"/);
-  assert.match(group, /0 in motion<\/span><span class="n">0 stuck/);
+  assert.match(group, /0 in motion<\/span><\/div>/);
   assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*class="snooze-meta"><span>Waiting [^<]+<\/span><details class="adv snooze-control"><summary>Snooze<\/summary>[\s\S]*data-snooze="day"/);
-  assert.match(renderWait(now + 1000), /0 in motion<\/span><span class="n">1 stuck/);
+  assert.match(renderWait(now + 1000), /0 in motion<\/span><\/div>/);
   assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
   assert.doesNotMatch(renderWait(now + 1000), /class="needs-project"/);
 
@@ -3032,4 +3044,10 @@ test('prose lists keep their markers inside history rows', async () => {
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
   assert.match(css, /:is\(\.rows, \.log\) \.prose li \{ display: list-item; padding: 0; border: 0;/);
   assert.match(css, /\.log \.prose ul \{ list-style: disc;/);
+});
+
+test('Cut stays available as a secondary action when the release list is empty', () => {
+  const render = (waiting: object[]) => baseCutButton({ data: { waiting, next_build: 28, base: 'main' } }, false, false, String);
+  assert.match(render([]), /class="quiet" data-release-start=""\s*>Cut build 28 from main/);
+  assert.match(render([{}]), /class="primary" data-release-start=""\s*>Cut build 28 from main/);
 });
