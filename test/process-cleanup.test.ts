@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn, ChildProcess } from 'node:child_process';
+import childProcess, { spawn, ChildProcess, type ExecFileOptions } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import test, { type TestContext } from 'node:test';
 import type { ForemanStore } from '../src/core/store.ts';
 import type { Task } from '../src/core/types.ts';
@@ -134,13 +136,15 @@ test('a failed ps at launch or during Try it recovery does not end a live run', 
   }
 });
 
-for (const { mode, detached } of [
+const sweepCases: { mode: 'success' | 'failure' | 'timeout' | 'stop' | 'immediate'; detached: boolean; unreadableFolders?: boolean }[] = [
   ...(['success', 'failure', 'timeout', 'stop', 'immediate'] as const).map(mode => ({ mode, detached: true })),
+  { mode: 'success', detached: true, unreadableFolders: true },
   { mode: 'timeout', detached: false },
   { mode: 'stop', detached: false },
-] as const) {
+];
+for (const { mode, detached, unreadableFolders } of sweepCases) {
   const name = detached ? 'detached server is swept on ' : 'command group server outside the task copy is swept on ';
-  test(name + mode, { timeout: 20000 }, async t => {
+  const sweep = async (t: TestContext) => {
     const { copy, outside, records, store, onExit } = await fixture(t);
     const serverCwd = detached ? copy : outside;
     const marker = processProbes.marker;
@@ -151,6 +155,32 @@ for (const { mode, detached } of [
     const socket = createServer(), port = await bound(socket);
     await close(socket);
     const file = join(copy, 'ready'), pidFile = join(copy, 'pid');
+    if (unreadableFolders) {
+      // Model a listed candidate that exits before lsof. Stub execFile so this also runs against the base.
+      const rows = processProbes.rows, exitedPid = 2147483647;
+      const serverPid = async () => Number(await readFile(pidFile, 'utf8').catch(() => ''));
+      t.mock.method(processProbes, 'rows', async (pids?: number[]) => {
+        const listed = await rows(pids);
+        if (pids || !listed) return listed;
+        const pid = await serverPid();
+        const server = listed.find(row => row.pid === pid);
+        return server ? [...listed, { ...server, pid: exitedPid, parent: 1, group: exitedPid }] : listed;
+      });
+      const original = childProcess.execFile, execute = promisify(original);
+      const replacement = Object.assign(
+        (...args: Parameters<typeof original>) => original(...args),
+        { [promisify.custom]: async (command: string, args: string[], options: ExecFileOptions) => {
+          const pids = args[args.indexOf('-p') + 1]?.split(',');
+          if (command === '/usr/sbin/lsof' && args.includes('cwd') && pids?.includes(String(exitedPid))) {
+            throw Object.assign(new Error('No matching processes'), { code: 1, stdout: '' });
+          }
+          return execute(command, args, options);
+        } },
+      );
+      childProcess.execFile = replacement as unknown as typeof original;
+      syncBuiltinESMExports();
+      t.after(() => { childProcess.execFile = original; syncBuiltinESMExports(); });
+    }
     onExit.push(async () => {
       const pid = Number(await readFile(pidFile, 'utf8').catch(() => ''));
       if (pid && await processFolder(pid) === serverCwd) try { process.kill(pid, 'SIGKILL'); } catch {}
@@ -205,7 +235,18 @@ for (const { mode, detached } of [
     assert.ok(logs.some(line => line.includes(`(process ${pid})`) && (detached || line.startsWith('Foreman force-killed '))));
     assert.equal((await processRows([pid])).length, 0);
     await portFree(port);
-  });
+    if (unreadableFolders) {
+      const [record] = (await readdir(records)).filter(file => file.endsWith('.json'));
+      assert.ok(record, 'Incomplete capture must retain the ownership record');
+      const receipt = JSON.parse(await readFile(join(records, record), 'utf8'));
+      assert.ok(receipt.processes.some((row: { pid: number }) => row.pid === pid));
+    }
+  };
+  if (unreadableFolders) {
+    test('detached server is swept on success when candidate folders are unreadable', { timeout: 20000 }, sweep);
+  } else {
+    test(name + mode, { timeout: 20000 }, sweep);
+  }
 }
 
 for (const proof of ['marker', 'hold file', 'saved identity'] as const) {

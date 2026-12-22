@@ -72,12 +72,13 @@ async function folders(pids: number[]) {
   }
   return cwd;
 }
-export async function processFolder(pid: number) { return (await folders([pid])).get(pid); }
+export async function processFolder(pid: number) { return (await processProbes.folders([pid])).get(pid); }
 
 // Discard the command arguments and retain only the ownership marker.
 export const processProbes = {
   listeners: (port: number) => lsof('-iTCP:' + port, '-sTCP:LISTEN', '-Fp').then(pidFields),
   rows: readProcessRows,
+  folders,
   async marker(pid: number) {
     const args = ['-ww', '-p', String(pid), '-o', 'command='];
     const command = (await probe('/bin/ps', args))?.trimEnd();
@@ -100,7 +101,7 @@ async function readReceipt(folder: string, marker: string): Promise<Receipt | un
 async function stopOwned(rows: Process[], root: string, allowed: () => boolean | Promise<boolean> = () => true, refresh?: () => Promise<Process[] | undefined>) {
   const send = async (targets: Process[], signal: NodeJS.Signals) => {
     if (!targets.length || !await allowed()) return [];
-    const cwd = await folders(targets.map(row => row.pid));
+    const cwd = await processProbes.folders(targets.map(row => row.pid));
     const current = await processRows(targets.map(row => row.pid));
     return targets.filter(row => {
       if (!cwd.has(row.pid) || !inFolder(root, cwd.get(row.pid)!)) return false;
@@ -194,7 +195,7 @@ async function capture(folder: string, receipt: Receipt, atEnd: boolean, current
     const candidates = candidatesFor(rows, receipt).filter(row => !found.has(row.pid));
     const pids = candidates.map(row => row.pid);
     // Only the marker in the process's own environment proves ownership here.
-    const cwd = await folders(pids);
+    const cwd = await processProbes.folders(pids);
     if (pids.length && !cwd.size) { await save(); return; }
     await Promise.all(candidates.map(async row => {
       const path = cwd.get(row.pid);
@@ -234,10 +235,11 @@ async function finishCommand(folder: string, receipt: Receipt, options: Pick<Cle
     for (const line of groupLines) await options.log?.(line);
     if (atEnd.status === 'rejected') throw atEnd.reason;
     // Catch children that escaped the group while it was stopping.
-    const targets = !options.groupOnly && groupLines.length ? await escaped() ?? atEnd.value : atEnd.value;
-    if (targets) for (const line of await stopOwned(targets, receipt.root, undefined, escaped)) await options.log?.(line);
+    const captured = !options.groupOnly && groupLines.length ? await escaped() ?? atEnd.value : atEnd.value;
+    const targets = captured ?? rows.filter(row => !options.groupOnly && found.has(row.pid) && row.group !== group);
+    for (const line of await stopOwned(targets, receipt.root, undefined, escaped)) await options.log?.(line);
     if (groupResult.status === 'rejected') throw groupResult.reason;
-    listedAll = Boolean(targets) && (Boolean(listed) || !options.groupOnly);
+    listedAll = Boolean(captured) && (Boolean(listed) || !options.groupOnly);
   } finally {
     if (listedAll) await forgetIfGone(folder, receipt);
   }
