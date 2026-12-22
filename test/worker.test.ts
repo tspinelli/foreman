@@ -1671,6 +1671,36 @@ for (const mode of ['worktree only', 'cached packages', 'changed packages']) tes
   if (mode === 'changed packages') assert.equal(await readFile(installs, 'utf8'), 'install\ninstall\n');
 });
 
+test('scenario: an untracked type-check cache is removed before review', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), gates: {
+    types: 'echo cache > tsconfig.tsbuildinfo', types_strict: true,
+  } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.gates?.find((gate: Gate) => gate.key === 'review')?.status, 'passed');
+  assert.equal(existsSync(join(ready.worktree, 'tsconfig.tsbuildinfo')), false);
+  const events = await f.store.readEvents(ready.id);
+  const cleanup = events.filter(event => event.type === 'check-cleanup');
+  assert.equal(cleanup.length, 1);
+  assert.match(cleanup[0].text, /tsconfig\.tsbuildinfo/);
+});
+
+test('scenario: check cleanup preserves tracked files and previously ignored work', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'echo preserved > .fake-work');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), gates: {
+    types: 'test -f .fake-work && : > .gitignore && echo cache > tsconfig.tsbuildinfo', types_strict: true,
+  } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.start();
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /worktree changed before review/i);
+  assert.equal(await readFile(join(stuck.worktree, '.fake-work'), 'utf8'), 'preserved\n');
+  assert.equal(await readFile(join(stuck.worktree, '.gitignore'), 'utf8'), '');
+  assert.equal(existsSync(join(stuck.worktree, 'tsconfig.tsbuildinfo')), false);
+});
+
 test('scenario: a base that moves during checks is not re-checked before accept; landing merges it', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const remote = join(f.root, 'remote.git');

@@ -1,11 +1,12 @@
 import { dirname, join } from 'node:path';
+import { unlink } from 'node:fs/promises';
+import { safePath } from '../core/files.ts';
 import { arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
 import { choicesFromNote } from '../core/decision.ts';
 import type { Action, CodeResult, Gate, Project, ReviewGate, Task } from '../core/index.ts';
 import { ownerChecks, ownerCheckSteps } from '../core/owner-checks.ts';
 import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
-import { withholdsSharedFiles } from '../core/shared.ts';
 import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
 import { fastLaneExit, requiredGates } from './config.ts';
@@ -251,9 +252,9 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const gateHost = { ...host, buildCommand };
       const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
-      // Starting a review removes shared files that agents may not read.
-      const deferReview = firstReview && pending.some(g => g.key !== 'review' && g.key !== 'security') &&
-        (task.review_risk?.level === 'low' || await withholdsSharedFiles(project, task.worktree, task));
+      const hasChecks = pending.some(g => g.key !== 'review' && g.key !== 'security');
+      // Check commands can create files while review is measuring the worktree.
+      const deferReview = firstReview && hasChecks;
       if (deferReview) await host.store.activity(ctx.id, 'The review starts after the checks finish', true);
       const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || !deferReview && g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;
@@ -263,7 +264,27 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           await host.save(check, current => recordProofStep(current));
         return evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail);
       };
+      const root = task.worktree!;
+      const signal = ctx.controller.signal;
+      const untracked = ['ls-files', '--others', '--exclude-standard', '-z'];
+      // A check can change ignore rules, so include ignored paths in the snapshot.
+      const before = hasChecks ? new Set((await git(root, ['ls-files', '--others', '--cached', '-z'], signal)).split('\0')) : undefined;
       const results = parallel ? await verifyJobs(ctx, gates.map(gate => (check, fail) => run(gate, check, fail)), result => Boolean(result?.failure)) : [{ index: 0, value: await run(gates[0], ctx) }];
+      if (before) {
+        const removed: string[] = [];
+        try {
+          for (const file of (await git(root, untracked, signal)).split('\0')) {
+            if (!file || before.has(file) || file.endsWith('/') || file.includes('\uFFFD')) continue;
+            const parent = dirname(file);
+            if (parent !== '.') await safePath(root, parent);
+            await unlink(join(root, file));
+            removed.push(file);
+          }
+        } finally {
+          if (removed.length) await host.event(ctx.id, 'check-cleanup',
+            'Removed files created by checks: ' + removed.map(file => JSON.stringify(file)).join(', '), { files: removed });
+        }
+      }
       for (const result of results) if ('cancelled' in result) await host.gateSave(ctx, gates[result.index].key, { status: 'pending' });
       const screenshotCommit = parallel && (await host.task(ctx)).snapshot_update?.commit;
       for (const result of results) {
