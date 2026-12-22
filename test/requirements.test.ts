@@ -121,7 +121,7 @@ test('retry findings stay out of owner instructions and the reviewer can explain
   assert.match(checklist(task, true), /verdict "context"/);
   const answers = items.map((_, i) => i < 3 ? { id: i + 1, kind: 'visual', verdict: 'met', evidence: 'bar.png' }
     : { id: i + 1, kind: 'other', verdict: 'context', evidence: 'Explains the previous layout.' });
-  assert.deepEqual(checkRequirements(items, answers), { blocking: [], visual: [] });
+  assert.deepEqual(checkRequirements(items, answers), { blocking: [], visual: [], covering: [] });
   assert.equal(items[3].review?.verdict, 'context');
   answers[0] = { ...answers[3], id: 1 };
   answers[4].evidence = '';
@@ -188,4 +188,67 @@ test('foreman-0630 keeps every send-back request and leaves approval, acceptance
   const requests = feedback.split('\n').slice(1).filter(Boolean).map(line => line.replace(/^\d\. /, ''));
   assert.equal(requests.length, 5);
   assert.deepEqual(requests.filter(text => !active.includes(text)), []);
+});
+
+const checklistEvidence = async () => {
+  const [request, report] = (await readFile(new URL('fixtures/foreman-0647.txt', import.meta.url), 'utf8')).trim().split('\n\n');
+  const finding = report.replace(/^From foreman-0647: /, '');
+  const nightly = finding.match(/^Requirement #2 \((.*)\) is not met\.$/)![1];
+  return { request, finding, nightly };
+};
+
+test('foreman-0647 retires requirements owned by named sibling tasks across review rounds', async () => {
+  const { request, nightly } = await checklistEvidence();
+  const task = { id: 'foreman-0647', project: 'foreman', request, requirements: [
+    { text: nightly, note: 0 }, { text: 'Snooze for suggestions.', note: 0 },
+  ] } as Task;
+  const tasks = [
+    { id: 'foreman-0649', project: 'foreman', state: 'done' },
+    { id: 'foreman-0646', project: 'foreman', state: 'cancelled' },
+    { id: task.id, project: 'foreman' },
+    { id: 'foreman-0650', project: 'foreman' },
+    { id: 'example-0001', project: 'example' },
+  ];
+  const answer = (id: number, owner: string) => ({ id, kind: 'behaviour', verdict: 'other task', evidence: 'Owned by ' + owner, task: owner });
+  const options = { task: { ...task, plan: 'Also named: foreman-06500, foreman-0700, example-0001.' }, tasks };
+  for (const owner of ['foreman-0700', task.id, 'foreman-0650', 'example-0001']) {
+    const checks = checkRequirements(task.requirements!, [answer(1, owner), answer(2, owner)], options);
+    assert.equal(checks.blocking.length, 2);
+    assert.ok(checks.blocking.every(line => line.endsWith('needs a reviewer verdict with evidence.')));
+  }
+  assert.deepEqual(checkRequirements(task.requirements!, [answer(1, 'foreman-0649'), answer(2, 'foreman-0646')], options).blocking, []);
+  assert.deepEqual(checkRequirements(task.requirements!, [], options).blocking, []);
+  assert.deepEqual(task.requirements!.map(({ review }) => review?.verdict === 'other task' && review.task), ['foreman-0649', 'foreman-0646']);
+  assert.match(checklist(task, true), /\[belongs to foreman-0649\]/);
+  assert.match(checklist(task, false), /\[belongs to foreman-0646\]/);
+});
+
+test('foreman-0647 keeps the located Requirement #2 finding and suppresses only its checklist duplicate', async () => {
+  const { finding, nightly } = await checklistEvidence();
+  const items = ['Review follow-ups', nightly, 'A separate check in suite-check.ts', 'An unlocated check'].map(text => ({ text, note: 0 }));
+  const answers = items.map((_, i) => ({ id: i + 1, verdict: i ? 'not met' : 'met', kind: 'behaviour',
+    evidence: 'src/worker/suite-check.ts:88', test: 'nightly suite check' }));
+  const file = 'src/worker/suite-check.ts:88';
+  const { blocking: findings } = normalizeReview({ notes: [], blocking: [
+    { file, text: finding }, { file, text: 'Requirement 30 is not met.' }, { text: 'checklist item 4 is not met.' },
+  ] });
+  const { blocking, covering } = checkRequirements(items, answers, { findings });
+  assert.deepEqual(blocking, [
+    'Requirement #3 (A separate check in suite-check.ts) is not met.',
+    'Requirement #4 (An unlocated check) is not met.',
+  ]);
+  assert.deepEqual(covering, [findings[0]]);
+
+  // Exercise the review handoff with the same finding waived into notes.
+  const source = await readFile(new URL('../src/worker/reviews.ts', import.meta.url), 'utf8');
+  const start = source.indexOf("      if (gate === 'review' && task.requirements?.length && !reused) {");
+  const waived = [findings[0].id];
+  const classified = classify([findings[0]], [], new Map(), true, waived);
+  const task = { id: 'foreman-0647', project: 'foreman', requirements: items };
+  await runInNewContext('(async () => {\n' + source.slice(start, source.indexOf('\n      record.classified = classified;', start)) + '\n})()', {
+    gate: 'review', task, reused: false, review: { requirements: answers }, host: { store: { listTasks: async () => [] } },
+    classified, checkRequirements, normalizeReview, classify, open: [], lines: new Map(), waived, scope: undefined,
+  });
+  assert.equal(classified.notes[0]?.id, findings[0].id);
+  assert.deepEqual(classified.blocking.map(f => f.text), ['Requirement #2 (' + nightly + ') is not met.', ...blocking]);
 });

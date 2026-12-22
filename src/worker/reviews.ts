@@ -598,7 +598,9 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         classified.notes = classified.notes.filter(f => !confirmed.includes(f));
       }
       if (gate === 'review' && task.requirements?.length && !reused) {
-        const checks = checkRequirements(task.requirements, review.requirements);
+        const checks = checkRequirements(task.requirements, review.requirements, {
+          task, tasks: await host.store.listTasks(task.project), findings: classified.blocking,
+        });
         const findings = normalizeReview({ blocking: checks.blocking, notes: [] }).blocking;
         const scoped = classify(findings, open, lines, true, waived, scope?.block_only);
         classified.blocking.push(...scoped.blocking);

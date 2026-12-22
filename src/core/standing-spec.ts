@@ -93,6 +93,8 @@ export async function planSpec(store: ForemanStore, task: Task, value: any, snap
 type Change = { id: string; spec: NonNullable<Task['spec']>; requirements: Task['requirements'] };
 
 const withoutSource = (row: string) => row.replace(/ <!-- task: [^ ]+ -->$/, '');
+const isLandedRequirement = (item: Requirement) =>
+  !item.replacedBy && item.review?.verdict !== 'context' && item.review?.verdict !== 'other task';
 
 function fold(existing: string, { id, spec: { area, replacements }, requirements: items = [] }: Change) {
   if (!areaName.test(area) || area.length > 80) throw new Error('Invalid standing spec area.');
@@ -101,14 +103,14 @@ function fold(existing: string, { id, spec: { area, replacements }, requirements
   for (const [line, { before, criterion }] of Object.entries(replacements)) {
     let item = items.find(item => (item.source ?? item.text) === criterion);
     for (let i = 0; i < items.length && typeof item?.replacedBy === 'number'; i++) item = items[item.replacedBy - 1];
-    if (!item || item.replacedBy || item.review?.verdict === 'context' || !before) continue;
+    if (!item || !isLandedRequirement(item) || !before) continue;
     const cited = Number(line) - 1;
     const matches = (row: string) => withoutSource(row) === withoutSource(before);
     const index = rows[cited] && matches(rows[cited]) ? cited : rows.findIndex(matches);
     if (index !== -1) rows[index] = render(item.text);
   }
   for (const item of items) {
-    if (item.replacedBy || item.review?.verdict === 'context') continue;
+    if (!isLandedRequirement(item)) continue;
     const row = render(item.text);
     const index = rows.findIndex(old => withoutSource(old) === withoutSource(row));
     if (index < 0) rows.push(row);
@@ -207,7 +209,7 @@ async function replay(store: ForemanStore, project: string, classify: ClassifySp
   const numbers = new Map<Requirement, number>();
   for (const { task } of published) {
     for (const item of task.requirements) {
-      if (item.replacedBy || item.review?.verdict === 'context') continue;
+      if (!isLandedRequirement(item)) continue;
       const line = lines.length + 1;
       numbers.set(item, line);
       lines.push({ line, task: task.id, title: task.title, area: task.spec?.area, text: item.text });

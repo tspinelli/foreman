@@ -1,0 +1,3 @@
+For foreman-0647, the review checklist turned every numbered answer in the request's opening context paragraph into a requirement of this task. Items 2 (second-night red and clearing) and 5 (snooze for suggestions) are tracked as foreman-0649 and foreman-0646, and the task's own instruction and test list cover only the grouped review follow-ups.
+
+From foreman-0647: Requirement #2 (First nightly failure is a suggestion. It moves to Needs you (red) when the same tests fail a second night and clears when the run passes.) is not met.

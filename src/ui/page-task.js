@@ -396,7 +396,8 @@ export const task = {
       const requirements = t.requirements?.length ? `<details class="adv card" open><summary>Requirements (${t.requirements.length})</summary>
         <div class="prose"><ol>${t.requirements.map(({ text, replacedBy, review }) => {
           if (replacedBy) return `<li class="hint"><s>${esc(text)}</s> Replaced by ${replacedBy === "plan" ? "the revised plan" : "#" + esc(replacedBy)}</li>`;
-          const detail = review ? `<strong class="${review.verdict === "not met" ? "inline-error" : ""}">${esc(review.verdict)}</strong> ${md(review.evidence)}${review.test ? ` (Test: ${esc(review.test)})` : ""}` : "Not reviewed";
+          const detail = review?.verdict === "other task" ? `Belongs to <a href="/t/${esc(review.task)}">${esc(review.task)}</a>`
+            : review ? `<strong class="${review.verdict === "not met" ? "inline-error" : ""}">${esc(review.verdict)}</strong> ${md(review.evidence)}${review.test ? ` (Test: ${esc(review.test)})` : ""}` : "Not reviewed";
           return `<li>${esc(text)} <div class="hint prose">${detail}</div></li>`;
         }).join("")}</ol></div></details>` : "";
       const howTo = t.check_steps?.length ? section("How to test it yourself", null, checkInstructions(t)) : "";
