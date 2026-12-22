@@ -7,6 +7,10 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 import { isCodeTask } from './decision.ts';
 import { randomUUID } from 'node:crypto';
 
+export function hasWrittenPlan(task: Task): boolean {
+  return Boolean(task.plan?.trim() && !task.plan.startsWith('Quick change:'));
+}
+
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'package-replan': { running: 'planning', checking: 'planning', landing: 'planning' },
   quick: { inbox: 'queued' },
@@ -165,7 +169,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'package-replan' ? { package_fact: note!.trim(), lane: 'full', lane_source: task.lane === 'fast' ? 'auto' : task.lane_source ?? 'auto', package_plan_done: undefined,
       worker: undefined, gates: undefined, landing: undefined, decision: undefined, plan_auto_approved: undefined } : {}),
     ...(retryPackagePlan ? { landing: undefined } : {}),
-    ...(action === 'request-changes' || action === 'package-replan' && task.lane !== 'fast' && task.plan.trim() ? { replan: { outcome: task.outcome, size: task.size, files: task.files, plan: task.plan } } : {}),
+    ...((action === 'request-changes' || action === 'package-replan' && task.lane !== 'fast') && hasWrittenPlan(task) ? { replan: { outcome: task.outcome, size: task.size, files: task.files, plan: task.plan } } : {}),
     ...(['request-changes', 'start-planning'].includes(action) && task.lane === 'fast' ? { lane: 'full' as const, size: 'medium' as const, steps: ['plan', 'code', 'check'] as Task['steps'] } : {}),
     ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
     ...(['request-changes', 'change-plan', 'choose'].includes(action) ? { package_fact: undefined, package_plan_done: undefined } : {}),

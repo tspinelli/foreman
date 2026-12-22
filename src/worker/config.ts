@@ -180,18 +180,23 @@ export function resolveEffort(rule: ModelRule, project: Project, task: Task, ste
 
 export const testPath = (path: string) => /(?:^|\/)(?:test|__tests__)\//i.test(path) || /\.(?:test|spec)\./i.test(posix.basename(path));
 
+export function quickChangePathExit(project: Project, path: string): string | undefined {
+  const repoPath = posix.join(project.subdir || '.', path);
+  if (sensitivePath(project, path) || sensitivePath(project, repoPath)) return 'A sensitive file changed: ' + path;
+  const name = path.split('/').at(-1)!;
+  if (/lock/i.test(name) || /^(?:package\.json|npm-shrinkwrap\.json|Podfile|Gemfile|build\.gradle(?:\.kts)?|Cargo\.toml|pyproject\.toml|requirements(?:[.-].*)?|Pipfile|setup\.(?:py|cfg)|Package\.(?:swift|resolved)|go\.(?:mod|sum)|pom\.xml|composer\.json)$/i.test(name)) return 'A dependency file changed: ' + path;
+  if (project.build_gate?.enabled && isNative(repoPath, buildGatePatterns)) return 'A native build input changed: ' + path;
+  if (/(?:^|\/)(?:ios|android|[^/]+\.(?:xcodeproj|xcworkspace)|\.github\/workflows|\.circleci)(?:\/|$)/i.test(repoPath) || /^(?:.*\.(?:entitlements|xcconfig|pbxproj)|CMakeLists\.txt|(?:settings|build)\.gradle(?:\.kts)?|gradle\.properties|Info\.plist|app\.json|eas\.json|tsconfig(?:.*\.json)?|.*\.config\..*|Makefile|Dockerfile(?:\..*)?|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$/i.test(name)) return 'Native or build configuration changed: ' + path;
+  if (/release|migrat/i.test(repoPath)) return 'Release or migration code changed: ' + path;
+}
+
 export function fastLaneExit(project: Project, task: Task, stats: import('./git.ts').DiffStats): string | undefined {
   if (!stats.ok) return 'Foreman could not measure the change';
   if (stats.files.some(f => f.binary)) return 'A binary file changed';
   const paths = stats.files.flatMap(f => f.old_path ? [f.old_path, f.path] : [f.path]);
   for (const path of paths) {
-    const repoPath = posix.join(project.subdir || '.', path);
-    if (sensitivePath(project, path) || sensitivePath(project, repoPath)) return 'A sensitive file changed: ' + path;
-    const name = path.split('/').at(-1)!;
-    if (/lock/i.test(name) || /^(?:package\.json|npm-shrinkwrap\.json|Podfile|Gemfile|build\.gradle(?:\.kts)?|Cargo\.toml|pyproject\.toml|requirements(?:[.-].*)?|Pipfile|setup\.(?:py|cfg)|Package\.(?:swift|resolved)|go\.(?:mod|sum)|pom\.xml|composer\.json)$/i.test(name)) return 'A dependency file changed: ' + path;
-    if (project.build_gate?.enabled && isNative(repoPath, buildGatePatterns)) return 'A native build input changed: ' + path;
-    if (/(?:^|\/)(?:ios|android|[^/]+\.(?:xcodeproj|xcworkspace)|\.github\/workflows|\.circleci)(?:\/|$)/i.test(repoPath) || /^(?:.*\.(?:entitlements|xcconfig|pbxproj)|CMakeLists\.txt|(?:settings|build)\.gradle(?:\.kts)?|gradle\.properties|Info\.plist|app\.json|eas\.json|tsconfig(?:.*\.json)?|.*\.config\..*|Makefile|Dockerfile(?:\..*)?|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$/i.test(name)) return 'Native or build configuration changed: ' + path;
-    if (/release|migrat/i.test(repoPath)) return 'Release or migration code changed: ' + path;
+    const reason = quickChangePathExit(project, path);
+    if (reason) return reason;
   }
   if (task.test_weakening?.some(blocks)) return 'The change weakens tests';
   if (task.snapshot_update?.files?.length) return 'The reviewer must check each updated screenshot';

@@ -58,7 +58,8 @@ import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, ReadOnlyToolsUnavailable, type Pause } from './runner.ts';
-import { fixAgainStop, planAttempts, rootCauseFindings } from './fix-again.ts';
+import { hasWrittenPlan } from '../core/transitions.ts';
+import { directOwnerFix, fixAgainStop, ownerRevisionNeedsPlan, pendingOwnerRevision, planAttempts, rootCauseFindings } from './fix-again.ts';
 import { buildHold } from './build-hold.ts';
 import { buildStartBase, refreshNote, replanChanges } from './plan-freshness.ts';
 import { freshStart, landedDependencies, latestTaskBase, refreshDependencyBase, verifyCurrentBase } from './check-base.ts';
@@ -944,8 +945,14 @@ export class Worker {
     if (task.state === 'inbox') task = await this.#move(ctx, task.lane === 'fast' ? 'quick' : 'start-planning');
     const checkedBase = await buildStartBase(this.store, project, task);
     if (checkedBase === false) return;
-    if (task.state === 'queued' && !task.worker?.result && !task.worker?.landing_fix &&
-        (!task.plan.trim() || task.replan || planSentBack(await this.store.readEvents(ctx.id)))) task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'queued' && !task.worker?.result && !task.worker?.landing_fix) {
+      const events = await this.store.readEvents(ctx.id);
+      const revision = pendingOwnerRevision(events);
+      if ((!task.plan?.trim() || task.replan || planSentBack(events) || revision) &&
+          !(revision && directOwnerFix(project, events, revision)))
+        task = await this.#move(ctx, 'start-planning');
+      else if (revision && task.replan) task = await this.#save(ctx, current => ({ ...current, replan: undefined }));
+    }
     if (task.state === 'planning') {
       // Plan against the same clean worktree the coder will use, never the owner's own checkout
       // (which can hold uncommitted work the task branch won't have).
@@ -970,7 +977,8 @@ export class Worker {
             specs.set(answer, await planSpec(this.store, task, answer, ctx.specSnapshot));
         });
       const packageFact = task.package_plan_done ? undefined : task.package_fact;
-      const keepPlanApproval = Boolean(packageFact && (task.lane === 'full' && task.lane_source === 'owner' ||
+      const revision = (await this.store.readEvents(ctx.id)).findLast(event => event.data.action === 'request-changes' || event.data.action === 'approve' || event.data.action === 'approve-later');
+      const keepPlanApproval = (revision?.data.action === 'request-changes' && (!hasWrittenPlan(task) || ownerRevisionNeedsPlan(project, revision))) || Boolean(packageFact && (task.lane === 'full' && task.lane_source === 'owner' ||
         (await this.store.readEvents(ctx.id)).some(event => event.type === 'approved' && !event.data.auto)));
       let value = await plan([task.plan_problem && JSON.stringify(task.plan_problem),
         packageFact && packagePlanningNote(packageFact)].filter(Boolean).join('\n\n'));

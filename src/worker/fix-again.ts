@@ -1,4 +1,6 @@
-import type { ForemanStore, Task, TaskEvent } from '../core/index.ts';
+import type { ForemanStore, Project, Task, TaskEvent } from '../core/index.ts';
+import { dependencyRequest } from '../core/package-requests.ts';
+import { quickChangePathExit } from './config.ts';
 import { git } from './git.ts';
 import type { Context } from './index.ts';
 import type { MergeHost } from './landing.ts';
@@ -9,6 +11,26 @@ const requestedChanges = (event: TaskEvent) => event.data.action === 'request-ch
 
 export function isFixAgain(task: Task, events: TaskEvent[]) {
   return parentLink.test(task.request) || events.some(requestedChanges);
+}
+
+export function pendingOwnerRevision(events: TaskEvent[]) {
+  const event = events.findLast(event => requestedChanges(event) || event.data.to === 'planning');
+  return event && requestedChanges(event) ? event : undefined;
+}
+
+export function ownerRevisionNeedsPlan(project: Project, revision: TaskEvent) {
+  const note = String(revision.data.note ?? '');
+  const planRequest = /\b(?:full process|(?:give|write|make|draft|prepare|propose|revise|change|update|show|send|need|want|would like|request|ask for) (?:me )?(?:a |the |another )?(?:(?:new|detailed|full|written) )*plan|plan (?:it|this|the|first|before|(?:these|those) changes))\b/i;
+  const nativeWork = /\b(?:native (?:code|module|build|dependency|view|Swift|Kotlin)|(?:iOS|Android) (?:target|build|configuration|manifest)|Android activit(?:y|ies)|iOS (?:app )?extensions?|(?:Swift|Kotlin) (?:view|code|module))\b/i;
+  const paths = note.match(/[\w./-]+(?:\.[\w-]+|\/[\w.-]+)|\b(?:Makefile|Dockerfile)\b/g) ?? [];
+  return Boolean(dependencyRequest(note) ||
+    planRequest.test(note) || nativeWork.test(note) || paths.some(path => quickChangePathExit(project, path)));
+}
+
+export function directOwnerFix(project: Project, events: TaskEvent[], revision: TaskEvent) {
+  return Boolean(!project.fast_lane?.off && String(revision.data.note ?? '').trim()) &&
+    !events.some(event => event.type === 'approved' && !event.data.auto) &&
+    !ownerRevisionNeedsPlan(project, revision);
 }
 
 type Attempt = { label: string; title: string; changes: string; note: string };

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Task } from '../src/core/types.ts';
 import { Worker } from '../src/worker/index.ts';
+import { directOwnerFix, ownerRevisionNeedsPlan } from '../src/worker/fix-again.ts';
 import { fastLaneExit } from '../src/worker/config.ts';
 import { diffStats } from '../src/worker/git.ts';
 import { PROBLEM_KINDS, type PageProblem } from '../src/worker/page-problems.ts';
@@ -95,42 +96,73 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
           assert.equal(runs.some(r => r.step === 'security'), scenario === 'manifest');
         }
       }
-      if (scenario === 'ui' || scenario === 'full') {
+      if (scenario === 'ui' || scenario === 'full' || scenario === 'large') {
         const reopened = await store.transition(task.id, 'request-changes', 'Keep the update and add a comment.');
         assert.ok(reopened.ok);
         task = reopened.task;
         assert.equal(task.lane, 'full');
+        if (scenario === 'full') {
+          await waitForOwner();
+          assert.equal(task.state, 'plan-ready', task.needs_you_reason);
+          assert.match(task.plan, /## Root cause\npage\.css:1/);
+          const approved = await store.transition(task.id, 'approve');
+          assert.ok(approved.ok);
+          task = approved.task;
+        }
         await waitForOwner();
+        assert.equal(task.state, 'ready', task.needs_you_reason);
+        const file = scenario === 'ui' ? `${subdir}/page-example.js` : 'page.css';
+        assert.equal(git('-C', task.worktree!, 'diff', '--numstat', task.base!, 'HEAD'), `${scenario === 'large' ? 42 : 2}\t1\t${file}`);
+        if (scenario !== 'large') assert.deepEqual(task.change_size, { lines: 2, files: 1 });
+        const attempts = await store.readRuns(task.id);
+        assert.equal(attempts.filter(run => run.step === 'plan').length, scenario === 'full' ? 2 : 0);
+        const revised = attempts.filter(run => run.step === 'code').at(-1)!;
+        const { prompt } = await store.readRunFiles(task.id, revised.run);
+        assert.match(prompt, /Owner notes:\nKeep the update and add a comment\./);
         if (scenario === 'ui') {
+          const note = 'Please give me a plan for the missing comment.';
+          const planned = await store.transition(task.id, 'request-changes', note);
+          assert.ok(planned.ok);
+          task = planned.task;
+          await waitForOwner();
           assert.equal(task.state, 'stuck', task.needs_you_reason);
           assert.match(task.needs_you_reason, /^Fix again plan has no root cause/);
           assert.equal(task.plan, '');
           assert.equal((await store.transition(task.id, 'approve')).ok, false);
-          const attempts = await store.readRuns(task.id);
-          assert.deepEqual(attempts.map(r => r.step), ['code', 'plan']);
-          const { prompt } = await store.readRunFiles(task.id, attempts[1].run);
-          assert.ok(prompt.includes('Attempt: ' + task.id + ' attempt 1'));
-          assert.match(prompt, /page-example.js/);
-          assert.match(prompt, /Owner feedback: Keep the update and add a comment/);
+          const plannedRuns = await store.readRuns(task.id);
+          assert.deepEqual(plannedRuns.map(run => run.step).filter(step => step === 'code' || step === 'plan'), ['code', 'code', 'plan']);
+          const { prompt: planPrompt } = await store.readRunFiles(task.id, plannedRuns.at(-1)!.run);
+          assert.ok(planPrompt.includes('Attempt: ' + task.id + ' attempt 1'));
+          assert.match(planPrompt, /page-example.js/);
+          assert.ok(planPrompt.includes('Owner feedback: ' + note));
           const retry = await store.transition(task.id, 'retry', 'Check the missing comment.');
           assert.ok(retry.ok);
           task = retry.task;
           await waitForOwner();
+          assert.equal(task.state, 'plan-ready', task.needs_you_reason);
+          assert.match(task.plan, /## Root cause\npage-example\.js:1/);
+          assert.match(task.plan, /## Earlier attempts/);
         }
-        assert.equal(task.state, 'plan-ready', task.needs_you_reason);
-        assert.match(task.plan, /## Root cause/);
-        const approved = await store.transition(task.id, 'approve');
-        assert.ok(approved.ok);
-        task = approved.task;
-        await waitForOwner();
-        assert.equal(task.state, 'ready', task.needs_you_reason);
-        const file = scenario === 'ui' ? `${subdir}/page-example.js` : 'page.css';
-        assert.equal(git('-C', task.worktree!, 'diff', '--numstat', task.base!, 'HEAD'), `2\t1\t${file}`);
-        assert.deepEqual(task.change_size, { lines: 2, files: 1 });
       }
     } finally { await worker.stop(); }
   });
 }
+
+test('owner revision routing distinguishes manual approval and notes that require planning', async t => {
+  const { store } = await fixture(t);
+  const project = { ...await store.getProject('trial'), fast_lane: undefined };
+  const revision = (note: string) => ({
+    t: '', type: 'queued', text: '', data: { action: 'request-changes', from: 'ready', note },
+  });
+  const wording = revision('Change the login button label to Sign in');
+  assert.equal(directOwnerFix(project, [{ ...wording, type: 'queued', data: { action: 'plan-ready' } }], wording), true);
+  assert.equal(directOwnerFix(project, [{ ...wording, type: 'approved', data: { action: 'approve' } }], wording), false);
+  for (const note of [
+    'Please give me a plan', 'I want a detailed plan', 'Please plan these changes', 'I would like a plan',
+    'Add a native Swift view', 'Add a native Android activity', 'Add an iOS app extension',
+    'Change the Android manifest', 'Update package.json', 'Edit src/auth/session.ts',
+  ]) assert.equal(ownerRevisionNeedsPlan(project, revision(note)), true, note);
+});
 
 test('page checks read mapped routes from the task copy and use each demo’s own ids', async t => {
   const { pageFiles, pagePaths, ownScreenFiles, pageActions } = await import('../src/ui/routes.js');
