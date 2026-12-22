@@ -44,22 +44,15 @@ function waitCategory(reason: string) {
   if (/shared resources| is in use by /.test(reason)) return 3;
   if (reason.startsWith('Waiting for the release')) return 4;
   if (/slots? (?:are )?full/i.test(reason)) return 5;
+  if (/^Waiting: .*built and not yet landed/.test(reason)) return 7;
+  if (/^Waiting for .+'s tests to finish/.test(reason)) return 8;
   return 6;
-}
-
-function waitLabel(reason: string, category: number) {
-  if (category < 3) return ['for the Mac to calm down', 'for a shared file', 'for a preceding task'][category];
-  if (category === 3) return 'for shared resources';
-  if (category === 5) return 'for a free task slot';
-  if (reason.startsWith('saving ')) return 'for reserved resources';
-  if (reason.startsWith('Waiting for ')) return 'for ' + reason.slice(12).replace(/[.]$/, '');
-  return reason ? 'because ' + reason.replace(/[.]$/, '').replace(/^./, first => first.toLowerCase()) : 'for other reasons';
 }
 
 function minutePoint(at: number) {
   return { at, elapsed: 0, used: 0, server: 0, other: 0, allowed: 0, load: 0, loadTime: 0,
-    stop: at, waited: 0, labels: new Map<string, number>(), waits: [0, 0, 0, 0, 0, 0, 0], reasons: new Set<string>(),
-    tasks: new Map<string, string | null>(), hasTasks: false, groups: new Map<string, number>(), groupTime: 0 };
+    stop: at, waited: 0, labels: new Map<string, number>(), waits: [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    tasks: new Map<string, Set<string | null>>(), hasTasks: false, groups: new Map<string, number>(), groupTime: 0 };
 }
 
 export function historySummary(readings: ReturnType<typeof cachedMachineHistory>, now: number, width = minute) {
@@ -98,16 +91,15 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
       }
       for (const [reason, total] of reasons) {
         const category = waitCategory(reason);
-        const label = waitLabel(reason, category);
         const duration = total * ms / elapsed;
         point.waited += duration;
         point.waits[category] += duration;
-        point.labels.set(label, (point.labels.get(label) ?? 0) + duration);
-        point.reasons.add(reason);
+        point.labels.set(reason, (point.labels.get(reason) ?? 0) + duration);
       }
       point.hasTasks ||= sample.tasks !== undefined;
       for (const { id, reason } of sample.tasks ?? []) {
-        if (reason || !point.tasks.has(id)) point.tasks.set(id, reason);
+        if (!point.tasks.has(id)) point.tasks.set(id, new Set());
+        point.tasks.get(id)!.add(reason);
       }
       if (sample.processGroups) {
         const groupMs = ms * (sample.groupTime ?? elapsed) / elapsed;
@@ -135,8 +127,8 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
     points: points.map(p => ({
       at: p.at, elapsed: p.stop - p.at, used: p.used / p.elapsed, server: p.server / p.elapsed,
       other: p.other / p.elapsed, allowed: p.allowed / p.elapsed, load: p.loadTime ? p.load / p.loadTime : null,
-      waits: p.waits, waited: p.waited, labels: [...p.labels], reasons: [...p.reasons],
-      tasks: p.hasTasks ? Array.from(p.tasks, ([id, reason]) => ({ id, reason })) : undefined,
+      waits: p.waits, waited: p.waited, labels: Array.from(p.labels, ([reason, ms]) => [reason, ms, waitCategory(reason)] as const), reasons: [...p.labels.keys()],
+      tasks: p.hasTasks ? [...p.tasks].flatMap(([id, reasons]) => Array.from(reasons, reason => ({ id, reason }))) : undefined,
       groups: p.groupTime ? Object.fromEntries([...p.groups].sort((a, b) => b[1] - a[1]).slice(0, 5)
         .map(([name, sum]) => [name, { cores: sum / p.groupTime }])) : undefined,
     })),
@@ -154,8 +146,17 @@ export async function machinePage(store: ForemanStore) {
   ]);
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
+  const history = historySummary(cachedMachineHistory(store), now);
+  const ids = new Set(history.points.flatMap(point => point.tasks?.map(task => task.id) ?? []));
+  for (const point of history.points) for (const reason of point.reasons) {
+    if ([2, 8].includes(waitCategory(reason))) {
+      for (const id of reason.match(/\b[a-z][a-z0-9-]*-\d{4,}\b/gi) ?? []) ids.add(id);
+    }
+  }
+  const titles = Object.fromEntries(await Promise.all([...ids].map(async id =>
+    [id, await store.getTask(id).then(task => task.title, () => 'Unavailable task')] as const)));
   return { now, cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
-    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: { ...historySummary(cachedMachineHistory(store), now), overview: historySummary(cachedMachineHistory(store), now, 15 * minute).points },
+    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: { ...history, titles, overview: historySummary(cachedMachineHistory(store), now, 15 * minute).points },
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     file_sizes, projects: projects.map(({ id, name }) => ({ id, name })) };
 }

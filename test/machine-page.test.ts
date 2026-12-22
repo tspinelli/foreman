@@ -119,12 +119,56 @@ test('Machine chart bands and range summary distinguish scheduler wait messages'
   assert.deepEqual(history.points.map(p => p.waits.indexOf(60000)), [0, 1, 2, 3, 4]);
   const page = (range: number[]) => chart(history, 8, { range });
   const html = page([0, now]);
-  for (const token of ['pc-sage', 'pc-rose', 'pc-moss', 'pc-clay', 'pc-ochre']) {
+  for (const token of ['bad-line', 'pc-rose', 'pc-moss', 'pc-clay', 'pc-ochre']) {
     assert.ok(html.includes(`Z" fill="var(--${token})"`));
   }
   assert.match(html, /H[\d.]+ V[\d.]+H/);
-  assert.match(html, /Work waited 5 min: 1 min for the Mac to calm down, 1 min for a shared file, 1 min for a preceding task\./);
-  assert.match(page([90000, 120000]), /Work waited 30 sec: 30 sec for a shared file/);
+  assert.match(html, /Work waited 5 min: 1 min Mac was busy, 1 min Waited for files another task was changing, 1 min Waited for a preceding task\./);
+  assert.match(page([90000, 120000]), /Work waited 30 sec: 30 sec Waited for files another task was changing/);
+});
+
+function inspectWaits(tasks: { id: string, reason: string }[]) {
+  const usage = { jobs: 0, server: 1, other: 4, total: 5 };
+  const history = historySummary(tasks.map((task, i) => ({
+    at: i * 2000, logicalCores: 10, cores: usage, memory: usage, allowed: { cores: 5, memoryBytes: 0 },
+    pressure: 'normal' as const, freeDiskBytes: 0, ownerActive: true, tasks: [task], waiting: [task.reason],
+  })), 60000);
+  const detail = { innerHTML: '' };
+  const svg = { querySelector: () => ({ setAttribute() {} }) };
+  const figure = { querySelector: (selector: string) => selector === 'svg' ? svg : detail };
+  bindChart({ querySelector: () => figure }, { history: { ...history, titles: { a: 'Edit guide', b: 'Fix links' } } }, { at: 0 });
+  return detail.innerHTML;
+}
+
+test('Machine combines repeated calm Mac readings into one load range', () => {
+  const html = inspectWaits(Array.from({ length: 21 }, (_, i) => ({
+    id: 'a', reason: `Waiting for the Mac to calm down before starting tests (load ${20 + i / 5} on 10 cores).`,
+  })));
+  assert.match(html, /Mac was busy, load 20 to 24/);
+  assert.equal(html.match(/load /g)?.length, 1);
+  assert.doesNotMatch(html, /\.\.|calm down/);
+});
+
+test('Machine groups reserved resources across jobs and labels other waits', () => {
+  const html = inspectWaits([
+    'saving cores for a Try it or release job (5ecdfe34-5eb5-48d7-9155-9c578f66df9a)',
+    'saving cores for a Try it or release job (abcdef12-3456-4789-abcd-123456789abc)',
+    'Waiting for another landing on this branch.',
+    'Waiting for available resources.',
+    'Task slots are full.',
+  ].map(reason => ({ id: 'a', reason })));
+  assert.equal(html.match(/Other wait: reserved resources/g)?.length, 1);
+  assert.doesNotMatch(html, /5ecdfe34|abcdef12/);
+  const [visible, more] = html.split('<details class="adv"><summary>Show all</summary>');
+  assert.match(visible, /Task slots were full.*reserved resources.*Other wait: another landing on this branch/);
+  assert.match(more, /Other wait: available resources/);
+});
+
+test('Machine groups shared file waits with linked task titles', () => {
+  const html = inspectWaits(['a', 'b'].map(id => ({ id, reason: 'Waiting for c: both change README.md.' })));
+  assert.match(html, /2 tasks waited for files another task was changing: README.md/);
+  assert.equal(html.match(/README.md/g)?.length, 1);
+  assert.ok(html.includes('href="/t/a">Edit guide</a>') && html.includes('href="/t/b">Fix links</a>'));
 });
 
 test('Machine chart uses one-minute buckets only when zoomed under two hours', () => {
@@ -149,7 +193,7 @@ test('Machine chart inspects linked tasks and process groups and moves the guide
     waited: 60000, waitingOther: 180000, waits: [0,60000,0,0], reasons: [],
     tasks: [{ id: 'app-0001', reason: null }, { id: 'app-0002', reason: 'Waiting for app-0001: both change chart.js.' }],
     groups: { 'Owner apps': { cores: 3 } } };
-  const history = { from: 0, now: day, points: [point, { ...point, at: 60000 }] };
+  const history = { from: 0, now: day, titles: { 'app-0001': 'Chart', 'app-0002': 'Labels' }, points: [point, { ...point, at: 60000 }] };
   const state = { at: 0, range: undefined, hidden: new Set() };
   const detail = { innerHTML: '' };
   const svg: Record<string, Function> = { querySelector: () => ({ setAttribute() {} }), getBoundingClientRect: () => ({ left: 0, width: 100 }),
@@ -158,8 +202,8 @@ test('Machine chart inspects linked tasks and process groups and moves the guide
   const content = { querySelector: (selector: string) => selector === '.machine-chart' ? figure : svg };
   bindChart(content, { history }, state);
   svg.onpointerdown({ clientX: 0, pointerId: 1 });
-  for (const text of ['Foreman’s jobs 1 cores', 'Foreman itself 2 cores', 'Everything else 3 cores', 'Allowed share 4 cores',
-    'Load average 5', 'href="/t/app-0001">app-0001</a> running', 'href="/t/app-0002">app-0002</a> waiting: Waiting for',
+  for (const text of ['Foreman 3 cores', 'Everything else 3 cores', 'Allowed share 4 cores',
+    'Load average 5', 'href="/t/app-0001">Chart</a>', 'href="/t/app-0002">Labels</a>', 'chart.js',
     'Owner apps 3 cores']) assert.ok(detail.innerHTML.includes(text), text);
   svg.onkeydown({ key: 'ArrowRight', preventDefault() {} });
   assert.equal(state.at, day / 100);
