@@ -1,3 +1,4 @@
+import { bindModelCards } from "./model-recommendation.js";
 import { boardNotices } from "./notice-row.js";
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, boardStopAdvice, paintNav, finishedRow, bind, go } from "./app.js";
@@ -91,6 +92,10 @@ export const home = {
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         <details class="adv" data-key="recently-finished"><summary>Recently finished</summary>${o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
         ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
+      bindModelCards(host, api, async () => {
+        await loadOverview();
+        this.paint(true);
+      });
       bindLowRiskUndo(host, go);
       const landed = document.getElementById("landed-today");
       if (landed) landed.ontoggle = () => {
@@ -243,7 +248,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
       <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>${tryWaitLink(label)}
       ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
-  const notices = boardNotices(o.task_notices || [], now);
+  const notices = boardNotices(o.task_notices || [], now, o.model_recommendations);
   return `<h1>Board</h1>
     <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
       <div class="stack">${notices.waiting}

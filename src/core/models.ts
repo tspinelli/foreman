@@ -17,7 +17,12 @@ interface Cache {
   unseen: string[];
   known?: Partial<Record<Agent, Model[]>>;
   stale?: boolean;
+  staleProviders?: Agent[];
   enabled?: Agent[];
+}
+export interface ModelObserver {
+  detect(agent: Agent, models: Model[], known: Model[] | undefined): Promise<void>;
+  start(catalogs: Partial<Record<Agent, Model[]>>): void;
 }
 export interface ModelOptions { codex?: string; claude?: string }
 const agents: Agent[] = ['codex', 'claude'];
@@ -69,7 +74,10 @@ function claudeModels(output: string): Model[] {
 export class Models {
   private store: ForemanStore;
   private options: ModelOptions;
-  constructor(store: ForemanStore, options: ModelOptions = {}) { this.store = store; this.options = options; }
+  private observer?: ModelObserver;
+  constructor(store: ForemanStore, options: ModelOptions = {}, observer?: ModelObserver) {
+    this.store = store; this.options = options; this.observer = observer;
+  }
   private async read(): Promise<Cache> {
     try { return { checked: null, agents: {}, previous: {}, unseen: [], ...await this.store.readModelCache(parseModelCache, ({ cache }) => cache) }; }
     catch { return { checked: null, agents: {}, previous: {}, unseen: [] }; }
@@ -80,18 +88,21 @@ export class Models {
       const cache = await this.read();
       const settings = await this.store.readSettings();
       const enabled = agents.filter(agent => !settings.providers?.[agent]?.off);
-      if (refresh || enabled.join() !== (cache.enabled ?? agents).join() || !cache.checked || Date.now() - Date.parse(cache.checked) >= 86_400_000) {
+      if (refresh || enabled.join() !== (cache.enabled ?? agents).join() || (cache.stale && !cache.staleProviders) || !cache.checked || Date.now() - Date.parse(cache.checked) >= 86_400_000) {
         const results = await Promise.allSettled(enabled.map(async agent => {
           const executable = settings.worker?.executables?.[agent];
           return discoverModels(agent, this.options[agent] ?? executable?.command ?? agent,
             this.options[agent] ? [] : executable?.args ?? [], this.store.root);
         }));
-        cache.stale = results.some(result => result.status === 'rejected');
+        cache.staleProviders = enabled.filter((_, index) => results[index].status === 'rejected');
+        cache.stale = cache.staleProviders.length > 0;
         for (const [index, agent] of enabled.entries()) {
           const result = results[index];
           if (result.status !== 'fulfilled') continue;
           const previous = cache.agents[agent];
           const models = result.value.map(model => ({ ...model, isNew: previous !== undefined && !previous.some(old => old.id === model.id) }));
+          await this.observer?.detect(agent, models, previous === undefined ? undefined :
+            [...(cache.known?.[agent] ?? []), ...(cache.previous[agent] ?? []), ...previous]);
           cache.known ??= {};
           cache.known[agent] = [...new Map([...(cache.known[agent] ?? []), ...(cache.previous[agent] ?? []), ...(previous ?? []), ...models].map(m => [m.id, m])).values()];
           cache.previous[agent] = previous ?? [];
@@ -114,6 +125,8 @@ export class Models {
           return current;
         }));
       }
+      const fresh = enabled.filter(agent => cache.agents[agent] && !cache.staleProviders?.includes(agent));
+      this.observer?.start(Object.fromEntries(fresh.map(agent => [agent, cache.agents[agent]])));
       const list = (agent: Agent) => [{ id: '', name: `${agent === 'codex' ? 'Codex' : 'Claude'}'s own default`, about: '', isNew: false }, ...cache.agents[agent] ?? []];
       return { checked: cache.checked, agents: { codex: list('codex'), claude: list('claude') }, ...(cache.stale ? { stale: true } : {}) };
     });

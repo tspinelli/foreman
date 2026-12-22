@@ -1071,9 +1071,9 @@ test('a saved update has its own board strip and adds nothing to either decision
     clearTimeout, snoozed, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}, { snooze: {} }], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : { querySelectorAll: () => [] }, querySelectorAll: () => [] }, location: { pathname: '/' },
     landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
-    lowRiskBoard, bindLowRiskUndo, upgradeNotices, testUpgrade, go() {},
+    lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
-    paintMachineMeter() {},
+    paintMachineMeter() {}, api() {},
   });
   paint();
   assert.match(board, /<h1>Board<\/h1>/);
@@ -1162,7 +1162,7 @@ test('board and project render statuses, actions and backlog from task summaries
     store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk, cli_updates }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     projectTabs, clearTimeout, snoozed, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
-    lowRiskBoard, bindLowRiskUndo, upgradeNotices, testUpgrade, go() {},
+    lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event, location: { hash: '' },

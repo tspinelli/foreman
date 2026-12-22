@@ -76,6 +76,7 @@ import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck, pickFolder, repoInit, findFolder } from '../core/repositories.ts';
 import { createProxySecret, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
+import { ModelRecommendations } from './model-recommendations.ts';
 import { Models } from '../core/models.ts';
 import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
@@ -179,7 +180,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const trying = options.trying ?? new TryManager(store);
   const operator = new StuckOperator(store, trying);
   const loginItem = new LoginItem(options.loginItem);
-  const models = new Models(store, options.models);
+  let cliMaintenance = false, cliReserved = false, activeRequests = 0;
+  const modelResearchEnabled = options.workerEnabled === true && process.env.FOREMAN_WORKER !== 'off' && !process.env.NODE_TEST_CONTEXT;
+  const recommendations = new ModelRecommendations(store, modelResearchEnabled,
+    () => stream.refreshOverview(), () => !cliMaintenance && !cliReserved);
+  const models = new Models(store, options.models, recommendations);
   const selfUpdate = options.selfUpdate ?? new SelfUpdate(store, { enabled: false });
   async function idle(allowUpgradePauses = false, recoveringUpgrade = false) {
     if (trying.alive || releases.alive || !recoveringUpgrade && (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state) && !(allowUpgradePauses && task.worker?.pause?.kind === 'upgrade'))) return false;
@@ -187,7 +192,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   }
   const storage = async (id: string) => { const project = await store.getProject(id); return { ...await releases.storage(id), prepared: await preparationStorage(store, project), builds: await buildStorage(store, project) }; };
   let changingLoginItem = false, restartDraining = false;
-  let cliMaintenance = false, cliReserved = false, activeRequests = 0;
   const cliUpdates = new CliUpdates(store, {
     enabled: selfUpdate.enabled && !process.env.NODE_TEST_CONTEXT && resolve(store.root) === resolve(selfUpdate.root, 'data'),
     idle: async recovering => {
@@ -271,7 +275,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const { checked_at, items } = healthView;
     return { ...overview, ...staged, environment: problems(store, tasks), low_risk: lowRiskDigest(tasks, new Date(now)),
       scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false,
-      task_notices: await taskNotices(store),
+      task_notices: await taskNotices(store), model_recommendations: await recommendations.view(),
       notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
@@ -341,7 +345,15 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
-    if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
+    if (method === 'GET' && path === '/api/models') return send(res, {
+      ...await models.get(url.searchParams.get('refresh') === '1'), recommendations: await recommendations.view(),
+    });
+    if (method === 'POST' && path === '/api/models/recommendation') {
+      const input = await body(req);
+      await recommendations.action(input.id, input.action);
+      stream.refreshOverview();
+      return send(res, { ok: true });
+    }
     if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/group\/([\w-]+)(\/dismiss)?$/))) return send(res, await acceptNoticeGroup(store, match[1], !!match[2]));
     if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/([\w-]+)\/snooze$/))) return send(res, await snoozeNotice(store, match[1], (await body(req)).for));
     if (method === 'POST' && (match = path.match(/^\/api\/task-notices\/([\w-]+)(\/dismiss)?$/))) return send(res, await acceptNotice(store, match[1], !!match[2]));
@@ -1211,6 +1223,15 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   });
   const proxy = new ProxyListener(store, server, options);
   server.on('listening', () => { void proxy.refresh(); });
+  if (modelResearchEnabled) {
+    const checkModels = () => {
+      if (!cliMaintenance && !cliReserved) void Promise.all([models.get(), recommendations.wake()])
+        .catch(error => store.changes.emit('warning', String(error)));
+    };
+    const modelTimer = setInterval(checkModels, 60_000).unref();
+    server.on('listening', checkModels);
+    server.on('close', () => clearInterval(modelTimer));
+  }
   server.on('close', () => { nodeHealthCheck.stop(); proxy.close(); });
   if (!process.env.NODE_TEST_CONTEXT) server.on('listening', () => nodeHealthCheck.start());
   server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });

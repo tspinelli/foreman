@@ -12,7 +12,7 @@ import type { Agent, Independence, Effort, Gate, ModelRule, Project, RunReceipt,
 
 export const quickChangeLimits = { lines: 40, files: 3 };
 
-export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size'], category?: Category): ModelRule {
+export function modelRule(settings: Settings, project: Parameters<typeof storedTable>[0], step: Step, size?: Task['size'], category?: Category): ModelRule {
   return tableRule(storedTable(settings), storedTable(project), step, size, category);
 }
 
@@ -64,7 +64,7 @@ export function criticRule(settings: Settings, project: Project, size: Task['siz
 }
 
 /** Capacity retries and escalation should use the same alternate model selection. */
-export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule, category?: Category) {
+export function fallbackRule(settings: Settings, project: Parameters<typeof storedTable>[0], step: Step, size: Task['size'], from: ModelRule, category?: Category) {
   return tableFallback(storedTable(settings), storedTable(project), step, size, from, category);
 }
 

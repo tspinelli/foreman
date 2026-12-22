@@ -1272,7 +1272,7 @@ const views = {
   },
   settings: {
     async load() { this.fetch = this.unmount = null; const { settings } = await import("./page-settings.js"); if (current === this) await settings.load.call(this); },
-    async refresh() {}, paint() {},
+    async refresh() { await this.refreshModelCards?.(); }, paint() {},
   },
   projectChat: lazyPage(() => import("./page-project-chat.js").then(module => module.projectChat)),
   machine: lazyPage(() => import("./page-machine.js").then(module => ({ ...module.machine, patch }))),

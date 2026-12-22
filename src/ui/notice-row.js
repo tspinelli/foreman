@@ -1,3 +1,4 @@
+import { modelCards } from "./model-recommendation.js";
 import { esc, friendlyTime, md } from "./view-helpers.js";
 import { snoozed, snoozeControls } from "./needs-row.js";
 
@@ -64,7 +65,7 @@ function waitsForOwner(notice) {
   ].includes(notice.input.title);
 }
 
-export function boardNotices(notices, now = Date.now()) {
+export function boardNotices(notices, now = Date.now(), models = []) {
   const open = notices.filter(n => !n.task && !n.dismissed && !n.resolved);
   const waiting = open.filter(waitsForOwner);
   const sleeping = open.filter(n => !waitsForOwner(n) && snoozed(n, now));
@@ -77,10 +78,11 @@ export function boardNotices(notices, now = Date.now()) {
   const list = items => items.length ? `<ul class="rows">${items.join("")}</ul>` : "";
   return {
     waiting: list(waiting.map(n => noticeRow(n))),
-    suggestions: notices.length ? `<details class="adv card" data-key="board-suggestions">
-      <summary>Suggestions from Foreman${suggestions.length ? ` <span class="hint">${suggestions.length}</span>` : ""}</summary>
-      <p class="hint">Nothing starts until you add it and start it.</p>
-      ${!suggestions.length ? '<p class="empty">No open suggestions.</p>' : ""}
+    suggestions: notices.length || models.length ? `<details class="adv card" data-key="board-suggestions">
+      <summary>Suggestions from Foreman${suggestions.length + models.length ? ` <span class="hint">${suggestions.length + models.length}</span>` : ""}</summary>
+      ${suggestions.length ? '<p class="hint">Suggested tasks wait for you to add and start them.</p>' : ""}
+      ${modelCards(models)}
+      ${!suggestions.length && !models.length ? '<p class="empty">No open suggestions.</p>' : ""}
       ${list([...groups].map(([key, items]) => typeof key === "string" && items.length > 1
         ? `<li><details class="adv" data-key="notice-review-${esc(key)}"><summary>${items.length} small follow-ups from the review of ${esc(JSON.parse(key)[1])}</summary>${list(items.map(n => noticeRow(n)))}</details>
           <div class="sub"><div class="actions flush"><button type="button" class="primary" data-create-notice="group/${esc(items[0].id)}">Add all ${items.length} to the backlog as one task</button>

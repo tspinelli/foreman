@@ -1,3 +1,4 @@
+import { bindModelCards, modelCards } from "./model-recommendation.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { view, current, projectName, setupModule, loadOverview, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, routingRows } from "./app.js";
 import { api, esc, folderPath, when, numberOptions, testFileLimits, timeOptions } from "./view-helpers.js";
@@ -140,6 +141,7 @@ function panel(id, body) {
 
 export const settings = {
   async load() {
+    this.refreshModelCards = null;
     document.title = "Settings — Foreman";
     view.innerHTML = '<div class="page-head"><h1>Settings</h1></div><p class="empty">Loading…</p>';
     const [d, providers, machine, models] = await Promise.all([
@@ -189,8 +191,9 @@ export const settings = {
           ${settingRow("terminal-app", "Terminal app", "Open in Terminal uses this app in the task’s folder.", select("terminal-app", (d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")))}
           <div id="settings-login"></div>
         </div>`)}
-        ${panel("agents", `<section class="card form" id="providers"><h3>AI providers</h3><div id="provider-rows" class="form">${providerRows(this.providers, d.ceilings)}</div>
-          <div class="actions"><button type="button" id="models-refresh">Check for new models</button><span class="hint" id="model-list-status" role="status"></span></div></section>
+        ${panel("agents", `<p class="hint" id="model-list-status" role="status"></p><div id="model-recommendations"></div>
+          <section class="card form" id="providers"><h3>AI providers</h3><div id="provider-rows" class="form">${providerRows(this.providers, d.ceilings)}</div>
+          <div class="actions"><button type="button" id="models-refresh">Check for new models</button></div></section>
           <section class="card form" id="global-model-table"></section>
           <section class="card form"><h3>Deep review limits</h3>
             <p class="hint">These limits apply to research tasks started with Deep review in every project.</p>
@@ -433,11 +436,26 @@ export const settings = {
       },
     });
     const listStatus = models => models ? `Checked ${when(models.checked)}${models.stale ? ". The CLI is unavailable, so Foreman is showing its last list." : "."}` : "No model list is available. Check again to refresh it.";
+    const renderModelCards = () => {
+      const root = el("model-recommendations");
+      root.innerHTML = modelCards(this.models?.recommendations);
+      bindModelCards(root, api, this.refreshModelCards);
+    };
+    this.refreshModelCards = async () => {
+      const models = await api("/api/models").catch(() => null);
+      if (!models || !el("model-recommendations")) return;
+      const changed = JSON.stringify(models.recommendations) !== JSON.stringify(this.models?.recommendations);
+      this.models = models;
+      el("model-list-status").textContent = listStatus(models);
+      if (changed) renderModelCards();
+    };
+    renderModelCards();
     el("model-list-status").textContent = listStatus(this.models);
     action("models-refresh", async () => {
       const models = await api("/api/models?refresh=1");
       for (const agent of ["claude", "codex"]) if (models.agents?.[agent]?.some(m => m.id)) MODELS[agent] = models.agents[agent];
       this.models = models;
+      renderModelCards();
       table.render({ catalog: models.agents });
       const data = await api("/api/settings");
       for (const agent of ["codex", "claude"]) {

@@ -448,19 +448,21 @@ export async function probeGitEnvironment(folder: string, exists: (file: string)
 
 async function executeAgent(options: {
   costStore?: Job['store']; costProject?: string | null;
-  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; noTools?: boolean; web?: boolean; research?: boolean; probes?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
+  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; noTools?: boolean; webOnly?: boolean; web?: boolean; research?: boolean; probes?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
   lightKind?: LightKind; label?: string; admitWaitMs?: number; onAdmitted?: () => void; slot?: BuildRelease; onWait?: (reason: string) => Promise<void>; background?: boolean;
   prompt: string; transcript: string; signal: AbortSignal;
-  gitHistoryRetry?: boolean; onRestrictedPrompt?: (prompt: string) => Promise<void>;
+  codexOutsideRepo?: boolean; gitHistoryRetry?: boolean; onRestrictedPrompt?: (prompt: string) => Promise<void>;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
   gitDir?: string; codexResumable?: boolean; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
   taskReadOnly?: boolean; alsoRead?: AlsoRead[]; probeReadOnly?: string[];
 }): Promise<{ parser: EventParser; exit: number }> {
-  if (options.noTools && (!options.readonly || options.web || options.probes || options.taskReadOnly || options.gitDir ||
-      options.project || options.worktree || options.alsoRead?.length || options.readDirectories?.length || options.sessionId))
-    throw new Error('Tool-free runs require an isolated, read-only session.');
+  const noFiles = options.noTools || options.webOnly;
+  if (noFiles && (!options.readonly || Boolean(options.web) !== Boolean(options.webOnly) || options.noTools && options.webOnly ||
+      options.probes || options.taskReadOnly || options.gitDir || options.project || options.worktree ||
+      options.alsoRead?.length || options.readDirectories?.length || options.sessionId))
+    throw new Error(options.webOnly ? 'Web-only runs require an isolated, read-only session.' : 'Tool-free runs require an isolated, read-only session.');
   const research = options.research || options.readonly;
   const probes = Boolean(options.probes && options.research && options.readonly && options.worktree);
   const taskReadOnly = options.agent === 'codex' && options.readonly && options.taskReadOnly;
@@ -560,7 +562,7 @@ async function executeAgent(options: {
     args: [fileURLToPath(new URL('./research-git.ts', import.meta.url)), JSON.stringify(withheld), reportWorktree ?? '',
       JSON.stringify(Object.fromEntries(alsoRead.map(({ id, repo, withheld }) => [id, { repo, withheld }]))), options.gitDir ?? ''],
   } : undefined;
-  const claudeTools = options.noTools ? '' : options.readonly ? 'Read,Glob,Grep' + (probes ? ',Bash' : '') + (research && web ? ',WebSearch,WebFetch' : '') : 'Read,Glob,Grep,Edit,Write,Bash';
+  const claudeTools = options.webOnly ? 'WebSearch,WebFetch' : options.noTools ? '' : options.readonly ? 'Read,Glob,Grep' + (probes ? ',Bash' : '') + (research && web ? ',WebSearch,WebFetch' : '') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcp = reportGit || reference.sqlite;
   const researchRoots = [options.worktree ?? options.cwd, ...readDirectories, ...reference.roots];
   const fileArgs = [fileURLToPath(new URL('./research-files.ts', import.meta.url)),
@@ -607,12 +609,13 @@ async function executeAgent(options: {
     '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig,
     '--settings', JSON.stringify(claudeSettings), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec',
+      ...(options.codexOutsideRepo ? ['--skip-git-repo-check'] : []),
       ...(options.noTools || readOnlyShell || probes || options.research && options.web === false ? ['-c', 'web_search="disabled"']
         : research && options.readonly && web ? ['-c', 'web_search="live"'] : []),
       '--json', ...(options.codexResumable ? [] : ['--ephemeral']), '--ignore-user-config', '--disable', 'plugins',
-      ...(!shell && !options.noTools ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+      ...(!shell && !noFiles ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && !shell && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
-  if (!options.noTools && options.agent === 'codex' && (research || alsoRead.length)) {
+  if (!noFiles && options.agent === 'codex' && (research || alsoRead.length)) {
     if (taskReadOnly) args.push('-c', 'mcp_servers.research_files.required=true');
     if (taskReadOnly && !shell) {
       prompt += '\n\nStart by calling research_files.list_files to inspect the task copy. Use research_files.read_file and research_files.search_files for source files.';
@@ -681,7 +684,7 @@ async function executeAgent(options: {
     args.push('--strict-config', '-c', 'default_permissions="foreman"', ...(probes || readOnlyShell ? [] : ['-c', 'permissions.foreman.extends=":workspace"']),
       '-c', `permissions.foreman.filesystem={${entries.join(',')}}`);
   }
-  if (options.noTools && options.agent === 'codex') args.push('--strict-config', '--disable', 'multi_agent', '--disable', 'apps', '-c', 'tools.view_image=false',
+  if (noFiles && options.agent === 'codex') args.push('--strict-config', '--disable', 'multi_agent', '--disable', 'apps', '-c', 'tools.view_image=false',
     '-c', 'default_permissions="foreman"', '-c', 'permissions.foreman.filesystem={":root"="deny"}');
   if (options.agent === 'codex') args.push(...(options.sessionId ? ['resume', options.sessionId] : []), '-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
@@ -735,7 +738,7 @@ async function executeAgent(options: {
   const executable = agentNode ? helperNode : command ?? options.agent;
   parser.supplied = [executable, helperNode, ...(reference.sqlite ? [reference.sqlite.command] : [])];
   try {
-    const files = !options.noTools && options.agent === 'codex' && (research || alsoRead.length) ? { command: helperNode, args: fileArgs } : claudeFiles;
+    const files = !noFiles && options.agent === 'codex' && (research || alsoRead.length) ? { command: helperNode, args: fileArgs } : claudeFiles;
     await preflight(options.cwd, undefined, [reportGit, files, reference.sqlite]);
     result = await runProcess(executable, [...options.executable?.args ?? [], ...args], {
       job: agentJob(options), sweepGroup: probes, env: probeGit ? { ...subscriptionEnvironment(), ...await probeGitEnvironment(probeGit) } : undefined,

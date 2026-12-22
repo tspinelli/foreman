@@ -105,7 +105,7 @@ export async function routingState(store: ForemanStore, settings: Settings, pref
   return state;
 }
 
-export function usableRule(settings: Settings, project: Project, step: Step, size: Task['size'], rule: ModelRule, state: ProviderState, now = Date.now(), graceMs = grace): { use: ModelRule; why?: string } | { wait: number; why: string } | { none: true; why: string } {
+export function usableRule(settings: Settings, project: Pick<Project, 'model_rules' | 'model_rules_small' | 'model_rules_by_category'>, step: Step, size: Task['size'], rule: ModelRule, state: ProviderState, now = Date.now(), graceMs = grace): { use: ModelRule; why?: string } | { wait: number; why: string } | { none: true; why: string } {
   const first = state[rule.agent];
   if (!first.problem && !first.atCapacity) return { use: rule };
   // Apply per-step recommendations here when foreman-0166 makes them available.
@@ -117,8 +117,8 @@ export function usableRule(settings: Settings, project: Project, step: Step, siz
   return { use: alternate, why: first.why };
 }
 
-export async function oneShotRule(store: ForemanStore, settings: Settings, project: Project, step: Step, size?: Task['size']) {
-  const preferred = modelRule(settings, project, step, size);
+export async function oneShotRule(store: ForemanStore, settings: Settings, project: Pick<Project, 'model_rules' | 'model_rules_small' | 'model_rules_by_category'>, step: Step, size?: Task['size']) {
+  const preferred = modelRule(settings, project, step, size, step === 'research' ? 'research' : undefined);
   const choice = usableRule(settings, project, step, size ?? 'medium', preferred, await routingState(store, settings, preferred), Infinity);
   if ('use' in choice) return choice.use;
   throw new ForemanError(choice.why, 503, 'PROVIDERS_UNAVAILABLE');
