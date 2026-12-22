@@ -883,6 +883,16 @@ export class ForemanStore {
         await this.#appendEvent(id, event);
         return { ok: true, task, event };
       }
+      const selected = action === 'choose' ? input.answers : undefined;
+      if (selected !== undefined) {
+        const decision = task.decision;
+        if (task.state !== 'decision' || !decision?.multi || decision.gate ||
+            !Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
+            !selected.every(answer => decision.choices.some(c => c.action !== 'none' && answer === c.label + ' — ' + c.effect))) {
+          throw new ForemanError('Reload the decision and select one or more available improvements.');
+        }
+        note = selected[0];
+      }
       if (action === 'answer' && task.state === 'questions') {
         const questions = task.questions ?? [];
         if (input.answers !== undefined) {
@@ -1003,6 +1013,17 @@ export class ForemanStore {
         result.event.data.stop_advice = result.task.stop_advice;
       }
       await guard?.beforeSave?.(task);
+      if (selected && selected.length > 1) {
+        const existing = await this.listTasks(task.project);
+        for (const answer of selected.slice(1)) {
+          const choice = task.decision!.choices.find(c => answer === c.label + ' — ' + c.effect)!;
+          // A retry after a partial write should reuse children already saved.
+          if (existing.some(child => child.after?.includes(id) && child.links?.includes(id) &&
+              child.request === answer && child.state !== 'cancelled')) continue;
+          await this.createTask(task.project, { title: choice.label, request: answer,
+            feature: task.feature, links: [id], after: [id] });
+        }
+      }
       if (action === 'landed') await recordSpec(this, result.task);
       await this.#appendEvent(id, result.event);
       if (note?.trim() && !['stuck', 'package-replan', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });

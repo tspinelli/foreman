@@ -960,8 +960,10 @@ html { overflow-anchor: none; }
 }
 
 .decision-options li { grid-template-columns: minmax(0, 16rem) minmax(0, 1fr) auto; align-items: center; overflow-wrap: anywhere; }
+.decision-options label.pick { display: flex; align-items: center; gap: var(--s2); min-height: 44px; }
 @media (max-width: 40rem) {
   .decision-options li { grid-template-columns: minmax(0, 1fr); }
+  .decision-options input[type="checkbox"] { width: 44px; height: 44px; }
   .decision-options button { min-height: 44px; }
 }
 

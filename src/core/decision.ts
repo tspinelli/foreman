@@ -10,7 +10,8 @@ export function parseDecision(value: any): Decision {
       !value.choices.every((choice: any) => nonempty(choice?.label) && nonempty(choice.effect))) {
     throw new Error('A decision needs a report and two to six choices with labels and effects.');
   }
-  return { report: value.report.trim(), ...(value.headline ? { headline: value.headline.trim() } : {}),
+  const multi = value.multi === true && !value.choices.some((choice: Decision['choices'][number]) => choice.action === 'none');
+  return { report: value.report.trim(), ...(multi ? { multi: true } : {}), ...(value.headline ? { headline: value.headline.trim() } : {}),
     choices: value.choices.map(({ label, effect, action }: Decision['choices'][number]) => ({
       label: label.trim(), effect: effect.trim(), ...(typeof action === 'string' ? { action } : {}),
     })) };

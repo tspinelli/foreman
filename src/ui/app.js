@@ -5,7 +5,7 @@ import { confirmAction } from "./confirm-dialog.js";
 import { readAutomaticPlanApproval, readTryFields } from "./project-fields.js";
 import { installMotion, quiet } from "./motion.js";
 import { installJump } from "./jump.js";
-import { decisionRows } from "./decision-options.js";
+import { decisionRows, toggleDecision, selectedAnswers } from "./decision-options.js";
 import { mergeReady } from "./stage-rail.js";
 import { snoozed } from "./needs-row.js";
 import { routes } from "./routes.js";
@@ -879,9 +879,13 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
-    const choices = rows ? list.filter(a => /^choose-\d+$/.test(a.key)) : [];
-    if (choices.length) optionRows.push(decisionRows(choices, { taskId: t.id, recommendation: stop?.recommendation, busy, esc }));
-    const buttons = rows ? list.filter(a => !choices.includes(a)) : list;
+    const choices = rows || t.decision?.multi ? list.filter(a => /^choose-\d+$/.test(a.key)) : [];
+    if (choices.length) {
+      const options = decisionRows(choices, { taskId: t.id, recommendation: stop?.recommendation, busy, esc, multi: t.decision?.multi });
+      if (rows) optionRows.push(options);
+      else html += options;
+    }
+    const buttons = list.filter(a => !choices.includes(a));
     html += `<div class="actions">` + buttons.map((a) =>
       `<button class="${isPrimary(a) && !quietAction(a) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
       detail(moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""))).join("") +
@@ -987,7 +991,7 @@ async function act(taskId, key, note, trigger = document.activeElement) {
       store.drafts.delete(taskId); store.pending.delete(taskId); go('/t/' + task.id); return;
     }
     for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
-    let reviewBody;
+    let reviewBody = t.decision?.multi && a.answer ? { answers: selectedAnswers(taskId, actionsFor(t)) } : undefined;
     if (t.decision?.gate && a.answer && (acceptFollowUp || splitReview)) {
       if (!selection) throw new Error("Reload the task to see its review findings.");
       const items = acceptFollowUp ? [...selection.round.findings, ...selection.round.notes] : selection.move;
@@ -1024,6 +1028,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (tryPage?.handleTryClick(e, { api, current, refreshAll, act, go })) return;
+  if (e.target.matches("input[data-decision]")) return toggleDecision(e.target);
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act, undefined, actBtn); return; }
   const tabBtn = e.target.closest("[data-tab]");

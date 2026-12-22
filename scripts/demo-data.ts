@@ -287,6 +287,19 @@ async function writeDemo(destination: string) {
       const result = await store.transition(decision.id, action);
       if (!result.ok) throw new Error(result.error.message);
     }
+    const improvements = await store.createTask('field-guide', { title: 'Improve offline reading', request: 'Review the offline reading experience.' });
+    await store.updateTask(improvements.id, current => ({ ...current, decision: {
+      multi: true, headline: 'Which offline improvements should we make?', report: 'Each improvement can ship separately.',
+      choices: [
+        { label: 'Show download size', effect: 'Show the file size before downloading a guide.', action: 'code' },
+        { label: 'Remember the last page', effect: 'Reopen a saved guide where the reader stopped.', action: 'code' },
+        { label: 'Add a retry button', effect: 'Let readers retry a failed guide download.', action: 'code' },
+      ],
+    } }));
+    for (const action of [...paths.running, 'decide'] as const) {
+      const result = await store.transition(improvements.id, action);
+      if (!result.ok) throw new Error(result.error.message);
+    }
     const newer = await store.createTask('field-guide', { title: 'Keep the downloaded guide during a retry', request: 'Keep the previous download available.' });
     for (const action of paths.done) {
       const result = await store.transition(newer.id, action);

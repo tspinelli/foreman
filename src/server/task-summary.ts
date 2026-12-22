@@ -29,7 +29,7 @@ export function taskSummary(t: Readonly<Task>) {
     plan_problem: plan_problem && { reason: plan_problem.reason },
     research: research?.note && { note: research.note }, report_finding,
     agent_note: state === 'stuck' && (needs_you_reason === 'The agent finished without changing anything.' || needs_you_reason.startsWith('The plan asked for a report')) ? t.agent_note : undefined,
-    decision: decision && { gate: decision.gate, headline: decision.headline, report: decision.report, choices: decision.choices.map(({ label, effect }) => ({ label, effect })) },
+    decision: decision && { ...(decision.multi ? { multi: true } : {}), gate: decision.gate, headline: decision.headline, report: decision.report, choices: decision.choices.map(({ label, effect }) => ({ label, effect })) },
     gates: gates?.map(({ key, name, status, rounds, detail, tests_result, load_related }) => ({
       key, name, status, rounds,
       ...(state === 'stuck' && { load_related, tests_result: tests_result && { busy: tests_result.busy } }),
