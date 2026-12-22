@@ -1,3 +1,4 @@
+// @related-folder src/ui/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';

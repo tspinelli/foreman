@@ -1,3 +1,7 @@
+// @related-folder src/core/
+// @related-folder src/worker/
+// @related-folder src/server/
+// @related-folder src/integrations/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';

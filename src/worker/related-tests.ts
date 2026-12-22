@@ -25,7 +25,7 @@ function serialCommand(command: string) {
 const documentFile = (file: string) => /\.(?:md|mdx|rst|adoc)$/i.test(file);
 const extensions = ['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx'];
 export const sourceFile = (file: string) => extensions.some(ext => file.endsWith(ext));
-type Imports = { edges: string[]; modules?: string[]; unresolved: string[] };
+type Imports = { folders?: string[]; edges: string[]; modules?: string[]; unresolved: string[] };
 type TestMap = { tests: string[]; imports: Record<string, Imports>; alias?: string; words?: Record<string, string[]>; sizes?: Record<string, number> };
 type Selection = { files: string[]; skipped: number; reason?: string; scripts?: string[]; full: boolean; unresolved: string[] };
 
@@ -58,7 +58,7 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
   const readable = (file: string) => !file.endsWith('docs/agent-handoff.md') && !looksSecret(file) && agentsMayRead(project, file) && agentsMayRead(project, join(project.subdir, file));
   const known = new Set(files);
   const missing = changed.filter(file => !known.has(file)).sort();
-  const hash = createHash('sha256').update(JSON.stringify([5, project.subdir, project.share_agents, files, missing]));
+  const hash = createHash('sha256').update(JSON.stringify([6, project.subdir, project.share_agents, files, missing]));
   for (const file of dirty) {
     hash.update('\0' + file + '\0');
     if (readable(file) && files.includes(file)) {
@@ -87,6 +87,7 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
     else {
       const imports = map.imports[file] = importsOf(file, source, known, map);
       if (!testFile(file)) continue;
+      imports.folders = Array.from(source.matchAll(/^\/\/ @related-folder (.+\/)$/gm), match => match[1]);
       imports.modules = [...imports.edges];
       map.sizes![file] = source.length;
       map.words![file] = [...new Set(source.match(/[\w$]+/g))];
@@ -244,6 +245,9 @@ function changedExports(source: string, hunks: string[], side: '+' | '-') {
 async function selectMapped(map: TestMap, changed: string[], always: string[], cwd: string, base: string, signal: AbortSignal, alone: string[]): Promise<Selection> {
   const selected = new Set<string>(), scripts = new Set<string>(), reasons = new Set<string>(), unresolved = new Set<string>();
   const files = changed.filter(file => !documentFile(file));
+  for (const test of map.tests) {
+    if (map.imports[test]?.folders?.some(folder => files.some(file => file.startsWith(folder)))) selected.add(test);
+  }
   const smoke = () => smokeFiles(map.tests, always, map.sizes ?? {}, alone).forEach(test => selected.add(test));
   const dependents = reverseImports(map, false), moduleDependents = reverseImports(map, true);
   const matchedNames = new Set<string>();

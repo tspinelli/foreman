@@ -52,6 +52,21 @@ test('UI changes add the page smoke test to the configured smoke tests', async t
   assert.deepEqual((await select('base.txt')).files, ['test/always.test.ts']);
 });
 
+for (const file of ['src/ui/page-machine.js', 'src/server/waiting.ts', 'src/ui-other/page-machine.js']) {
+  test(`UI route check selection for ${file}`, async t => {
+    const { store, repo } = await fixture(t);
+    await mkdir(join(repo, dirname(file)), { recursive: true });
+    await writeFile(join(repo, file), '');
+    await mkdir(join(repo, 'test'));
+    const routes = 'test/ui-api.test.ts';
+    await copyFile(new URL('./ui-api.test.ts', import.meta.url), join(repo, routes));
+    await writeFile(join(repo, 'ordinary.test.ts'), "const folder = 'src/ui/';");
+    const project = { ...await store.getProject('trial'), gates: { tests_always: ['ordinary.test.ts'] } };
+    const result = await selectTests(store, project, repo, [file], t.signal);
+    assert.equal(result.files.includes(routes), file.startsWith('src/ui/') || file.startsWith('src/server/'));
+  });
+}
+
 test('scenario: native related runners resolve aliases from changed source paths', async t => {
   const { store, repo, git } = await fixture(t);
   await writeFile(join(repo, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@/*': ['./*'] } } }));
@@ -191,7 +206,7 @@ test('the Foreman import graph narrows createTask edits and sends local renames 
   assert.notEqual(rename, source);
   await writeFile(join(repo, file), rename);
   const local = await select();
-  assert.deepEqual(local.files, [smoke]);
+  assert.deepEqual(local.files, [smoke, 'test/task-stop.test.ts', 'test/type-check.test.ts']);
   assert.match(local.reason!, /No changed exported names/);
 });
 

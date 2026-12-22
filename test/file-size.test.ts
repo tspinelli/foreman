@@ -1,3 +1,5 @@
+// @related-folder src/
+// @related-folder scripts/
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
