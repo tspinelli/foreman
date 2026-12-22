@@ -76,7 +76,7 @@ function friendlyTime(value) {
 }
 
 // Minimal, safe markdown: headings, lists, fenced code, inline code, bold, links, paragraphs.
-function md(src) {
+function md(src, activity = false) {
   if (!src || !src.trim()) return "";
   let shortened = false;
   const readable = (s, markPaths) => s.replace(/(`[^`]*`|https?:\/\/\S+)|(^|[\s"'\[=]|(?<!\])\()(\/(?:[\w.@+-]+\/)+[\w@+-]+(?:\.[\w@+-]+)*)/g,
@@ -86,6 +86,9 @@ function md(src) {
       if (short !== path) shortened = true;
       return space + (markPaths ? "`" + short + "`" : short);
     }).replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\b/g, friendlyTime);
+  const split = activity ? src.indexOf("\n") : -1;
+  const first = split > 0 ? src.slice(0, split) : "";
+  const summary = readable(first, false);
   const inline = (s) => esc(readable(s, true)
     .replace(/(`[^`]*`|https?:\/\/\S+)|(^|\s)((?:[\w.-]*\/){2,}[\w.-]+)(?=\s|$|[,):])/g,
       (match, protectedText, space, path) => protectedText || space + "`" + path + "`"))
@@ -94,7 +97,7 @@ function md(src) {
     .replace(/\[([a-z0-9]+-\d{4})\]\(\/t\/\1\)/g, '<a href="/t/$1">$1</a>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)<>"\x27]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   const out = [];
-  const lines = src.replace(/\r/g, "").split("\n");
+  const lines = src.slice(split + 1).replace(/\r/g, "").split("\n");
   const cells = line => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim().replaceAll("\\|", "|"));
   const item = line => /^(\s*)(?:[-*]|(\d+)[.)])\s+(.*)$/.exec(line ?? "");
   function list(first) {
@@ -159,7 +162,8 @@ function md(src) {
     para.push(line.trim()); i++;
   }
   flush();
-  return webLinks(out.join("")) + (shortened ? '<details class="adv"><summary>Show details</summary><pre><code>' + esc(src) + "</code></pre></details>" : "");
+  const body = webLinks(out.join("")) + (shortened || summary !== first ? '<details class="adv"><summary>Show details</summary><pre><code>' + esc(src) + "</code></pre></details>" : "");
+  return first ? `<details class="adv"><summary>${esc(summary)}</summary>${body}</details>` : body;
 }
 
 // Zero represents Automatic for test files.

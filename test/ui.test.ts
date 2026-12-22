@@ -34,6 +34,7 @@ import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, tryWaitLink, when }
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
 import { boardNotices } from '../src/ui/notice-row.js';
+import { renderMachine } from '../src/ui/page-machine.js';
 import { testUpgrade, upgradeNotices } from '../src/ui/upgrade-notice.js';
 
 test('destructive actions use the named modal and return focus after either choice or Escape', async () => {
@@ -2816,4 +2817,35 @@ test('choosing a decision replaces Queuing and the options before the overview r
   assert.match(html, /Waiting for a worker/);
   assert.ok(paints.includes(true));
   assert.doesNotMatch(html, /Choose this|Queuing…|You chose/);
+});
+
+test('multiline activity cleans the summary and keeps the original event', () => {
+  const at = '2026-12-20T00:43:33Z';
+  const text = `${at} /usr/local/bin/node /tmp/demo/file <tag>\n- First\n- Second`;
+  const html = md(text, true);
+  assert.ok(html.includes(`<summary>${friendlyTime(at)} node file &lt;tag&gt;</summary>`));
+  assert.ok(html.includes(`<pre><code>${esc(text)}</code></pre>`));
+  assert.match(html, /<ul><li>First<\/li><li>Second<\/li><\/ul>/);
+});
+
+test('Node restarts show ten recent entries and share upgrade notice times', () => {
+  const node_restarts = Array.from({ length: 11 }, (_, i) => ({
+    at: new Date(Date.UTC(2026, 11, 20, 12 - i)).toISOString(), text: 'Restart ' + i,
+  }));
+  const at = node_restarts[0].at;
+  const usage = { jobs: 2, server: 0.2, other: 1, total: 3.2 };
+  const reading = { logicalCores: 10, totalMemoryBytes: 100, cores: usage, memory: usage, allowed: { cores: 5, memoryBytes: 40 } };
+  const now = Date.now();
+  const history = { from: now - 86400000, now, utilization: 0, waiting: [], points: [], changes: [] };
+  const [recent, older] = renderMachine({ now, reading, history, node_restarts }).split('Show older</summary>');
+  assert.equal(recent.match(/Restart \d+/g)?.length, 10);
+  assert.ok(recent.includes(`>${friendlyTime(at)}</time> Restart 0`));
+  assert.match(older, /Restart 10/);
+  assert.ok(upgradeNotices({ agents: { codex: { state: 'failed', failed_since: at } } }).includes(friendlyTime(at)));
+});
+
+test('prose lists keep their markers inside history rows', async () => {
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /:is\(\.rows, \.log\) \.prose li \{ display: list-item; padding: 0; border: 0;/);
+  assert.match(css, /\.log \.prose ul \{ list-style: disc;/);
 });

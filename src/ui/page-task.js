@@ -318,8 +318,7 @@ export const task = {
             return `<p><strong>${esc(stepLabels[name] || name)}</strong> ${esc(result)}${step.status ? ` (${esc(step.status)})` : ""}${step.reason ? `. ${esc(step.reason)}` : ""}</p>`;
           }).join("")}</details>` : leftOut.length
           ? `<details class="adv"><summary>Temporary files moved</summary><p class="source-text">${esc(leftOut.join("\n"))}</p></details>` : "";
-        const split = text.indexOf("\n");
-        const message = reviewHistoryEvent(e, this.data.reviews) || (split > 0 ? `<details class="adv"><summary>${esc(text.slice(0, split))}</summary>${md(text.slice(split + 1))}</details>` : md(text));
+        const message = reviewHistoryEvent(e, this.data.reviews) || md(text, true);
         return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(friendlyTime(e.t))}</time><div class="prose">${message}${details}</div></li>`;
       }).reverse();
       const liveRow = live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "";

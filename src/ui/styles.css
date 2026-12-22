@@ -325,6 +325,9 @@ button:is([data-act="cancel"], [data-cancel], [data-context-action="cancel-edit"
 .prose > h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .prose ul, .prose ol { margin: 0; padding-left: 1.4rem; }
 .prose li + li { margin-top: 0.5rem; }
+:is(.rows, .log) .prose li { display: list-item; padding: 0; border: 0; }
+.log .prose ul { list-style: disc; }
+.log .prose ol { list-style: decimal; }
 .prose li::marker { color: var(--soft); }
 .report-preview:has(+ details[open]) { display: none; }
 .prose .table-wrap { max-width: 100%; padding: 0; }

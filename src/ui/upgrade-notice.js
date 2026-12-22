@@ -1,4 +1,4 @@
-import { api, esc } from "./view-helpers.js";
+import { api, esc, friendlyTime } from "./view-helpers.js";
 
 export function upgradeNotices(updates) {
   const rows = updates?.agents || {};
@@ -6,7 +6,7 @@ export function upgradeNotices(updates) {
     const name = agent === "claude" ? "Claude" : "Codex";
     const other = agent === "claude" ? "codex" : "claude";
     const fallback = other === "claude" ? "Claude" : "Codex";
-    const since = new Date(row.failed_since || row.at).toLocaleString();
+    const since = friendlyTime(row.failed_since || row.at);
     const routing = rows[other]?.state === "failed" ? "Both providers are paused." : `Plans and reviews use ${fallback} when it is available.`;
     return `<div class="card notice tone-wait"><span>${name} is paused since ${esc(since)} after an upgrade check failed. ${routing}</span>
       ${row.rollback ? `<span>Rollback command <code>${esc(row.rollback)}</code></span>` : ""}
