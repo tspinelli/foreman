@@ -1,3 +1,4 @@
+import { sleepResumed } from './sleep-retry.ts';
 import { codexFixPrompt, codexFixSession, codexFixTokens, removeCodexFixSessions } from './codex-fix.ts';
 import { planSpec, stageSpecs } from '../core/standing-spec.ts';
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
@@ -85,7 +86,7 @@ import { planFindings, object } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
 import { dependencyIds, planSentBack, planWithRetry, validatePlan } from './plan-answer.ts';
 import { claimRun, reportRuns, runResearch, teamAttemptBudget, withdrawTeamTurn, type TeamTurn } from './team.ts';
-import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork } from './agent-network.ts';
+import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork, SleepRetryFailed } from './agent-network.ts';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
 
 export { validatePlan };
@@ -779,6 +780,10 @@ export class Worker {
         if (latest.worker?.epoch !== ctx.epoch || !activeStates.includes(latest.state)) return;
         const reason = ctx.controller.signal.reason;
         if (reason instanceof Interrupted) return;
+        if (error instanceof SleepRetryFailed) {
+          await this.#move(ctx, 'stuck', firstLine(error) + '.');
+          return;
+        }
         if (error instanceof NodeRuntimeRemoved) {
           this.#nodeRestartWait.add(ctx.id);
           await this.#event(ctx.id, 'node-restart-wait', error.message + ' Foreman will pick this task back up after restarting.');
@@ -931,7 +936,7 @@ export class Worker {
       // (which can hold uncommitted work the task branch won't have).
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
-        const base = task.base ?? (await latestTaskBase(project, task, ctx.controller.signal)).commit;
+        const base = task.base ?? (await latestTaskBase(project, task, ctx.controller.signal, project.repo, undefined, [], this.store)).commit;
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       if (!task.pending_base_dependencies?.length) await ensureWorktree(project, task, ctx.controller.signal, this.store);
@@ -1069,7 +1074,7 @@ export class Worker {
     if (task.state === 'running') {
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
-        const base = task.base ?? (await latestTaskBase(project, task, ctx.controller.signal)).commit;
+        const base = task.base ?? (await latestTaskBase(project, task, ctx.controller.signal, project.repo, undefined, [], this.store)).commit;
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       try {
@@ -1258,7 +1263,10 @@ export class Worker {
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security' || step === 'arbiter') throw new Recheck(); previous = error.receipt; }
     }
   }
-  #agentTurn = retryAgentNetwork(this.#agentAttempt.bind(this), (id, text, waiting) => this.store.activity(id, text, true, waiting ? 'queue' : undefined));
+  #agentTurn = retryAgentNetwork(this.#agentAttempt.bind(this), async (id, text, waiting) => {
+    if (text === sleepResumed) await this.#event(id, 'sleep-resumed', text);
+    await this.store.activity(id, text, true, waiting ? 'queue' : undefined);
+  });
   async #agentAttempt(retrySnapshot: string | undefined, ctx: Context, project: Project,
     step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '',
     continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false,

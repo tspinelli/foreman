@@ -1,3 +1,4 @@
+import { resumeAfterSleep, sleepResumed } from './sleep-retry.ts';
 import { realpath } from 'node:fs/promises';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { ensureWorktree, git, preparationGit, resolveBase } from './git.ts';
@@ -27,7 +28,7 @@ async function isLandedImport(run: (args: string[]) => Promise<string>, base: st
   }
 }
 
-export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo, previousStop?: string, taskBranches: string[] = []) {
+export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo, previousStop?: string, taskBranches: string[] = [], store?: ForemanStore) {
   const base = task.feature ? { name: task.feature, commit: '' } : await resolveBase(project.repo, signal, project.base);
   const run = (args: string[]) => preparationGit(cwd, args, signal);
   const remotes = (await run(['remote'])).split('\n').filter(Boolean);
@@ -45,7 +46,12 @@ export async function latestTaskBase(project: Project, task: Task, signal: Abort
   }
   // Give each fetch its own ref so simultaneous checks never read another task's FETCH_HEAD.
   const ref = `refs/worktree/foreman-check-base-${task.id}`;
-  await run(['fetch', '--no-write-fetch-head', '--no-tags', remote, `+refs/heads/${base.name}:${ref}`]);
+  const fetchBase = () => run(['fetch', '--no-write-fetch-head', '--no-tags', remote, `+refs/heads/${base.name}:${ref}`]);
+  if (store) await resumeAfterSleep(fetchBase, () => store.getTask(task.id), () => signal, async waiting => {
+    if (!waiting) await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'sleep-resumed', text: sleepResumed, data: {} });
+    await store.activity(task.id, waiting ? 'Waiting for the network to come back' : sleepResumed, true, waiting ? 'queue' : undefined);
+  });
+  else await fetchBase();
   return { name: base.name, commit: await run(['rev-parse', ref]) };
 }
 
@@ -98,7 +104,7 @@ export async function freshStart(host: MergeHost, ctx: Context, project: Project
   if (!task.base) return task;
   const head = await preparationGit(tree, ['rev-parse', 'HEAD'], signal);
   if (head !== task.base && (!task.replan?.refresh || task.from_branch_copied?.commits || task.started_at)) return task;
-  const latest = checked ?? await latestTaskBase(project, task, signal, tree);
+  const latest = checked ?? await latestTaskBase(project, task, signal, tree, undefined, [], host.store);
   if (latest.commit === task.base) return task;
   const keepCopy = () => {
     if (task.replan?.refresh) throw new Error(`The task copy cannot fast-forward to ${latest.name} for the plan refresh. Resolve the changes in the copy and choose Try again.`);
@@ -131,7 +137,7 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
   }
   const signal = ctx.controller.signal, cwd = task.worktree!;
   const taskBranches = previousStop ? await projectTaskBranches(host.store, project.id, task.id) : [];
-  const latest = await latestTaskBase(project, task, signal, cwd, previousStop, taskBranches);
+  const latest = await latestTaskBase(project, task, signal, cwd, previousStop, taskBranches, host.store);
   if (dependencies?.length) {
     const tasks = await host.store.listTasks();
     for (const id of dependencies) {

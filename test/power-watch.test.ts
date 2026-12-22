@@ -119,3 +119,39 @@ test('the battery notice clears when idle or on AC and Telegram sends once per u
   assert.equal(batteryNotice(store), undefined);
   assert.deepEqual(visible, [true, false, true, false, true, false]);
 });
+
+test('a timeout across sleep waits for the network and retries only once', async t => {
+  const { resumeAfterSleep } = await import('../src/worker/sleep-retry.ts');
+  const { advance, tick } = fixture(t);
+  await tick();
+  const task = async () => ({ state: 'planning', agent: 'codex' }) as Task;
+  const signal = new AbortController().signal;
+  const log: boolean[] = [];
+  let runs = 0, probes = 0;
+  const timeout = new Error('workspace routing discovery timed out');
+  await assert.rejects(resumeAfterSleep(async () => {
+    runs++;
+    advance(125_000, 1000);
+    throw timeout;
+  }, task, () => signal, async waiting => { log.push(waiting); },
+  async () => ++probes === 2, async () => {}), error => error === timeout);
+  assert.equal(runs, 2);
+  assert.equal(probes, 2);
+  assert.deepEqual(log, [true, false]);
+});
+
+test('a timeout without a sleep gap still reaches stuck handling', async t => {
+  const { resumeAfterSleep } = await import('../src/worker/sleep-retry.ts');
+  const { advance, tick } = fixture(t);
+  await tick();
+  const timeout = new Error('Git fetch failed: TimeoutError');
+  const signal = new AbortController().signal;
+  let runs = 0;
+  await assert.rejects(resumeAfterSleep(async () => {
+    runs++;
+    advance(20_000);
+    throw timeout;
+  }, async () => assert.fail('should not prepare a retry'), () => signal,
+  async () => assert.fail('should not report a retry')), error => error === timeout);
+  assert.equal(runs, 1);
+});

@@ -11,7 +11,9 @@ import { EventEmitter } from 'node:events';
 import type { ForemanStore, RunReceipt, Task } from '../src/core/index.ts';
 import { agentAttemptBudget, researchFollowUpSession, retryAgentNetwork } from '../src/worker/agent-network.ts';
 import type { Context } from '../src/worker/index.ts';
+import { stopHiccup } from '../src/core/task-stop.ts';
 import { powerTick } from '../src/worker/power-watch.ts';
+import { researchTurns } from '../src/worker/research-probes.ts';
 import { BudgetStop } from '../src/worker/task-budget.ts';
 
 function fixture() {
@@ -345,4 +347,76 @@ test('ordinary failures still reach the caller and cancellation stops probing', 
     budget.run('codex', '', async () => ({ exit: 1, parser: { error: 'connection reset' } })),
   async () => {}, async () => assert.fail('A cancelled task must not probe'), async () => { ctx.controller.abort(cancelled); });
   await assert.rejects(run(ctx), error => error === cancelled);
+});
+
+test('each sleeping agent turn retries once with its own arguments and original snapshot', async t => {
+  const { ctx, task, receipt } = fixture();
+  task.state = 'running';
+  let wall = Date.now(), attempts = 0;
+  const log: string[] = [];
+  t.mock.method(Date, 'now', () => wall);
+  await powerTick({ appendEvent: async () => {}, changes: new EventEmitter() }, { running: false, activeTasks: [] }, { read: async () => false });
+  const message = 'workspace routing discovery timed out';
+  const run = retryAgentNetwork(async (snapshot, current, step: string) => {
+    const retry = attempts++ % 2 === 1;
+    assert.equal(snapshot, retry ? step : undefined);
+    const budget = agentAttemptBudget(current, task, receipt);
+    return budget.run('codex', step, async () => {
+      const stop = budget.onRunning();
+      wall += retry ? 1000 : 180_000;
+      stop();
+      return { exit: 1, parser: { error: retry ? 'Request timed out' : message } };
+    });
+  }, async (_id, text) => { log.push(text); }, async () => true, async () => {});
+  assert.equal(stopHiccup("Couldn't finish the task: Request timed out.", task)?.kind, 'agent-network');
+  for (const step of ['critic', 'instructions-only']) {
+    await assert.rejects(run(ctx, step), (error: Error) => {
+      assert.equal(error.message, 'The step failed after resuming from sleep: Request timed out');
+      assert.equal(stopHiccup(error.message + '.', task), undefined);
+      return true;
+    });
+  }
+  assert.equal(attempts, 4);
+  assert.equal(log.filter(text => text === 'Resumed after the Mac was asleep').length, 2);
+});
+
+test('a probe timeout does not inherit sleep from successful web research', async t => {
+  const { ctx, task, receipt } = fixture();
+  // Keep this simulated gap outside the clock windows used by the other tests.
+  let wall = Date.now() - 86_400_000;
+  t.mock.method(Date, 'now', () => wall);
+  await powerTick({ appendEvent: async () => {}, changes: new EventEmitter() }, { running: false, activeTasks: [] }, { read: async () => false });
+  const message = 'workspace routing discovery timed out';
+  const run = retryAgentNetwork(async (_snapshot, current) => {
+    const budget = agentAttemptBudget(current, task, receipt);
+    return researchTurns(true, '', current.controller.signal, turn => budget.run('codex', '', async () => {
+      const stop = budget.onRunning();
+      wall += turn.web ? 180_000 : 1000;
+      stop();
+      return turn.web ? { exit: 0, parser: { final: '{}', error: '' } } :
+        { exit: 1, parser: { final: '', error: message } };
+    }));
+  }, async () => assert.fail('The probe timeout must not trigger recovery'));
+  assert.equal((await run(ctx)).parser.error, message);
+});
+
+test('Update and Finish turns do not retry a timeout across sleep', async t => {
+  const { ctx, task, receipt } = fixture();
+  let wall = Date.now();
+  t.mock.method(Date, 'now', () => wall);
+  await powerTick({ appendEvent: async () => {}, changes: new EventEmitter() }, { running: false, activeTasks: [] }, { read: async () => false });
+  const message = 'connection timed out';
+  for (const action of ['sync', 'finish'] as const) {
+    task.feature_work = { action, branch: 'feature/demo' };
+    const run = retryAgentNetwork(async (_snapshot, current) => {
+      const budget = agentAttemptBudget(current, task, receipt);
+      return budget.run('codex', '', async () => {
+        const stop = budget.onRunning();
+        wall += 180_000;
+        stop();
+        return { exit: 1, parser: { error: message } };
+      });
+    }, async () => assert.fail('Excluded turn must not wait or retry'), async () => assert.fail('Excluded turn must not probe'));
+    assert.equal((await run(ctx)).parser.error, message);
+  }
 });

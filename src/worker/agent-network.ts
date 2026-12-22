@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Agent, RunReceipt, Task } from '../core/index.ts';
 import { networkErrorLine } from '../core/task-stop.ts';
 import type { Context } from './index.ts';
+import { canResumeAfterSleep, sleepResumed, sleepTimeout } from './sleep-retry.ts';
 import { sleptBetween } from './power-watch.ts';
 import { BudgetStop, timeProcess } from './task-budget.ts';
 
@@ -14,10 +15,18 @@ const interruptedStream = /^(?:stream disconnected before completion|(?:Connecti
 class NetworkInterruption extends Error {
   readonly agent: Agent;
   readonly snapshot: string;
-  constructor(agent: Agent, snapshot: string, cause: unknown) {
+  readonly afterSleep: boolean;
+  constructor(agent: Agent, snapshot: string, cause: unknown, afterSleep: boolean) {
     super('The agent lost its network connection.', { cause });
     this.agent = agent;
     this.snapshot = snapshot;
+    this.afterSleep = afterSleep;
+  }
+}
+
+export class SleepRetryFailed extends Error {
+  constructor(cause: unknown) {
+    super(`The step failed after resuming from sleep: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
 }
 
@@ -29,8 +38,12 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
   const parent = ctx.parallelParent ?? ctx;
   const tokens = ctx.tokens;
   let charged = 0, started: number | undefined;
-  const interrupted = (message: string) => networkFailure.test(message) || interruptedStream.test(message) || Boolean(networkErrorLine(message)) ||
-    (started !== undefined && sleptBetween(started, Date.now()));
+  const sleepTimedOut = (message: string) => started !== undefined && sleepTimeout.test(message) &&
+    sleptBetween(started, Date.now());
+  const interrupted = (message: string, afterSleep = sleepTimedOut(message)) =>
+    (!afterSleep || canResumeAfterSleep(task)) &&
+    (networkFailure.test(message) || interruptedStream.test(message) || Boolean(networkErrorLine(message)) ||
+      (canResumeAfterSleep(task) && started !== undefined && sleptBetween(started, Date.now())));
   const canRefund = () => !ctx.controller.signal.aborted || ctx.controller.signal.reason instanceof BudgetStop;
   const onRunning = () => {
     started ??= Date.now();
@@ -61,26 +74,31 @@ export function agentAttemptBudget(ctx: Context, task: Task, receipt: RunReceipt
       if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
     },
     async run<T extends { exit: number; parser: { error: string; pause?: unknown; final?: string; supplied?: string[]; cwd?: string } }>(agent: Agent, snapshot: string, run: () => Promise<T>) {
+      started = undefined;
       let result: T;
       try { result = await run(); }
       catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const afterSleep = sleepTimedOut(message);
         if (error instanceof Environment && repeated(task, error)) throw new Error(error.issue.message);
         if (canRefund() && (error instanceof Environment || error instanceof MissingProvider || error instanceof NodeRuntimeRemoved)) refund();
-        else if (!ctx.teamTurn && canRefund() && interrupted(error instanceof Error ? error.message : String(error))) {
+        else if (!ctx.teamTurn && canRefund() && interrupted(message, afterSleep)) {
           refund();
-          throw new NetworkInterruption(agent, snapshot, error);
+          throw new NetworkInterruption(agent, snapshot, error, afterSleep);
         }
         throw error;
       }
       if (canRefund()) {
         const { error, final, pause } = result.parser;
+        const afterSleep = sleepTimedOut(error);
         const failure = await environmentFailure(error || (final?.includes('"sandbox_blocked"') ? final : ''), result.parser.supplied, result.parser.cwd);
         if (failure && !pause && repeated(task, failure)) return result;
         if (pause || failure) refund(result.exit);
         if (failure && !pause) throw failure;
-        if (!ctx.teamTurn && !pause && (result.exit || error) && interrupted(error)) {
+        if (!ctx.teamTurn && !pause && (result.exit || error) && interrupted(error, afterSleep)) {
           refund(result.exit);
-          throw new NetworkInterruption(agent, snapshot, new Error(error || 'The agent exited before finishing.'));
+          const failure = new Error(error || 'The agent exited before finishing.');
+          throw new NetworkInterruption(agent, snapshot, failure, afterSleep);
         }
       }
       return result;
@@ -105,13 +123,17 @@ export function retryAgentNetwork<Args extends unknown[], T>(
   return async (ctx: Context, ...args: Args): Promise<T> => {
     let snapshot: string | undefined;
     let reachableFailures = 0;
+    let resumed = false;
     for (;;) {
       const started = Date.now();
       try { return await attempt(snapshot, ctx, ...args); }
       catch (error) {
+        if (resumed && (error instanceof NetworkInterruption || error instanceof Error && sleepTimeout.test(error.message))) {
+          throw new SleepRetryFailed(error instanceof NetworkInterruption ? error.cause : error);
+        }
         if (!(error instanceof NetworkInterruption)) throw error;
         const signal = ctx.controller.signal;
-        snapshot = error.snapshot;
+        snapshot ??= error.snapshot;
         signal.throwIfAborted();
         await activity(ctx.id, 'Waiting for the network to come back', true);
         let firstProbe = true;
@@ -127,6 +149,11 @@ export function retryAgentNetwork<Args extends unknown[], T>(
           throw error;
         }
         signal.throwIfAborted();
+        if (error.afterSleep) {
+          resumed = true;
+          await activity(ctx.id, sleepResumed, false);
+          continue;
+        }
         if (!firstProbe || sleptBetween(started, Date.now())) reachableFailures = 0;
         else if (++reachableFailures === 3) throw error.cause;
         await activity(ctx.id, 'The network is back. Trying this step again.', false);

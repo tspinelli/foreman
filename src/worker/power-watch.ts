@@ -17,7 +17,9 @@ export function catchUp(mono = performance.now(), wall = Date.now()) {
   // Only detect gaps once the regular machine sampler is running.
   if (!before) return mono;
   previous = { wall, mono };
-  if (wall - before.wall - powerSampleMs >= 120_000) {
+  const elapsed = wall - before.wall;
+  const jumpedForward = elapsed - (mono - before.mono) >= 30_000;
+  if (elapsed - powerSampleMs >= 120_000 || jumpedForward) {
     gaps.push({ from: before.wall, to: wall, monoFrom: before.mono, monoTo: mono,
       charged: Math.max(0, mono - before.mono - powerSampleMs), handled: false });
   }

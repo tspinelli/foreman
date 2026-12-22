@@ -332,7 +332,7 @@ export async function runResearch(host: Host & {
   if (task.state !== 'running') return;
   if (!task.worktree) {
     const settings = await host.store.readSettings();
-    const base = (await latestTaskBase(project, task, ctx.controller.signal)).commit;
+    const base = (await latestTaskBase(project, task, ctx.controller.signal, project.repo, undefined, [], host.store)).commit;
     const tree = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id);
     await mkdir(dirname(tree), { recursive: true });
     await git(project.repo, ['worktree', 'add', '--detach', tree, base], ctx.controller.signal);
