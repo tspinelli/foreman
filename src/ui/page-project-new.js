@@ -16,7 +16,7 @@ export const projectNew = {
         const msg = document.getElementById("pf-check-msg"), btn = document.getElementById("pf-check");
         btn.disabled = true; btn.textContent = "Checking…";
         try {
-          const r = await api("/api/repo-check", { method: "POST", body: { path: document.getElementById("pf-path").value.trim() } });
+          const r = await api("/api/repo-check", { method: "POST", body: { path: document.getElementById("pf-path").value.trim() }, action: { control: btn, managed: true } });
           const init = document.getElementById("pf-init"); init.innerHTML = "";
           if (!r.ok) {
             msg.className = "inline-error"; msg.textContent = r.error; this.check = null;
@@ -24,7 +24,7 @@ export const projectNew = {
               init.innerHTML = `<div class="actions"><button type="button" id="pf-init-go">Start a git repository in this folder</button></div><p class="hint">Runs git init there and makes a first commit of whatever the folder holds, so Foreman has something to branch from.</p>`;
               document.getElementById("pf-init-go").onclick = async (ev) => {
                 ev.target.disabled = true; ev.target.textContent = "Starting…";
-                try { await api("/api/repo-init", { method: "POST", body: { path: document.getElementById("pf-path").value.trim() } }); run(); }
+                try { await api("/api/repo-init", { method: "POST", body: { path: document.getElementById("pf-path").value.trim() }, action: { control: ev.target, managed: true } }); run(); }
                 catch (ex) { msg.textContent = ex.message; ev.target.disabled = false; ev.target.textContent = "Start a git repository in this folder"; }
               };
             }
@@ -51,14 +51,14 @@ export const projectNew = {
       }
       document.getElementById("pf-pick").addEventListener("click", async (e) => {
         const b = e.target, msg = document.getElementById("pf-check-msg"); b.disabled = true; b.textContent = "Waiting for you to choose…";
-        try { const r = await api("/api/pick-folder", { method: "POST" }); if (r.path) { document.getElementById("pf-path").value = r.path; run(); } }
+        try { const r = await api("/api/pick-folder", { method: "POST", action: { control: b, managed: true } }); if (r.path) { document.getElementById("pf-path").value = r.path; run(); } }
         catch (ex) { msg.className = "inline-error"; msg.textContent = ex.message; }
         b.disabled = false; b.textContent = "Choose a folder…";
       });
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); if (!this.check) return run();
         const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"); btn.disabled = true; btn.textContent = "Adding…"; err.hidden = true;
-        try { const { project } = await api("/api/projects", { method: "POST", body: { ...readProjectFields(this.check.suggestion.prepare), repo: this.check.repo, subdir: this.check.subdir || "" } }); await loadOverview(); go(`/p/${project.id}`); }
+        try { const { project } = await api("/api/projects", { method: "POST", action: { control: btn, managed: true }, body: { ...readProjectFields(this.check.suggestion.prepare), repo: this.check.repo, subdir: this.check.subdir || "" } }); await loadOverview(); go(`/p/${project.id}`); }
         catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = "Add project"; }
       });
     },

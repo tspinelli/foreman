@@ -321,7 +321,7 @@ export const settings = {
       if (!await confirmRegenerate(this.data.proxy_secret_set, () => confirmAction({
         action: "Regenerate secret", message: "Traefik will be refused until you paste the new secret into its settings.",
       }, el("proxy-secret")))) return;
-      const { proxy_secret, ...saved } = await api("/api/settings/proxy-secret", { method: "POST" });
+      const { proxy_secret, ...saved } = await api("/api/settings/proxy-secret", { method: "POST", action: { control: el("proxy-secret"), busy: "Generating…", error: el("proxy-secret-error") } });
       Object.assign(this.data, saved);
       newProxySecret = proxy_secret;
       el("proxy-secret-once").innerHTML = `<div class="form"><p class="hint">Copy it now. Foreman will not show it again.</p>
@@ -368,7 +368,7 @@ export const settings = {
       if (login.installed && !login.active) el("settings-login").insertAdjacentHTML("beforeend", '<p class="hint">The login item is installed. Turn this on to restart Foreman under it.</p>');
       field("login-toggle", "mac", enabled => confirmLoginOff(enabled, () => confirmAction({
         action: "Turn off", message: "Foreman will not start when you log in. If it is running under the login item now, it stops. Start it again from Terminal with npm start.",
-      }), next => api("/api/settings/login-item", { method: "POST", body: { enabled: next } })));
+      }), next => api("/api/settings/login-item", { method: "POST", body: { enabled: next }, action: { control: el("login-toggle"), managed: true } })));
     } else el("settings-login").innerHTML = '<p class="hint">Starting Foreman at login is unavailable in this copy.</p>';
 
     const providerState = Object.fromEntries(Object.entries(this.providers.providers).map(([agent, row]) => [agent, row.on]));
@@ -429,7 +429,7 @@ export const settings = {
       catalog: this.models?.agents || {}, global: this.data, write: put,
       save: save.agents, feedback: el("settings-agents").querySelector(".setting-feedback"),
       changed: () => {
-        void api("/api/models/seen", { method: "POST" }).catch(() => {});
+        void api("/api/models/seen", { method: "POST", action: { control: null } }).catch(() => {});
         void updateRoutes();
         void refreshModelInfo();
         void this.refreshKinds?.();
@@ -452,7 +452,7 @@ export const settings = {
     renderModelCards();
     el("model-list-status").textContent = listStatus(this.models);
     action("models-refresh", async () => {
-      const models = await api("/api/models?refresh=1");
+      const models = await api("/api/models?refresh=1", { method: "GET", action: { control: el("models-refresh"), busy: "Refreshing models…", error: saveStatus("models-refresh") } });
       for (const agent of ["claude", "codex"]) if (models.agents?.[agent]?.some(m => m.id)) MODELS[agent] = models.agents[agent];
       this.models = models;
       renderModelCards();

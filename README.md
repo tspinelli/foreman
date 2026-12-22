@@ -16,6 +16,8 @@ Foreman compares first runs for the same kind and step in the last 30 days. Each
 
 Any lead in unchanged acceptance wins, then a lower stuck rate, then fewer fix rounds per task. Median duration and then median new tokens only separate alternatives that already beat the current settings. A lower model in the retry order, an unfamiliar model change or lower effort requires 25 tasks per side and at least 15 percentage points more unchanged acceptance. The stricter rule also applies if switching to or from automatic could lower effort. Automatic can reach high on every step and can go as low as medium for planning or low for coding. Default effort counts as medium.
 
+Board actions show progress while Foreman sends the request and update the affected view when it completes. If a request fails, the control becomes available again and the error appears beside it or in the action’s status area. Task activity, Try it and releases show ongoing work as it moves through the next steps. Project folder saves and queue moves keep their status through live updates. Clearing build or prepared files updates the disk-use figures in place.
+
 ## Install and open the board
 
 Use a Mac with Node.js 26 or later and Git. Foreman runs directly from source, with no build step. Install and sign in to at least one of the `claude` and `codex` CLIs on this Mac. Foreman can use both when available. Set your Git author name and email and make sure Git can reach your project's remote if you want Foreman to push.

@@ -343,28 +343,35 @@ export const machine = {
       const upgrade = event.target.closest("[data-upgrade-test]");
       if (upgrade) { await testUpgrade(upgrade); return; }
       const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache], [data-tidy-file]");
-      if (!button || moved) return;
+      if (!button) return;
+      if (moved) { feedback.textContent = "Wait for the current Machine action to finish."; return; }
       moved = true;
       button.disabled = true;
       delete feedback.dataset.refreshError;
+      const requestAction = { control: button, managed: true };
       try {
         const action = button.dataset.alertAction;
         if (button.dataset.tidyFile) {
-          const { task } = await api("/api/machine/tidy", { method: "POST", body: { file: button.dataset.tidyFile } });
+          feedback.textContent = "Queuing a tidy task…";
+          const { task } = await api("/api/machine/tidy", { method: "POST", action: requestAction, body: { file: button.dataset.tidyFile } });
           feedback.innerHTML = `Tidy task <a href="/t/${esc(task.id)}">${esc(task.id)}</a> is on the board.`;
         } else if (button.hasAttribute("data-clear-base-cache")) {
-          await api("/api/machine/base-check-cache", { method: "DELETE" });
+          feedback.textContent = "Clearing the saved results…";
+          await api("/api/machine/base-check-cache", { method: "DELETE", action: requestAction });
           feedback.textContent = "Saved base results cleared.";
         } else if (button.dataset.repair) {
+          feedback.textContent = "Checking the repair…";
           const agent = button.dataset.agent;
-          const result = agent ? await api("/api/providers/test", { method: "POST", body: { agent } })
-            : await api("/api/machine/repair", { method: "POST", body: { id: button.dataset.repair } });
+          const result = agent ? await api("/api/providers/test", { method: "POST", action: requestAction, body: { agent } })
+            : await api("/api/machine/repair", { method: "POST", action: requestAction, body: { id: button.dataset.repair } });
           feedback.textContent = result.message || "Foreman will check again automatically.";
         } else if (action) {
-          await api("/api/alerts", { method: "POST", body: { id: button.dataset.alertId, action } });
+          feedback.textContent = "Saving the alert setting…";
+          await api("/api/alerts", { method: "POST", action: requestAction, body: { id: button.dataset.alertId, action } });
           feedback.textContent = action === "silence" ? "Messages silenced." : action === "unsilence" ? "Messages turned back on." : "Trial marked as seen.";
         } else {
-          await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
+          feedback.textContent = "Moving to the front…";
+          await api("/api/machine/front", { method: "POST", action: requestAction, body: { id: button.dataset.machineFront } });
           feedback.textContent = "Moved to the front of the queue.";
         }
       } catch (error) {

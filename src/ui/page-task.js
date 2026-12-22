@@ -90,7 +90,7 @@ function taskEditor(t) {
   return `<details class="adv" id="task-edit" data-mode="${full ? "full" : "title"}"><summary>${full ? "Edit task" : "Rename task"}</summary><form class="form" id="task-edit-form">
     <label for="edit-title">Title</label><input id="edit-title" data-keep="edit-title" value="${esc(t.title)}" required maxlength="140">
     <p class="hint">Edit the title and choose Save to rename this task.</p>
-    ${suggest ? '<div id="short-title"><p class="hint">This title is long. You can review a shorter version before saving.</p><button type="button" class="quiet" data-suggest>Suggest a shorter title</button><p aria-live="polite" hidden></p><button type="button" class="quiet" data-use hidden>Use this title</button><button type="button" class="quiet" data-keep-title hidden>Keep current</button></div>' : ""}
+    ${suggest ? '<div id="short-title"><p class="hint">This title is long. You can review a shorter version before saving.</p><button type="button" class="quiet" data-suggest>Suggest a shorter title</button><p aria-live="polite" hidden></p><p class="inline-error" role="alert" data-title-error hidden></p><button type="button" class="quiet" data-use hidden>Use this title</button><button type="button" class="quiet" data-keep-title hidden>Keep current</button></div>' : ""}
     ${full ? `<label for="edit-request">Details</label><textarea id="edit-request" data-keep="edit-request" rows="4">${esc(t.request)}</textarea>
     <label for="edit-links">Links</label><textarea id="edit-links" data-keep="edit-links" rows="3">${esc((t.links || []).join("\n"))}</textarea><p class="hint">One website link or task ID per line, up to 20.</p>` : ""}
     ${full ? `<label for="edit-images">Add images</label><input id="edit-images" data-keep="edit-images" type="file" accept="image/*" multiple>` : ""}
@@ -152,23 +152,32 @@ function wireTaskEditor(t, refresh) {
       const button = e.target.closest("button");
       if (!button) return;
       const preview = short.querySelector("p[aria-live]");
+      const errorLine = short.querySelector("[data-title-error]");
+      errorLine.hidden = true;
+      errorLine.textContent = "";
       button.disabled = true;
       try {
         if (button.hasAttribute("data-suggest")) {
-          const result = await api(`/api/tasks/${encodeURIComponent(t.id)}/title-suggestion`, { method: "POST", body: {} });
+          preview.hidden = false;
+          preview.textContent = "Suggesting a shorter title…";
+          const result = await api(`/api/tasks/${encodeURIComponent(t.id)}/title-suggestion`, { method: "POST", body: {}, action: { control: button, busy: "Suggesting…", managed: true } });
           preview.textContent = result.title;
           preview.hidden = false;
           short.querySelector("[data-use]").hidden = short.querySelector("[data-keep-title]").hidden = false;
           button.hidden = true;
         } else if (button.hasAttribute("data-use")) {
-          await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { title: preview.textContent } });
+          await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { title: preview.textContent }, action: { control: button, busy: "Saving title…", error: errorLine } });
           editor.closest("details").open = false;
           await refresh();
         } else {
           localStorage.setItem("foreman-keep-title-" + t.id, JSON.stringify(t.title));
           short.remove();
         }
-      } catch (error) { editor.querySelector("#edit-error").textContent = error.message + " Try again."; }
+      } catch (error) {
+        if (button.hasAttribute("data-suggest")) { preview.hidden = true; preview.textContent = ""; }
+        errorLine.textContent = error.message + " Try again.";
+        errorLine.hidden = false;
+      }
       finally { button.disabled = false; }
     };
     bind(editor, "submit", async e => {
@@ -177,7 +186,7 @@ function wireTaskEditor(t, refresh) {
         await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { title: form.querySelector("#edit-title").value.trim(), ...(form.querySelector("#edit-request") ? { request: form.querySelector("#edit-request").value, links: form.querySelector("#edit-links").value.split("\n") } : {}) } });
         for (const file of form.querySelector("#edit-images")?.files ?? []) {
           const base64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(",")[1]); r.onerror = reject; r.readAsDataURL(file); });
-          await api(`/api/tasks/${encodeURIComponent(t.id)}/attachments`, { method: "POST", body: { name: file.name, base64 } });
+          await api(`/api/tasks/${encodeURIComponent(t.id)}/attachments`, { method: "POST", body: { name: file.name, base64 }, action: { control: button, busy: "Attaching images…", error: form.querySelector("#edit-error") } });
         }
         document.getElementById("task-edit").open = false;
         await refresh();
@@ -272,7 +281,7 @@ export const task = {
         try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
       } else this.buildDetails = null;
       if (this.data?.task.kind === "research" && this.data.task.state === "ready" && !this.data.task.research?.seen && !snoozed(this.data.task)) {
-        try { this.data.task = (await api(`/api/tasks/${encodeURIComponent(this.id)}/seen`, { method: "POST" })).task; } catch {}
+        try { this.data.task = (await api(`/api/tasks/${encodeURIComponent(this.id)}/seen`, { method: "POST", action: { control: null } })).task; } catch {}
       }
       this.paint(immediate);
     },
@@ -294,15 +303,10 @@ export const task = {
         if (!this.data.category_info) return;
         const category = root.querySelector("#task-category");
         if (category) category.onchange = async () => {
-          category.disabled = true;
           try {
-            await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { category: category.value } });
+            await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { category: category.value }, action: { control: category, busy: "Saving task kind…", error: root.querySelector("#category-status") } });
             await this.refresh();
-          } catch (error) {
-            category.disabled = false;
-            category.value = this.data.category_info.category;
-            root.querySelector("#category-status").textContent = error.message;
-          }
+          } catch { category.value = this.data.category_info.category; }
         };
       };
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;

@@ -12,8 +12,8 @@ export const projectChat = {
     this.chat = openChat(document.getElementById("pc-chat"), {
       scope: "project", id: p, project: p, api, md, title: "Conversation",
       hint: "Ask about the project or describe a small change.",
-      onConvert: async () => {
-        const { task } = await api(`${base}/task`, { method: "POST" });
+      onConvert: async control => {
+        const { task } = await api(`${base}/task`, { method: "POST", action: { control, managed: true } });
         if (host.isConnected) go(`/t/${task.id}`);
       },
       onChange: async (data, earlier) => {

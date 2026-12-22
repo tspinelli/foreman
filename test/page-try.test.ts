@@ -120,9 +120,9 @@ test('locked devices stay pickable, recheck faster on screen and explain install
   const poll = Promise.withResolvers<ReturnType<typeof deviceList>>();
   const recheck = Promise.withResolvers<ReturnType<typeof deviceList>>();
   let overlap = false;
-  const api = async (path: string, options?: { body: unknown }) => {
+  const api = async (path: string, options?: { method?: string; body?: unknown }) => {
     paths.push(path);
-    if (options) {
+    if (options?.method === 'POST') {
       assert.deepEqual(options.body, { devices: ['phone'] });
       throw new Error('Reconnect Phone and try again.');
     }
@@ -272,7 +272,7 @@ test('the locked device row can install just that device and displays its progre
   const api = t.mock.fn(async () => ({ task: { trying } }));
   const refreshed = Promise.withResolvers<void>();
   handleTryClick({ target: { closest: () => button } }, { current: { data: { task }, paint() {} }, api, refreshAll: refreshed.resolve } as never);
-  assert.deepEqual(api.mock.calls[0].arguments, ['/api/tasks/device-row/try', { method: 'POST', body: { devices: ['phone'] } }]);
+  assert.deepEqual(api.mock.calls[0].arguments, ['/api/tasks/device-row/try', { method: 'POST', body: { devices: ['phone'] }, action: { control: button, busy: 'Installing…', managed: true } }]);
   await refreshed.promise;
   assert.match(render(), /data-key="device-phone"[^]*?>installing<[^]*?Copying app[^]*?data-try-one="phone"[^>]*disabled>Install[^]*?<\/ul>\s*<p class="hint" role="status"><strong>Installing on Phone/);
 });

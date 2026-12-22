@@ -156,7 +156,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
   const batch = stage.name === "Ship" && task.batch_activity;
   const watchStyle = /<(?:button|a)\b[^>]* class="(?:primary|btn board-primary)"/.test(controls) ? "quiet" : "primary";
   return `<div class="head-row"><h2>${heading}</h2>${live ? `<button type="button" class="${watchStyle}" data-task-open="console-detail">Watch the agent</button>` : ""}</div>
-    <p class="stage-live"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}${tryWaitLink(batch || activity || fallback)}</span></p>
+    <p class="stage-live" role="status"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}${tryWaitLink(batch || activity || fallback)}</span></p>
     <div class="stage-timing sec-head hint"${tick} data-key="stage-timing-${esc(task.id)}">${timing}</div>
     <p class="hint">${esc(who)}.${Math.round(stage.waiting_ms / 60000) > 0 ? ` Waited ${duration(stage.waiting_ms)} for a free slot before starting.` : ""}</p>`;
 }

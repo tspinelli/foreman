@@ -7,22 +7,41 @@ import { needsRow, snoozed } from "./needs-row.js";
 import { api, esc, section, deepReviewLabel, tryWaitLink } from "./view-helpers.js";
 import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
-// Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
-function moveProject(id, beforeId) {
-  const list = store.overview.projects, from = list.findIndex((p) => p.id === id); if (from < 0 || id === beforeId) return;
-  const [item] = list.splice(from, 1); const to = beforeId ? list.findIndex((p) => p.id === beforeId) : list.length;
-  list.splice(to < 0 ? list.length : to, 0, item); current.paint();
-  api("/api/settings", { method: "PUT", body: { project_order: list.map((p) => p.id) } }).catch(() => {});
+function projectOrder(id, beforeId) {
+  const list = [...store.overview.projects], from = list.findIndex(p => p.id === id);
+  if (from < 0 || id === beforeId) return;
+  const [item] = list.splice(from, 1), to = list.findIndex(p => p.id === beforeId);
+  list.splice(to < 0 ? list.length : to, 0, item);
+  return list;
 }
-function saveFolders(folders) {
-  store.overview.folders = folders; current.paint();
-  api("/api/settings", { method: "PUT", body: { folders } }).catch(async (ex) => {
-    alert(ex.message);
-    try { store.overview = await api("/api/overview"); current.paint(); } catch {}
-  });
+async function saveProjects({ folders, projects }, control) {
+  const page = current;
+  if (page.projectSave) {
+    page.projectSave = "Wait for the current project changes to finish saving.";
+    page.paint(true);
+    return;
+  }
+  const before = store.overview;
+  const optimistic = store.overview = { ...before, ...(folders && { folders }), ...(projects && { projects }) };
+  page.orderError = "";
+  page.projectSave = folders ? "Saving folders…" : "Saving order…";
+  page.paint(true);
+  try {
+    await api("/api/settings", { method: "PUT", body: {
+      ...(folders && { folders }), ...(projects && { project_order: projects.map(p => p.id) }),
+    }, action: { control, managed: true } });
+    await loadOverview(true);
+  } catch (error) {
+    if (store.overview === optimistic) store.overview = before;
+    await loadOverview(true);
+    page.orderError = error.message;
+  } finally {
+    page.projectSave = "";
+    if (current === page) page.paint(true);
+  }
 }
-function folderProject(id, name) {
-  saveFolders((store.overview.folders || []).map((f) => ({ ...f, projects: [...f.projects.filter((p) => p !== id), ...(f.name === name ? [id] : [])] })));
+function projectFolders(id, name) {
+  return (store.overview.folders || []).map(f => ({ ...f, projects: [...f.projects.filter(p => p !== id), ...(f.name === name ? [id] : [])] }));
 }
 let draggedProject = null;
 document.addEventListener("dragstart", (e) => { const c = e.target.closest?.("[data-proj]"); if (!c) return; draggedProject = c.dataset.proj; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", draggedProject); c.classList.add("dragging"); });
@@ -41,14 +60,15 @@ document.addEventListener("drop", (e) => {
   document.querySelectorAll(".proj.dragging, .proj.drop-here, .folder.drop-here").forEach((x) => x.classList.remove("dragging", "drop-here"));
   draggedProject = null;
   const list = store.overview.projects, from = list.findIndex((p) => p.id === id), to = c ? list.findIndex((p) => p.id === c.dataset.proj) : -1;
-  folderProject(id, name);
   // Dropping on a later card puts it after that card; on an earlier card, before it.
-  if (c && c.dataset.proj !== id) moveProject(id, from < to ? list[to + 1]?.id : c.dataset.proj);
+  const projects = c && c.dataset.proj !== id ? projectOrder(id, from < to ? list[to + 1]?.id : c.dataset.proj) : undefined;
+  void saveProjects({ folders: projectFolders(id, name), projects }, c);
 });
 document.addEventListener("keydown", (e) => {
   const c = e.target.closest?.("[data-proj]"); if (!c || !e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return; e.preventDefault();
   const list = store.overview.projects, at = list.findIndex((p) => p.id === c.dataset.proj), id = c.dataset.proj;
-  if (e.key === "ArrowLeft" && at > 0) moveProject(id, list[at - 1].id); else if (e.key === "ArrowRight" && at < list.length - 1) moveProject(id, list[at + 2]?.id);
+  if (e.key === "ArrowLeft" && at > 0) void saveProjects({ projects: projectOrder(id, list[at - 1].id) }, c);
+  else if (e.key === "ArrowRight" && at < list.length - 1) void saveProjects({ projects: projectOrder(id, list[at + 2]?.id) }, c);
   document.querySelector(`[data-proj="${CSS.escape(id)}"]`)?.focus();
 });
 
@@ -73,12 +93,14 @@ export const home = {
       const card = (p, inFolder = false) => {
         const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = waiting.filter((t) => t.project === p.id && !snoozed(t, now)).length;
         const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
-        return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
+        return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" ${folderDisabled} aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
+      const folderDisabled = this.projectSave ? "disabled" : "";
+      const orderError = this.orderError ? `<p class="inline-error" role="alert">${esc(this.orderError)} Try changing the projects or folders again.</p>` : "";
       patch(host, `
         ${o.environment?.length ? `<div class="card notice tone-wait" role="status"><a href="/machine">Waiting on the Mac: ${esc([...new Set(o.environment.map(row => row.message))].join(" "))} Open Machine for fixes.</a></div>` : ""}
         ${upgradeNotices(o.cli_updates)}
-        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id) }, now)}
+        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), front: this }, now)}
         ${lowRiskBoard(o.low_risk)}
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
         ${(o.notices || []).map((x) => x.kind === "node-upgrade" ? `<section class="card notice tone-wait" role="status"><a href="/machine">${esc(x.text)}</a><button type="button" data-self-update="restart">Restart</button></section>` : `<div class="card notice${x.kind === "battery" ? " tone-wait" : ""}"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
@@ -89,11 +111,12 @@ export const home = {
         ${!updateNeedsRecovery && ["applied", "available", "restart-pending"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         <details class="adv"><summary>Backlog</summary><p class="hint">Open a project’s backlog to start or reorder saved tasks.</p>
           ${o.projects.length ? `<ul class="rows">${o.projects.map(p => `<li><a href="/p/${encodeURIComponent(p.id)}/tickets">${pdot(p.id)}${esc(p.name)} backlog</a></li>`).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>
-        ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
+        ${section("Projects", null, `${orderError}${this.projectSave ? `<p class="hint" role="status">${esc(this.projectSave)}</p>` : ""}<div class="actions folder-actions"><button id="new-folder" ${folderDisabled}>New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}" ${folderDisabled}>Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}" ${folderDisabled}>Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}
+          <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         <details class="adv" data-key="recently-finished"><summary>Recently finished</summary>${o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
         ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
       bindModelCards(host, api, async () => {
-        await loadOverview();
+        await loadOverview(true);
         this.paint(true);
       });
       bindLowRiskUndo(host, go);
@@ -107,25 +130,31 @@ export const home = {
         button.setAttribute("aria-expanded", String(this.showAllLanded));
       });
       host.querySelectorAll("[data-board-front]").forEach(button => bind(button, "click", async () => {
-        const feedback = host.querySelector("#board-front-status");
-        button.disabled = true;
+        if (this.frontBusy) { this.frontStatus = "Wait for the queue change to finish."; this.paint(true); return; }
+        this.frontBusy = true;
+        this.frontStatus = "Moving to the front…";
+        this.frontError = "";
+        this.paint(true);
         try {
-          await api("/api/machine/front", { method: "POST", body: { id: button.dataset.boardFront } });
-          feedback.textContent = "Moved to the front of the queue.";
-        } catch (error) { feedback.textContent = error.message; }
-        finally { button.disabled = false; }
+          await api("/api/machine/front", { method: "POST", body: { id: button.dataset.boardFront }, action: { control: button, managed: true } });
+          await loadOverview(true);
+          this.frontStatus = "Moved to the front of the queue.";
+        } catch (error) { this.frontError = error.message; this.frontStatus = ""; }
+        finally { this.frontBusy = false; if (current === this) this.paint(true); }
       }));
       host.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
         const row = button.closest("li"), notice = row.dataset.snoozeNotice, id = notice || row.dataset.key;
+        const errorLine = row.querySelector('[role="alert"]');
+        errorLine.textContent = "";
         button.disabled = true;
         try {
-          const result = await api(`/api/${notice ? "task-notices" : "tasks"}/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze } });
+          const result = await api(`/api/${notice ? "task-notices" : "tasks"}/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze }, action: { control: button, busy: "Saving snooze…", error: errorLine } });
           const latest = store.overview;
           for (const task of notice ? latest.task_notices || [] : [...latest.needs_you, ...latest.running]) {
             if (task.id === id) task.snooze = result.snooze;
           }
           this.paint(true); paintNav();
-        } catch (error) { row.querySelector('[role="alert"]').textContent = error.message; }
+        } catch {}
         finally { button.disabled = false; }
       }));
       const more = document.getElementById("recent-more");
@@ -137,32 +166,30 @@ export const home = {
         this.recentError = null;
         try {
           const after = (tasks.at(-1) || o.recent.at(-1)).id;
-          const page = await api(`/api/recent-tasks?after=${encodeURIComponent(after)}`);
+          const page = await api(`/api/recent-tasks?after=${encodeURIComponent(after)}`, { method: "GET", action: { control: more, managed: true } });
           this.recentExtra = { tasks: [...tasks, ...page.tasks], more: page.more };
         } catch (error) { this.recentError = error.message; }
         finally { this.recentBusy = false; this.paint(); }
       };
       document.querySelectorAll("[data-dismiss-task-notice]").forEach(b => bind(b, "click", async () => {
-        const status = b.closest("li").querySelector(":scope > div > [role=alert]");
-        status.textContent = "";
         try {
-          await api(`/api/task-notices/${b.dataset.dismissTaskNotice}/dismiss`, { method: "POST" });
-          store.overview = await api("/api/overview");
-          this.paint(true);
-        } catch (error) { status.textContent = error.message; }
+          await api(`/api/task-notices/${b.dataset.dismissTaskNotice}/dismiss`, { method: "POST", action: { control: b, busy: "Dismissing…", repaint: async () => {
+            await loadOverview(true);
+            this.paint(true);
+          } } });
+        } catch {}
       }));
       document.querySelectorAll("[data-create-notice]").forEach(b => bind(b, "click", async () => {
         const status = b.closest("li").querySelector(":scope > div > [role=alert]");
-        status.textContent = "";
-        try { const result = await api(`/api/task-notices/${b.dataset.createNotice}`, { method: "POST" }); go("/t/" + result.task); }
-        catch (error) { status.textContent = error.message; }
+        try { const result = await api(`/api/task-notices/${b.dataset.createNotice}`, { method: "POST", action: { control: b, busy: "Creating task…", error: status } }); go("/t/" + result.task); }
+        catch {}
       }));
       host.querySelectorAll("[data-upgrade-test]").forEach(button => bind(button, "click", () => testUpgrade(button)));
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
-        try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
-        catch (e) { alert(e.message); }
+        try { await api("/api/models/seen", { method: "POST", action: { control: b, busy: "Dismissing…" } }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
+        catch {}
       }));
-      const nameFolder = (oldName) => {
+      const nameFolder = (trigger, oldName) => {
         const dialog = document.createElement("dialog");
         dialog.className = "folder-dialog";
         dialog.setAttribute("aria-labelledby", "folder-dialog-title");
@@ -178,15 +205,15 @@ export const home = {
             input.focus(); return;
           }
           dialog.close();
-          saveFolders(oldName === undefined ? [...latest, { name, projects: [] }] : latest.map((f) => f.name === oldName ? { ...f, name } : f));
+          void saveProjects({ folders: oldName === undefined ? [...latest, { name, projects: [] }] : latest.map(f => f.name === oldName ? { ...f, name } : f) }, trigger);
         });
         document.body.append(dialog); dialog.showModal();
         dialog.querySelector("input").focus(); dialog.querySelector("input").select();
       };
-      bind(document.getElementById("new-folder"), "click", () => nameFolder());
-      document.querySelectorAll("[data-rename-folder]").forEach((b) => bind(b, "click", () => nameFolder(b.dataset.renameFolder)));
-      document.querySelectorAll("[data-delete-folder]").forEach((b) => bind(b, "click", () => saveFolders(folders.filter((f) => f.name !== b.dataset.deleteFolder))));
-      document.querySelectorAll("[data-unfolder]").forEach((b) => bind(b, "click", (e) => { e.preventDefault(); e.stopPropagation(); folderProject(b.dataset.unfolder); }));
+      bind(document.getElementById("new-folder"), "click", e => nameFolder(e.currentTarget));
+      document.querySelectorAll("[data-rename-folder]").forEach((b) => bind(b, "click", () => nameFolder(b, b.dataset.renameFolder)));
+      document.querySelectorAll("[data-delete-folder]").forEach((b) => bind(b, "click", () => saveProjects({ folders: folders.filter(f => f.name !== b.dataset.deleteFolder) }, b)));
+      document.querySelectorAll("[data-unfolder]").forEach((b) => bind(b, "click", (e) => { e.preventDefault(); e.stopPropagation(); void saveProjects({ folders: projectFolders(b.dataset.unfolder) }, b); }));
     },
   };
 
@@ -209,7 +236,7 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
-export function boardSections(o, { esc, pdot, projectName, activity }, now = Date.now()) {
+export function boardSections(o, { esc, pdot, projectName, activity, front }, now = Date.now()) {
   const href = t => esc(t.href || "/t/" + encodeURIComponent(t.id));
   const project = id => pdot(id) + esc(projectName(id));
   const id = t => t.href ? "" : `<span class="tnum">${esc(t.id)}</span>`;
@@ -246,7 +273,7 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
       ? `<span class="hint" data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "";
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
       <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages))}${elapsed}</span><span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>${tryWaitLink(label)}
-      ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
+      ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}" ${front?.frontBusy ? "disabled" : ""}>Move to front</button>` : ""}</li>`;
   }).join("");
   const notices = boardNotices(o.task_notices || [], now, o.model_recommendations);
   return `<h1>Board</h1>
@@ -257,7 +284,8 @@ export function boardSections(o, { esc, pdot, projectName, activity }, now = Dat
     ${notices.suggestions}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
-      ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}
+      ${front?.frontError ? `<p id="board-front-status" class="inline-error" role="alert">${esc(front.frontError)} Try Move to front again.</p>`
+        : o.scheduler_waiting?.length || front?.frontStatus ? `<p id="board-front-status" class="hint" role="status">${esc(front?.frontStatus || "Move a waiting task to the front. It starts when its resources are free.")}</p>` : ""}
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>`;
 }
 

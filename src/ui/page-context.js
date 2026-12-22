@@ -1,3 +1,4 @@
+import { actionMessage } from "./api-action.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { view, patch, tnum, projectName, trail, current, mountDiff, pollWhenVisible } from "./app.js";
 import { ago } from "./number-format.js";
@@ -87,7 +88,7 @@ export const context = {
       if (this.status?.running || this.proposals.some((p) => p.status === "applying")) this.timer = pollWhenVisible(() => { if (current === this && this.pageToken === token) this.refresh(); }, 3000);
     },
     async act(action, id, enabled, button) {
-      if (this.busy) return;
+      if (this.busy) { actionMessage(button, "Wait for the current Context change to finish, then try again."); return; }
       if (action === "pick-all") {
         const open = this.proposals.filter(p => p.status === "open" && p.kind !== "project-check");
         this.picked = new Set(this.picked.size === open.length ? [] : open.map(p => p.id));
@@ -106,18 +107,19 @@ export const context = {
       const hadFocus = document.activeElement === button;
       this.busy = action + (id || ""); this.error = null; this.notice = null; this.paint();
       const p = encodeURIComponent(this.p);
+      const feedback = { control: button, managed: true };
       try {
         if (budget) {
-          await api(`/api/projects/${p}`, { method: "PUT", body: { rule_budget_kb: budget } });
+          await api(`/api/projects/${p}`, { method: "PUT", action: feedback, body: { rule_budget_kb: budget } });
           this.notice = "Rule budgets saved.";
         } else if (action === "build-spec") {
-          await api(`/api/projects/${p}/context/spec`, { method: "POST", body: {} });
+          await api(`/api/projects/${p}/context/spec`, { method: "POST", action: feedback, body: {} });
         } else if (action === "save-edit") {
           const { id, content } = this.editor;
-          await api(id === "managed" ? `/api/projects/${p}` : id === "whole" ? `/api/projects/${p}/context/rules-file` : id === "shared" ? `/api/projects/${p}/context/shared-rules-file` : `/api/projects/${p}/context/agents/${encodeURIComponent(id.slice(6))}`, { method: "PUT", body: id === "managed" ? { rules: content } : { content } });
+          await api(id === "managed" ? `/api/projects/${p}` : id === "whole" ? `/api/projects/${p}/context/rules-file` : id === "shared" ? `/api/projects/${p}/context/shared-rules-file` : `/api/projects/${p}/context/agents/${encodeURIComponent(id.slice(6))}`, { method: "PUT", action: feedback, body: id === "managed" ? { rules: content } : { content } });
           this.editor = null; this.notice = id === "managed" ? "Your rules are saved. Agents will use them on their next run." : "Your file edit is waiting for approval under Waiting for you.";
         } else if (action === "approve-selected") {
-          const { proposals, left_open } = await api(`/api/projects/${p}/proposals/approve`, { method: "POST", body: { ids: [...this.picked] } });
+          const { proposals, left_open } = await api(`/api/projects/${p}/proposals/approve`, { method: "POST", action: feedback, body: { ids: [...this.picked] } });
           if (this.pageToken !== token) return;
           for (const proposal of proposals) this.closeChange(proposal.id);
           this.picked.clear();
@@ -125,20 +127,20 @@ export const context = {
           if (proposals.some(p => p.task)) this.notice += " The selected repository file changes will land in one task.";
           if (left_open.length) this.notice += ` These change the same file as another approved change and are still waiting: ${left_open.join(", ")}. Review them after the first change lands.`;
         } else if (["keep-note", "restore-note", "delete-note"].includes(action)) {
-          await api(`/api/projects/${p}/context/retired-note`, { method: "POST", body: { file: id, action: action.split("-")[0] } });
+          await api(`/api/projects/${p}/context/retired-note`, { method: "POST", action: feedback, body: { file: id, action: action.split("-")[0] } });
           if (this.pageToken !== token) return;
           this.notice = action === "keep-note" ? "The note will stay eligible for prompts for another 30 days." : action === "restore-note" ? "The note can appear in prompts again." : "The note was deleted.";
         } else if (action === "rules-review") {
-          const result = await api("/api/context/rules-review", { method: "POST", body: { project: this.p } });
+          const result = await api("/api/context/rules-review", { method: "POST", action: feedback, body: { project: this.p } });
           this.notice = `${result.proposals.length} rules changes waiting for approval. ${result.dropped} invalid proposals dropped.`;
         } else if (action === "review") {
-          await api(`/api/projects/${p}/improve`, { method: "POST", body: {} });
+          await api(`/api/projects/${p}/improve`, { method: "POST", action: feedback, body: {} });
           this.notice = "Review requested. It will start as soon as a worker is free.";
         } else if (action === "enabled") {
-          await api(`/api/projects/${p}/skills/${encodeURIComponent(id)}/enabled`, { method: "POST", body: { enabled } });
+          await api(`/api/projects/${p}/skills/${encodeURIComponent(id)}/enabled`, { method: "POST", action: feedback, body: { enabled } });
           this.notice = `${id} is now ${enabled ? "on" : "off"} for this project.`;
         } else {
-          const { proposal } = await api(`/api/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST", body: {} });
+          const { proposal } = await api(`/api/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST", action: feedback, body: {} });
           if (this.pageToken !== token) return;
           this.closeChange(id);
           this.notice = action === "reject" ? "Rejected. This change will not be applied." : proposal.status === "applying" ? "Approved. Follow the file change below as it lands." : proposal.kind === "context-list-off" ? "Approved. Future prompts leave out this list. The notes are still available in Foreman." : proposal.kind === "project-check" ? "Approved. The command was added to project checks." : proposal.kind === "shared-rules-file" ? "Approved. Shared rules are saved in place." : "Approved. The shared skill change is saved.";
@@ -192,8 +194,8 @@ export const context = {
       el.querySelectorAll("[data-file-previews]").forEach(button => { button.onclick = async () => {
         button.disabled = true; const token = this.pageToken;
         for (let fold = button.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.setAttribute("data-loading", "");
-        try { const { files } = await api(button.dataset.url); if (this.pageToken !== token) return; this.filePreviews ||= {}; this.filePreviews[button.dataset.filePreviews] = files; }
-        catch (e) { if (this.pageToken === token) this.error = e.message; }
+        try { const { files } = await api(button.dataset.url, { method: "GET", action: { control: button, busy: "Loading files…" } }); if (this.pageToken !== token) return; this.filePreviews ||= {}; this.filePreviews[button.dataset.filePreviews] = files; }
+        catch { button.disabled = false; return; }
         if (current === this && this.pageToken === token) this.paint();
       }; });
       const evaluate = document.getElementById("context-evaluate"); if (evaluate) evaluate.onclick = () => this.linkEvaluate();
@@ -206,7 +208,7 @@ export const context = {
       const applying = this.proposals.filter(p => p.status === "applying");
       const resolved = this.proposals.filter(p => p.status === "closed" && p.resolution);
       const selectable = open.filter(p => p.kind !== "project-check").length;
-      const bulk = selectable > 1 ? `<div class="actions"><button data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === selectable ? "Clear selection" : "Select all"}</button></div><p class="hint">Select several changes to approve them together. Selected repository changes land in one task. The rest stay here.</p>` : "";
+      const bulk = selectable > 1 ? `<div class="actions"><button data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>${this.busy === "approve-selected" ? "Approving…" : `Approve selected (${this.picked.size})`}</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === selectable ? "Clear selection" : "Select all"}</button></div><p class="hint">Select several changes to approve them together. Selected repository changes land in one task. The rest stay here.</p>` : "";
       const history = resolved.length ? `<details class="adv" id="context-proposal-history"><summary>Previous proposal outcomes</summary><ul class="rows flat">${resolved.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">${esc(p.resolution)} ${p.task ? `<a href="/t/${esc(p.task)}">Open the original task</a>` : ""}</span></li>`).join("")}</ul></details>` : "";
       return `${open.length ? `<ul class="rows flat context-rows">${open.map((p, i) => this.proposalRow(p, selectable > 1, i === 0)).join("")}</ul>` : '<p class="empty">Nothing is waiting for you. A project review can suggest changes.</p>'}${bulk}
         ${applying.length ? `<ul class="rows flat">${applying.map(p => `<li><strong>${esc(p.title)}</strong><span class="sub">${p.match ? "Waiting to be applied." : "Approved."} <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress.</span></li>`).join("")}</ul>` : ""}
@@ -232,7 +234,8 @@ export const context = {
           ${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
           ${rule && this.data.rules.claude_warning ? '<p class="hint">Approving also adds @AGENTS.md to CLAUDE.md so Claude reads these rules.</p>' : ""}
         </details>`}
-        <div class="actions ${check ? "context-row-detail" : "context-row-action"}"><button ${first ? 'class="primary" ' : ""}aria-label="${approve} ${esc(p.title)}" data-context-action="approve" data-id="${esc(p.id)}" ${disabled}>${approve}</button><button class="quiet" aria-label="Reject ${esc(p.title)}" data-context-action="reject" data-id="${esc(p.id)}" ${disabled}>Reject</button></div>
+        <div class="actions ${check ? "context-row-detail" : "context-row-action"}"><button ${first ? 'class="primary" ' : ""}aria-label="${approve} ${esc(p.title)}"
+          data-context-action="approve" data-id="${esc(p.id)}" ${disabled}>${this.busy === "approve" + p.id ? "Approving…" : approve}</button><button class="quiet" aria-label="Reject ${esc(p.title)}" data-context-action="reject" data-id="${esc(p.id)}" ${disabled}>${this.busy === "reject" + p.id ? "Rejecting…" : "Reject"}</button></div>
         ${canPick && !check ? `<label class="pick context-row-detail"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${disabled}> Include in “Approve selected”</label>` : ""}
       </li>`;
     },
@@ -268,7 +271,7 @@ export const context = {
         <details class="adv" id="context-rule-budgets"><summary>Edit rule budgets</summary>
           <p class="hint" id="rule-budget-help">Foreman warns when the text exceeds these budgets. Enter whole numbers from 1 to 1024 KB.</p>
           <div class="actions">${["shared", "project"].map(key => `<label>${key === "shared" ? "Shared rules" : "Project rules"} (KB) <input id="rule-budget-${key}" class="short-field" type="number" min="1" max="1024" step="1" value="${esc(rule_budget_kb[key])}" aria-describedby="rule-budget-help"></label>`).join("")}
-          <button data-context-action="save-rule-budget" ${this.busy ? "disabled" : ""}>Save budgets</button></div>
+          <button data-context-action="save-rule-budget" ${this.busy ? "disabled" : ""}>${this.busy === "save-rule-budget" ? "Saving…" : "Save budgets"}</button></div>
         </details>
         <ul class="rows flat context-rows">${receives.map(r => {
           const budget = r.label === "Shared rules" ? rule_budget_kb.shared : r.label === "Project rules" ? rule_budget_kb.project : null;
@@ -291,7 +294,8 @@ export const context = {
         const result = this.skillTexts.get(skill.name);
         return `<li data-key="skill-${esc(skill.name)}">
           <div><strong>${esc(skill.name)}</strong><p>${esc(skill.description || "No description yet.")}</p><p class="hint">${skill.scope === "shared" ? "Shared skill" : "Project skill"}, opened in ${esc(skill.used)} of the last ${esc(skill.recent_runs)} runs</p></div>
-          <button type="button" class="context-switch context-row-action" role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" aria-disabled="${Boolean(this.busy)}">${skill.enabled ? "On" : "Off"}</button>
+          <button type="button" class="context-switch context-row-action" role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project"
+            data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" aria-disabled="${Boolean(this.busy)}" ${this.busy ? "disabled" : ""}>${this.busy === "enabled" + skill.name ? "Saving…" : skill.enabled ? "On" : "Off"}</button>
           ${suggestionForFile(this.proposals, this.data.suggestion_impact, "skill-new", skill.name)}
           <details class="adv context-row-detail" id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}" ${result?.content == null && !result?.error ? "data-loading" : ""}><summary>Read this skill</summary>
             ${skill.last_used ? `<p class="hint">Last opened ${esc(ago(skill.last_used))}.</p>` : ""}
@@ -311,7 +315,7 @@ export const context = {
       return `<section class="card stack" aria-labelledby="context-review-title"><h2 id="context-review-title">Review this project</h2>
         ${active ? `<p role="status">${esc(active)}</p>` : ""}<p>${esc(last)}</p><p class="soft">${esc(due)}</p>
         <p class="hint">Review notes, rules, skills and reviewer agents. Suggestions appear under Waiting for you.</p>
-        <div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>Review this project now</button></div></section>`;
+        <div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>${this.busy === "review" ? "Requesting review…" : "Review this project now"}</button></div></section>`;
     },
     scorecard(scorecard) {
       return scorecard.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="Weekly project scores"><table><thead><tr><th>Week starting</th><th class="num">Finished tasks</th><th class="num">Tokens per task, median</th><th class="num">Retries per task</th><th class="num">Sent back</th><th class="num">Got stuck</th></tr></thead><tbody>${scorecard.map(w => `<tr><td>${esc(w.week)}</td><td class="num">${esc(w.tasks)}</td><td class="num">${tokens(w.tokens_per_task)}</td><td class="num">${esc(w.retries_per_task.toFixed(1))}</td><td class="num">${Math.round(w.sent_back * 100)}%</td><td class="num">${Math.round(w.stuck * 100)}%</td></tr>`).join("")}</tbody></table></div><p class="hint">Weeks start on Monday in UTC. Each row follows tasks created that week. Tokens and retries use finished tasks. Percentages use all tasks in that week.</p>` : '<p class="empty">The scorecard will appear after this project has tasks.</p>';
@@ -336,7 +340,7 @@ export const context = {
       return `<div class="actions"><button type="button" data-context-action="expand" data-keep="expand-${esc(id)}" data-id="${esc(id)}" aria-expanded="${expanded}" aria-controls="${esc(target)}">${expanded ? "Collapse" : "Expand"}</button></div><pre id="${esc(target)}" class="context-file ${expanded ? "expanded" : ""}" tabindex="0" role="region" aria-label="${esc(label)}"><code>${esc(content || "No text yet.")}</code></pre>`;
     },
     fileEditor(id, content, label, disabled = false) {
-      if (this.editor?.id === id) return `<div class="form"><label for="context-edit">${esc(label)}</label><textarea id="context-edit" class="code context-edit" data-keep="context-edit">${esc(this.editor.content)}</textarea><div class="actions"><button class="primary" data-context-action="save-edit" ${this.busy ? "disabled" : ""}>${this.busy ? "Saving…" : "Save"}</button><button data-context-action="cancel-edit" ${this.busy ? "disabled" : ""}>Cancel</button></div></div>`;
+      if (this.editor?.id === id) return `<div class="form"><label for="context-edit">${esc(label)}</label><textarea id="context-edit" class="code context-edit" data-keep="context-edit">${esc(this.editor.content)}</textarea><div class="actions"><button class="primary" data-context-action="save-edit" ${this.busy ? "disabled" : ""}>${this.busy === "save-edit" ? "Saving…" : "Save"}</button><button data-context-action="cancel-edit" ${this.busy ? "disabled" : ""}>Cancel</button></div></div>`;
       return `${this.fileViewer(id, content, label)}<div class="actions"><button data-context-action="edit" data-id="${esc(id)}" ${this.busy || this.editor || disabled ? "disabled" : ""}>Edit</button></div>`;
     },
     // Fetched text is saved as a proposal, never installed by this view.

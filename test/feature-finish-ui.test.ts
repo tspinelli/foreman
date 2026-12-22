@@ -114,6 +114,48 @@ test('after a repaint Land sends the text in the current box', t => {
   assert.equal(ui.counter.textContent, '11 of 4000 characters');
 });
 
+test('feature landing keeps neutral progress through edits and repaints and blocks Cancel review', async t => {
+  const reply = Promise.withResolvers<Response>();
+  const fetch = t.mock.method(globalThis, 'fetch', () => reply.promise);
+  const landingTask = { ...task, id: 'trial-0003' };
+  const paint = () => {
+    const status = { hidden: true, textContent: '' }, error = { textContent: '' };
+    const field = { value: 'Land offline maps', oninput() {} };
+    const land = { value: 'land', disabled: false }, cancel = { async onclick() {} };
+    const form = {
+      querySelector: (selector: string) => ({ '[role="status"]': status, '[role="alert"]': error, 'button[value="land"]': land })[selector],
+      elements: { namedItem: () => ({ checked: false }) }, onsubmit(_event: object) {},
+    };
+    const root = { querySelector: (selector: string) => ({
+      '#feature-finish-form': form, '#feature-message': field, '#feature-message-count': {}, '[data-feature-cancel]': cancel,
+    })[selector] };
+    bindFeatureFinish(root, { ...project, review, task: { ...landingTask }, go() {}, refresh() {} });
+    return { status, error, field, cancel, land, submit: () => form.onsubmit({ preventDefault() {}, submitter: land }) };
+  };
+  const first = paint();
+  first.submit();
+  first.field.value = 'Edited while waiting';
+  first.field.oninput();
+  assert.equal(first.status.textContent, 'Starting to land…');
+  assert.equal(first.error.textContent, '');
+  const html = featureFinishHtml(review, { ...project, task: landingTask });
+  assert.match(html, /class="hint" role="status">Starting to land…<\/p>/);
+  const current = paint();
+  assert.equal(current.land.disabled, true);
+  assert.equal(current.status.hidden, false);
+  assert.equal(current.status.textContent, 'Starting to land…');
+  await current.cancel.onclick();
+  assert.match(current.status.textContent, /Starting to land… Wait for it to finish/);
+  assert.equal(current.error.textContent, '');
+  assert.equal(fetch.mock.callCount(), 1);
+  reply.resolve(Response.json({ error: 'The base moved.' }, { status: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(current.status.hidden, true);
+  assert.equal(current.error.textContent, 'The base moved.');
+  assert.equal(current.land.disabled, false);
+  assert.doesNotMatch(featureFinishHtml(review, { ...project, task: landingTask }), /Starting to land/);
+});
+
 test('research reports and cancelled tasks are explained outside both story counts', () => {
   const html = featureFinishHtml({ ...review, stories: [story, { ...story, kind: 'research', accepted: false },
     { ...story, state: 'cancelled', accepted: false }] }, { ...project, task, nextBuild: undefined });

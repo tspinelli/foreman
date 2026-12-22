@@ -181,11 +181,13 @@ function mountTestIsolation(section, url) {
   });
   list.onclick = async event => {
     const button = event.target.closest("[data-undo-isolation]");
-    if (!button || list.getAttribute("aria-busy") === "true") return;
+    if (!button) return;
+    if (list.getAttribute("aria-busy") === "true") { status.textContent = "Wait for the current undo to finish."; return; }
     list.setAttribute("aria-busy", "true");
     const file = button.dataset.undoIsolation;
+    status.textContent = "Undoing learned isolation…";
     try {
-      paint(await api(url, { method: "POST", body: { file } }));
+      paint(await api(url, { method: "POST", body: { file }, action: { control: button, managed: true } }));
       status.textContent = `Undid learned isolation for ${file}.`;
       section.querySelector("summary").focus();
     } catch (error) { status.textContent = `${error.message} Choose Undo to try again.`; }
@@ -373,7 +375,7 @@ function bindProjectForm(form, read, write, feedback, project) {
           remember(oldControls);
           restore(old, oldControls, keyOf(input));
         };
-      }, () => restore(confirmed, committedControls));
+      }, () => restore(confirmed, committedControls), input);
     };
     queueMicrotask(changed);
   });

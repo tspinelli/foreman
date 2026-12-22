@@ -77,14 +77,14 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     state.switching = true; state.error = null; paint();
     try {
       if (choice === "new") {
-        await api(base, { method: "DELETE" });
+        await api(base, { method: "DELETE", action: { control: trigger, managed: true } });
         state.earlier = null; jump = null;
         await load();
       } else if (choice === "current") {
         state.earlier = null;
         await load();
       } else {
-        const { messages } = await api(`${base}/earlier/${encodeURIComponent(choice)}`);
+        const { messages } = await api(`${base}/earlier/${encodeURIComponent(choice)}`, { method: "GET", action: { control: trigger, managed: true } });
         state.earlier = { id: choice, messages };
         onChange?.(undefined, true);
         jump = null;
@@ -95,11 +95,11 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     paint();
     host.querySelector(state.earlier ? "[data-conversation-title]" : "textarea")?.focus();
   }
-  async function send() {
+  async function send(control) {
     const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending || state.switching || state.earlier) return;
     state.sending = true; state.error = null; host.querySelector("textarea").disabled = true; paint();
     try {
-      const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } });
+      const { message } = await api(base, { method: "POST", action: { control, managed: true }, body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } });
       state.draft = ""; const field = host.querySelector("textarea"); field.value = ""; fitText(field); state.files = [];
       if (!state.messages?.some(m => m.id === message.id)) receive(message);
     }
@@ -194,8 +194,8 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     if (hadFocus && previous !== t) { t.focus({ preventScroll: true }); t.setSelectionRange(selection[0], selection[1]); t.scrollTop = selection[2]; }
   }
   host.addEventListener("input", (e) => { if (e.target.tagName === "TEXTAREA") { state.draft = e.target.value; fitText(e.target); } });
-  host.addEventListener("submit", (e) => { e.preventDefault(); send(); });
-  host.addEventListener("keydown", (e) => { if (e.target.closest(".chat-form") && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
+  host.addEventListener("submit", (e) => { e.preventDefault(); send(e.submitter); });
+  host.addEventListener("keydown", (e) => { if (e.target.closest(".chat-form") && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(e.target.closest(".chat-form").querySelector("button.primary")); } });
   host.addEventListener("click", (e) => { if (e.target.closest(".chat-jump")) jumpToReply(); const b = e.target.closest("[data-suggest]"); if (b) onSuggest(b.dataset.suggest, b.dataset.text); });
 
   host.addEventListener('change', e => { if (e.target.type === 'file') addFiles([...e.target.files]); });
@@ -210,9 +210,10 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   host.addEventListener('click', async e => {
     const conversation = e.target.closest("[data-conversation]");
     if (conversation) { await switchConversation(conversation.dataset.conversation, conversation); return; }
-    if (e.target.closest("[data-convert]") && onConvert) {
+    const convert = e.target.closest("[data-convert]");
+    if (convert && onConvert) {
       state.switching = true; state.error = null; paint();
-      try { await onConvert(); } catch (error) { state.error = error.message; }
+      try { await onConvert(convert); } catch (error) { state.error = error.message; }
       state.switching = false;
       if (!disposed) paint();
       return;

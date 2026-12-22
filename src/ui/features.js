@@ -126,10 +126,11 @@ export async function bindBaseTry(host, p, api, go, esc, primary = false) {
     if (!button) return;
     button.onclick = async () => {
       button.disabled = true;
-      const prepare = commit => api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", body: { step: "prepare", commit } });
+      const action = { control: button, managed: true };
+      const prepare = commit => api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", action, body: { step: "prepare", commit } });
       status.textContent = `Fetching ${state.branch} from the remote…`;
       try {
-        const { commit } = await api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", body: { step: "fetch" } });
+        const { commit } = await api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", action, body: { step: "fetch" } });
         if (!host.isConnected) return;
         status.textContent = "Preparing the copy…";
         const { task } = await prepare(commit).catch(error => {
@@ -289,7 +290,7 @@ export function featureReleaseSection(data, { busy, releaseAction, checking, che
       : '<p class="empty">Create a feature on the project page to cut another feature build.</p>'}${expanded ? "" : "</details>"}</section>` : "";
 }
 
-export async function loadFeatureNotes(page, api, refill = false) {
+export async function loadFeatureNotes(page, api, refill = false, control = null) {
   const branch = page.selectedFeature, previous = page.featureNotes;
   if (!branch || (previous.branch === branch && previous.loading)) return;
   const state = page.featureNotes = { ...previous, branch, loading: true, error: "" };
@@ -297,7 +298,7 @@ export async function loadFeatureNotes(page, api, refill = false) {
   const original = state.text;
   page.paint();
   try {
-    const { notes } = await api(`/api/projects/${encodeURIComponent(page.p)}/release/notes`, { method: "POST", body: { feature: branch } });
+    const { notes } = await api(`/api/projects/${encodeURIComponent(page.p)}/release/notes`, { method: "POST", body: { feature: branch }, action: { control, managed: true } });
     if (page.featureNotes !== state || page.selectedFeature !== branch) return;
     if (!state.text || (state.text === original && (refill || original === state.prefill))) state.text = notes;
     state.prefill = notes;
@@ -318,14 +319,14 @@ export function bindFeatureNotes(el, page, api) {
     if ((section.localName !== "details" || section.open) && el.querySelector("#feature-release-branch").value) void loadFeatureNotes(page, api);
   };
   section.ontoggle = load;
-  el.querySelector("#feature-notes-refill").onclick = () => loadFeatureNotes(page, api, true);
+  el.querySelector("#feature-notes-refill").onclick = event => loadFeatureNotes(page, api, true, event.currentTarget);
   if (page.featureNotes.branch !== page.selectedFeature) load();
 }
 
 export function bindFeatureRelease(el, bind, cut) {
   bind(el.querySelector("#feature-release"), "submit", event => {
     event.preventDefault();
-    void cut(event.currentTarget.elements.namedItem("branch").value);
+    void cut(event.currentTarget.elements.namedItem("branch").value, event.submitter);
   });
 }
 

@@ -354,15 +354,13 @@ export const project = {
       this.snoozeChanged = false;
       body.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
         const row = button.closest("li"), id = row.dataset.key;
-        button.disabled = true;
         try {
-          const result = await api(`/api/tasks/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze } });
+          const result = await api(`/api/tasks/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze }, action: { control: button, busy: "Saving snooze…", error: row.querySelector('[role="alert"]') } });
           for (const task of [...this.data.tasks, ...store.overview.needs_you, ...store.overview.running]) {
             if (task.id === id) task.snooze = result.snooze;
           }
           repaintSnooze();
-        } catch (error) { row.querySelector('[role="alert"]').textContent = error.message; }
-        finally { button.disabled = false; }
+        } catch {}
       }));
       patch(more, `
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true, sub: queueLine(t) }), "rows", "waiting-more")) : ""}

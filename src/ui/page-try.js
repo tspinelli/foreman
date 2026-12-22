@@ -1,3 +1,4 @@
+import { actionMessage } from "./api-action.js";
 import { launchWaitingCard } from "./page-task-changes.js";
 
 const state = new Map();
@@ -21,7 +22,7 @@ export function hasTryTarget(task, project) {
   return Boolean(project?.try?.length || task.trying?.android || state.get(task.id)?.targets?.some(target => target.android));
 }
 
-export function loadTryTargets(task, project, { api, paint }, reload) {
+export function loadTryTargets(task, project, { api, paint, control = null }, reload) {
   if (!visible(task) || (!project?.try?.length && !task.worktree && !task.trying?.android) || (task.trying?.running && task.feature_work?.action !== "try" && !deviceTarget(project) && !task.trying?.android)) return;
   const local = session(task.id);
   const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try, task.trying?.android && task.trying.running]);
@@ -31,7 +32,7 @@ export function loadTryTargets(task, project, { api, paint }, reload) {
   const request = { recheck: Boolean(reload) };
   local.key = key;
   local.loading = request;
-  void api(`/api/tasks/${encodeURIComponent(task.id)}/try${reload ? "?recheck=1" : ""}`).then(({ targets, copy, run }) => {
+  void api(`/api/tasks/${encodeURIComponent(task.id)}/try${reload ? "?recheck=1" : ""}`, { method: "GET", action: control ? { control, managed: true } : undefined }).then(({ targets, copy, run }) => {
     if (local.loading === request) {
       local.targets = targets;
       local.copy = copy;
@@ -160,21 +161,24 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle,
     actions = button("Try it now", "", true) + (web && !target.fast ? "" : button("Full build", "full"));
   } else if (failed || info || local.statusError || run?.running) actions = button("Build and try", "full", true);
 
+  const rowBusy = local.busyTarget === name && local.busy;
   const speed = project?.build_speed;
   let detail = info?.status === "ready" ? "Usually a few seconds." : speed?.last ? "Last full build took " + duration(speed.last.ms) + "." : "";
   if (speed?.next && speed.next.why !== "nothing built yet") detail += " Next full build: " + esc(speed.next.why) + ".";
-  if (active?.running) detail = address && !active.queued ? "Running at " + esc(address)
-    : [esc(active.reason || ""), elapsedSpan(active.since, esc)].filter(Boolean).join(" ");
+  if (active?.running) detail = local.busy ? "" : address && !active.queued ? "Running at " + esc(address)
+    : [esc(active.step || active.reason || ""), elapsedSpan(active.since, esc)].filter(Boolean).join(" ");
+  else if (active && !local.busy) detail = esc(active.step || active.reason || (active.exit === 0 ? "Done" : "")) || detail;
+  if (rowBusy) detail = esc(rowBusy);
   const reason = local.statusError || info?.reason;
   const noBuild = web && failed && active.no_build;
   const details = `${active?.verification === "failed" ? '<p class="inline-error" role="alert">The app did not load this task’s code. Build and try to install a fresh copy.</p>' : ""}
     ${noBuild ? `<p class="inline-error" role="alert">${esc(noBuild.message)}</p>
       <details class="adv"><summary>Suggested command</summary><code>${esc(noBuild.command)}</code>
       <p class="hint"><a href="/p/${encodeURIComponent(projectId)}/settings?section=release">Open Project settings to use this command</a></p></details>` : ""}
-    ${active?.confirmed_at ? `<p role="status">The app loaded this task’s code at <time datetime="${esc(active.confirmed_at)}">${esc(new Date(active.confirmed_at).toLocaleString())}</time>.</p>` : ""}
+    ${active?.confirmed_at && !local.busy ? `<p>The app loaded this task’s code at <time datetime="${esc(active.confirmed_at)}">${esc(new Date(active.confirmed_at).toLocaleString())}</time>.</p>` : ""}
     ${!web && active && !active.queued ? `<details class="adv"><summary>Steps</summary><ol>${trySteps(info || {}, active).map(([step, value]) => `<li>${step}. <strong>${value}.</strong></li>`).join("")}</ol></details>` : ""}`.trim();
   return `<li data-key="target-${esc(name)}"><div><strong>${esc(name)}</strong>${reason && !active?.running ? `<p class="hint">${esc(reason)}</p>` : ""}</div>
-    <div><span class="state tone-${tone}">${label}</span></div><div class="hint"${active?.running ? ' role="status"' : ""}>${detail}</div>
+    <div><span class="state tone-${tone}">${label}</span></div><div class="hint"${rowBusy || active && !local.busy ? ' role="status"' : ""}>${detail}</div>
     <div class="row-actions">${actions}</div>
     ${details ? `<div class="sub">${details}</div>` : ""}</li>`;
 }
@@ -183,6 +187,7 @@ function androidRow(info, run, id, local, disabled, esc, startStyle) {
   const android = run?.android;
   if (!info && !android) return "";
   const active = android && run.running;
+  const rowBusy = local.busyAndroid && local.busy;
   const emulators = info?.emulators || [];
   const reason = info?.reason || local.statusError || (!info && "Checking for Android emulators…");
   const phones = info?.phones || [];
@@ -203,7 +208,7 @@ function androidRow(info, run, id, local, disabled, esc, startStyle) {
     ${deviceRows ? `<details class="adv" data-live open><summary>Connected phones and tablets</summary><div class="prose">${deviceRows}</div></details>` : ""}
     ${phones.length && info.phoneReason ? `<p class="hint">${esc(info.phoneReason)}</p>` : !phones.length && !active ? '<p class="hint">To add a phone, turn on Developer options and USB or wireless debugging, connect it, then press Check again.</p>' : ""}
     ${results.map(phone => `<p class="hint prose">${esc(phone.name)} (${esc(phone.serial)}): ${esc(phone.progress)}</p>`).join("")}</div>
-    <div class="hint" role="status">${active ? `<strong>${esc(run.step || run.reason)}</strong> ${elapsedSpan(run.since, esc)}`
+    <div class="hint"${local.busy && !rowBusy ? "" : ' role="status"'}>${rowBusy ? esc(rowBusy) : local.busy ? "" : active ? `<strong>${esc(run.step || run.reason)}</strong> ${elapsedSpan(run.since, esc)}`
       : esc(reason || (android && run.step ? run.step : "Pick phones, an emulator, or both to build and open the app."))}</div>
     <div class="row-actions">${active ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>`
       : `<button class="${blocked ? "quiet" : startStyle()}" data-try-android ${blocked ? "disabled" : ""}>Build and try</button>
@@ -216,8 +221,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
   const active = run?.running || local.busy;
   const installDisabled = active || disabled ? " disabled" : "";
   const names = run?.running && run.devices?.map(device => device.name);
-  const activity = names?.length ? "Building for " + new Intl.ListFormat("en").format(names)
-    : run?.running && run.target ? "Try it is running " + run.target : "A Try it action is running";
+  const activity = names?.length ? "Building for " + new Intl.ListFormat("en").format(names) : "";
   const again = run?.running && run.devices?.some(device => device.status === "installed") ? " again" : "";
   const canClean = Boolean(configured.clean_flag?.trim());
   const buildFailure = !run?.running && run?.devices && !run.clean && run.build_failure;
@@ -257,17 +261,18 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
     <div class="actions"><button class="quiet" data-try-recheck${checking ? " disabled" : ""}>Check again</button> <span class="hint" role="status">${checking ? "Checking…" : ""}</span></div>
     ${picker}
     ${missing?.length ? `<ul class="rows flat">${missing.map(d => `<li><strong>${esc(d.name)}</strong> ${installStatus(d)}</li>`).join("")}</ul>` : ""}
-    ${run?.devices ? `<p class="hint" role="status"><strong>${esc(run.step || (run.exit === 0 ? "Done" : run.reason))}</strong>
+    ${run?.devices && (!local.busy || local.install) && (!run.running || run.step) ? `<p class="hint" role="status"><strong>${esc(run.step || (run.exit === 0 ? "Done" : run.reason))}</strong>
       ${run.running ? elapsedSpan(run.since, esc) : ""}
       ${run.running && estimate ? `This usually takes about ${duration(estimate.ms)}.` : ""}
-      ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>` : ""}</p>` : ""}
+      ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>.` : ""}
+      ${run.running ? `You can install${again} when it finishes.` : ""}</p>` : ""}
     <div class="actions"><button class="${retryClean ? "quiet" : installStyle}" data-keep="try-install" data-try-install${installDisabled}>${count && !launchCheck
       ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
       ${canClean ? `<button class="${retryClean ? installStyle : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
-      ${active ? `<p class="hint" role="status">${esc(activity)}. You can install${again} when it finishes.</p>` : ""}
+      ${activity && (!local.busy || local.install) && !run.step ? `<p class="hint" role="status">${esc(activity)}. You can install${again} when it finishes.</p>` : ""}
       ${canClean ? "" : `<p class="hint">To offer a clean build, set the device target’s clean build flag in <a href="/p/${esc(encodeURIComponent(projectId))}/settings?section=release">Project settings</a>.</p>`}
       ${last ? `<p class="hint">Last install ${duration(last.ms)} (${last.clean ? "clean build" : "incremental"})${!last.clean && times.clean ? `, last clean build ${duration(times.clean.ms)}` : ""}.</p>` : ""}
-    ${!active && local.installError ? `<p class="inline-error" role="alert">${esc(local.installError)}</p>` : ""}
+    ${local.installError ? `<p class="inline-error" role="alert">${esc(local.installError)}</p>` : ""}
     ${buildFailure ? `<p class="inline-error prose" role="alert">${esc(buildFailure)}</p>` : ""}
   </section>`;
 }
@@ -290,6 +295,10 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const rows = targets.map(target => targetRow(target, statuses.get(target.name), run, project, local, disabled, esc, startStyle, task.project)).join("")
     + androidRow(local.targets?.find(target => target.android), run, id, local, disabled, esc, startStyle);
   const devices = connectedDevices(local, run, project, task.project, esc, disabled, deviceFirst, deviceFirst || primaryAvailable ? "primary" : "quiet");
+  const otherRun = run && !run.android && !run.devices && !targets.some(t => t.name === run.target);
+  const rowHasProgress = local.install || local.busyAndroid || targets.some(t => t.name === local.busyTarget);
+  const progress = local.busy ? (rowHasProgress ? "" : local.busy)
+    : otherRun && (run.step || run.reason || (run.running ? "Running the command…" : run.exit === 0 ? "Done" : ""));
   const steps = task.check_steps || [];
   const prefix = /^(On your screen:\s*)?(On a test copy \(Try it\)\s*[:,]\s*)?/;
   const first = steps[0]?.match(prefix)[0];
@@ -303,9 +312,9 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
       <p class="hint">Refresh to open a Try it copy at the latest commit.</p><button class="quiet" data-try-refresh ${disabled}>Refresh the copy</button></div>` : ""}
     ${deviceFirst ? devices : ""}
     ${deviceFirst && targets.length ? '<p class="hint">Simulator builds here do not install the release build on your phone.</p>' : ""}
-    ${rows ? `<div class="card">${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
-      <ul class="rows flat cols">${rows}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
-    ${run?.running && !run.android && (run.devices || !targets.some(t => t.name === run.target)) ? `${run.queued ? `<p class="hint">${esc(run.reason)}</p>` : ""}<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
+    ${progress ? `<p class="hint" role="status">${esc(progress)}</p>` : ""}
+    ${rows ? `<div class="card"><ul class="rows flat cols">${rows}</ul></div>` : project?.try?.length ? "" : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
+    ${run?.running && !run.android && (run.devices || !targets.some(t => t.name === run.target)) ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
     ${deviceFirst ? "" : devices}
     ${buildLog(local, run, id, esc, webLinks)}
     ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
@@ -326,7 +335,7 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
   const id = button.closest("[data-try-task]").dataset.tryTask;
   const local = session(id), task = current.data.task;
   if (button.hasAttribute("data-try-recheck")) {
-    loadTryTargets(task, current.project, { api, paint: () => { if (current.data?.task?.id === id) current.paint(); } }, true);
+    loadTryTargets(task, current.project, { api, control: button, paint: () => { if (current.data?.task?.id === id) current.paint(); } }, true);
   } else if (button.hasAttribute("data-try-phone")) {
     if (button.checked) local.phones.add(button.dataset.tryPhone);
     else local.phones.delete(button.dataset.tryPhone);
@@ -343,16 +352,17 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     const note = document.getElementById("try-note-" + id).value;
     delete local.error;
     const message = sendBackNote(note, task.check_steps || [], local.checked);
-    if (message) void act(id, "request-changes", message);
+    if (message) void act(id, "request-changes", message, button);
     else { local.error = "Write a short note about what should change."; current.paint(); }
   } else {
+    if (local.busy) { actionMessage(button, "Wait for the current Try it action to finish."); return true; }
     const stop = button.hasAttribute("data-try-stop");
     const custom = button.hasAttribute("data-try-run");
     const command = custom && document.getElementById("try-cmd-" + id).value.trim();
     if (custom && !command) { local.error = "Enter a command to run in this task’s copy."; current.paint(); return true; }
     const install = button.hasAttribute("data-try-install");
     if (install) {
-      if (local.busy || task.trying?.running) return true;
+      if (task.trying?.running) { actionMessage(button, "Wait for Try it to finish before installing."); return true; }
       local.installError = !button.dataset.tryOne && !local.devices.size ? "Pick at least one connected device before installing." : "";
       if (local.installError) { current.paint(); return true; }
     }
@@ -363,25 +373,30 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     const clean = button.dataset.tryInstall === "clean";
     const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : android ? { android: emulator, phones } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     if (body.devices) local.install = {
-      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Waiting to start", commit: task.base, clean,
+      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Installing…", commit: task.base, clean,
       devices: body.devices.map(id => ({ id, name: local.targets?.find(d => d.id === id)?.name || id, status: "waiting" })),
     };
     const refresh = button.hasAttribute("data-try-refresh");
-    local.busy = true;
+    const run = task.trying ?? local.run;
+    local.busyTarget = stop ? run?.target : button.dataset.tryStart;
+    local.busyAndroid = android || (stop && Boolean(run?.android));
+    local.busy = stop ? "Stopping Try it…" : refresh ? "Refreshing the copy…" : install ? "Installing…" : "Starting Try it…";
     delete local.error;
     current.paint();
-    void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body })
+    void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body, action: { control: button, busy: local.busy, managed: true } })
       .then(({ task: updated }) => {
         if (refresh) go("/t/" + encodeURIComponent(updated.id));
-        else if (updated && current.data?.task === task) {
-          task.trying = updated.trying;
+        else if (updated && current.data?.task?.id === id) {
+          current.data.task.trying = updated.trying;
           local.run = updated.trying;
         }
       })
       .catch(error => {
         local[install ? "installError" : "error"] = error.message || "Try it could not start. Try again.";
       })
-      .finally(() => { local.busy = false; delete local.install; current.paint(); void refreshAll(); });
+      .finally(() => { local.busy = false; delete local.install; delete local.busyTarget; delete local.busyAndroid;
+        if (current.data?.task?.id === id) current.paint();
+        void refreshAll(); });
   }
   return true;
 }

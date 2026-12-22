@@ -50,7 +50,8 @@ export function bindLowRiskUndo(host, go) {
       const later = preview.later.length ? " Later tasks edited the same files. Open the original task to preview the undo." : "";
       if (!await confirmAction({ action: "Undo this change", message: message + later }, button)) return;
       button.disabled = true;
-      const { task } = await api(`/api/tasks/${encodeURIComponent(id)}/undo`, { method: "POST" });
+      feedback.textContent = "Starting the undo…";
+      const { task } = await api(`/api/tasks/${encodeURIComponent(id)}/undo`, { method: "POST", action: { control: button, managed: true } });
       if (row.isConnected) go(taskLink(task.id));
     } catch (error) {
       state.error = error.message;

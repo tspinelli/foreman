@@ -40,6 +40,7 @@ class Element extends EventTarget {
     this.nodeType = nodeType;
   }
   get nodeName() { return this.localName.toUpperCase(); }
+  get ownerDocument() { return { createElement: (tag: string) => new Element(tag) }; }
   get childNodes() { return this.children; }
   get id() { return this.getAttribute('id') ?? ''; }
   set id(value) { this.setAttribute('id', value); }

@@ -35,11 +35,11 @@ export const release = {
     if (!this.data.state?.running && !this.data.feature_state?.running) this.checkRelease();
     this.checkPreflight();
   },
-  async writeNotes(fresh) {
+  async writeNotes(fresh, control = null) {
     const p = this.p, request = {}, originalEdit = this.edits.get(p);
     this.drafting = request; this.draftError = null; this.paint();
     try {
-      const draft = await api(`/api/projects/${encodeURIComponent(p)}/release/notes`, { method: "POST", body: { fresh } });
+      const draft = await api(`/api/projects/${encodeURIComponent(p)}/release/notes`, { method: "POST", action: { control, managed: true }, body: { fresh } });
       if (this.drafting !== request) return;
       this.draft = draft;
       if (fresh && this.edits.get(p) === originalEdit) this.edits.delete(p);
@@ -51,11 +51,11 @@ export const release = {
       if (this.drafting === request) { this.drafting = null; if (current === this) this.paint(); }
     }
   },
-  async checkRelease() {
+  async checkRelease(control = null) {
     const p = this.p, request = {};
     this.checking = request; this.error = null; this.paint();
     try {
-      const { checks } = await api(`/api/projects/${encodeURIComponent(p)}/release/checks`);
+      const { checks } = await api(`/api/projects/${encodeURIComponent(p)}/release/checks`, { method: "GET", action: { control, managed: true } });
       if (this.checking === request) this.checks = checks;
     } catch (e) { if (this.checking === request) { this.error = e.message; this.checks = null; } }
     finally { if (this.checking === request) { this.checking = false; if (current === this) this.paint(); } }
@@ -106,11 +106,11 @@ export const release = {
     catch (error) { this.storageError = error.message; }
     finally { this.storageRequest = null; this.paint(); }
   },
-  async act(stop, anyway, feature) {
+  async act(stop, anyway, feature, control) {
     const p = this.p;
     let accepted = false;
-    this.error = null; this.busy = this.releaseAction = true; this.confirmBase = false; this.paint();
-    try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : featuresModule.releaseFields(anyway, feature) }); accepted = !stop; } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
+    this.error = null; this.busy = true; this.releaseAction = stop ? "Stopping the release…" : "Starting the release…"; this.confirmBase = false; this.paint();
+    try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : featuresModule.releaseFields(anyway, feature), action: { control, managed: true } }); accepted = !stop; } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
     this.busy = this.releaseAction = false; if (current === this && this.p === p) await this.refresh(accepted && (feature ? "feature-release-status" : "release-status"));
   },
   checksHtml(failed, warned) {
@@ -149,6 +149,7 @@ export const release = {
     const base = this.data.base || "the base branch";
     const cut = featuresModule.baseCutButton(this, warned, this.busy || this.checking || !this.checks || failed || this.data.made?.running || unpushed || feature?.running || this.data.android_state?.running, esc);
     const shipped = s?.carried?.length ?? ((s?.tasks?.length || 0) - (s?.skipped?.length || 0));
+    const releaseProgress = this.releaseAction ? `<p class="hint" role="status">${esc(this.releaseAction)}</p>` : "";
     const stop = baseLive ? `<button type="button" class="quiet" data-release-stop ${this.releaseAction ? "disabled" : ""}>Stop release</button>` : "";
     const entry = notesFile && !baseLive ? notesEntry(n, notesText, new Date(), notesTimeZone) : null;
     const warning = entry ? repoNotesWarning(entry) : "";
@@ -170,7 +171,7 @@ export const release = {
     const stepper = releaseStepper(progress, !!baseLive, s?.output);
     const summary = `<section class="card stack"><div class="actions"><h2 id="release-status" tabindex="-1">${esc(label)}, ${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</h2>
       <span class="state tone-${tone}">${status}</span></div><p class="hint">Usually about ${duration(progress.total_ms)}.</p>
-      ${baseLive ? `${stepper}<div class="actions">${stop}</div>` : ""}
+      ${releaseProgress}${baseLive ? `${this.releaseAction ? "" : stepper}<div class="actions">${stop}</div>` : ""}
       ${list}${notes}
       ${!baseLive ? this.checksHtml(failed, warned) + `<div class="actions">${cut}</div>` : ""}
       ${!baseLive && featureRun ? `<p class="hint">Wait for the ${esc(featureRun)} build to finish. Then you can cut from ${esc(base)}.</p>` : ""}
@@ -237,18 +238,18 @@ export const release = {
     el.querySelector("#release-storage").ontoggle = ({ target }) => {
       if (target.open && !this.storage) void this.loadStorage();
     };
-    featuresModule.bindFeatureRelease(view, bind, (branch) => this.act(false, warned, branch));
+    featuresModule.bindFeatureRelease(view, bind, (branch, control) => this.act(false, warned, branch, control));
     featuresModule.bindFeatureNotes(view, this, api);
     bind(view.querySelector("#feature-release-branch"), "change", event => {
       this.selectedFeature = event.target.value;
       if (!this.selectedFeature) this.featureNotes = { ...this.featureNotes, branch: null, loading: false, error: "" };
       this.paint();
     });
-    bind(el.querySelector("[data-release-check]"), "click", () => this.checkRelease());
+    bind(el.querySelector("[data-release-check]"), "click", event => this.checkRelease(event.currentTarget));
     el.querySelectorAll("[data-preflight-share]").forEach((button) => bind(button, "click", async () => {
-      const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();
-      try { const { project } = await api(`/api/projects/${encodeURIComponent(p)}`); await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { share: [...new Set([...(project.share || []), path])] } }); await this.checkPreflight(true); }
-      catch (e) { this.error = e.message; } finally { this.sharing = false; if (current === this && this.p === p) this.paint(); }
+      const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; button.disabled = true; button.textContent = "Adding the file…";
+      try { const { project } = await api(`/api/projects/${encodeURIComponent(p)}`); await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { share: [...new Set([...(project.share || []), path])] }, action: { control: button, managed: true } }); await this.checkPreflight(true); }
+      catch (e) { this.error = e.message; } finally { this.sharing = false; button.disabled = false; if (current === this && this.p === p) this.paint(); }
     }));
     const ta = document.getElementById("rel-notes");
     if (ta) ta.oninput = () => {
@@ -264,7 +265,7 @@ export const release = {
         alert.hidden = !alert.textContent;
       }
     };
-    bind(el.querySelector("[data-rewrite-notes]"), "click", () => this.writeNotes(true));
+    bind(el.querySelector("[data-rewrite-notes]"), "click", event => this.writeNotes(true, event.currentTarget));
   },
 };
 
@@ -278,14 +279,18 @@ function releaseClick(target, page) {
   }
   const mk = target.closest("[data-make]"), rv = target.closest("[data-reveal]");
   if (mk || rv) {
-    const v = page; v.error = null; v.busy = true; v.paint();
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : (rv.dataset.file ? { file: rv.dataset.file } : {}) }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
+    const v = page; v.error = null; v.busy = true; v.releaseAction = mk ? "Starting the build…" : "Opening Finder…"; v.paint();
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, {
+      method: "POST", body: mk ? { name: mk.dataset.make } : (rv.dataset.file ? { file: rv.dataset.file } : {}), action: { control: mk || rv, managed: true },
+    }).catch(ex => { v.error = ex.message; }).finally(() => { v.busy = v.releaseAction = false; v.refresh(); });
     return true;
   }
   const push = target.closest("[data-release-push]");
   if (push) {
-    const v = page; v.error = null; v.busy = true; v.paint();
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, { method: "POST", body: { feature: push.dataset.releasePush || undefined } }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
+    const v = page; v.error = null; v.busy = true; v.releaseAction = "Pushing the version commit…"; v.paint();
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, {
+      method: "POST", body: { feature: push.dataset.releasePush || undefined }, action: { control: push, managed: true },
+    }).catch(ex => { v.error = ex.message; }).finally(() => { v.busy = v.releaseAction = false; v.refresh(); });
     return true;
   }
   const ask = target.closest("[data-release-ask]");
@@ -297,5 +302,5 @@ function releaseClick(target, page) {
   }
   const relStart = target.closest("[data-release-start]"), relStop = target.closest("[data-release-stop]");
   if (relStart && featuresModule.confirmBaseCut(page)) return true;
-  if (relStart || relStop) { page.act(Boolean(relStop), relStart?.dataset.releaseStart === "anyway"); return true; }
+  if (relStart || relStop) { page.act(Boolean(relStop), relStart?.dataset.releaseStart === "anyway", undefined, relStart || relStop); return true; }
 }

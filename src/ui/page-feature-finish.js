@@ -5,6 +5,8 @@ import { compactStageRail, duration } from "./stage-rail.js";
 
 const taskLink = id => "/t/" + encodeURIComponent(id);
 const projectLink = id => "/p/" + encodeURIComponent(id);
+const pendingFinishes = new Map();
+const finishKey = (project, review, task) => task?.id ?? project + "/" + review.branch;
 
 /** @param {object} review
  * @param {{project: string, projectName: string, dot: string, task?: object, nextBuild?: string, stoppedActions?: string}} options */
@@ -53,6 +55,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
   const hint = !oversized && saved ? "Your saved message. Edit it as you like." : message === suggestion
     ? "Suggested from the accepted stories. Edit it as you like." : "No suggestion was ready, so the box starts with a short message. Edit it as you like.";
   const back = projectLink(project);
+  const progress = pendingFinishes.get(finishKey(project, review, task))?.message;
   let action = "";
   if (ready) action = `<button class="primary" type="submit" value="land">Land on ${esc(base)}</button>`;
   else if (task?.state === "ready") {
@@ -85,6 +88,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
         ${done || cancelled ? "" : `<a href="${back}">Not yet</a><span class="hint">Return to the project.${running && !landing ? " The checks keep running." : ""}</span>`}
         ${task?.state === "ready" && !featureMoved ? '<button class="quiet board-failed" type="button" data-feature-cancel>Cancel review</button>' : ""}
       </div>
+      <p class="hint" role="status"${progress ? "" : " hidden"}>${esc(progress)}</p>
       <p class="inline-error" role="alert"></p>
     </form>
     ${stoppedActions}
@@ -113,8 +117,19 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
 export function bindFeatureFinish(root, { project, review, task, go, refresh }) {
   const form = root.querySelector("#feature-finish-form");
   if (!form) return;
-  let pending = false;
-  const status = form.querySelector('[role="alert"]');
+  const key = finishKey(project, review, task);
+  const status = form.querySelector('[role="status"]');
+  const alert = form.querySelector('[role="alert"]');
+  const cancel = root.querySelector("[data-feature-cancel]");
+  // A live repaint can replace the form before the request settles.
+  const showPending = (pending, button) => {
+    Object.assign(pending, { status, alert, button });
+    if (button) button.disabled = true;
+    status.hidden = false;
+    status.textContent = pending.message;
+  };
+  const active = pendingFinishes.get(key);
+  if (active) showPending(active, active.action === "cancel" ? cancel : form.querySelector(`button[value="${active.action}"]`));
   const field = root.querySelector("#feature-message"), counter = root.querySelector("#feature-message-count");
   const tooLong = length => `The message is too long (${length} of 4000 characters).`;
   if (field && counter) {
@@ -122,17 +137,26 @@ export function bindFeatureFinish(root, { project, review, task, go, refresh }) 
       const n = field.value.length;
       counter.textContent = n > 4000 ? tooLong(n) : n + " of 4000 characters";
     };
-    field.oninput = () => { count(); status.textContent = ""; };
+    field.oninput = () => { count(); alert.textContent = ""; };
     count();
   }
+  const waiting = () => {
+    const pending = pendingFinishes.get(key);
+    if (!pending) return false;
+    pending.status.textContent = pending.message = pending.progress + " Wait for it to finish, then try again.";
+    return true;
+  };
   const submit = async (action, button) => {
-    if (pending) return;
+    if (waiting()) return;
     const story = review.stories.find(item => !item.accepted && !["done", "cancelled"].includes(item.state));
     if (action === "story" && story) return go(taskLink(story.id));
     if (action === "sync") return go(taskLink(review.sync));
     if (action === "project") return go(projectLink(project));
-    pending = button.disabled = true;
-    status.textContent = "";
+    const progress = ({ cancel: "Cancelling the review…", land: "Starting to land…", recheck: "Queuing checks…", try: "Preparing Try it…", finish: "Starting the review…" })[action] || "Starting…";
+    const pending = { action, progress, message: progress, status, alert, button };
+    pendingFinishes.set(key, pending);
+    alert.textContent = "";
+    showPending(pending, button);
     try {
       if (task) {
         const message = root.querySelector("#feature-message")?.value;
@@ -145,23 +169,27 @@ export function bindFeatureFinish(root, { project, review, task, go, refresh }) 
           throw new Error("Enter a commit message before landing.");
         }
         await api(`/api/tasks/${encodeURIComponent(task.id)}/actions/${action === "cancel" ? "cancel" : "accept"}`, {
-          method: "POST", body: action === "recheck" ? { feature_recheck: true, feature_message: message?.trim() ? message : undefined }
+          method: "POST", action: { control: button, managed: true }, body: action === "recheck" ? { feature_recheck: true, feature_message: message?.trim() ? message : undefined }
             : action === "land" ? { feature_message: message, land_first: form.elements.namedItem("land_first").checked } : {},
         });
         await refresh();
       } else {
-        const { task: next } = await api(`/api/projects/${encodeURIComponent(project)}/features/${action}`, { method: "POST", body: { branch: review.branch } });
+        const { task: next } = await api(`/api/projects/${encodeURIComponent(project)}/features/${action}`, { method: "POST", action: { control: button, managed: true }, body: { branch: review.branch } });
         go(taskLink(next.id) + (action === "try" ? "#try-it" : ""));
       }
-    } catch (error) { status.textContent = error.message; }
-    finally { pending = button.disabled = false; }
+    } catch (error) { pending.alert.textContent = error.message; }
+    finally {
+      pendingFinishes.delete(key);
+      pending.status.hidden = true;
+      if (pending.button) pending.button.disabled = false;
+    }
   };
   form.onsubmit = event => {
     event.preventDefault();
     if (event.submitter) void submit(event.submitter.value, event.submitter);
   };
-  const cancel = root.querySelector("[data-feature-cancel]");
   if (cancel) cancel.onclick = async () => {
+    if (waiting()) return;
     if (await confirmAction({ action: "Cancel this review", message: "Foreman removes this review's working copy, which cannot be undone." }, cancel)) void submit("cancel", cancel);
   };
   const focus = (selector, target) => {

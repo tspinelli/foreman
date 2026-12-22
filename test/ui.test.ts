@@ -965,7 +965,9 @@ test('Context switches between four flat lists and updates the waiting count and
   assert.match(active('notes'), /offline\.md[\s\S]*data-context-action="keep-note"[\s\S]*Opened in 2 runs/);
   handlers.get('keydown')!({ target: tabTarget('notes'), key: 'End', preventDefault() {} });
   assert.match(active('skills'), /role="switch" aria-checked="false"[^>]*>Off</);
-  await context.act('enabled', 'offline-reading', true, button);
+  const enabling = context.act('enabled', 'offline-reading', true, button);
+  assert.match(active('skills'), /role="switch" aria-checked="false"[^>]*disabled>Saving…</);
+  await enabling;
   assert.match(active('skills'), /role="switch" aria-checked="true"[^>]*>On</);
   context.selectTab('rules');
   assert.match(active('rules'), /Enabled skills: offline-reading/);
@@ -1323,6 +1325,30 @@ test('board keeps a feature update in Needs you with its start action', async ()
   assert.doesNotMatch(waiting, /Nothing is waiting for you/);
 });
 
+test('a board drop saves folder membership and order together and preserves queue feedback on repaint', async () => {
+  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
+  const projects = ['a', 'b', 'c'].map(id => ({ id }));
+  const store = { overview: { projects, folders: [{ name: 'Group', projects: ['b'] }] } };
+  const page = { paint() {}, projectSave: "" };
+  const reply = Promise.withResolvers<void>();
+  let body: unknown;
+  const { projectOrder, projectFolders, saveProjects } = runInNewContext(
+    source.slice(source.indexOf('function projectOrder'), source.indexOf('let draggedProject')) + '\n({ projectOrder, projectFolders, saveProjects })',
+    { store, current: page, loadOverview: async (afterWrite: boolean) => assert.equal(afterWrite, true), api: (_: string, options: { body: unknown }) => { body = options.body; return reply.promise; } },
+  );
+  const save = saveProjects({ projects: projectOrder('a', 'c'), folders: projectFolders('a', 'Group') }, {});
+  assert.equal(JSON.stringify(body), JSON.stringify({ folders: [{ name: 'Group', projects: ['b', 'a'] }], project_order: ['b', 'a', 'c'] }));
+  assert.equal(page.projectSave, 'Saving folders…');
+  reply.resolve();
+  await save;
+  assert.equal(page.projectSave, '');
+
+  const board = readBoardSections(source);
+  const overview = { needs_you: [], running: [], scheduler_waiting: [] };
+  assert.match(board(overview, { esc, front: { frontStatus: 'Moving to the front…', frontBusy: true } }), /role="status">Moving to the front…/);
+  assert.match(board(overview, { esc, front: { frontStatus: 'Moved to the front of the queue.' } }), /role="status">Moved to the front of the queue/);
+});
+
 test('board omits the suggestions card when there are no notices', () => {
   assert.equal(boardNotices([]).suggestions, '');
 });
@@ -1652,8 +1678,9 @@ test('opened research reports remain reachable on the project page until finishe
 });
 
 test('live edits retain keyed rows, open details, focused inputs and selected logs', async () => {
+  const { actionPending } = await import('../src/ui/api-action.js');
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const { morph, visibleInsertions } = runInNewContext(source.slice(source.indexOf('function nodeKey('), source.indexOf('const blockedPaint')) + '\n({ morph, visibleInsertions })', { anchoring: false });
+  const { morph, visibleInsertions } = runInNewContext(source.slice(source.indexOf('function nodeKey('), source.indexOf('const blockedPaint')) + '\n({ morph, visibleInsertions })', { anchoring: false, actionPending });
   class Element {
     nodeType = 1;
     nodeName: string;
@@ -1922,7 +1949,8 @@ test('local addresses in output are clickable', async () => {
 test('the UI sends the selected artifact in a DELETE request body', async () => {
   const source = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   let request: RequestInit | undefined;
-  const api = runInNewContext(source.slice(source.indexOf('async function api('), source.indexOf('\nconst sameDay')) + '\napi', {
+  const api = runInNewContext(source.slice(source.indexOf('function api('), source.indexOf('\nconst sameDay')) + '\napi', {
+    runApiAction: (request: () => Promise<unknown>) => request(),
     fetch: async (_path: string, init: RequestInit) => {
       request = init;
       return { ok: true, json: async () => ({}) };
@@ -2780,7 +2808,7 @@ test('generated reasons shorten machine paths inline and preserve original evide
 test('choosing a decision replaces Queuing and the options before the overview refresh', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const task = { id: 'demo-0001', state: 'decision', current_stage: 'Build',
-    stages: [{ name: 'Build', state: 'waiting on you' }], decision: { choices: [{ label: 'Keep it', effect: 'Save it' }] } };
+    stages: [{ name: 'Build', state: 'waiting on you', label: 'Waiting on you' }], decision: { choices: [{ label: 'Keep it', effect: 'Save it' }] } };
   const store = { pending: new Map(), drafts: new Map(), errors: new Map() };
   const empty = () => '';
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
@@ -2806,8 +2834,11 @@ test('choosing a decision replaces Queuing and the options before the overview r
     actionsFor: () => [{ key: 'choose-0', action: 'choose', label: 'Keep it', answer: 'Keep it — Save it', busy: 'Queuing…' }],
     api: async () => {
       assert.match(html, /Choose this[\s\S]*role="status">Queuing…/);
+      const buttons = actionsHtml(task);
+      assert.match(buttons, /data-act="choose-0"[^>]*>Queuing…</);
+      assert.match(buttons, /data-act="choose-own"[^>]*>Answer in my own words</);
       if (fail) throw new Error('Choice failed');
-      return { task: queued };
+      return { task: { id: task.id, state: queued.state, decision: undefined } };
     },
     refreshAll: empty,
   });
@@ -2835,6 +2866,114 @@ test('choosing a decision replaces Queuing and the options before the overview r
   assert.match(html, /Waiting for a worker/);
   assert.ok(paints.includes(true));
   assert.doesNotMatch(html, /Choose this|Queuing…|You chose/);
+});
+
+test('the API action shows progress, repaints on success and restores the control after errors', async () => {
+  const { runApiAction } = await import('../src/ui/api-action.js');
+  const line = { isConnected: false, className: '', textContent: '', setAttribute() {}, remove() { this.isConnected = false; } };
+  const button = {
+    isConnected: true, disabled: false, tagName: 'BUTTON', children: [], textContent: 'Dismiss',
+    ownerDocument: { createElement: () => line }, closest: () => null,
+    after: () => { line.isConnected = true; },
+  };
+  let finish!: (value: string) => void;
+  let painted = '';
+  const action = runApiAction(() => new Promise<string>(resolve => { finish = resolve; }), {
+    control: button, busy: 'Dismissing…', repaint: (data: string) => { painted = data; },
+  });
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, 'Dismissing…');
+  finish('updated');
+  await action;
+  assert.equal(painted, 'updated');
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, 'Dismiss');
+
+  await assert.rejects(runApiAction(async () => { throw new Error('Try again.'); }, { control: button }), /Try again/);
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, 'Dismiss');
+  assert.equal(line.textContent, 'Try again.');
+
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const feedback = { isConnected: true, textContent: '' };
+  button.disabled = true;
+  button.textContent = 'Cleaning up…';
+  await assert.rejects(runApiAction(async () => {
+    assert.equal(button.textContent, 'Cleaning up…');
+    throw new Error('The folder is in use.');
+  }, { control: button, error: feedback }), /folder is in use/);
+  assert.equal(feedback.textContent, 'The folder is in use.');
+  assert.equal(line.isConnected, false);
+  assert.equal(button.textContent, 'Cleaning up…');
+
+  const nested = { ...button, children: [{}], disabled: false, textContent: 'Add to backlog' };
+  await assert.rejects(runApiAction(async () => {
+    assert.equal(nested.disabled, true);
+    assert.equal(nested.textContent, 'Add to backlog');
+    assert.equal(line.isConnected, true);
+    assert.equal(line.textContent, 'Creating task…');
+    throw new Error('Try again.');
+  }, { control: nested, busy: 'Creating task…', error: feedback }), /Try again/);
+  assert.equal(line.isConnected, false);
+  assert.equal(feedback.textContent, 'Try again.');
+  assert.equal(nested.disabled, false);
+});
+
+test('the API action explains an ignored duplicate while the first request is pending', async () => {
+  const { runApiAction } = await import('../src/ui/api-action.js');
+  const line = { className: '', textContent: '', setAttribute() {}, remove() {} };
+  const control = {
+    isConnected: true, disabled: false, tagName: 'BUTTON', children: [], textContent: 'Dismiss',
+    ownerDocument: { createElement: () => line }, closest: () => null, after() {},
+  };
+  const response = Promise.withResolvers<void>();
+  const first = runApiAction(() => response.promise, { control, key: 'dismiss' });
+  await assert.rejects(runApiAction(async () => assert.fail('Duplicate request ran'), { control, key: 'dismiss' }), /already running/);
+  assert.match(line.textContent, /Wait for it to finish/);
+  assert.equal(control.disabled, true);
+  response.resolve();
+  await first;
+  assert.equal(control.disabled, false);
+});
+
+test('simulator Try it uses one progress line through starting, running and stopping when devices are configured', async () => {
+  const { handleTryClick, tryHtml } = await import('../src/ui/page-try.js');
+  const task = { id: 'sim-progress', state: 'ready', trying: null as any };
+  const project = { try: [{ name: 'Simulator' }, { name: 'Device', full: '{device}' }] };
+  const current = { data: { task }, paint() {} };
+  const render = () => tryHtml(task, project, { esc, webLinks: String, folderPath: String, pending: false });
+  async function submit(stop: boolean, trying: object) {
+    const reply = Promise.withResolvers<unknown>(), refreshed = Promise.withResolvers<void>();
+    const button = {
+      hasAttribute: (name: string) => name === (stop ? 'data-try-stop' : 'data-try-start'),
+      dataset: { tryStart: 'Simulator' },
+      closest: () => ({ dataset: { tryTask: task.id } }),
+    };
+    handleTryClick({ target: { closest: () => button } }, { current, api: () => reply.promise, refreshAll: refreshed.resolve } as never);
+    const html = render();
+    assert.match(html, stop ? /role="status">Stopping Try it…/ : /role="status">Starting Try it…/);
+    assert.doesNotMatch(html, /A Try it action is running|role="status">Launching/);
+    reply.resolve({ task: { trying } });
+    await refreshed.promise;
+  }
+  await submit(false, { target: 'Simulator', running: true, step: 'Launching' });
+  assert.match(render(), /role="status">Launching/);
+  await submit(true, { target: 'Simulator', running: false, reason: 'Stopped' });
+  assert.match(render(), /role="status">Stopped/);
+});
+
+test('UI API requests use the shared transport and writes use the action helper', async () => {
+  const root = new URL('../src/ui/', import.meta.url);
+  for (const file of (await readdir(root)).filter(name => name.endsWith('.js'))) {
+    let source = await readFile(new URL(file, root), 'utf8');
+    if (file === 'view-helpers.js') {
+      assert.match(source, /function api\(path, options\)[\s\S]*?return runApiAction\(\(\) => requestJson\(path, options\), \{[^}]*\.\.\.options\?\.action,/);
+      assert.doesNotMatch(source, /export\s+(?:async\s+)?function\s+requestJson/);
+      source = source.replace('return runApiAction(() => requestJson(path, options)', '')
+        .replace(/async function requestJson\(path, options\) \{([^]*?)const res = await fetch\(path,/, '$1');
+    }
+    assert.doesNotMatch(source, /\brequestJson\b|(?<![\w.])fetch\s*(?:\(|[;,])|\b(?:window|globalThis|self)\s*(?:\.\s*fetch\b|\[\s*["']fetch["']\s*\])|\b(?:XMLHttpRequest|sendBeacon)\b/, file);
+  }
 });
 
 test('multiline activity cleans the summary and keeps the original event', () => {

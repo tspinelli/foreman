@@ -1,3 +1,5 @@
+import { runApiAction } from "./api-action.js";
+
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 export function tryWaitLink(line) {
@@ -13,10 +15,17 @@ function folderPath(path, { terminal = true } = {}) {
     <span class="hint" aria-live="polite"></span></span>`;
 }
 
-async function api(path, options) {
+function api(path, options) {
+  const method = options?.method || "GET";
+  return runApiAction(() => requestJson(path, options), {
+    key: method + " " + path, control: /^(GET|HEAD)$/i.test(method) ? null : undefined, ...options?.action,
+  });
+}
+
+async function requestJson(path, options) {
   const settingsRequest = path === "/api/settings";
   const body = settingsRequest && options?.body?.test_files_at_once === 0 ? { ...options.body, test_files_at_once: null } : options?.body;
-  const res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) })
+  const res = await fetch(path, options?.method && !/^(GET|HEAD)$/i.test(options.method) ? { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) } : undefined)
     .catch(() => { throw new Error("Foreman isn't answering. Check that it is running on this Mac."); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status, checks: data.checks, commit: data.commit, fix: data.fix });

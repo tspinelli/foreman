@@ -97,12 +97,12 @@ export const notes = {
             const reader = new FileReader(); reader.onload = () => ok(reader.result.split(",")[1]);
             reader.onerror = () => fail(new Error("Choose the file again.")); reader.readAsDataURL(file);
           });
-          await api(endpoint, { method: "POST", body: { files: [{ name: file.name, base64 }] } }); added++;
+          await api(endpoint, { method: "POST", body: { files: [{ name: file.name, base64 }] }, action: { control: button, managed: true } }); added++;
           const remaining = new DataTransfer();
           for (const f of [...picker.files].slice(1)) remaining.items.add(f);
           picker.files = remaining.files;
         }
-        if (urls.length) { await api(endpoint, { method: "POST", body: { urls } }); added += urls.length; }
+        if (urls.length) { await api(endpoint, { method: "POST", body: { urls }, action: { control: button, managed: true } }); added += urls.length; }
         form.reset(); message.textContent = `Added ${added} to Sources.`;
       } catch (error) { message.textContent = (added ? `Added ${added}. ` : "") + error.message; }
       finally { button.disabled = false; if (form.isConnected) await this.refresh(); }
@@ -247,15 +247,14 @@ export const notes = {
     if (cur?.source && !this.editing) {
       const endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
       const act = async (action, input, control) => {
-        control.disabled = true;
+        const error = body.querySelector("#source-error");
         try {
-          await api(endpoint + (["refresh", "summarise"].includes(action) ? "/" + action : ""), { method: action === "delete" ? "DELETE" : action === "update" ? "PATCH" : "POST", body: input });
+          await api(endpoint + (["refresh", "summarise"].includes(action) ? "/" + action : ""), { method: action === "delete" ? "DELETE" : action === "update" ? "PATCH" : "POST", body: input, action: { control, error, busy: ({ refresh: "Refreshing the source…", summarise: "Summarising…", delete: "Deleting the note…" })[action] || "Saving the note…" } });
           if (action === "delete") return go(`/p/${this.p}/notes`);
           body.querySelector("#source-rename").open = false; await this.refresh();
-        } catch (err) {
-          body.querySelector("#source-error").textContent = err.message;
+        } catch {
           if (control.type === "checkbox") control.checked = cur.source.agents;
-        } finally { control.disabled = false; }
+        }
       };
       body.querySelector("#source-agents").onchange = e => act("update", { agents: e.target.checked }, e.target);
       body.querySelector("#source-rename form").onsubmit = e => { e.preventDefault(); act("update", { title: e.target.querySelector("input").value }, e.submitter); };

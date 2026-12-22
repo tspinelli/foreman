@@ -135,7 +135,7 @@ test('no paragraph of a multi-line finding in the retry draft becomes a requirem
   const text = 'Findings leak.\n1. Join the lines.\n2. Add a test.\n\nThis closing paragraph explains why.\n\nLeave these for a follow-up:\nQuieter arrows.';
   const finding = { id: 'f', line: '[P2] view.js:1 — ' + text };
   const task = { id: 't', gates: [{ key: 'review', status: 'failed' }] };
-  const store = { drafts: new Map(), errors: new Map() };
+  const store = { drafts: new Map(), errors: new Map(), pending: new Set() };
   const act = runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 2) + '\nact', {
     store, knownTasks: new Map([['t', task]]), actionsFor: () => [{ key: 'retry-note', note: 'What to change' }], reviewOmissions: new Map(),
     current: { data: { task, review_rounds: { review: [{ findings: [finding], notes: [finding] }] } }, paint() {} },

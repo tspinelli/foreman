@@ -1,3 +1,5 @@
+import { runApiAction } from "./api-action.js";
+
 export function settingsNav(sections, label) {
   return `<nav class="settings-nav" aria-label="${label}">${Object.entries(sections).map(([id, name]) =>
     `<button type="button" class="quiet" data-section="${id}" aria-controls="settings-${id}">${name}</button>`).join("")}</nav>`;
@@ -66,14 +68,14 @@ export async function confirmLoginOff(enabled, ask, write) {
 // Serialize writes from this page and offer Undo for the most recent successful edit in a panel.
 export function settingSaves(status, undo) {
   let queue = Promise.resolve(), pending = 0, revert;
-  const save = (write, restore) => {
+  const save = (write, restore, control) => {
     pending++;
     undo.disabled = true;
     status.className = "hint";
     status.textContent = "Saving…";
     queue = queue.then(async () => {
       try {
-        revert = await write() || revert;
+        revert = await runApiAction(write, { control, managed: true }) || revert;
         status.className = revert ? "hint saved" : "hint";
         status.textContent = revert ? "Saved" : "Restored";
       } catch (error) {
@@ -93,7 +95,7 @@ export function settingSaves(status, undo) {
     return save(async () => {
       await revert();
       revert = null;
-    });
+    }, undefined, undo);
   };
   return save;
 }
@@ -119,6 +121,6 @@ export function bindSetting(input, save, write, read = input => input.type === "
         confirmed = before;
         if (read(input) === next) { show(before); input.focus(); }
       };
-    }, () => { if (read(input) === next) show(confirmed); });
+    }, () => { if (read(input) === next) show(confirmed); }, input);
   };
 }

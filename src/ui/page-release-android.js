@@ -10,21 +10,23 @@ export function mountAndroidRelease(host, page) {
   let setup, checking = false, acting = false, error = "";
   let inherited = "", wasRunning = false;
 
-  async function check() {
+  async function check(event) {
+    const control = event?.currentTarget ?? null;
     checking = true;
     error = "";
     paint();
-    try { setup = await api(`/api/projects/${encodeURIComponent(p)}/release/android/check`, { method: "POST", body: {} }); }
+    try { setup = await api(`/api/projects/${encodeURIComponent(p)}/release/android/check`, { method: "POST", body: {}, action: { control, managed: true } }); }
     catch (e) { error = e.message; }
     finally { checking = false; paint(); }
   }
 
-  async function act(request, cut = false) {
-    acting = true;
+  async function act(request, status, cut = false) {
+    acting = status;
     error = "";
     paint();
     try {
       await request();
+      acting = false;
       if (current === page && page.p === p) await page.refresh(cut && "android-release-status");
     } catch (e) { error = e.message; }
     finally { acting = false; paint(); }
@@ -58,8 +60,9 @@ export function mountAndroidRelease(host, page) {
     patch(host, `<section class="card stack"><div class="sec-head actions"><h2 id="android-release-status" tabindex="-1">Android release</h2><span class="state tone-wait">Beta</span></div>
       <p class="hint">Android releases are still being set up for this app.</p>
       ${setup?.version && setup.code ? `<p>${running && state.build ? "Building" : "Next build"} ${esc(running && state.build ? state.build : setup.code)}, version ${esc(running ? state.android.version : setup.version)}</p>` : ""}
-      ${state?.result ? `<div class="${resultClass} prose" role="status">${md(state.result)}</div>` : ""}
-      ${state ? releaseStepper(page.data.android_progress, running, state.output) : ""}
+      ${acting ? `<p class="hint" role="status">${esc(acting)}</p>` : ""}
+      ${!acting && state?.result ? `<div class="${resultClass} prose" role="status">${md(state.result)}</div>` : ""}
+      ${state && !acting ? releaseStepper(page.data.android_progress, running, state.output) : ""}
       ${state?.output && !running ? `<details class="adv" id="android-release-log"><summary>Android build log</summary><pre class="log" data-log="android-release">${esc(state.output)}</pre></details>` : ""}
       ${checklist || ""}
       ${running && state.notes ? `<details class="adv" id="android-sent-notes"><summary>Reviewed Android tester notes</summary>
@@ -87,12 +90,12 @@ ${esc(notes)}</textarea>
       };
       cut.onclick = () => {
         const notes = box.value;
-        return act(() => api(`/api/projects/${encodeURIComponent(p)}/release/android`, { method: "POST", body: { notes } }), true);
+        return act(() => api(`/api/projects/${encodeURIComponent(p)}/release/android`, { method: "POST", body: { notes }, action: { control: cut, managed: true } }), "Starting Android release…", true);
       };
     }
     on("[data-android-check]", check);
-    on("[data-android-stop]", () => act(() => api(`/api/projects/${encodeURIComponent(p)}/release/stop`, { method: "POST", body: {} })));
-    on("[data-android-push]", () => act(() => api(`/api/projects/${encodeURIComponent(p)}/release/android/push`, { method: "POST", body: {} })));
+    on("[data-android-stop]", event => act(() => api(`/api/projects/${encodeURIComponent(p)}/release/stop`, { method: "POST", body: {}, action: { control: event.currentTarget, managed: true } }), "Stopping Android release…"));
+    on("[data-android-push]", event => act(() => api(`/api/projects/${encodeURIComponent(p)}/release/android/push`, { method: "POST", body: {}, action: { control: event.currentTarget, managed: true } }), "Pushing the version commit…"));
   }
   void check();
   return notes => {
@@ -150,7 +153,7 @@ export async function mountAndroidSigning(host, p) {
             fields.play_file = await play.files[0].text();
           }
         }
-        saved = await api(`/api/projects/${encodeURIComponent(p)}/release/android/settings`, { method: "PUT", body: fields });
+        saved = await api(`/api/projects/${encodeURIComponent(p)}/release/android/settings`, { method: "PUT", body: fields, action: { control: removePlay ? remove : save, managed: true } });
         fill();
         status.textContent = "Android signing settings saved.";
       } catch (e) { status.textContent = e.message; }

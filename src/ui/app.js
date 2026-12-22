@@ -1,3 +1,4 @@
+import { actionMessage, actionPending, captureApiActions } from "./api-action.js";
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
@@ -47,7 +48,7 @@ const store = {
   activity: new Map(), waiting: new Set(), // task activity and current waits
   drafts: new Map(),   // task id -> { key, text } an open note box
   answers: new Map(),  // task id -> answers to the planner's questions
-  pending: new Map(),  // task id -> "Approving…"
+  pending: new Map(),  // task id -> { key, busy }
   errors: new Map(),   // task id -> plain sentence
 };
 
@@ -355,6 +356,7 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = [], de
         continue;
       }
       if ((match.hasAttribute("data-diff-host") && child.hasAttribute("data-diff-host")) || match.localName === "foreman-suggestions") continue;
+      if (actionPending(match)) continue;
       // Keep open sections steady while reading. Loading sections may fill in once,
       // and live sections keep updating while open.
       const frozen = !userAction && reading.includes(match) && !match.hasAttribute("data-loading") && !match.hasAttribute("data-live"), mark = edits.length;
@@ -595,7 +597,7 @@ document.addEventListener("paste", (e) => {
 // A folder dropped on "Add a project" (the board card or the Add a project page) starts adding it.
 let folderDropRequest = 0;
 async function droppedFolder(e) {
-  const request = ++folderDropRequest;
+  const request = ++folderDropRequest, control = e.target.closest?.(".proj.add, #pf-path");
   const entry = [...(e.dataTransfer?.items || [])].map((i) => i.webkitGetAsEntry?.()).find((x) => x?.isDirectory);
   const msg = location.pathname === "/projects/new" ? document.getElementById("pf-check-msg") : e.target.closest?.(".proj.add")?.querySelector("[data-folder-drop-msg]");
   if (msg) {
@@ -607,7 +609,10 @@ async function droppedFolder(e) {
   const children = await new Promise((ok) => { try { entry.createReader().readEntries((list) => ok(list.map((x) => x.name)), () => ok([])); } catch { ok([]); } });
   if (request !== folderDropRequest) return false;
   let matches = [];
-  try { matches = (await api("/api/find-folder", { method: "POST", body: { name: entry.name, children } })).matches; } catch {}
+  try { matches = (await api("/api/find-folder", { method: "POST", body: { name: entry.name, children }, action: { control, managed: true } })).matches; } catch (error) {
+    if (request === folderDropRequest && msg) { msg.removeAttribute("aria-busy"); msg.textContent = error.message + " Drop the folder again or choose it on Add a project."; }
+    return false;
+  }
   if (request !== folderDropRequest) return false;
   msg?.removeAttribute("aria-busy");
   try { sessionStorage.setItem("foreman-dropped-folder", JSON.stringify({ name: entry.name, matches })); } catch {}
@@ -717,7 +722,7 @@ document.addEventListener("click", async e => {
   const status = button.closest("section").querySelector('[role="status"]');
   button.disabled = true; status.textContent = "Checking. This can take a few minutes.";
   try {
-    await api("/api/cli-updates/" + button.dataset.cliAction, { method: "POST", body: { agent: button.dataset.agent } });
+    await api("/api/cli-updates/" + button.dataset.cliAction, { method: "POST", body: { agent: button.dataset.agent }, action: { control: button, managed: true } });
     await current?.fetch?.();
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
@@ -748,10 +753,10 @@ const selfUpdateCard = (u) => {
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-self-update]"); if (!button) return;
   if (button.dataset.selfUpdate === "go-back" && !(await confirmAction({ action: "Go back a version", message: "Foreman switches to the previous version and restarts, and updates pause until you switch back, so you can undo this later." }, button))) return;
-  button.disabled = true;
-  try { const result = await api(`/api/self-update/${button.dataset.selfUpdate}`, { method: "POST" }); store.overview.self_update = result; if (current?.fetch) await current.fetch(); else current?.paint?.(); }
-  catch (error) { button.closest("section").insertAdjacentHTML("beforeend", `<p role="alert">${esc(error.message)}</p>`); }
-  finally { button.disabled = false; }
+  const busy = { apply: "Updating…", restart: "Restarting…", "go-back": "Switching versions…", dismiss: "Dismissing…" };
+  await api(`/api/self-update/${button.dataset.selfUpdate}`, { method: "POST", action: { control: button, busy: busy[button.dataset.selfUpdate], repaint: async result => {
+    store.overview.self_update = result; if (current?.fetch) await current.fetch(); else current?.paint?.();
+  } } }).catch(() => {});
 });
 const reviewOmissions = new Map();
 function reviewFindings(rounds, gate, taskId, selectable) {
@@ -767,8 +772,8 @@ function reviewFindings(rounds, gate, taskId, selectable) {
     <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round}, ${esc(r.model)}, ${r.findings.length} blocking, ${r.fixed} fixed, ${r.repeated} repeated, ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"}: ${md(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed: ${md(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
     ${rounds[0].split ? '<p class="hint">The first review found defects across several files. Consider splitting this work.</p>' : ""}</div>`;
 }
-async function reviewFollowUp(task, items) {
-  return api(`/api/projects/${encodeURIComponent(task.project)}/tasks`, { method: "POST", body: {
+async function reviewFollowUp(task, items, control, managed = false) {
+  return api(`/api/projects/${encodeURIComponent(task.project)}/tasks`, { method: "POST", action: { control, managed }, body: {
     title: "Review follow-up for " + task.id + ": " + items[0].text.slice(0, 80), request: items.map(f => f.line).join("\n"), backlog: true, after: [task.id], review_follow_up: true,
   } });
 }
@@ -804,20 +809,20 @@ document.addEventListener("toggle", (e) => {
 const buildBox = (t) => (!t.feature && t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
 
 function questionsHtml(t, includeCancel = true) {
-  const busy = store.pending.get(t.id), answers = store.answers.get(t.id) || [];
+  const { key, busy } = store.pending.get(t.id) || {}, answers = store.answers.get(t.id) || [];
   return `<div class="note-box">${(t.questions || []).map((q, i) => `<div><label for="q-${esc(t.id)}-${i}">${esc(q)}</label>
       <textarea id="q-${esc(t.id)}-${i}" rows="2" data-keep="q-${esc(t.id)}-${i}" data-answer="${esc(t.id)}" data-index="${i}" ${busy ? "disabled" : ""}>${esc(answers[i] || "")}</textarea></div>`).join("")}</div>
-    <div class="actions"><button class="primary" data-answer-send="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || "Send answers")}</button>
-      ${includeCancel ? `<button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel and clean up</button>` : ""}
+    <div class="actions"><button class="primary" data-answer-send="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(key === "answer" ? busy : "Send answers")}</button>
+      ${includeCancel ? `<button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(key === "cancel" ? busy : "Cancel and clean up")}</button>` : ""}
       </div>
     ${store.errors.get(t.id) ? `<p class="inline-error" role="alert">${esc(store.errors.get(t.id))}</p>` : ""}`;
 }
-async function sendAnswers(taskId) {
+async function sendAnswers(taskId, control) {
   const t = knownTasks.get(taskId); if (!t) return;
   const answers = (t.questions || []).map((_, i) => ((store.answers.get(taskId) || [])[i] || "").trim());
   if (answers.some((a) => !a)) { store.errors.set(taskId, "Answer each question first."); current.paint(); return; }
-  store.pending.set(taskId, "Sending…"); store.errors.delete(taskId); current.paint();
-  try { await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/answer`, { method: "POST", body: { answers } }); store.answers.delete(taskId); }
+  store.pending.set(taskId, { key: "answer", busy: "Sending…" }); store.errors.delete(taskId); current.paint();
+  try { await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/answer`, { method: "POST", body: { answers }, action: { control, managed: true } }); store.answers.delete(taskId); }
   catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId); await refreshAll();
 }
@@ -848,7 +853,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     const primary = list.find(a => a.primary) || list.find(a => a.key !== "cancel");
     for (const action of list) action.primary = action === primary;
   }
-  const busy = store.pending.get(t.id), recommended = (stop && list.find(a => a.key === stop.recommendation?.key));
+  const { key, busy } = store.pending.get(t.id) || {}, recommended = (stop && list.find(a => a.key === stop.recommendation?.key));
   const primary = areaNotes && stagePart === "main" ? recommended || list.find(a => a.primary) || list[0] : null;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
@@ -875,7 +880,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${areaNotes || !stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(busy || open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
+        <button class="${areaNotes || !stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(key === open.key ? busy : open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
@@ -887,9 +892,9 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     }
     const buttons = list.filter(a => !choices.includes(a));
     html += `<div class="actions">` + buttons.map((a) =>
-      `<button class="${isPrimary(a) && !quietAction(a) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>` +
+      `<button class="${isPrimary(a) && !quietAction(a) ? "primary" : !accepts(a) && (isPrimary(a) || a.quiet) ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${disabled(a) ? "disabled" : ""}${noteAttrs(a)}>${esc(key === a.key ? busy : label ? label(a) : a.label)}</button>` +
       detail(moveHint(a) + (accepts(a) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""))).join("") +
-      (busy && !choices.length && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
+      (busy && !choices.length && stagePart !== "side" && !list.some(a => a.key === key) ? `<span class="hint" role="status">${esc(busy)}</span>` : "") + `</div>`;
     for (const a of buttons.filter(a => a.effect)) html += detail(`<p class="hint"><strong>${esc(a.label)}</strong>: ${esc(a.effect)}</p>`);
     if (list[0].hint) html += detail(`<p class="hint">${esc(list[0].hint)}</p>`);
   }
@@ -949,9 +954,10 @@ async function rememberDependencies(tasks, loaded) {
 
 async function act(taskId, key, note, trigger = document.activeElement) {
   const t = knownTasks.get(taskId);
-  if (!t) return;
+  if (!t) { actionMessage(trigger, "Reload the page to see this task’s available actions."); return; }
+  if (store.pending.has(taskId)) { actionMessage(trigger, "Wait for the current action to finish."); return; }
   const a = actionsFor(t).find((x) => x.key === key);
-  if (!a || ["accept", "accept-anyway"].includes(a.action) && current?.featureMove?.id === taskId && current.featureMove.state === "pending") return;
+  if (!a || ["accept", "accept-anyway"].includes(a.action) && current?.featureMove?.id === taskId && current.featureMove.state === "pending") { actionMessage(trigger, "This action is unavailable. Wait for any changes to finish, then check the available actions."); return; }
   if (key === "finish-unlanded" && !(await confirmAction({ action: "Finish without landing", message: `The changed files stay on branch ${t.branch} without being merged, and you can still land them later from this task.` }, trigger))) return;
   if (key === "cancel" && !(await confirmAction({ action: "Cancel this task", message: "Foreman stops this task and permanently deletes its working folder and branch (history and usage are kept), which cannot be undone." }, trigger))) return;
   const draft = note === undefined ? store.drafts.get(taskId) : { key, text: note, files: store.drafts.get(taskId)?.key === key ? store.drafts.get(taskId).files : [] };
@@ -961,7 +967,7 @@ async function act(taskId, key, note, trigger = document.activeElement) {
   let selection;
   if (["review", "security"].includes(gate) && !t.merge_review && (key === "retry-note" || t.decision?.gate && a.answer && (acceptFollowUp || splitReview))) {
     try {
-      const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review");
+      const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review", { method: "GET", action: { control: trigger, busy: "Loading review findings…" } });
       const round = detail.review_rounds?.[gate]?.at(-1);
       if (round) {
         const keep = round.findings.filter(f => !reviewOmissions.get(taskId)?.has(f.id));
@@ -980,36 +986,44 @@ async function act(taskId, key, note, trigger = document.activeElement) {
   const files = (a.note && draft.files) || [];
   const seeFiles = files.length ? `See the attached image${files.length > 1 ? "s" : ""}: ${files.map((f) => f.name).join(", ")}` : "";
   if (a.note && !a.optional && !draft.text.trim() && !lineNotes && !files.length) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
-  const landFirst = document.getElementById("land-first-" + taskId)?.checked; store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
+  const landFirst = document.getElementById("land-first-" + taskId)?.checked; store.pending.set(taskId, { key, busy: a.busy }); store.errors.delete(taskId); current.paint();
   try {
     if (key === "handoff") {
-      await api(`/api/tasks/${encodeURIComponent(taskId)}/handoff`, { method: "POST", body: {} });
+      await api(`/api/tasks/${encodeURIComponent(taskId)}/handoff`, { method: "POST", body: {}, action: { control: trigger, managed: true } });
       store.pending.delete(taskId); await refreshAll(); return;
     }
     if (key === "reopen") {
-      const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, { method: "POST", body: { note: draft.text.trim(), attachments: files.map(f => ({ name: f.name, base64: f.base64 })) } });
+      const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, { method: "POST", action: { control: trigger, managed: true }, body: { note: draft.text.trim(), attachments: files.map(f => ({ name: f.name, base64: f.base64 })) } });
       store.drafts.delete(taskId); store.pending.delete(taskId); go('/t/' + task.id); return;
     }
-    for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
+    for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 }, action: { control: trigger, managed: true } });
     let reviewBody = t.decision?.multi && a.answer ? { answers: selectedAnswers(taskId, actionsFor(t)) } : undefined;
     if (t.decision?.gate && a.answer && (acceptFollowUp || splitReview)) {
       if (!selection) throw new Error("Reload the task to see its review findings.");
       const items = acceptFollowUp ? [...selection.round.findings, ...selection.round.notes] : selection.move;
       if (!items.length) throw new Error("Open the task and untick the findings you want to move.");
-      await reviewFollowUp(t, items);
+      await reviewFollowUp(t, items, trigger, true);
       if (acceptFollowUp) a.action = "accept-anyway";
       else reviewBody = { note: a.answer + "\n" + selection.note, waive: items.map(f => f.id) };
     }
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: { land_first: landFirst, ...(reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {})) } });
-    store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) diffModule?.clearComments(taskId);
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", action: { control: trigger, busy: a.busy, managed: true }, body: { land_first: landFirst, ...(reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {})) } });
+    store.drafts.delete(taskId); knownTasks.set(task.id, task);
+    if (current.data?.task?.id === taskId) {
+      current.detailRequest = null;
+      if (task.current_stage && current.data.task.current_stage !== task.current_stage) current.selectedStage = null;
+      const { current_stage, stages, stage_time, batch_activity } = current.data.task;
+      current.data.task = { current_stage, stages, stage_time, batch_activity, ...task };
+    }
+    if (lineNotes) diffModule?.clearComments(taskId);
     if (a.action === "choose" && current.data?.task?.id === taskId) {
       current.detailRequest = null;
       current.selectedStage = null;
+      delete current.data.task.decision;
       current.data.chosen = a.answer ? a.label : draft.text.trim();
     }
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
-  if (a.action === "choose" && current.data?.task?.id === taskId) current.paint(true);
+  if (current.data?.task?.id === taskId) current.paint(true);
   await refreshAll();
 }
 
@@ -1020,11 +1034,13 @@ document.addEventListener("click", async (e) => {
     if (backlog.hasAttribute("data-stop") && !(await confirmAction({ action: "Move to backlog", message: "Foreman stops this run but keeps the work on its branch, so you can start it again later." }, backlog))) return;
     const id = toBacklog || task;
     const body = dropDependency ? { after: knownTasks.get(id).after.filter(dep => dep !== dropDependency) } : toBacklog ? { backlog: true, stop_running: backlog.hasAttribute("data-stop") } : { backlog: false };
+    const label = backlog.textContent;
     backlog.disabled = true;
+    backlog.textContent = dropDependency ? "Removing dependency…" : toBacklog ? "Moving to backlog…" : "Starting…";
     store.errors.delete(id);
-    try { await api(`/api/tasks/${encodeURIComponent(startDependency || id)}`, { method: "PUT", body }); }
+    try { await api(`/api/tasks/${encodeURIComponent(startDependency || id)}`, { method: "PUT", body, action: { control: backlog, managed: true } }); }
     catch (error) { store.errors.set(id, error.message); }
-    finally { backlog.disabled = false; await refreshAll(); }
+    finally { backlog.disabled = false; backlog.textContent = label; await refreshAll(); }
     return;
   }
   if (tryPage?.handleTryClick(e, { api, current, refreshAll, act, go })) return;
@@ -1051,34 +1067,51 @@ document.addEventListener("click", async (e) => {
   }
   const openFolder = e.target.closest('[data-open-folder]');
   if (openFolder) {
-    openFolder.disabled = true;
-    try {
-      await api(`/api/projects/${encodeURIComponent(openFolder.dataset.openFolder)}/open-folder`, { method: 'POST', body: { folder: openFolder.dataset.folder } });
-      openFolder.textContent = 'Open in Finder';
-    } catch (error) { openFolder.textContent = error.message; }
-    finally { openFolder.disabled = false; }
+    await api(`/api/projects/${encodeURIComponent(openFolder.dataset.openFolder)}/open-folder`, {
+      method: "POST", body: { folder: openFolder.dataset.folder }, action: {
+        control: openFolder, busy: "Opening Finder…", repaint: () => actionMessage(openFolder, "Opened in Finder."),
+      },
+    }).catch(() => {});
     return;
   }
   const clearBuild = e.target.closest('[data-clear-build]');
   if (clearBuild) {
     if (!(await confirmAction({ action: "Clear build folder", message: "Foreman deletes the build folder and build copy, which cannot be undone, but the next try or release simply rebuilds them more slowly." }, clearBuild))) return;
-    clearBuild.disabled = true;
-    api(`/api/projects/${encodeURIComponent(clearBuild.dataset.clearBuild)}/build-artifacts`, { method: 'DELETE' }).then(async () => { clearBuild.textContent = 'Build copy and build folder cleared'; await refreshAll(); }).catch(error => { clearBuild.disabled = false; clearBuild.textContent = error.message; });
+    await api(`/api/projects/${encodeURIComponent(clearBuild.dataset.clearBuild)}/build-artifacts`, { method: "DELETE", action: {
+      control: clearBuild, busy: "Clearing build files…", repaint: storage => {
+        const diskUse = clearBuild.closest("[data-disk-use]");
+        const report = { "[data-build-size]": storage.build_bytes, "[data-copy-size]": storage.copy_bytes };
+        for (const [selector, bytes] of Object.entries(report)) {
+          const size = diskUse?.querySelector(selector);
+          if (size) size.textContent = setupModule.preparedSize(bytes);
+        }
+        actionMessage(clearBuild, "Build copy and build folder cleared.");
+      },
+    } }).catch(() => {});
     return;
   }
   const cleanup = e.target.closest("[data-cleanup]");
   if (cleanup) {
     const cleanupView = current, cleanupProject = cleanup.dataset.cleanup;
-    cleanup.disabled = true; cleanup.textContent = "Cleaning up…";
-    api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST", body: { item: cleanup.dataset.item } }).then(st => {
+    api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST", body: { item: cleanup.dataset.item }, action: { control: cleanup, busy: "Cleaning up…" } }).then(st => {
       const health = cleanup.closest("#health");
       cleanup.closest("[data-build-storage]").outerHTML = setupModule.buildStorageHtml(cleanup.dataset.cleanup, st.builds, folderPath);
       health?.querySelector('[data-health-check="disk"]')?.click();
       if (current === cleanupView && current?.p === cleanupProject && current?.storage) { current.storage = st; current.paint(); }
-    }).catch(error => { cleanup.disabled = false; cleanup.textContent = error.message; }); return;
+    }).catch(() => {}); return;
   }
   const clearPrepared = e.target.closest("[data-clear-prepared]");
-  if (clearPrepared) { if (!(await confirmAction({ action: "Clear prepared files", message: "Foreman deletes the prepared files, which cannot be undone, but it reinstalls them before the next task." }, clearPrepared))) return; clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
+  if (clearPrepared) { if (!(await confirmAction({ action: "Clear prepared files", message: "Foreman deletes the prepared files, which cannot be undone, but it reinstalls them before the next task." }, clearPrepared))) return; const page = current;
+    await api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE", action: {
+      control: clearPrepared, busy: "Clearing prepared files…", repaint: async storage => {
+        if (current !== page) return;
+        if (page.storage) { page.storage = { ...page.storage, prepared: storage }; page.paint(true); }
+        else {
+          const value = clearPrepared.closest("[data-disk-use]")?.querySelector("[data-prepared-size]");
+          if (value) value.textContent = setupModule.preparedSize(storage.bytes);
+        }
+      },
+    } }).catch(() => {}); return; }
   const copyId = e.target.closest("[data-copy-id]");
   if (copyId) {
     const id = copyId.dataset.copyId;
@@ -1120,17 +1153,17 @@ document.addEventListener("click", async (e) => {
   const sync = e.target.closest("[data-sync]");
   if (sync) { sync.disabled = true; sync.textContent = "Updating Jira…"; api(`/api/tasks/${encodeURIComponent(sync.dataset.sync)}/jira/sync`, { method: "POST", body: { build: (sync.dataset.build ?? document.getElementById("jira-build")?.value ?? "").trim() } }).then(() => refreshAll()).catch((ex) => { const er = document.getElementById("jira-sync-err"); if (er) { er.textContent = ex.message; er.hidden = false; } else { views.release.error = ex.message; views.release.refresh(); } sync.disabled = false; sync.textContent = "Try the Jira update again"; }); return; }
   const send = e.target.closest("[data-answer-send]");
-  if (send) { sendAnswers(send.dataset.answerSend); return; }
+  if (send) { sendAnswers(send.dataset.answerSend, send); return; }
   const close = e.target.closest("[data-close-note]");
   if (close) { store.drafts.delete(close.dataset.closeNote); store.errors.delete(close.dataset.closeNote); current.paint(); return; }
   const refreshMap = e.target.closest("[data-refresh-map]");
   if (refreshMap) {
     const item = store.overview.waiting?.find(row => row.id === refreshMap.dataset.refreshMap);
-    if (!item?.action) return;
+    if (!item?.action) { actionMessage(refreshMap, "Open the review to see the latest map draft."); return; }
     const page = current;
     refreshMap.disabled = true;
     try {
-      await api(item.action.post, { method: "POST", body: { draft_finished: item.since } });
+      await api(item.action.post, { method: "POST", body: { draft_finished: item.since }, action: { control: refreshMap, busy: "Refreshing the map…", error: refreshMap.parentElement.querySelector('[role="alert"]') } });
       if (current === page) go(item.href);
       await loadOverview();
     } catch (error) {
@@ -1369,7 +1402,7 @@ function wireRuleHelp(p) {
     said.push("Owner: " + text); go.disabled = true; go.textContent = "Thinking…";
     const draft = document.getElementById("pf-rule-draft")?.value || "";
     try {
-      const r = await api(`/api/projects/${encodeURIComponent(p)}/rules/draft`, { method: "POST", body: { ask: said.join("\n"), draft, rules: rules.value } });
+      const r = await api(`/api/projects/${encodeURIComponent(p)}/rules/draft`, { method: "POST", body: { ask: said.join("\n"), draft, rules: rules.value }, action: { control: go, managed: true } });
       ask.value = "";
       if (r.question) { said.push("Agent asked: " + r.question); out.innerHTML = `<p><strong>The agent asks:</strong> ${esc(r.question)}</p><p class="hint">Answer in the box above and press Draft a rule.</p>`; ask.focus(); }
       else {
@@ -1412,7 +1445,7 @@ async function paintProjectConnections(p, layout) {
     const label = button.textContent; button.disabled = true; button.textContent = "Saving…";
     document.getElementById(error).hidden = true;
     try {
-      await api(base + path, { method: body === null ? "DELETE" : "PUT", ...(body === null ? {} : { body }) });
+      await api(base + path, { method: body === null ? "DELETE" : "PUT", action: { control: button, managed: true }, ...(body === null ? {} : { body }) });
       await paintProjectConnections(p, layout);
       if (after) await after();
     } catch (ex) { fail(error, ex); button.disabled = false; button.textContent = label; }
@@ -1749,17 +1782,23 @@ document.addEventListener("click", (e) => {
   if (after && !after.contains(e.target)) after.open = false;
 }, { capture: true });
 let overviewDirty = true, overviewRequest, overviewError;
-async function loadOverview() {
-  if (!overviewRequest) {
+async function loadOverview(afterWrite = false) {
+  if (afterWrite || !overviewRequest) {
     overviewDirty = false;
-    overviewRequest = api("/api/overview").then(data => {
+    const request = overviewRequest = api("/api/overview").then(data => {
+      if (overviewRequest !== request) return;
       store.overview = data;
       overviewError = null;
       loadedUi ??= data.ui_version;
       remember([...data.needs_you, ...data.running, ...data.recent]);
-    }).catch(error => { overviewDirty = true; overviewError = error.message; }).finally(() => { overviewRequest = null; });
+    }).catch(error => {
+      if (overviewRequest !== request) return;
+      overviewDirty = true; overviewError = error.message;
+    }).finally(() => { if (overviewRequest === request) overviewRequest = null; });
   }
   await overviewRequest;
+  // A second write may have superseded our refresh while it was in flight.
+  while (afterWrite && overviewRequest) await overviewRequest;
   paintNav(); showStale();
 }
 let refreshTimer;
@@ -1877,6 +1916,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 async function start() {
+  captureApiActions(document);
   loadedUi = /\/assets\/([a-f0-9]{12})\/app\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
   connect();
   const taskOrProject = /^\/(?:p|t)\/[^/]+$/.test(location.pathname);
