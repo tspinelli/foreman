@@ -111,6 +111,10 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       task.test_updates = updates.length ? updates : undefined;
       const gate = task.gates!.find(g => g.key === pending.gate)!;
       if (gate.key === 'tests' && ctx.testsSpent >= testsLimit(task)) ctx.testsSpent = 0;
+      if (gate.key === 'layout') {
+        task.worker!.layout_fix = true;
+        result.screenshot_path ??= task.worker!.result?.screenshot_path;
+      }
       gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
       if (launch) {
         for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';

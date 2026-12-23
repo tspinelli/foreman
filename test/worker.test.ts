@@ -188,7 +188,7 @@ test('scenario: Page layout stops only on new problems, retries, and allows Acce
   f.git('commit', '-qm', 'Add demo page');
   await f.store.saveProject({ checks: ['true'], try: [{ name: 'Demo', full: 'demo {port}' }] }, 'trial');
   const existing = { rule: 'touch-target', selector: 'button#start', label: 'Start', element: 'button#start "Start"', message: 'Touch target smaller than 44px' };
-  const added = { ...existing, selector: 'button#save', label: 'Save', element: 'button#save "Save"' };
+  const added = { ...existing, measurement: '40x38px, minimum 44x44px', selector: 'button#save', label: 'Save', element: 'button#save "Save"' };
   await f.start(false, { capturePage: async (_store, _project, task, _command, side, _temp, _signal, visit) => {
     const missingFix = side === 'after' && !(await readFile(join(task.worktree!, 'page.css'), 'utf8')).includes('/* Revised */');
     let width = 0, theme = '';
@@ -202,6 +202,12 @@ test('scenario: Page layout stops only on new problems, retries, and allows Acce
   assert.equal(stuckReason(stopped.needs_you_reason).key, 'layout');
   const failed = stopped.gates.find((gate: Gate) => gate.key === 'layout');
   assert.equal(failed.status, 'failed');
+  assert.equal(failed.rounds, 1);
+  const fixes = (await f.store.readRuns(f.task.id)).filter(run => run.fix_gate === 'layout');
+  assert.equal(fixes.length, 1);
+  const fix = await f.store.readRunFiles(f.task.id, fixes[0].run);
+  assert.match(fix.prompt, /\/example.*Save.*button#save.*touch-target.*390px dark.*40x38px, minimum 44x44px/);
+  assert.doesNotMatch(fix.prompt, /button#start/);
   assert.match(failed.detail, /^1 new problems:.*Save/);
   assert.doesNotMatch(failed.detail, /Start/);
   assert.ok(stopped.worker?.result);
@@ -210,12 +216,13 @@ test('scenario: Page layout stops only on new problems, retries, and allows Acce
   const note = 'Keep the update and add a comment.';
   assert.ok((await f.store.transition(f.task.id, 'retry', note)).ok);
   const ready = await f.state('ready');
-  const codingRuns = (await f.store.readRuns(f.task.id)).filter(run => run.step === 'code');
+  const codingRuns = (await f.store.readRuns(f.task.id)).filter(run => run.step === 'code' && !run.fix_gate);
   assert.equal(codingRuns.length, 2);
   const { prompt } = await f.store.readRunFiles(f.task.id, codingRuns[1].run);
   assert.ok(prompt.includes(stopped.needs_you_reason) && prompt.includes(note));
   const passed = ready.gates.find((gate: Gate) => gate.key === 'layout');
   assert.equal(passed.status, 'passed');
+  assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.fix_gate === 'layout').length, 1);
   assert.equal(passed.detail, 'No new problems (1 were already there before this change).');
   assert.deepEqual(ready.page_check.layout.existing, [{ ...existing, page: '/example', width: 390, theme: 'dark' }]);
   assert.ok(ready.page_check.notes.includes('Already there before this change: /example at 390 wide, dark: Touch target smaller than 44px: button#start "Start"'));

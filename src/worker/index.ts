@@ -1225,6 +1225,9 @@ export class Worker {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
       task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
     }
+    return this.#verifyPages(ctx, project, task, cwd, changeSource);
+  }
+  async #verifyPages(ctx: Context, project: Project, task: Task, cwd: string, changeSource: string): Promise<void> {
     if (!await verifyCurrentBase(this.#landingHost(), ctx, project, task, () => this.#verify(ctx, project, cwd, changeSource))) return;
     task = await this.#task(ctx);
     if (!needsDeviceCheck(task.worker!.result) && !await taskHasChanges(task, project, ctx.controller.signal)) {
@@ -1234,6 +1237,7 @@ export class Worker {
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
     const { task: checked, stop } = await checkPages(this.store, project, await this.#task(ctx), ctx.controller.signal, update => this.#save(ctx, update), note => this.#event(ctx.id, 'page-check', note), this.#capturePage);
+    if (checked.worker?.pending_fix?.gate === 'layout') return this.#verifyPages(ctx, project, checked, cwd, 'fix');
     const outcomes = gateOutcomes(checked);
     const screen_proof = await runScreenProof(this.store, project, checked, ctx.controller.signal);
     if (screen_proof || checked.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));

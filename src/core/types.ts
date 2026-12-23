@@ -141,7 +141,7 @@ export interface WorkerCheckpoint {
   landing_network_retry?: { attempts: number; at: number };
   pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string; retry?: true };
   capacity_fallback?: true;
-  result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
+  result?: CodeResult; check_fix?: boolean; layout_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[]; before_commit?: string };
   process?: { pid: number; identity?: string };
   verify_processes?: { pid: number; identity?: string }[];

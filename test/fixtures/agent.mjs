@@ -401,6 +401,11 @@ if (prompt.startsWith('Probe background sleep')) {
     done({ summary: 'Handled the listed defects.', how_to_test: 'Open the answer.', learned: [] });
     process.exit(0);
   }
+  if (step === 'fix' && request === 'Quick fixture full') {
+    appendFileSync('page.css', '/* Layout attempt */\n');
+    done({ summary: 'Adjusted layout.', how_to_test: 'Open the example.', learned: [] });
+    process.exit(0);
+  }
   if (step === 'code' && request.startsWith('Quick fixture ')) {
     const scenario = request.slice('Quick fixture '.length).trim();
     if (scenario === 'ui') writeFileSync('page-example.js', 'export const label = "After";\n');

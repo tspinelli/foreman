@@ -11,7 +11,7 @@ import { fastLaneExit } from '../src/worker/config.ts';
 import { diffStats } from '../src/worker/git.ts';
 import { PROBLEM_KINDS, type PageProblem } from '../src/worker/page-problems.ts';
 import { savePageCheckVerdict } from '../src/server/page-check.ts';
-import { PAGE_CHECK_RULES, checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
+import { PAGE_CHECK_RULES, checkPages, checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
 import { proposeLaneTightening, reworkReport } from '../src/server/rework.ts';
 import { parseLane } from '../src/worker/intake.ts';
 import { fixture } from './context-fixture.ts';
@@ -208,6 +208,26 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   assert.deepEqual(check?.layout?.existing.map(finding => [finding.page, finding.width, finding.theme, finding.element]),
     [['/p/atlas/birds?task=atlas-1', 390, 'dark', link.element]]);
   assert.deepEqual(check?.layout?.added, []);
+
+  // A check-only retry keeps the gate but rebuilds the worker without layout_fix.
+  const retryTask: typeof input = { ...input,
+    worker: { epoch: 'retry', spent_ms: 0, tokens: 0 },
+    gates: [{ key: 'layout', name: 'Page layout', why: '', status: 'pending', rounds: 1, detail: '' }],
+    page_check: { ...check, pages: ['/example'],
+      screenshots: [{ page: '/example', path: '/example', side: 'after', name: 'example.png' }],
+      layout: { existing: [], uncompared: [], added: [{ ...link, page: '/example', width: 390, theme: 'dark' }] } },
+  };
+  const retry = await checkPages(store, project, retryTask, new AbortController().signal, async update => update(retryTask), async () => {},
+  async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+    let failing = false;
+    await visit({ tree: repo, speed: async () => undefined, problems: () => [], tasks: async () => [{ project: 'guide', id: 'guide-1' }],
+      capture: async path => { failing = side === 'after' && path === '/example'; return Buffer.from(path); },
+      layout: () => failing ? [link] : [] });
+  });
+  assert.deepEqual(retry.task.page_check?.pages, ['birds', '/example']);
+  assert.ok(retry.stop);
+  assert.equal(retry.task.gates?.[0].rounds, 1);
+  assert.equal(retry.task.worker?.pending_fix, undefined);
   assert.deepEqual(await readdir(await store.path('cache', 'page-check')), []);
 
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });

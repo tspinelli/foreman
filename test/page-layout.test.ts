@@ -25,6 +25,10 @@ test('page layout names each rule violation and only checks touch size on phones
   ];
   for (const { input, result } of cases)
     assert.deepEqual(layoutFailures(input).map(f => [f.rule, f.element]), [result], result[0]);
+  const [overlap] = layoutFailures({ ...snapshot, boxes: [
+    { ...heading, bottom: 100 }, { ...button, left: 180, right: 230, top: 20, bottom: 40, touch: false },
+  ] });
+  assert.match(overlap.measurement!, /^20x20px/);
   assert.deepEqual(layoutFailures({ ...cases[4].input, width: 1280 }), []);
 });
 
@@ -116,4 +120,15 @@ test('the demo preload starts Node at the shared time and repeats its random seq
   assert.ok(first.constructed >= first.now && first.later > first.constructed);
   assert.equal(first.explicit, 0);
   assert.equal(first.random, second.random);
+});
+
+test('layout fixes group measurements for the same element across widths and themes', async () => {
+  const { layoutFixPrompt } = await import('../src/worker/page-layout.ts');
+  const views = [390, 768].map((width, i) => view(layoutFailures({
+    ...snapshot, width, boxes: [{ ...heading, gap: 3 + i }],
+  }), { width, theme: i ? 'light' : 'dark' }));
+  const { added } = compareLayout([], views, new Set(['task']));
+  const lines = layoutFixPrompt(added).split('\n').filter(line => line.includes('heading-gap'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /390px dark: 3px, minimum 8px.*768px light: 4px, minimum 8px/);
 });

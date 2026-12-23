@@ -23,7 +23,7 @@ import { compareProblems } from './page-problems.ts';
 import { pressActions, validActions, type PageActions } from './page-actions.ts';
 import { openBrowser, PageStillLoading } from './devtools.ts';
 import { comparePng, compareViews } from './page-diff.ts';
-import { compareLayout, layoutDetail, type LayoutView } from './page-layout.ts';
+import { compareLayout, layoutDetail, layoutFixPrompt, type LayoutView } from './page-layout.ts';
 
 export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false }, speed: { trial_since: '2026-11-28', blocks: false },
   actions: { trial_since: '2026-11-28', blocks: false } };
@@ -247,6 +247,10 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
   return baseline;
 }
 
+function layoutRounds(task: Task) {
+  return task.gates?.find(g => g.key === 'layout')?.rounds || (task.worker?.layout_fix ? 1 : 0);
+}
+
 export async function runPageCheck(store: ForemanStore, project: Project, task: Task, taskSignal: AbortSignal, open: WithDemo = withDemo) {
   const start = Date.now(), baseMs = 90_000, perPagePerCopyMs = 40_000, capMs = 480_000;
   const fixedNow = Math.floor(start / 60_000) * 60_000;
@@ -278,6 +282,15 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
       return fallback;
     });
     check.pages = checkedPages(files, task.worker?.result?.screenshot_path, table);
+    if (layoutRounds(task) && task.page_check?.layout?.added.length) {
+      // Keep route names so each demo can substitute its own project and task IDs.
+      const failed = new Set(task.page_check.layout.added.map(f => f.page));
+      for (const { side, path, page } of task.page_check.screenshots) {
+        if (side !== 'after' || !failed.has(path) || !localPath(path)) continue;
+        const previous = table && Object.hasOwn(table.pagePaths, page) ? page : path;
+        if (!check.pages.includes(previous)) check.pages.push(previous);
+      }
+    }
     signal.throwIfAborted();
     end = start + Math.min(capMs, baseMs + check.pages.length * 2 * perPagePerCopyMs);
     clearTimeout(timer);
@@ -390,6 +403,11 @@ export async function checkPages(store: ForemanStore, project: Project, task: Ta
       status: 'skipped', detail: `Warning: ${incompleteNote ?? 'The page check did not finish.'} The changed pages were not fully checked. Check them in Try it.` };
   }
   if (check || task.page_check || task.gates?.some(g => g.key === 'layout')) task = await save(current => {
+    if (gate) gate.rounds = layoutRounds(current);
+    if (stop && gate?.rounds === 0 && current.worker && !current.worker.landing_fix) {
+      current.worker.pending_fix = { kind: 'check', gate: 'layout', extra: layoutFixPrompt(added),
+        weak_before: current.test_weakening?.map(f => f.key) ?? [] };
+    }
     const gates = current.gates?.filter(g => g.key !== 'layout') ?? [];
     return { ...savePageCheck(current, check), gates: gate ? [...gates, gate] : gates };
   });
