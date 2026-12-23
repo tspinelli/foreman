@@ -8,11 +8,13 @@ import { atomicWrite, textFile, withLock, missing, component, safePath } from '.
 import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
 import { baseFile, rulesBase } from './context-files.ts';
 import { constants } from 'node:fs';
-import { importsAgents, sharedRules, sharedProjects } from './rules.ts';
+import { importsAgents, protectRuleLines, protectedRule, repositoryRules, sameRuleWording, sharedRules, sharedProjects } from './rules.ts';
 import { git } from './repositories.ts';
 import { skillFiles, fileHash } from './skill-files.ts';
 import type { SkillFile } from './skill-files.ts';
 import type { EvidenceTask, PromptTokens, SuggestionMatch } from './suggestions.ts';
+import { checkSuggestion, type ProposalInput, type TaskSummary } from './suggestions.ts';
+import type { Project } from './types.ts';
 
 export interface Proposal {
   id: string; project: string; kind: 'context-list-off' | 'project-check' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
@@ -25,6 +27,7 @@ export interface Proposal {
   refreshed_by?: string;
   expected?: string; key?: string; evidence_tasks?: EvidenceTask[];
   match?: SuggestionMatch; prompt_tokens?: PromptTokens; decided?: string;
+  reviewed_rules?: true;
 }
 type ProposalEvidence = Pick<Proposal, 'expected' | 'key' | 'evidence_tasks' | 'match' | 'prompt_tokens'>;
 const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
@@ -74,10 +77,60 @@ function validateProjectCheck(command: string | null): asserts command is string
   }
 }
 
+/** The rules must fit the project budget once a new rule and its named cuts are in place. */
+async function checkRuleBudget(project: Project, source: string, next: string, tree?: string) {
+  const files = (await repositoryRules(project, tree, true)).slice(1).filter(file => file.included);
+  const size = [project.rules, ...files.map(file => file.content)].reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  const growth = Buffer.byteLength(next) - Buffer.byteLength(source);
+  // Applying a rule that is already there changes nothing.
+  if (next !== source && size + growth > (project.rule_budget_kb?.project ?? 8) * 1024) {
+    throw new ForemanError('The project rules do not have enough room for this rule.', 409);
+  }
+}
+
+export async function proposeReviewedRule(store: ForemanStore, project: Project, item: ProposalInput & {
+  check?: unknown; no_check?: unknown; make_room?: unknown;
+}, summary: TaskSummary[], prior: Proposal[], reviewedSource: string) {
+  if (typeof item.after !== 'string' || !item.after.trim() || /[\r\n]/.test(item.after.trim())) {
+    throw new ForemanError('Send one new rule line.');
+  }
+  const path = join(project.subdir, 'AGENTS.md'), before = managedRules(reviewedSource);
+  const revised = [before, item.after.trim()].filter(Boolean).join('\n');
+  const verified = checkSuggestion({ ...item, after: revised }, summary, prior, before, path, project.rules);
+  if (!verified || item.after.trim() !== verified.key) {
+    throw new ForemanError('A new rule needs one instruction supported by three finished tasks.');
+  }
+  if (item.check != null) {
+    const command = typeof item.check === 'string' ? item.check : null;
+    return propose(store, project.id, { kind: 'project-check', title: item.title, why: item.why,
+      after: command, evidence: verified.evidence, evidence_tasks: verified.evidence_tasks, expected: verified.expected });
+  }
+  if (typeof item.no_check !== 'string' || !item.no_check.trim()) {
+    throw new ForemanError('Explain why an automatic check cannot enforce the rule.');
+  }
+  if (reviewedSource.split(/\r?\n/).includes(verified.key)) throw new ForemanError('That rule is already in the project rules.');
+  let managed = before.split('\n');
+  for (const edit of Array.isArray(item.make_room) ? item.make_room : []) {
+    const line = edit?.line, replace = edit?.replace ?? '';
+    if (typeof line !== 'string' || !line.trim() || typeof replace !== 'string' || /[\r\n]/.test(line + replace) ||
+        /foreman:/i.test(line + replace) || protectedRule(line) || Buffer.byteLength(replace) >= Buffer.byteLength(line) ||
+        replace && !sameRuleWording(line, replace) || managed.filter(row => row === line).length !== 1) {
+      throw new ForemanError('Name an exact line in Foreman’s managed rules that can safely be removed or shortened.');
+    }
+    managed = managed.flatMap(row => row === line ? replace ? [replace] : [] : [row]);
+  }
+  const after = [managed.join('\n'), verified.key].filter(Boolean).join('\n');
+  await checkRuleBudget(project, reviewedSource, managedEdit(reviewedSource, after));
+  const retryRejected = prior.some(p => p.status === 'rejected' && p.kind === 'rule-add' && p.key === verified.key);
+  return propose(store, project.id, { ...verified, kind: 'rule-add', title: item.title,
+    why: item.why + ' No automatic check can enforce this. ' + item.no_check.trim().slice(0, 600), before, after, retryRejected,
+    reviewed_rules: true });
+}
+
 export async function propose(store: ForemanStore, projectId: string, input: {
   kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean;
   before?: string; moved_rules?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean;
-} & ProposalEvidence): Promise<Proposal> {
+} & ProposalEvidence & Pick<Proposal, 'reviewed_rules'>): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -93,7 +146,9 @@ export async function propose(store: ForemanStore, projectId: string, input: {
     protectMarkers(before, input.after);
   } else if (['rule-add', 'rule-remove'].includes(input.kind)) {
     path = join(project.subdir, 'AGENTS.md');
-    const source = await textFile(await repoPath(project, 'AGENTS.md'), ''); before = managedRules(source);
+    const source = input.reviewed_rules ? await baseFile(project, 'AGENTS.md', undefined, await rulesBase(project)) ?? ''
+      : await textFile(await repoPath(project, 'AGENTS.md'), '');
+    before = managedRules(source);
     if (typeof input.after !== 'string') throw new ForemanError('Send managed rules as text.');
     managedEdit(source, input.after);
     if (input.kind === 'rule-add' && ownerOnlyRule(input.after)) input = { ...input,
@@ -151,11 +206,13 @@ export async function propose(store: ForemanStore, projectId: string, input: {
     }
   }
   const after = ['skill-remove', 'skill-promote', 'agent-remove'].includes(input.kind) ? null : input.after;
+  if (input.reviewed_rules) protectRuleLines(before ?? '', after ?? '');
   if (input.before !== undefined && input.before !== (before ?? '')) throw new ForemanError('The rules changed during the review; run it again.', 409);
   if (before === after && (!files || files.every(f => f.before_sha256 === f.sha256 && f.before_mode === f.mode))) throw new ForemanError('There is no change to propose.', 409);
   return withLock(input.kind === 'shared-rules-file' ? store.root + '/shared-rules/' + path : store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
     const previous = (await listProposals(store, projectId)).find(p => (!input.retryRejected || p.status !== 'rejected')
+      && (!input.reviewed_rules || p.reviewed_rules && p.status !== 'closed')
       && p.kind === input.kind && p.path === path && p.after === after && p.moved_rules === input.moved_rules && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode })))
       === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
     if (previous) return previous;
@@ -164,6 +221,7 @@ export async function propose(store: ForemanStore, projectId: string, input: {
     const { expected, key, evidence_tasks, match, prompt_tokens } = input;
     return saveProposal(store, { id, project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after,
       created: new Date().toISOString(), status: 'open', moved_rules: input.moved_rules, expected, key, evidence_tasks, match, prompt_tokens,
+      reviewed_rules: input.reviewed_rules,
       ...(files ? { files: files.map(({ base64, text, ...file }) => file) } : {}), ...(input.cautions ? { cautions: input.cautions } : {}),
       ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
   });
@@ -391,7 +449,10 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
     const now = managedRules(current ?? '');
     const merged = now === proposal.before || now === proposal.after ? proposal.after : rebaseRules(proposal.before!, proposal.after!, now);
     if (merged === null) throw new StaleProposal(now, proposal.path, 'The managed rules changed since this proposal.');
-    await atomicWrite(path, managedEdit(current ?? '', merged));
+    if (proposal.reviewed_rules) protectRuleLines(now, merged);
+    const next = managedEdit(current ?? '', merged);
+    if (proposal.reviewed_rules && proposal.kind === 'rule-add') await checkRuleBudget(project, current ?? '', next, tree);
+    await atomicWrite(path, next);
     if (claudeSource === '\x00') await atomicWrite(claude, '@AGENTS.md\n');
     else if (needsLink) {
       const newline = claudeSource.endsWith('\r\n') ? '\r\n' : '\n';
@@ -401,6 +462,7 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
   } else {
     if (current !== proposal.before && current !== proposal.after) throw new StaleProposal(current, proposal.path, 'The file changed since this proposal.');
     if (proposal.kind === 'rules-file') protectMarkers(current ?? '', proposal.after!);
+    if (proposal.reviewed_rules) protectRuleLines(current ?? '', proposal.after ?? '');
     if (proposal.after === null) await rm(path, { force: true }); else await atomicWrite(path, proposal.after);
   }
 }

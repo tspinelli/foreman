@@ -5,6 +5,7 @@ import { detectAgentsUsed } from './skill-usage.ts';
 import type { ForemanStore } from './store.ts';
 import { taskCategory, type Category } from './task-kinds.ts';
 import type { RunReceipt, Task, TaskEvent } from './types.ts';
+import { protectedRule } from './rules.ts';
 
 export const suggestionKinds = ['rule-add', 'skill-new', 'agent-new'] as const;
 type SuggestionKind = typeof suggestionKinds[number];
@@ -13,7 +14,7 @@ type Signal = { kind: SignalKind; text: string; count?: number };
 export type EvidenceTask = { id: string; title: string; count: number; signals: SignalKind[] };
 export type SuggestionMatch = { category: Category; paths: string[] }[];
 export type PromptTokens = { listed: number; opened?: number };
-type ProposalInput = Pick<Proposal, 'kind' | 'title' | 'why' | 'after'> & {
+export type ProposalInput = Pick<Proposal, 'kind' | 'title' | 'why' | 'after'> & {
   name?: string; tasks: unknown[]; expected?: unknown; procedure?: unknown; defect_class?: unknown; look_at?: unknown;
 };
 type Lesson = { task?: string; kind?: string; finding?: string; missed?: string[]; unused?: string[] };
@@ -205,6 +206,7 @@ export function checkSuggestion(item: ProposalInput, summary: TaskSummary[], pri
   }
   // A command and its embedded script path are one reference.
   const procedureReferences = skill ? exactSteps.filter(ref => !exactSteps.some(other => other !== ref && mentions(other, ref))) : [];
+  const ruleReferences = rule ? references(key).filter(ref => !/^[\w./-]*[./][\w./-]*$/.test(ref)) : [];
   const matched = summary.filter(t => item.tasks.includes(t.id)).flatMap(task => {
     let signals: Signal[];
     if (skill) {
@@ -212,13 +214,13 @@ export function checkSuggestion(item: ProposalInput, summary: TaskSummary[], pri
       if (!backs(key, text, procedureReferences, 2)) return [];
       signals = [{ kind: 'procedure', text: task.title }];
     } else {
-      signals = task.signals.filter(s => rule ? correctionSignals.has(s.kind) && backs(key, s.text)
+      signals = task.signals.filter(s => rule ? correctionSignals.has(s.kind) && backs(key, s.text, ruleReferences)
         : defectSignals.has(s.kind) && (backs(key, s.text) || look.some(entry =>
           references(s.text).some(ref => pathTouches(entry.replace(/\(\)$/, ''), ref)))));
     }
     return signals.length ? [{ task, signals }] : [];
   });
-  if (matched.length < (kind === 'agent-new' ? 3 : 2)) return;
+  if (matched.length < (skill ? 2 : 3)) return;
   const keyWords = words(key);
   for (const p of prior) {
     if (p.status !== 'rejected' || p.kind !== kind) continue;
@@ -250,7 +252,7 @@ function mentions(text: string, reference: string) {
 
 type WorkScore = { tasks: number; fix_rounds: number; send_backs: number; reopened: number };
 type Impact = { state: 'applying' | 'unknown' | 'adopted'; id: string; adopted_at?: string; before?: WorkScore; after?: WorkScore;
-  used?: number; no_benefit?: boolean; unused?: boolean };
+  used?: number; no_benefit?: boolean; unused?: boolean; waiting?: boolean };
 type ImpactFile = { version: 1; items: Impact[]; runs: Record<string, string[] | null> };
 const impactPath = (store: ForemanStore, project: string) => store.path('projects', project, 'suggestion-impact.json');
 const readImpact = async (store: ForemanStore, project: string): Promise<ImpactFile> => {
@@ -276,7 +278,7 @@ const score = (list: Work[]): WorkScore => {
 const total = (s: WorkScore) => s.fix_rounds + s.send_backs + s.reopened;
 type MatchingRun = { task: string; receipt: RunReceipt };
 
-export function measureSuggestion(p: Proposal, finished: string | undefined, work: Work[], getRuns: (task: string) => RunReceipt[], agents: ImpactFile['runs']): Impact {
+export function measureSuggestion(p: Proposal, finished: string | undefined, work: Work[], getRuns: (task: string) => RunReceipt[], agents: ImpactFile['runs'], now = Date.now()): Impact {
   const id = p.id;
   if (p.status === 'applying') return { id, state: 'applying' };
   if (!finished || !Number.isFinite(Date.parse(finished))) return { id, state: 'unknown' };
@@ -284,9 +286,14 @@ export function measureSuggestion(p: Proposal, finished: string | undefined, wor
   const before = score(relevant.filter(t => t.finished < finished).sort((a, b) => b.finished.localeCompare(a.finished)).slice(0, 20));
   const afterWork = relevant.filter(t => t.finished > finished), after = score(afterWork);
   const beforeTotal = total(before), afterTotal = total(after);
+  if (p.kind === 'rule-add') {
+    const waiting = before.tasks < 8 || after.tasks < 20 && (after.tasks < 8 || now - Date.parse(finished) < 30 * day);
+    const no_benefit = !waiting && (beforeTotal > 0 || afterTotal > 0)
+      && (['fix_rounds', 'send_backs', 'reopened'] as const).every(key => after[key] >= before[key]);
+    return { id, state: 'adopted', adopted_at: finished, before, after, no_benefit, waiting };
+  }
   const no_benefit = before.tasks > 0 && after.tasks >= 8 && afterTotal >= beforeTotal && (beforeTotal > 0 || afterTotal > 0);
   const result = { id, state: 'adopted' as const, adopted_at: finished, before, after, no_benefit };
-  if (p.kind === 'rule-add') return result;
   const skill = p.kind === 'skill-new', name = targetName(p);
   const runs = matchingRuns(afterWork, finished, getRuns);
   const used = runs.filter(run => (skill ? run.receipt.skills_used : agents[runKey(run)])?.includes(name)).length;
@@ -338,13 +345,24 @@ export async function readSuggestionImpact(store: ForemanStore, project: string,
     }) : undefined;
     const finished = task?.project === project && task.state === 'done' ? doneTime(await store.readEvents(task.id)) : undefined;
     if (!finished || !Number.isFinite(Date.parse(finished))) return { id: p.id, state: 'unknown' };
-    return items.find(item => item.id === p.id && item.adopted_at === finished) ?? { id: p.id, state: 'adopted' };
+    return items.find(item => item.id === p.id && item.adopted_at === finished && (p.kind !== 'rule-add' || item.waiting !== undefined))
+      ?? { id: p.id, state: 'adopted' };
   }));
 }
 
 export function flaggedRemovals(proposals: Proposal[], impact: Impact[]) {
   const flagged = new Set(impact.filter(item => item.no_benefit || item.unused).map(item => item.id));
-  return proposals.filter(p => flagged.has(p.id)).map(p => ({
+  const ruleRemovals = proposals.filter(p => p.kind === 'rule-remove' && ['open', 'applying', 'rejected'].includes(p.status));
+  return proposals.filter(p => {
+    if (!flagged.has(p.id)) return false;
+    if (p.kind !== 'rule-add') return true;
+    const lines = ruleLines(p.key);
+    return lines.length > 0 && !protectedRule(p.key!) && !ruleRemovals.some(removal => {
+      if (removal.project !== p.project || removal.path !== p.path) return false;
+      const removed = addedLines(removal.after, removal.before);
+      return lines.every(line => removed.includes(line));
+    });
+  }).map(p => ({
     kind: removalKind[p.kind as SuggestionKind], name: targetName(p), key: p.key!, evidence: p.evidence ?? [], title: p.title,
   }));
 }

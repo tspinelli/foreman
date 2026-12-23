@@ -225,10 +225,16 @@ if (prompt.startsWith('Probe background sleep')) {
     { file: movedRule, content: 'Replace the moved rule.' },
     { file: movedRule, content: null },
     { file: 'stale.md', content: '# Current note\nUse project checks.\n' },
+    ...(prompt.includes('"trial-0002-facts.md"') ? [
+      { file: 'trial-0002-facts.md', content: null, merge_into: 'answers.md' },
+      { file: 'trial-0003-facts.md', content: null, merge_into: 'answers.md' },
+      { file: 'answers.md', content: '# Answers\nExplain assumptions.\nShow units.\n' },
+    ] : []),
+    { file: 'pinned.md', content: null },
   ], proposals: [{
-    kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.',
-    expected: 'Catch syntax errors in the answer module before landing.',
-    after: 'Old rule.\nRun node --check answer.js before landing the answer changes.', tasks: ['trial-0002', 'trial-0003'],
+    kind: 'rule-add', title: 'Explain answer changes', why: 'Three corrections asked for the reasoning behind answer changes.',
+    expected: 'Fewer send-backs asking for the assumptions.', no_check: 'A reviewer must judge whether the assumptions explain the answer.',
+    after: 'Always explain the assumptions behind answer changes.', tasks: ['trial-0002', 'trial-0003', 'trial-0004'],
   }] });
 } else if (step === 'chat') {
   if (prompt.includes('verify-chat-image')) {

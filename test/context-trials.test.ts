@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { projectContext } from '../src/core/context.ts';
 import { advanceContextTrial, assignContextLists, contextTrialReport, contextTrialState, type ContextSample } from '../src/core/context-trials.ts';
 import { decideProposal, listProposals } from '../src/core/proposals.ts';
 import { promptFor } from '../src/worker/prompts.ts';
@@ -8,7 +9,8 @@ import { fixture } from './context-fixture.ts';
 function samples(withCount: number, withoutCount: number, otherCost = 10): ContextSample[] {
   return Array.from({ length: withCount + withoutCount }, (_, i) => {
     const withList = i < withCount;
-    return { size: 'small', assignment: { notes: withList ? 'with' : 'without' },
+    const group = withList ? 'with' : 'without';
+    return { size: 'small', assignment: { notes: group, map: group },
       exploration: withList ? 10 : otherCost, tokens: withList ? 10 : otherCost,
       minutes: withList ? 10 : otherCost, fixes: 0, stuck: 0 };
   });
@@ -40,6 +42,26 @@ test('trials independently draw and keep the notes and map assignments across pl
     assert.match(withoutNotes, /^map\/checks\.md:/m);
     assert.match(withoutNotes, /Fallback rule\./);
   }
+
+  const advanceMap = (withCount: number, withoutCount: number, otherCost = 10) =>
+    advanceContextTrial(store, 'trial', 'map', contextTrialReport('map', samples(withCount, withoutCount, otherCost)));
+  await advanceMap(14, 15);
+  await advanceMap(15, 14);
+  await advanceMap(15, 15, 20);
+  assert.equal((await store.getProject('trial')).project_map, true);
+  await advanceMap(15, 16);
+  const off = await projectContext(store, 'trial');
+  assert.equal(off.map_on, false);
+  assert.deepEqual(off.map_trial_off, { with: 15, without: 16 });
+  for (const step of ['plan', 'code'] as const) {
+    assert.doesNotMatch(await promptFor(store, await store.getProject('trial'), assigned, step), /map\/checks\.md/);
+  }
+  await store.saveProject({ project_map: true }, 'trial');
+  await advanceMap(20, 20, 5);
+  const restored = await projectContext(store, 'trial');
+  assert.equal(restored.map_on, true);
+  assert.deepEqual(restored.map_trial_off, off.map_trial_off);
+  assert.match(await promptFor(store, await store.getProject('trial'), assigned, 'plan'), /^map\/checks\.md:/m);
 });
 
 test('context trials keep collecting when a large gap is within the spread of task costs', () => {

@@ -33,7 +33,7 @@ import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections,
 import { contextNotes } from '../src/ui/context-notes.js';
 import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
 import { boardWaiting, needsRow, snoozed } from "../src/ui/needs-row.js";
-import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, tryWaitLink, when } from '../src/ui/view-helpers.js';
+import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, tokens, tryWaitLink, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
 import { boardNotices, boardOwnerNotices } from '../src/ui/notice-row.js';
@@ -975,6 +975,8 @@ test('Context switches between four flat lists and updates the waiting count and
   }));
   const data = {
     rules: { managed: '', whole: '', path: 'AGENTS.md', whole_lines: 0 }, receives, rule_budget_kb: { shared: 8, project: 8 }, scorecard: [],
+    map_trial_off: { with: 15, without: 16 }, map_on: false,
+    context_trend: { now: { rules: 7987, notes: 20, spec: 2048 }, before: undefined as object | undefined, results: null as (number | null)[][] | null },
     note_activity: [{ file: 'offline.md', count: 2, retiring_soon: true }],
     note_metrics: {
       before: { runs: 4, chars_per_prompt: 160, opened_runs: 1, tokens_per_day: 40 },
@@ -994,7 +996,7 @@ test('Context switches between four flat lists and updates the waiting count and
   const details = { open: true, dataset: { proposalChange: proposal.id }, querySelector: () => ({ hasChildNodes: () => false }) };
   const context = runInNewContext(source.slice(source.indexOf('const tabs')).replace('export const context', 'const context') + '\ncurrent = context; context;', {
     adoptedSuggestions, suggestionEvidence, suggestionForFile,
-    contextNotes, ago, when, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
+    contextNotes, ago, when, tokens, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
     document: { getElementById: (id: string) => id === 'context-body' ? body : id === 'proposal-diff-a1' ? details : id.startsWith('context-tab-') ? { focus: () => { focused = id; } } : null },
     patch: (_: unknown, markup: string) => { html = markup; },
     mountDiff: (_: unknown, options: { after: string }) => { renderedDiff.options = options; },
@@ -1018,6 +1020,21 @@ test('Context switches between four flat lists and updates the waiting count and
   const tabTarget = (id: string) => ({ closest: () => ({ dataset: { contextTab: id } }) });
   await context.load({ p: 'trial' });
   assert.match(html, /class="context-waiting">Waiting for you \(1\)/);
+  const trend = () => html.split('<h2>Is the context getting better?</h2>')[1].split('</section>')[0];
+  const trendRows = () => [...trend().matchAll(/<li><strong>([^<]*)<\/strong><div><\/div><span class="meta">([^<]*)<\/span><\/li>/g)].map(([, label, value]) => `${label}: ${value}`);
+  assert.deepEqual(trendRows(), ['Rules: 7.8 KB', 'Notes in use: under 0.1 KB', 'Spec: 2 KB']);
+  assert.equal(trend().match(/Comparison starts after 30 days of readings\./g)?.length, 1);
+  assert.equal(trend().match(/Not enough tasks yet/g)?.length, 1);
+  Object.assign(data.context_trend, { before: { rules: 9421, notes: 1024, spec: 2048 }, results: [[2e6, 1e6], [2, 1.25], [null, 0]] });
+  context.selectTab('waiting');
+  assert.deepEqual(trendRows(), ['Rules: 7.8 KB, was 9.2 KB', 'Notes in use: under 0.1 KB, was 1 KB', 'Spec: 2 KB, was 2 KB',
+    'Tokens per task: 1.0M, was 2.0M', 'Fix rounds: 1.3, was 2']);
+  assert.doesNotMatch(trend(), /Comparison starts/);
+  assert.equal(trend().match(/Not enough tasks yet/g)?.length, 1);
+  data.context_trend.results![2] = [1, 0];
+  context.selectTab('waiting');
+  assert.equal(trendRows().at(-1), 'Missed requirements: 0, was 1');
+  assert.doesNotMatch(trend(), /Not enough tasks yet/);
   assert.match(active('waiting'), /Check downloads[\s\S]*Keep the last copy[\s\S]*<summary[^>]*>View change<\/summary>[\s\S]*>Approve<.*class="quiet"[^>]*>Reject</);
   assert.deepEqual([renderedDiff.options], [undefined]);
   await handlers.get('toggle')!({ target: details });
@@ -1034,6 +1051,8 @@ test('Context switches between four flat lists and updates the waiting count and
   assert.match(active('rules'), /Project rules<.*8 KB budget[\s\S]*Over budget/);
   assert.equal(active('rules').match(/Over budget/g)?.length, 1);
   assert.match(active('rules'), /No skills are enabled/);
+  assert.match(active('rules'), /turned the map off.*no benefit with 15 tasks with the map and 16 without/);
+  data.map_on = true;
 
   handlers.get('click')!({ target: tabTarget('notes') });
   assert.match(active('notes'), /<p class="hint">The notes list averaged 80 characters per prompt and about 20 tokens per day\. Agents opened a note in 50% of runs \(2 of 4\)\.<\/p>\s*<ul class="rows flat context-rows">/);
@@ -1046,6 +1065,7 @@ test('Context switches between four flat lists and updates the waiting count and
   assert.match(active('skills'), /role="switch" aria-checked="true"[^>]*>On</);
   context.selectTab('rules');
   assert.match(active('rules'), /Enabled skills: offline-reading/);
+  assert.match(active('rules'), /The map is back on and will stay on/);
   assert.match(html, /<h2 id="context-review-title">Review this project<\/h2>[\s\S]*Last review finished[\s\S]*next automatic review is due now[\s\S]*<\/section>$/);
 
   Object.assign(data, { receives: [], note_activity: [], skills: [] });

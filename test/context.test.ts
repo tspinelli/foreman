@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { changeRetiredNote } from '../src/core/note-usage.ts';
 import { fixture, skill } from './context-fixture.ts';
 import { managedEdit, contextIndex, selectNotes, prepareTaskContext, prepareSkills, projectContext } from '../src/core/context.ts';
+import type { TaskSummary } from '../src/core/suggestions.ts';
 
 test('page check screenshot guidance is limited to projects that serve Try it pages', async t => {
   const { store } = await fixture(t);
@@ -51,6 +52,36 @@ test('managed edits preserve owner bytes and enforce the block budget', () => {
   assert.throws(() => managedEdit('<!-- foreman:start -->\nowner', 'x'), /markers/);
 });
 
+test('a rule suggestion at budget names enough removable lines in the managed block', async t => {
+  const { store, repo, git } = await fixture(t);
+  const { proposeReviewedRule, decideProposal, applyProposalFile } = await import('../src/core/proposals.ts');
+  const project = { ...await store.getProject('trial'), rule_budget_kb: { shared: 8, project: 1 } };
+  await store.writeProject(project);
+  const outside = 'Extra formatting guidance ' + 'long wording '.repeat(10).trim(), managed = 'Prefer short headings in guides and keep each heading on one line.';
+  const path = join(repo, 'AGENTS.md'), source = managedEdit(outside + '\n' + 'Existing guidance '.repeat(40).trim() + '\n', managed + '\nExisting managed rule.');
+  await writeFile(path, source); git('add', '.'); git('commit', '-qm', 'Rules near budget');
+  const after = 'Keep saved guides available during interrupted downloads.';
+  const history: TaskSummary[] = Array.from({ length: 3 }, (_, i) => ({
+    id: `trial-000${i + 1}`, title: 'Saved guides', category: 'logic', files: [], finished: new Date().toISOString(),
+    fix_rounds: 1, send_backs: 0, reopened: 0, signals: [{ kind: 'review', text: 'Interrupted downloads lose saved guides.' }],
+  }));
+  const item = { kind: 'rule-add' as const, title: 'Keep saved guides', after, why: 'Repeated lost guides.',
+    expected: 'Saved guides stay available.', no_check: 'Reviewers judge whether stale guides remain useful.', tasks: history.map(task => task.id) };
+  await assert.rejects(proposeReviewedRule(store, project, item, history, [], source), /enough room/);
+  await assert.rejects(proposeReviewedRule(store, project, { ...item, make_room: [{ line: outside }] }, history, [], source), /managed rules/);
+  // These cuts outweigh the new line, but the rules would still be over the smaller budget.
+  await assert.rejects(proposeReviewedRule(store, { ...project, rule_budget_kb: { shared: 8, project: 0.9 } },
+    { ...item, make_room: [{ line: managed }] }, history, [], source), /enough room/);
+  const draft = await proposeReviewedRule(store, project, { ...item, make_room: [{ line: managed }] }, history, [], source);
+  const approved = await decideProposal(store, draft.id, true);
+  await applyProposalFile(store, approved, repo);
+  assert.equal(await readFile(path, 'utf8'), managedEdit(source, 'Existing managed rule.\n' + after));
+  const grown = 'Newer guidance. '.repeat(4) + '\n' + source;
+  await writeFile(path, grown);
+  await assert.rejects(applyProposalFile(store, approved, repo), /enough room/);
+  assert.equal(await readFile(path, 'utf8'), grown);
+});
+
 test('index lists descriptions and paths without note or skill bodies; shared runtime copies stay untracked', async t => {
   const f = await fixture(t), project = await f.store.getProject('trial');
   await writeFile(join(f.repo, 'AGENTS.md'), '<!-- foreman:start -->\nManaged rule.\n<!-- foreman:end -->\nOwner text.\n');
@@ -89,6 +120,33 @@ test('lessons capture stuck and owner corrections, receipts, learned facts and w
   assert.ok(lessons.some(l => l.kind === 'run' && l.tokens === 110));
   const context = await projectContext(f.store, 'trial');
   assert.equal(context.scorecard[0].sent_back, 1); assert.equal(context.scorecard[0].stuck, 1);
+
+  const ago = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
+  const reading = (days: number, size: number) => ({ date: ago(days).slice(0, 10), rules: size, notes: size, spec: size });
+  const state = join(f.store.root, 'projects/trial/improvement.json');
+  await writeFile(state, JSON.stringify({ size_readings: [reading(29, 3)] }));
+  // Newest first: 20 recent tasks, the 20 before them, then one older task that must not count.
+  const finish = async (n: number) => {
+    const { id } = await f.store.createTask('trial', { title: 'Finished', request: '' });
+    const [tokens, rounds, verdict] = n < 20 ? [100, 1, 'met'] as const : n < 40 ? [300, 2, 'not met'] as const : [90000, 9, 'not met'] as const;
+    await f.store.updateTask(id, task => ({ ...task, state: 'done', requirements: [{ text: 'Show units.', note: 0, review: { verdict, evidence: 'answer.js:1' } }] }));
+    await f.store.appendEvent(id, { t: ago(n + 1), type: 'done', text: 'Landed.', data: {} });
+    for (let round = 1; round <= rounds; round++) {
+      await f.store.appendUsage({ task: id, project: 'trial', run: round, agent: 'codex', model: '', step: 'code', started: ago(n + 1), ended: ago(n + 1),
+        exit: 0, tokens: { input: tokens / rounds, cached: 0, output: 0 }, commits: [], session_id: 'test', fix_gate: 'review', fix_round: round,
+        notes_opened: [], notes_index_chars: 0 });
+    }
+  };
+  for (let n = 0; n < 39; n++) await finish(n);
+  const early = (await projectContext(f.store, 'trial')).context_trend;
+  assert.equal(early.before, undefined);
+  assert.equal(early.results, null);
+  await finish(39);
+  await finish(40);
+  await writeFile(state, JSON.stringify({ size_readings: [reading(45, 1), reading(31, 2), reading(29, 3)] }));
+  const trend = (await projectContext(f.store, 'trial')).context_trend;
+  assert.deepEqual(trend.before, reading(31, 2));
+  assert.deepEqual(trend.results, [[300, 100], [2, 1], [1, 0]]);
 });
 
 test('cadence is weekly or ten completions; promotions need no repo change and unmanaged Claude files stay untouched', async t => {
@@ -238,7 +296,7 @@ test('task files select relevant notes and reviews only list notes named in the 
   await store.writeNote('trial', 'research/scroll.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
   await store.writeNote('trial', 'research/other.md', '# Salmon streams\n');
   await store.writeNote('trial', 'expired.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
-  const past = new Date(Date.now() - 31 * 86400000);
+  const past = new Date(Date.now() - 61 * 86400000);
   await utimes(await store.path('projects', 'trial', 'notes', 'expired.md'), past, past);
   const created = await store.createTask('trial', { title: 'Fix the regression', request: '' });
   const task = await store.updateTask(created.id, current => ({ ...current, context_trial: { notes: 'with' } }));
@@ -264,6 +322,18 @@ test('task files select relevant notes and reviews only list notes named in the 
   }
   task.plan = 'Read notes/trial-0009-facts.md.';
   assert.match(await promptFor(store, project, task, 'review', '', [], undefined, 'fresh-session'), /Notes index[\s\S]*trial-0009-facts\.md:/);
+});
+
+test('editing an unopened note does not postpone retirement after 60 days', async t => {
+  const { store } = await fixture(t), file = 'old-topic.md';
+  await store.writeNote('trial', file, 'Old wording');
+  const old = new Date(Date.now() - 61 * 86400000);
+  await utimes(await store.path('projects', 'trial', 'notes', file), old, old);
+  const edited = await store.writeNote('trial', file, 'New wording', 'Old wording');
+  assert.ok(Date.parse(edited.updated) > old.getTime());
+  assert.equal((await projectContext(store, 'trial')).note_activity.find(note => note.file === file)?.retired, true);
+  assert.deepEqual(await selectNotes(store, await store.getProject('trial'), 'named',
+    { title: '', request: '', plan: `Read notes/${file}`, owner_notes: '', files: [] }), []);
 });
 
 test('planning and coding offer a checked map of the task base even after the checkout moves', async t => {

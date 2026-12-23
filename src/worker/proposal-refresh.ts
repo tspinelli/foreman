@@ -58,7 +58,7 @@ async function resolveStaleProposal(store: ForemanStore, project: Project, propo
   let resolution: string;
   let draft: Proposal | undefined;
   try {
-    if (proposal.moved_rules) throw new Error('Review the current rules again before moving this section.');
+    if (proposal.moved_rules || proposal.reviewed_rules) throw new Error('Review the current rules again before moving this section.');
     if (stale.changedPath !== proposal.path || !agentsMayRead(project, relative(project.subdir || '.', proposal.path))) {
       throw new Error('This change needs a fresh proposal that includes the current files.');
     }

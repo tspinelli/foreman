@@ -10,7 +10,7 @@ test('Context can keep an active note during its last seven days', async t => {
   const f = await fixture(t);
   const file = 'offline.md';
   await f.store.writeNote('trial', file, '# Offline reading\n');
-  const edited = new Date(Date.now() - 26 * 86400000);
+  const edited = new Date(Date.now() - 56 * 86400000);
   await utimes(await f.store.path('projects', 'trial', 'notes', file), edited, edited);
   const server = createServer(f.store, { models: { claude: '/usr/bin/false', codex: '/usr/bin/false' } });
   const transport = memoryAgent(server), fetch = httpFetch(transport);

@@ -370,7 +370,7 @@ test('Notes uses saved run evidence and persists keeping and retiring', async t 
   const project = 'ibird-react', file = 'topic-offline.md';
   const task = await store.createTask(project, { title: 'Save pages', request: 'Make them available offline.' });
   const { updated } = await store.writeNote(project, file, '# Offline');
-  const old = new Date(Date.parse(updated) - 26 * 86400000);
+  const old = new Date(Date.parse(updated) - 56 * 86400000);
   const path = await store.path('projects', project, 'notes', file);
   await utimes(path, old, old);
   await store.appendUsage({

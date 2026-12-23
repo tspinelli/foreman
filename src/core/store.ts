@@ -42,7 +42,7 @@ import { needsStopAdvice, recordedStopAdvice } from './stop-advice.ts';
 import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { landingCheckStop, landingNetworkRecovered, taskStop } from './task-stop.ts';
-import { PROJECT_COLORS, ForemanError, states } from './types.ts';
+import { PROJECT_COLORS, ForemanError, mapOn, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskInput, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { dropStaleSnooze, storedSettings, settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
@@ -436,6 +436,12 @@ export class ForemanStore {
     return withLock(join(this.root, "project-input"), async () => {
       const project = await this.getProject(id);
       if (!project.checks.includes(command)) await this.writeProject({ ...project, checks: [...project.checks, command] });
+    });
+  }
+  async disableProjectMapAfterTrial(id: string, counts: NonNullable<Project['map_trial_off']>) {
+    return withLock(join(this.root, 'project-input'), async () => {
+      const project = await this.getProject(id);
+      if (mapOn(project) && !project.map_trial_off) await this.writeProject({ ...project, project_map: false, map_trial_off: counts });
     });
   }
   async saveProject(input: any, id?: string): Promise<Project> {
@@ -1483,7 +1489,9 @@ export class ForemanStore {
   #noteName(file: string) { component(file.replace(/^(?:research|map|sources)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
   async readNote(project: string, file: string): Promise<Note> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
-    const content = await textFile(path); return { file, content, updated: (await stat(path)).mtime.toISOString() };
+    const content = await textFile(path), updated = (await stat(path)).mtime.toISOString();
+    const first_saved = (await textFile(await safePath(this.root, this.#noteAuthorPath(path)), '')).split('\n')[2];
+    return { file, content, updated, ...(first_saved ? { first_saved } : {}) };
   }
   async listNotes(project: string, includeSources = true): Promise<Note[]> {
     await this.getProject(project); const dir = await this.path('projects', project, 'notes');
@@ -1504,19 +1512,26 @@ export class ForemanStore {
     string(content, 'note'); await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     return withLock(path, async () => {
       if (expected !== undefined && await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409);
+      const metadata = await safePath(this.root, this.#noteAuthorPath(path));
+      const previous = await stat(path).catch(error => { if (!missing(error)) throw error; });
+      const firstSaved = previous && ((await textFile(metadata, '')).split('\n')[2] || previous.mtime.toISOString());
       await atomicWrite(path, content);
-      const note = await this.readNote(project, file);
+      const updated = (await stat(path)).mtime.toISOString();
       // Markdown is authoritative. A missing attribution can be shown as unknown.
-      await atomicWrite(this.#noteAuthorPath(path), note.updated + '\n' + author)
+      await atomicWrite(metadata, [updated, author, firstSaved].join('\n'))
         .catch(error => this.changes.emit('warning', String(error)));
       this.#notify(path);
-      return note;
+      return { file, content, updated, ...(firstSaved ? { first_saved: firstSaved } : {}) };
     });
   }
-  async deleteNote(project: string, file: string, expected: string): Promise<void> {
+  async deleteNote(project: string, file: string, expected: string, backup = false): Promise<void> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     await withLock(path, async () => {
       if (await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409);
+      if (backup) {
+        const saved = await this.path('projects', project, 'note-backups', createHash('sha256').update(expected).digest('hex'), file);
+        await atomicWrite(saved, expected);
+      }
       await rm(path, { force: true });
       await rm(this.#noteAuthorPath(path), { force: true }).catch(error => this.changes.emit('warning', String(error)));
       this.#notify(path);

@@ -109,8 +109,13 @@ function passesPermutationCheck(strata: { with: Sample[]; without: Sample[] }[],
 }
 
 export async function advanceContextTrial(store: ForemanStore, project: string, list: ContextList, report: ReturnType<typeof contextTrialReport>) {
-  // The owner ended the map trial on Dec 11, 2026.
-  if (list === 'map' || !report.verdict) return;
+  if (list === 'map') {
+    if (Math.min(report.withCount, report.withoutCount) >= 15 && report.verdict !== 'helps') {
+      await store.disableProjectMapAfterTrial(project, { with: report.withCount, without: report.withoutCount });
+    }
+    return;
+  }
+  if (!report.verdict) return;
   const path = await statePath(store, project);
   await withLock(path, async () => {
     const state = await contextTrialState(store, project), phase = state[list]?.phase ?? 'trial';

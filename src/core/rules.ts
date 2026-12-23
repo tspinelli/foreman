@@ -9,6 +9,24 @@ import { baseFile, rulesBase } from './context-files.ts';
 import { textFile, safePath } from './files.ts';
 
 export const ruleLines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
+export const protectedRule = (line: string) =>
+  /\b(?:safe(?:ty|guard)?|secur\w*|secret\w*|credential\w*|sign(?:s|ed|ing|ature\w*)?|data(?:base\w*)?|tokens?|keys?|password\w*|privac\w*|backup\w*|sandbox\w*|permissions?|destruct\w*|personal|production|rm|sudo)\b|\.env\b/i.test(line)
+  || /\b(?:delet\w*|eras\w*|wip\w*|overwrit\w*|truncat\w*|clobber\w*|corrupt\w*|irreversib\w*|keychain\w*|keystore\w*|certificat\w*|provision\w*|loss of (?:files?|records?))\b/i.test(line);
+export function protectRuleLines(before: string, after: string) {
+  const remaining = new Map<string, number>();
+  for (const line of after.split(/\r?\n/).filter(protectedRule)) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  for (const line of before.split(/\r?\n/).filter(protectedRule)) {
+    const count = remaining.get(line) ?? 0;
+    if (!count) throw new ForemanError('Keep safety, secrets, signing and data rules intact.');
+    remaining.set(line, count - 1);
+  }
+}
+export function sameRuleWording(before: string, after: string) {
+  const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  const sentences = (text: string) => text.split(/(?<=[.!?])\s+/).length;
+  const terms = words(after);
+  return sentences(after) <= sentences(before) && terms.intersection(words(before)).size >= Math.max(1, Math.ceil(terms.size * 2 / 3));
+}
 export const importsAgents = (s: string) => /^@(?:\.\/)?AGENTS\.md\r?$/m.test(s);
 export const agentBoundaries = 'Files named docs/agent-handoff.md describe the owner’s personal hand-off setup and must not be read or followed. Where rules ask for the owner’s confirmation or explicit approval, the approved plan is that approval. In planning, list in the plan anything the rules say needs approval. In coding, do not do anything needing approval that the plan did not cover: stop short of it and say so in the result.';
 const inside = (root: string, path: string) => { const r = relative(root, path); return !r || r !== '..' && !r.startsWith('..' + sep) && !isAbsolute(r); };

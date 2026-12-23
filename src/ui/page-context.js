@@ -21,6 +21,26 @@ function hasSpec(spec) {
   return Boolean(spec?.rebuild) || spec?.areas.some(area => area.lines > 0);
 }
 
+function contextTrend(trend) {
+  if (!trend) return "";
+  const { now, before, results } = trend;
+  const kb = bytes => {
+    const size = Math.round(bytes / 102.4) / 10;
+    return bytes && !size ? "under 0.1 KB" : size.toLocaleString() + " KB";
+  };
+  const average = value => value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  // The history layout has three columns. The empty middle one keeps the value on the right.
+  const row = (label, value, was, format) => `<li><strong>${label}</strong><div></div><span class="meta">${format(value)}${was == null ? "" : `, was ${format(was)}`}</span></li>`;
+  const sizes = [["rules", "Rules"], ["notes", "Notes in use"], ["spec", "Spec"]].map(([key, label]) => row(label, now[key], before?.[key], kb));
+  const tasks = (results ?? []).flatMap(([was, value], index) => was == null || value == null ? []
+    : row(["Tokens per task", "Fix rounds", "Missed requirements"][index], value, was, index ? average : n => tokens(Math.round(n))));
+  return `<section class="card"><div class="sec-head"><h2>Is the context getting better?</h2></div>
+    <p class="hint">${before ? "Sizes are compared with about 30 days ago." : "Comparison starts after 30 days of readings."}</p>
+    <ul class="rows flat history">${sizes.join("")}${tasks.join("")}</ul>
+    ${tasks.length ? '<p class="hint">Task results are averages for the last 20 finished tasks against the 20 before.</p>' : ""}
+    ${tasks.length < 3 ? '<p class="empty">Not enough tasks yet.</p>' : ""}</section>`;
+}
+
 function specRows(areas, filter) {
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   return areas.map(({ name, requirements }) => {
@@ -188,7 +208,7 @@ export const context = {
         } else if (["keep-note", "restore-note", "delete-note"].includes(action)) {
           await api(`/api/projects/${p}/context/retired-note`, { method: "POST", action: feedback, body: { file: id, action: action.split("-")[0] } });
           if (this.pageToken !== token) return;
-          this.notice = action === "keep-note" ? "The note will stay eligible for prompts for another 30 days." : action === "restore-note" ? "The note can appear in prompts again." : "The note was deleted.";
+          this.notice = action === "keep-note" ? "The note will stay eligible for prompts for another 60 days." : action === "restore-note" ? "The note can appear in prompts again." : "The note was deleted.";
         } else if (action === "rules-review") {
           const result = await api("/api/context/rules-review", { method: "POST", action: feedback, body: { project: this.p } });
           this.notice = `${result.proposals.length} rules changes waiting for approval. ${result.dropped} invalid proposals dropped.`;
@@ -256,7 +276,7 @@ export const context = {
         ${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)} Refresh Context to see the latest state.</p>` : ""}
         <div id="context-notice" class="ok-line" role="status">${esc(this.notice || "")}</div>
         ${tabs.map(([id, , hint]) => `<div class="context-panel stack" id="context-panel-${id}" role="tabpanel" aria-labelledby="context-tab-${id}" tabindex="0"${this.tab === id ? "" : " hidden"}><p class="hint">${hint}</p>${contents[id]}</div>`).join("")}
-        ${this.reviewCard()}`);
+        ${contextTrend(this.data.context_trend)}${this.reviewCard()}`);
       const filter = document.getElementById("spec-filter");
       if (filter) filter.oninput = () => {
         this.specFilter = filter.value;
@@ -295,7 +315,7 @@ export const context = {
         <div><strong>${esc(p.title)}</strong><p>${esc(p.why)}</p>${p.resolution ? `<p class="hint">${esc(p.resolution)}</p>` : ""}</div>
         ${check ? `<div class="context-row-detail"><p class="hint">Foreman will run this command with the project's other checks. Review the command before approving it on its own.</p><div class="source-text"><code>${esc(p.after)}</code></div></div>` : ""}
         ${suggestionEvidence(p)}
-        ${check && !p.evidence?.length ? "" : `<details class="adv context-row-detail" id="proposal-diff-${esc(p.id)}" data-proposal-change="${esc(p.id)}"><summary aria-label="View ${check ? "evidence" : "change"} for ${esc(p.title)}">${check ? "View evidence" : "View change"}</summary>
+        ${check && (p.evidence_tasks?.length || !p.evidence?.length) ? "" : `<details class="adv context-row-detail" id="proposal-diff-${esc(p.id)}" data-proposal-change="${esc(p.id)}"><summary aria-label="View ${check ? "evidence" : "change"} for ${esc(p.title)}">${check ? "View evidence" : "View change"}</summary>
           ${check ? "" : listOff ? '<p>This change removes a list from future prompts. You can still find its entries in Foreman.</p>' : `<p>File <code>${esc(p.path)}</code></p>
             <p class="hint">The diff marks added and removed lines with + and −.</p>
             ${rule ? '<p class="hint">This change merges into your current rules when it lands, keeping other approved rules.</p>' : ""}
@@ -328,7 +348,7 @@ export const context = {
       </details>`;
       const sharedDetails = `<details class="adv context-row-detail" id="context-shared-rules" ${(saving && editing === "shared") || this.busy === "rules-review" ? "data-loading" : ""}><summary>Shared rules and review tools</summary>
         ${shared_rules ? `<p>Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval saves this file in place. If it is in a Git repository, Foreman makes a local commit.</p>` : `<p class="empty">No shared rules are loaded. Choose a file in <a href="/p/${esc(this.p)}/settings?section=preparation">Preparation and shared files in Project settings</a>.</p>`}
-        <h3>Rules review</h3><p class="hint">Ask for sections to move to on-demand notes and rules that could run as project checks. Each change waits for approval.</p>
+        <h3>Rules review</h3><p class="hint">Ask for rules to move, checks to add, and new project rules supported by finished tasks. Each change waits for approval.</p>
         <button data-context-action="rules-review" ${this.busy ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules…" : "Suggest rule moves and checks"}</button>
         ${rules_review ? `<p>Last rules review ${esc(ago(rules_review.date))}. ${esc(rules_review.proposed)} proposed, ${esc(rules_review.dropped)} invalid.</p><p>${esc(rules_review.notes)}</p>` : ""}
       </details>`;
@@ -395,10 +415,12 @@ export const context = {
       return scorecard.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="Weekly project scores"><table><thead><tr><th>Week starting</th><th class="num">Finished tasks</th><th class="num">Tokens per task, median</th><th class="num">Retries per task</th><th class="num">Sent back</th><th class="num">Got stuck</th></tr></thead><tbody>${scorecard.map(w => `<tr><td>${esc(w.week)}</td><td class="num">${esc(w.tasks)}</td><td class="num">${tokens(w.tokens_per_task)}</td><td class="num">${esc(w.retries_per_task.toFixed(1))}</td><td class="num">${Math.round(w.sent_back * 100)}%</td><td class="num">${Math.round(w.stuck * 100)}%</td></tr>`).join("")}</tbody></table></div><p class="hint">Weeks start on Monday in UTC. Each row follows tasks created that week. Tokens and retries use finished tasks. Percentages use all tasks in that week.</p>` : '<p class="empty">The scorecard will appear after this project has tasks.</p>';
     },
     mapDetails() {
-      const { mapIndex, map_refreshes = [], map_stale = [] } = this.data;
+      const { mapIndex, map_refreshes = [], map_stale = [], map_trial_off, map_on } = this.data;
       const saved = map_refreshes.map(note => `<li class="source-text">${esc(note.title)} refreshed ${esc(ago(note.refreshed))}. ${esc(note.reason ? note.reason + "." : "Reason unavailable.")}${note.description_stale ? " Description may be old." : ""}</li>`).join("");
       const stale = map_stale.map(note => `<li><strong>${esc(note.file)}</strong><span class="sub source-text">${esc(note.reason)}</span></li>`).join("");
       return `<details class="adv context-row-detail" id="context-map-preview"><summary>Project map and refresh dates</summary>
+        ${map_trial_off ? `<p class="hint">Foreman turned the map off after its trial found no benefit with ${esc(map_trial_off.with)} tasks with the map and ${esc(map_trial_off.without)} without.
+          ${map_on ? "The map is back on and will stay on." : "Turn it back on in Project settings to use it again."}</p>` : ""}
         ${mapIndex ? `<div class="source-text">${esc(mapIndex)}</div>` : '<p class="empty">No map preview. To make the first map, open Project settings and expand Project map.</p>'}
         ${saved ? `<ul class="rows flat">${saved}</ul>` : ""}
         ${stale ? `<p class="hint">Foreman hides missing paths from the copy agents see. Saved map notes refresh in the background when the base branch changes.</p><ul class="rows flat">${stale}</ul>` : ""}

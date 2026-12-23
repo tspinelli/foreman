@@ -17,6 +17,8 @@ import { searchKnowledge } from './knowledge.ts';
 import { skillUsage } from './skill-usage.ts';
 import { isMapNote, lintMap } from './map-context.ts';
 import { readSuggestionImpact } from './suggestions.ts';
+import { isCodeTask } from './decision.ts';
+import { readAreas } from './spec-clean.ts';
 
 export const start = '<!-- foreman:start -->', end = '<!-- foreman:end -->';
 const lines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
@@ -121,20 +123,21 @@ export function enabledNote(project: Project, note: { file: string; content: str
   if (note.file.startsWith('map/')) return mapOn(project) && note.file !== 'map/assets.md' && note.content.length <= 6000;
   return true;
 }
+function activeNote(note: Parameters<typeof retiredNote>[0], history: Awaited<ReturnType<typeof noteUsage>>, pins: Awaited<ReturnType<typeof noteSettings>>['pins']) {
+  const pin = pins[note.file];
+  return !(pin && 'folded' in pin) && (history.pending || !retiredNote(note, history.opened.get(note.file)?.last ?? null, pin));
+}
 export async function selectNotes(store: ForemanStore, project: Project, mode: 'task' | 'named', task?: Pick<Task, 'title' | 'request' | 'plan' | 'owner_notes' | 'files'>) {
   const trials = await contextTrialState(store, project.id);
   const notes = (await store.listNotes(project.id)).filter(n => enabledNote(project, n) && trials[contextList(n.file)]?.phase !== 'off');
+  const [history, { pins }] = await Promise.all([noteUsage(store, project.id), noteSettings(store, project.id)]);
+  const active = notes.filter(n => activeNote(n, history, pins));
   if (mode === 'named') {
     const paths = task?.plan.match(/[\w./-]+\.md\b/g) ?? [];
     const names = new Set(paths.map(path => path.replace(/^.*\/notes\//, '').replace(/^notes\//, '')));
-    return notes.filter(n => names.has(n.file));
+    return active.filter(n => names.has(n.file));
   }
-  const [{ opened, pending }, { pins }] = await Promise.all([noteUsage(store, project.id), noteSettings(store, project.id)]);
-  const active = notes.filter(n => {
-    const pin = Object.hasOwn(pins, n.file) ? pins[n.file] : undefined;
-    if (pin && 'folded' in pin) return false;
-    return pending || !retiredNote(n, opened.get(n.file)?.last ?? null, pin);
-  });
+  const { opened } = history;
   const general = active.filter(n => !taskNote(n.file) && !n.file.startsWith('research/') &&
     ((opened.get(n.file)?.count ?? 0) >= 2 || Object.hasOwn(pins, n.file)))
     .sort((a, b) => Number(Object.hasOwn(pins, b.file)) - Number(Object.hasOwn(pins, a.file)) || (opened.get(b.file)?.count ?? 0) - (opened.get(a.file)?.count ?? 0));
@@ -298,8 +301,23 @@ export function contextSizes(shared: string, projectRules: string[], index: stri
     notes_index: Buffer.byteLength(notes_index), map_index: Buffer.byteLength(map_index), skills_index: Buffer.byteLength(skills_index) };
 }
 
+export async function contextSizeReading(store: ForemanStore, project: Project, files?: Awaited<ReturnType<typeof repositoryRules>>) {
+  const id = project.id;
+  const [rules, notes, history, { pins }, trials, spec] = await Promise.all([
+    files ?? repositoryRules(project), store.listNotes(id), noteUsage(store, id, false), noteSettings(store, id),
+    contextTrialState(store, id), readAreas(await store.path('projects', id, 'specs')).catch(() => new Map<string, string>()),
+  ]);
+  const inUse = notes.filter(n => enabledNote(project, n) && trials[contextList(n.file)]?.phase !== 'off'
+    && (!taskNote(n.file) || Object.hasOwn(pins, n.file)) && activeNote(n, history, pins));
+  return {
+    rules: Buffer.byteLength(project.rules) + rules.filter(file => file.included).reduce((sum, file) => sum + Buffer.byteLength(file.content), 0),
+    notes: inUse.reduce((sum, note) => sum + Buffer.byteLength(note.content), 0),
+    spec: [...spec.values()].reduce((sum, area) => sum + Buffer.byteLength(area), 0),
+  };
+}
+
 export async function projectContext(store: ForemanStore, id: string) {
-  const project = await store.getProject(id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id);
+  const project = await store.getProject(id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id && !t.proposal_ids?.length);
   const state = await passState(store, id);
   const lessons = jsonLines<any>(await textFile(await store.path('projects', id, 'lessons.jsonl'), ''));
   const since = lessons.slice(state.lesson_count ?? 0);
@@ -311,11 +329,27 @@ export async function projectContext(store: ForemanStore, id: string) {
   const week = (date: string) => { const d = new Date(date); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
   const median = (numbers: number[]) => { numbers.sort((a, b) => a - b); const n = numbers.length; return n ? (numbers[Math.floor(n / 2)] + numbers[Math.floor((n - 1) / 2)]) / 2 : 0; };
   const tokensByTask = new Map<string, number>();
-  for (const run of usage) tokensByTask.set(run.task, (tokensByTask.get(run.task) ?? 0) + run.tokens.input + run.tokens.output);
+  const runKeys = new Set<string>(), fixRounds = new Map<string, Set<string>>();
+  for (const run of usage) {
+    const key = JSON.stringify([run.task, run.run, run.started]);
+    if (runKeys.has(key)) continue;
+    runKeys.add(key);
+    tokensByTask.set(run.task, (tokensByTask.get(run.task) ?? 0) + run.tokens.input + run.tokens.output);
+    if (run.fix_gate && run.ended) {
+      const rounds = fixRounds.get(run.task) ?? new Set<string>();
+      rounds.add(`${run.budget_epoch ?? ''}:${run.fix_gate}:${run.fix_round ?? run.run}`);
+      fixRounds.set(run.task, rounds);
+    }
+  }
   const scorecard = [];
+  const finished: { task: Task; at: string }[] = [];
   for (const w of [...new Set(tasks.map(t => week(t.created)))].sort().reverse()) {
     const own = tasks.filter(t => week(t.created) === w), done = own.filter(t => t.state === 'done');
     const events = new Map(await Promise.all(own.map(async t => [t.id, await store.readEvents(t.id)] as const)));
+    for (const task of done) {
+      const at = events.get(task.id)!.findLast(e => e.type === 'done' || e.data.to === 'done')?.t;
+      if (at && isCodeTask(task)) finished.push({ task, at });
+    }
     scorecard.push({ week: w, tasks: done.length, tokens_per_task: median(done.map(t => tokensByTask.get(t.id) ?? 0)),
       retries_per_task: done.length ? done.reduce((sum, t) => sum + events.get(t.id)!.filter(e => e.type === 'retried').length, 0) / done.length : 0,
       sent_back: own.filter(t => events.get(t.id)!.some(e => e.data.from === 'ready' && e.data.to === 'queued')).length / own.length,
@@ -333,6 +367,20 @@ export async function projectContext(store: ForemanStore, id: string) {
   const rules = [...files.slice(1).filter(file => file.included).map(file => file.content), project.rules];
   const sizes = contextSizes(shared?.content ?? '', rules, index);
   const cutoff = Date.now() - 30 * 86400000;
+  const readings: ({ date: string } & Awaited<ReturnType<typeof contextSizeReading>>)[] = state.size_readings ?? [];
+  const pastSize = readings.findLast(reading => Date.parse(reading.date) <= cutoff);
+  const cohorts = finished.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 40);
+  const results = cohorts.length < 40 ? null : await Promise.all(cohorts.map(async ({ task }) => {
+    const reviews = (await store.readReviews(task.id)).flatMap(review => review.requirements ?? []);
+    const checks = [...reviews, ...(task.requirements ?? [])].filter(item => item.review);
+    return { tokens: tokensByTask.get(task.id), fixes: Math.max(fixRounds.get(task.id)?.size ?? 0,
+      task.gates?.reduce((sum, gate) => sum + gate.rounds, 0) ?? 0),
+    missed: checks.length ? new Set(checks.filter(item => item.review?.verdict === 'not met').map(item => item.text)).size : undefined };
+  }));
+  const average = (rows: NonNullable<typeof results>, key: 'tokens' | 'fixes' | 'missed') =>
+    rows.every(row => row[key] !== undefined) ? rows.reduce((sum, row) => sum + row[key]!, 0) / rows.length : null;
+  const context_trend = { now: await contextSizeReading(store, project, files), before: pastSize,
+    results: results && (['tokens', 'fixes', 'missed'] as const).map(key => [average(results.slice(20), key), average(results.slice(0, 20), key)]) };
   const measured = usage.filter(run => run.context_bytes && Date.parse(run.started) >= cutoff);
   function row(part: keyof typeof sizes, label: string, lines: number, path: string, note: string) {
     const values = measured.flatMap(run => run.context_bytes?.[part] ?? []);
@@ -362,7 +410,8 @@ export async function projectContext(store: ForemanStore, id: string) {
   }) : [];
   const suggestion_impact = await readSuggestionImpact(store, id, await listProposals(store, id));
   return { standing_spec: project.standing_spec ? await specSummary(store, id, 'status') : undefined, map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
-    receives, rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
+    receives, context_trend, map_trial_off: project.map_trial_off, map_on: mapOn(project),
+    rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
     skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length,
     lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard, suggestion_impact };
 }

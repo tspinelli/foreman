@@ -5,6 +5,7 @@ import { detectAgentsUsed } from '../src/core/skill-usage.ts';
 import type { ForemanStore } from '../src/core/store.ts';
 import { checkSuggestion, flaggedRemoval, flaggedRemovals, measureSuggestion, suggestionHistory, type TaskSummary } from '../src/core/suggestions.ts';
 import type { RunReceipt, Task, TaskEvent } from '../src/core/types.ts';
+import { protectRuleLines } from '../src/core/rules.ts';
 
 const file = 'src/cache/downloads.ts';
 const old = '2026-11-01T00:00:00.000Z', adoption = '2026-11-10T00:00:00.000Z', recent = '2026-11-20T00:00:00.000Z';
@@ -27,6 +28,7 @@ const adopted: Proposal = { id: 'suggestion', project: 'sample', kind: 'skill-ne
 
 test('new rules need two distinct supporting corrections and preserve existing lines', () => {
   assert.equal(checkSuggestion({ ...rule, tasks: ['one', 'one'] }, history, [], '', 'AGENTS.md'), undefined);
+  assert.equal(checkSuggestion(rule, history.slice(0, 2), [], '', 'AGENTS.md'), undefined);
   assert.equal(checkSuggestion(rule, history, [], 'Existing rule', 'AGENTS.md'), undefined);
   assert.equal(checkSuggestion({ ...rule, after: 'Use concise messaging.' }, history, [], '', 'AGENTS.md'), undefined);
   const saved = checkSuggestion(rule, history, [], '', 'AGENTS.md');
@@ -41,6 +43,52 @@ test('new rules need two distinct supporting corrections and preserve existing l
   assert.equal(saved?.after, rule.after);
   const typos = history.map(task => ({ ...task, signals: [{ kind: 'send-back' as const, text: 'Fix the comment typo.' }] }));
   assert.equal(checkSuggestion({ ...rule, after: `In ${file}, ${rule.after}` }, typos, [], '', 'AGENTS.md'), undefined);
+});
+
+test('an adopted rule is flagged only after enough matching tasks show no drop in rework', () => {
+  const proposal: Proposal = { ...adopted, kind: 'rule-add', path: 'AGENTS.md', key: rule.after };
+  const before = Array.from({ length: 8 }, (_, i) => row(`before-${i}`));
+  const after = Array.from({ length: 20 }, (_, i) => row(`after-${i}`, { finished: recent }));
+  const assess = (baseline: TaskSummary[], later: TaskSummary[], days = 20) => {
+    const result = measureSuggestion(proposal, adoption, [...baseline, ...later], () => [], {}, Date.parse(adoption) + days * 86400000);
+    return { waiting: result.waiting, flagged: flaggedRemovals([proposal], [result]).length };
+  };
+  assert.deepEqual(assess(before.slice(1), after), { waiting: true, flagged: 0 });
+  assert.deepEqual(assess(before, after.slice(1)), { waiting: true, flagged: 0 });
+  assert.deepEqual(assess(before, after), { waiting: false, flagged: 1 });
+  assert.deepEqual(assess(before, after.slice(0, 7), 31), { waiting: true, flagged: 0 });
+  assert.deepEqual(assess(before, after.slice(0, 8), 30), { waiting: false, flagged: 1 });
+  assert.deepEqual(assess(before, after.map(task => ({ ...task, fix_rounds: 0, send_backs: 2 }))), { waiting: false, flagged: 0 });
+  const noRework = (tasks: TaskSummary[]) => tasks.map(task => ({ ...task, fix_rounds: 0 }));
+  assert.deepEqual(assess(noRework(before), noRework(after)), { waiting: false, flagged: 0 });
+  assert.deepEqual(assess(noRework(before), after), { waiting: false, flagged: 1 });
+
+  const impact = measureSuggestion(proposal, adoption, [...before, ...after], () => [], {});
+  const earlier: Proposal = { ...proposal, id: 'remove', kind: 'rule-remove',
+    before: rule.after + '\nAn older unrelated rule.', after: 'An older unrelated rule.' };
+  for (const status of ['open', 'applying', 'rejected'] as const) {
+    assert.deepEqual(flaggedRemovals([proposal, { ...earlier, status }], [impact]), []);
+  }
+  assert.equal(flaggedRemovals([proposal, { ...earlier, status: 'closed' }], [impact]).length, 1);
+  assert.equal(flaggedRemovals([proposal, { ...earlier, status: 'rejected', path: 'other/AGENTS.md' }], [impact]).length, 1);
+});
+
+test('review proposals never remove or reword safety, secrets, signing or data rules', () => {
+  const protectedLines = [
+    'Keep the safety gate enabled.', 'Never read credentials.', 'Keep signing enabled.', 'Use temporary data.',
+    'Do **not** read it. Do **not** delete it.', 'Only then delete the now-redundant files.',
+    'Only delete files whose content was successfully read and parsed in the current pass.',
+    'Never erase the local library.', 'Do not wipe cached drafts.', 'Never overwrite the saved copy.',
+    'Use the original keychain entry.', 'Never replace the keystore.', 'Keep the distribution certificate.',
+    'Never replace the provisioning profile.', 'Avoid corruption of the library.',
+  ];
+  for (const key of protectedLines) {
+    const proposal: Proposal = { ...adopted, kind: 'rule-add', path: 'AGENTS.md', key };
+    assert.deepEqual(flaggedRemovals([proposal], [{ id: proposal.id, state: 'adopted', no_benefit: true }]), []);
+    assert.throws(() => protectRuleLines(key + '\nKeep fixtures together.', 'Keep fixtures together.'), /intact/);
+    assert.throws(() => protectRuleLines(key, key.replace(/\.$/, ' when possible.')), /intact/);
+  }
+  assert.doesNotThrow(() => protectRuleLines(protectedLines.join('\n') + '\nKeep fixtures together.', protectedLines.join('\n')));
 });
 
 test('personas and role-only content fail even when the cited tasks are relevant', () => {

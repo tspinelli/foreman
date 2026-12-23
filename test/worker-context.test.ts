@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { transition } from '../src/core/transitions.ts';
+import { noteSettingsPath } from '../src/core/note-usage.ts';
 import { claimedWritePaths } from '../src/worker/managed-paths.ts';
 import { fixture, until } from './worker-fixture.ts';
 
@@ -30,38 +32,72 @@ test('fake improvement creates proposals, edits notes and approved rules land th
   f.git('add', '.'); f.git('commit', '-qm', 'Instructions');
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
   await f.store.updateTask(f.task.id, task => ({ ...task, state: 'cancelled' }));
-  for (let n = 0; n < 2; n++) {
+  for (let n = 0; n < 3; n++) {
     const task = await f.store.createTask('trial', { title: 'Earlier task', request: '' });
     await f.store.updateTask(task.id, task => ({ ...task, state: 'ready' }));
-    assert.ok((await f.store.transition(task.id, 'request-changes', 'Run node --check answer.js before landing.')).ok);
+    assert.ok((await f.store.transition(task.id, 'request-changes', 'Explain the assumptions behind the answer changes.')).ok);
     await f.store.updateTask(task.id, task => ({ ...task, state: 'landing' }));
     assert.ok((await f.store.transition(task.id, 'landed')).ok);
   }
   await f.store.writeNote('trial', 'stale.md', '# Stale note\nOld information.\n');
+  await f.store.writeNote('trial', 'answers.md', '# Answers\nNever show units.\n');
+  const facts = { 'trial-0002-facts.md': 'Explain assumptions.\n', 'trial-0003-facts.md': 'Show units.\n' };
+  for (const [file, content] of Object.entries(facts)) await f.store.writeNote('trial', file, content);
+  const pinned = 'Owner’s guidance.\n';
+  await f.store.writeNote('trial', 'pinned.md', pinned);
+  await writeFile(await noteSettingsPath(f.store, 'trial'), JSON.stringify({ pins: { 'pinned.md': { restored: new Date().toISOString() } } }));
+  const specs = await f.store.path('projects', 'trial', 'specs');
+  await mkdir(specs, { recursive: true });
+  const spec = '- Answers show units. <!-- task: trial-0003 -->\n';
+  await writeFile(join(specs, 'answers.md'), spec);
   const movedRule = 'rules-12345678-1234-4234-8234-123456789abc.md', movedContent = '# Moved rule\nKeep the original text.\n';
   await f.store.writeNote('trial', movedRule, movedContent);
   const { requestImprovement, listProposals, decideProposal } = await import('../src/core/proposals.ts');
   await requestImprovement(f.store, 'trial');
   await f.start();
   const proposals = await until(async () => { const p = await listProposals(f.store, 'trial'); return p.length && p; });
-  assert.equal(proposals[0].kind, 'rule-add'); assert.match(proposals[0].why, /project check/);
-  assert.equal(proposals[0].evidence_tasks?.length, 2);
+  assert.equal(proposals[0].kind, 'rule-add'); assert.match(proposals[0].why, /No automatic check/);
+  assert.equal(proposals[0].evidence_tasks?.length, 3);
   await until(async () => (await f.store.readNote('trial', 'stale.md')).content === '# Current note\nUse project checks.\n');
+  const statePath = join(f.store.root, 'projects/trial/improvement.json');
+  const pass = await until(async () => {
+    const state = JSON.parse(await readFile(statePath, 'utf8'));
+    return state.last_pass && state;
+  });
+  const topic = '# Answers\nExplain assumptions.\nShow units.\n';
+  assert.equal((await f.store.readNote('trial', 'answers.md')).content, topic);
+  assert.equal((await f.store.readNote('trial', 'pinned.md')).content, pinned);
+  for (const [file, content] of Object.entries(facts)) {
+    await assert.rejects(f.store.readNote('trial', file), { status: 404 });
+    const hash = createHash('sha256').update(content).digest('hex');
+    assert.equal(await readFile(await f.store.path('projects', 'trial', 'note-backups', hash, file), 'utf8'), content);
+  }
+  const bytes = Buffer.byteLength(topic + pinned + movedContent + '# Current note\nUse project checks.\n');
+  assert.equal(pass.size_readings[0].notes, bytes);
+  assert.equal(pass.size_readings[0].spec, Buffer.byteLength(spec));
   assert.equal(f.git('show', 'main:AGENTS.md'), 'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\n<!-- foreman:end -->\r\nOwner suffix');
   const approved = await decideProposal(f.store, proposals[0].id, true);
   assert.equal(approved.status, 'applying');
   await until(async () => (await f.store.getTask(approved.task!)).state === 'done');
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:AGENTS.md'], { encoding: 'utf8' }),
-    'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\nRun node --check answer.js before landing the answer changes.\r\n<!-- foreman:end -->\r\nOwner suffix\r\n');
+    'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\nAlways explain the assumptions behind answer changes.\r\n<!-- foreman:end -->\r\nOwner suffix\r\n');
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:CLAUDE.md'], { encoding: 'utf8' }), 'Existing instructions.\n@AGENTS.md\n');
   await until(async () => (await listProposals(f.store, 'trial'))[0].status === 'approved');
   assert.equal((await f.store.readRuns(approved.task!)).length, 0);
-  const statePath = join(f.store.root, 'projects/trial/improvement.json');
-  const pass = JSON.parse(await readFile(statePath, 'utf8'));
   const older = new Date(Date.now() - 8 * 86400000).toISOString();
+  pass.size_readings[0].date = older.slice(0, 10);
+  const extra = 'Show the calculation.\n';
+  await f.store.writeNote('trial', 'calculation.md', extra);
+  const extraSpec = '- Answers show the calculation. <!-- task: trial-0004 -->\n';
+  await writeFile(join(specs, 'calculation.md'), extraSpec);
   await writeFile(statePath, JSON.stringify({ ...pass, last_pass: older }));
   f.store.changes.emit('change', { path: statePath, project: 'trial' });
   await until(async () => { const state = JSON.parse(await readFile(statePath, 'utf8')); return !state.pending && state.last_pass !== older; });
+  const { size_readings } = JSON.parse(await readFile(statePath, 'utf8'));
+  assert.equal(size_readings.length, 2);
+  assert.deepEqual(size_readings[0], pass.size_readings[0]);
+  assert.equal(size_readings[1].notes, bytes + Buffer.byteLength(extra));
+  assert.equal(size_readings[1].spec, Buffer.byteLength(spec + extraSpec));
   assert.equal((await listProposals(f.store, 'trial')).length, 1);
   assert.equal((await f.store.readNote('trial', movedRule)).content, movedContent);
 });

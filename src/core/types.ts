@@ -86,6 +86,7 @@ export const mapOn = (project: Project) => project.project_map ?? ['ibird-react'
 export interface Project {
   fast_lane?: { off?: boolean; lines?: number; files?: number };
   project_map?: boolean;
+  map_trial_off?: { with: number; without: number };
   xcode_cache?: boolean;
   keep_release_cache?: boolean;
   keep_finished_days?: number;
@@ -365,7 +366,7 @@ export interface RunReceipt {
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
-export interface Note { file: string; content: string; updated: string }
+export interface Note { file: string; content: string; updated: string; first_saved?: string }
 export type ChatSuggestion = (
   | { type: 'task' | 'research'; title: string; request: string; project?: string; reason?: string; after?: number[]; alternative?: boolean; order_reason?: string; feature_name?: string; suggestion_note?: string }
   | { type: 'amend' | 'rule'; text: string }
