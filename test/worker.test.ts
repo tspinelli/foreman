@@ -22,12 +22,59 @@ import { budgetFromReading, liveScheduler, SchedulerAdmission, setSchedulerMachi
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
 import { machineJobs } from '../src/worker/machine-jobs.ts';
 import { admitLight, setMachineReader } from '../src/worker/machine.ts';
-import { admitTaskStarts, finishTaskStart } from '../src/worker/task-shadow.ts';
+import { admitTaskStarts, finishTaskStart, taskStart, taskStartOrder } from '../src/worker/task-shadow.ts';
+import { buildHold } from '../src/worker/build-hold.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 import { processProbes } from '../src/worker/process-cleanup.ts';
 import { Environment } from '../src/worker/environment.ts';
 import { jobScope, type Job } from '../src/worker/job-needs.ts';
 import { idleSchedulerReading } from './process-fixture.ts';
+
+test('scenario: a queued landing fix starts ahead of newer work on the same file', async t => {
+  const f = await fixture(t);
+  const repair = await f.store.updateTask(f.task.id, task => ({
+    ...task, state: 'queued', files: ['answer.js'], created: '2026-12-22T18:00:00Z',
+    started_at: '2026-12-22T18:10:00Z', landing_queued_at: '2026-12-22T18:20:00Z',
+    worker: { epoch: 'trial', spent_ms: 0, tokens: 0, landing_fix: { gate: 'tests', failure: 'FAIL answer', extra: '', base: 'base', command: 'node --test' } },
+  }));
+  const queued = await f.store.createTask('trial', { title: 'Change answer again', request: 'Edit answer.js' });
+  const next = await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued', files: ['answer.js'] }));
+  const running: Task = { ...next, id: 'trial-running', state: 'running', started_at: '2026-12-22T18:10:00.500Z' };
+  const tasks = [next, running, repair];
+  assert.equal(taskStartOrder(tasks)[0].id, repair.id);
+  assert.equal(await buildHold(f.store, repair, tasks, [], new Map(), () => {}), undefined);
+  assert.equal(await buildHold(f.store, next, [next, repair], [], new Map(), () => {}),
+    `Waiting for ${repair.id}: both change answer.js.`);
+  assert.equal(await buildHold(f.store, next, [next, { ...repair, state: 'running' }], [], new Map(), () => {}),
+    `Waiting for ${repair.id}: both change answer.js.`);
+  const waitingRepair = { ...repair, after: [next.id] };
+  assert.equal(await buildHold(f.store, next, [next, waitingRepair], [], new Map(), () => {}), undefined);
+  const intermediate = { ...next, id: 'trial-intermediate', files: [], after: [next.id] };
+  assert.equal(await buildHold(f.store, next, [next, intermediate, { ...repair, after: [intermediate.id] }], [], new Map(), () => {}),
+    undefined);
+});
+
+test('scenario: live admission gives a landing fix the only slot ahead of waiting coding and checking tasks', async t => {
+  const { store, task } = await fixture(t);
+  setSchedulerMachineReader(async () => ({ cores: 0.5, memory: 1 }));
+  const code = { ...task, state: 'queued' as const };
+  const check = { ...task, id: 'trial-0002', state: 'checking' as const };
+  const repair: Task = { ...code, id: 'trial-0003', worker: {
+    epoch: 'trial', spent_ms: 0, tokens: 0,
+    landing_fix: { gate: 'tests', failure: 'FAIL answer', extra: '', base: 'base', command: 'node --test' },
+  } };
+  t.after(() => {
+    for (const candidate of [code, check, repair]) finishTaskStart(store, candidate.id);
+    setSchedulerMachineReader(idleSchedulerReading);
+  });
+  const coding = taskStart(store, code);
+  const checking = taskStart(store, check);
+  const fixing = taskStart(store, repair);
+  await Promise.all([coding.poll(), checking.poll(), fixing.poll()]);
+  assert.equal(coding.claim(), false);
+  assert.equal(checking.claim(), false);
+  assert.equal(fixing.claim(), true);
+});
 
 test('scenario: release launch runs last, gets one fix round, then Accept anyway lands it', async t => {
   const f = await fixture(t, 'fix-round preserve-latest-export', true);

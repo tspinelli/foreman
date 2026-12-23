@@ -1,3 +1,4 @@
+import { landingFixFirst } from './build-hold.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { declaredNeeds, shadowJobNeeds, type Job } from './job-needs.ts';
 import { isLandingLimitWait, landingLimitHolds } from './landing-limit.ts';
@@ -52,7 +53,8 @@ export function taskStart(store: ForemanStore, task: Task) {
     const label = 'Task ' + task.id;
     const job = { store, ...taskJob(task) };
     const observed = tasks.get(store)?.get(task.id) ?? taskShadow(store, task, 'wait', 'Waiting for available resources.')!;
-    entry = registerJob(store, observed.id, label, job, observed.needs());
+    const needs = observed.needs();
+    entry = registerJob(store, observed.id, label, job, { ...needs, rank: job.rank ?? needs.rank });
     entries.set(task.id, entry);
   }
   return entry;
@@ -67,7 +69,7 @@ export function finishTaskStart(store: ForemanStore, id: string) {
 function taskJob(task: Task): Omit<Job, 'store'> {
   const kind = task.state === 'landing' ? 'merge' : task.state === 'checking' ? 'review'
     : task.state === 'planning' || task.state === 'inbox' && task.lane !== 'fast' ? 'plan' : 'code';
-  return { project: task.project, kind, resource: kind === 'merge' ? landingKey(task) : task.branch };
+  return { project: task.project, kind, rank: landingFixFirst(task) ? 0 : undefined, resource: kind === 'merge' ? landingKey(task) : task.branch };
 }
 
 export function taskStartOrder(tasks: Task[]) {
