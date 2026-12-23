@@ -1,11 +1,12 @@
-import { acceptNotice, acceptNoticeGroup, postNotice, resolveNotices, snoozeNotice, taskNotices } from '../src/core/task-notices.ts';
+import { acceptNotice, acceptNoticeGroup, postNotice, postReviewNotice, resolveNotices, snoozeNotice, taskNotices } from '../src/core/task-notices.ts';
+import { parseRulings } from '../src/core/arbitration.ts';
 import test from 'node:test';
 import { writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { fixture } from './context-fixture.ts';
 import { circling, stuckReason } from '../src/core/stuck-reasons.ts';
 import { makeAsk } from '../src/core/owner-asks.ts';
-import type { Task, TaskEvent } from '../src/core/types.ts';
+import type { ReviewRecord, Task, TaskEvent } from '../src/core/types.ts';
 import { proposeStuckFixes, reworkReport, stopRecommendation } from '../src/server/rework.ts';
 import { insightsHtml } from '../src/ui/insights.js';
 import { boardNotices } from '../src/ui/notice-row.js';
@@ -36,6 +37,18 @@ test('a recurring finding gets one fresh notice after dismissal or task creation
   assert.notEqual((await acceptNotice(store, third.id)).task, filed.task);
 });
 
+test('review tidying stays in the ruling and only a flagged user fault gets a card', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Reviewed task', request: '' });
+  const findings = ['Tidy wording', 'Save loses edits'].map(text => ({ id: text, text }));
+  const rulings = parseRulings({ rulings: findings.map(({ text }, i) => ({
+    finding: i + 1, kind: 'follow-up', title: text, request: text, reason: text, suggest: i === 1,
+  })) }, { findings } as ReviewRecord);
+  assert.equal(rulings.length, 2);
+  for (const ruling of rulings) await postReviewNotice(store, 'trial', task, 'review', ruling);
+  assert.deepEqual((await taskNotices(store)).map(row => row.input.title), ['Save loses edits']);
+});
+
 test('review follow-ups share one backlog task and leave dismissed rows out', async t => {
   const { store } = await fixture(t);
   const reviewed = await store.createTask('trial', { title: 'Reviewed task', request: 'Original work' });
@@ -62,6 +75,8 @@ test('review follow-ups share one backlog task and leave dismissed rows out', as
   assert.deepEqual(task.links, [reviewed.id]);
   assert.equal(task.request, '## Third\n\nThird request\n\n## Second\n\nSecond request\n\n## First\n\nFirst request');
   const rows = await taskNotices(store);
+  assert.match(boardNotices(rows).suggestions, /Last 30 days: 3 added, 1 dismissed/);
+  assert.match(boardNotices(rows, Date.now() + 31 * 86400000).suggestions, /Last 30 days: 0 added, 0 dismissed/);
   assert.equal(rows[0].task, undefined);
   assert.ok(rows.slice(1).every(row => row.task === task.id));
   assert.equal((await store.listTasks('trial')).length, 2);
@@ -191,6 +206,24 @@ test('December 19 dismissed systemic fixes return once only for newer evidence o
   assert.ok(!notices[0].dismissed && !notices[0].task);
 });
 
+test('a named stuck reason suppresses cards while open and discounts events before landing', async t => {
+  const { store } = await fixture(t);
+  const now = new Date();
+  const tasks = await Promise.all(['First', 'Second', 'Third'].map(title => store.createTask('trial', { title, request: '' })));
+  for (let i = 0; i < 5; i++) await store.appendEvent(tasks[i % 3].id, {
+    t: new Date(+now - 60000).toISOString(), type: 'stuck', text: 'The push was rejected: main moved', data: {},
+  });
+  const fix = await store.createTask('trial', { title: 'Retry landing', request: 'Stuck reason: Push rejected' });
+  assert.equal(fix.fixes_stuck_reason, 'push');
+  const other = await store.createTask('trial', { title: 'Retry completion', request: "Stuck reason: Couldn't  finish the task" });
+  assert.equal(other.fixes_stuck_reason, stuckReason("Couldn't finish the task: stopped").key);
+  await proposeStuckFixes(store, 'trial', now);
+  assert.deepEqual(await taskNotices(store), []);
+  await store.updateTask(fix.id, task => ({ ...task, state: 'done', landed_commit: 'abc1234' }));
+  await proposeStuckFixes(store, 'trial', new Date());
+  assert.deepEqual(await taskNotices(store), []);
+});
+
 test('systemic fixes require rising counts across three tasks and fresh evidence after a finished fix', async t => {
   const { store } = await fixture(t);
   const now = new Date(2026, 11, 20, 12);
@@ -239,6 +272,7 @@ test('systemic fixes require rising counts across three tasks and fresh evidence
   for (const task of tasks) assert.ok(html.includes(`<a href="/t/${task.id}">${task.title}</a>`));
   const { task } = await acceptNotice(store, notice.id);
   const filed = await store.getTask(task);
+  assert.equal(filed.fixes_stuck_reason, 'merge');
   assert.equal(filed.title, notice.input.title);
   assert.equal(filed.request, notice.input.request);
 

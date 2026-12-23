@@ -23,7 +23,7 @@ export function parseRulings(answer: any, record: ReviewRecord): Ruling[] {
     seen.add(n);
     return { id: original.id, text: original.text, kind, reason: item.reason.trim(),
       ...(kind === 'must-fix' ? { fix: item.fix.trim() } : {}),
-      ...(kind === 'foreman' || kind === 'follow-up' ? { title: item.title.trim(), request: item.request.trim() } : {}) };
+      ...(kind === 'foreman' || kind === 'follow-up' ? { title: item.title.trim(), request: item.request.trim(), suggest: item.suggest === true } : {}) };
   });
 }
 

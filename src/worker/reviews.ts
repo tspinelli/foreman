@@ -1,5 +1,5 @@
 import { checkRequirements } from '../core/requirements.ts';
-import { isSelfRepo, postNotice } from '../core/task-notices.ts';
+import { isSelfRepo, postReviewNotice } from '../core/task-notices.ts';
 import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
@@ -251,11 +251,7 @@ export async function applyRulings(host: ReviewHost, ctx: Context, project: Proj
     for (const ruling of entry.rulings) {
       const target = ruling.kind === 'follow-up' ? project.id : ruling.kind === 'foreman' ? foreman : undefined;
       if (target && await isSelfRepo((await host.store.getProject(target)).repo)) {
-        await postNotice(host.store, target, { title: ruling.title!, request: ruling.request! + '\n\nFrom ' + task.id + ': ' + ruling.text, links: [task.id], backlog: true }, review.id + ruling.id + task.id, undefined, undefined, {
-          kind: 'review', level: 'suggestion', group: task.id,
-          plain: { title: ruling.title!, why: ruling.reason, action: 'Add to backlog' },
-          sources: [{ id: task.id, title: task.title }],
-        });
+        await postReviewNotice(host.store, target, task, review.id, ruling);
       } else if (target) await findingTask(host, ctx, key, target, ruling, ruling.title!, ruling.request!);
     }
     await correctFindings(host, task.id, review, entry.rulings.filter(r => r.kind === 'wrong').map(r => r.id), { kind: 'wrong', by: 'arbiter', at: entry.at });

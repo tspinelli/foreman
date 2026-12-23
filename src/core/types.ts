@@ -181,7 +181,7 @@ export interface ResearchTeam {
 export type ReviewGate = 'review' | 'security';
 export interface Ruling {
   id: string; text: string; kind: 'must-fix' | 'follow-up' | 'foreman' | 'wrong';
-  reason: string; fix?: string; title?: string; request?: string;
+  reason: string; fix?: string; title?: string; request?: string; suggest?: boolean;
 }
 export interface Arbitration {
   phase: 'ruled' | 'scoped' | 'decision' | 'final' | 'accepted';
@@ -240,6 +240,7 @@ export interface Task {
   second_opinion?: ModelRule;
   team?: ResearchTeam; team_choice?: TeamChoice;
   repair_ignored_output?: string[];
+  fixes_stuck_reason?: string;
   suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
   suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };

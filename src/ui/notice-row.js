@@ -74,6 +74,10 @@ export function boardNotices(notices, now = Date.now(), models = []) {
   const waiting = boardOwnerNotices(notices);
   const sleeping = open.filter(n => !waitsForOwner(n) && snoozed(n, now));
   const suggestions = open.filter(n => !waitsForOwner(n) && !snoozed(n, now));
+  const recent = notices.filter(n => !waitsForOwner(n) && !isNightly(n) &&
+    Date.parse(n.dismissed_at ?? n.at) >= now - 30 * 86400000 && Date.parse(n.dismissed_at ?? n.at) <= now);
+  const added = recent.filter(n => n.task).length;
+  const dismissed = recent.filter(n => n.dismissed && !n.task).length;
   const groups = Map.groupBy(suggestions, n => {
     const linkedReview = !n.kind || n.kind === "review" ? n.input.links?.[0] : undefined;
     const group = !n.kind || n.kind === "review" ? n.group ?? linkedReview : undefined;
@@ -94,6 +98,7 @@ export function boardNotices(notices, now = Date.now(), models = []) {
           <p class="hint" role="alert"></p></div></li>`
         : noticeRow(items[0])))}
       ${sleeping.length ? `<details class="adv" data-key="snoozed-suggestions"><summary>Snoozed suggestions: ${sleeping.length}</summary>${list(sleeping.map(n => noticeRow(n, true)))}</details>` : ""}
-      ${noticeHistory(notices, esc)}</details>` : "",
+      ${noticeHistory(notices, esc)}
+      <p class="hint">Last 30 days: ${added} added, ${dismissed} dismissed</p></details>` : "",
   };
 }

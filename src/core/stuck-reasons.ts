@@ -47,6 +47,18 @@ const reasons: [RegExp, string, string][] = [
 
 export const reasonKeys = [...new Set([...reasons.map(([, key]) => key), ...hiccups.flatMap(row => row.runs === 'stop' ? [row.reasonKey ?? row.kind] : []), 'other'])];
 
+export function requestedStuckReason(request: string) {
+  const name = (request.match(/^Stuck reason:[ \t]*(.+)$/im) ??
+    request.match(/^Cause\r?\n(.+?)\. Recorded example:/))?.[1].trim().toLowerCase();
+  if (!name) return;
+  if (name === 'load-related' || name === 'check recovered on retry after machine pressure') return 'load-related';
+  if (reasonKeys.includes(name) || name.startsWith('other:')) return name;
+  for (const row of hiccups) {
+    if (row.runs === 'stop' && row.label.toLowerCase() === name) return row.reasonKey ?? row.kind;
+  }
+  return reasons.find(([, , label]) => label.toLowerCase() === name)?.[1] ?? 'other:' + normalise(name);
+}
+
 export function normalise(text: string) {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
 }

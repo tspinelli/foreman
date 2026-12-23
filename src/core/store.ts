@@ -1,4 +1,5 @@
 import { recordReviewOutcomes } from './review-outcomes.ts';
+import { requestedStuckReason } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import { recordSpec } from './standing-spec.ts';
 import { dependencyRequest } from './package-requests.ts';
@@ -684,6 +685,8 @@ export class ForemanStore {
       let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      const reason = requestedStuckReason(task.request);
+      if (reason) task.fixes_stuck_reason = reason;
       if (input.category) { task.category = input.category; task.category_source = 'owner'; }
       if (also.length) task.also_read = also;
       if (input.feature !== undefined) {
@@ -839,6 +842,7 @@ export class ForemanStore {
           delete task.package_plan_done;
         }
         task.request = input.request;
+        task.fixes_stuck_reason = requestedStuckReason(input.request);
       }
       if (input.title !== undefined || input.request !== undefined) planDependencyEdit(task);
       if (input.after !== undefined) {

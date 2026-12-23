@@ -4,7 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { atomicWrite, textFile, withLock } from './files.ts';
 import type { ForemanStore } from './store.ts';
-import { ForemanError, type Task, type TaskInput } from './types.ts';
+import { ForemanError, type Ruling, type Task, type TaskInput } from './types.ts';
 
 type Sync = { branch: string; tip: string; worktrees: string };
 export function prepareSync(task: Task, sync: Sync): Task {
@@ -41,6 +41,15 @@ export async function resolveNotices(store: ForemanStore, project: string, kind:
     for (const row of open) { row.resolved = true; delete row.snooze; }
     await atomicWrite(path, JSON.stringify(rows));
     store.changes.emit('change', { project, path });
+  });
+}
+
+export async function postReviewNotice(store: ForemanStore, target: string, task: Task, reviewId: string, ruling: Ruling) {
+  if (!ruling.suggest) return;
+  await postNotice(store, target, { title: ruling.title!, request: ruling.request! + '\n\nFrom ' + task.id + ': ' + ruling.text, links: [task.id], backlog: true }, reviewId + ruling.id + task.id, undefined, undefined, {
+    kind: 'review', level: 'suggestion', group: task.id,
+    plain: { title: ruling.title!, why: ruling.reason, action: 'Add to backlog' },
+    sources: [{ id: task.id, title: task.title }],
   });
 }
 
