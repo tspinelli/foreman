@@ -71,6 +71,7 @@ export interface Finding {
   correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' | 'arbiter' };
 }
 export interface ReviewRecord {
+  spec_confirmation?: { spec: BehaviourSpec | null; owner_notes: string; notes: string[] };
   requirements?: Task['requirements'];
   classified?: ReturnType<typeof import('./review-rounds.ts').classify>;
   independence?: Independence;
@@ -133,6 +134,11 @@ export interface TestUpdate { file: string; test: string; reason: string }
 export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }
 export interface ChangeReport { plain_words: string; file_reasons: { file: string; reason: string }[]; tests_added?: number; outside_request?: string }
 export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned?: string[]; check_steps: string[]; watch_for: string[] }
+
+export interface SpecTarget { line: number; before: string }
+export interface BehaviourSpec {
+  area: string; added: string[]; changed: (SpecTarget & { text: string })[]; removed: SpecTarget[];
+}
 export interface WorkerCheckpoint {
   environment_retry?: string;
   environment?: { message: string; folder?: string; tool?: string; node?: string; agent?: Agent; port?: number; browser?: string; path?: string; until: number };
@@ -211,7 +217,11 @@ export interface Task {
     notes: string[]; incomplete: boolean; unchecked: string[]; own_screen: boolean; would_block: string[]; verdicts: Record<string, 'real' | 'false'> };
   escalation?: { rung: number; trigger: number; history: { at: string; reason: string; rule: ModelRule }[] };
   files?: string[];
-  spec?: { area: string; design?: string; replacements: Record<number, { before: string; criterion: string }> };
+  spec?: { area: string; design?: string; replacements?: Record<number, { before: string; criterion: string }>;
+    behaviour?: BehaviourSpec; owner_notes?: string; notes?: string[] };
+  spec_code?: { spec: BehaviourSpec | null; notes: string[] };
+  spec_landed?: BehaviourSpec | null;
+  spec_finished?: Record<string, BehaviourSpec>;
   areas?: Record<string, string[]>;
   overlap_ran?: string[];
   overlap?: { task: string; files: string[]; why?: string; since?: string; expected_minutes?: number };

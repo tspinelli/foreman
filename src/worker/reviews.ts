@@ -7,6 +7,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
 import { safePath } from '../core/files.ts';
+import { confirmSpec } from '../core/standing-spec.ts';
 import type { Agent, Arbitration, ForemanStore, Project, ReviewGate, ReviewRecord, RunReceipt, Task } from '../core/index.ts';
 import { modelCatalog } from '../core/models.ts';
 import { describedDefect, fixReviewInstructions } from '../core/review-finish-line.ts';
@@ -510,6 +511,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       agent: receipt.agent, model: receipt.model, independence: receipt.independence, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
       result: 'passed', findings: [], notes: [] };
     if ('independence_reason' in receipt) record.independence_reason = receipt.independence_reason;
+    if (gate === 'review' && project.standing_spec && !review?.plan_wrong)
+      record.spec_confirmation = reused ? reused.spec_confirmation : confirmSpec(task, review, ctx.specSnapshot);
     if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
       throw new Error('Each owner check must say what the owner should check.');
     let ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));

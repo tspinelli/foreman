@@ -2641,7 +2641,7 @@ test('a skipped page layout warning stays visible alongside passing task checks'
 test('plan approval shows steps, expected files, testing notes and separate follow-ups', () => {
   const task = {
     state: 'plan-ready', plan_findings: [{ problem: 'Contrast is low.', suggestion: 'Use a darker label.' }],
-    plan: '## Outcome\n\nCode changes\n\n## Steps\n\n1. Check **contrast**.\n   - Adjust `ink`.\n2. Update the legend.\n\n## Sensitive operations\n\n- Delete saved answers\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
+    plan: '## Outcome\n\nCode changes\n\n## What will behave differently\n\n1. Added. The legend names each colour.\n\n## Steps\n\n1. Check **contrast**.\n   - Adjust `ink`.\n2. Update the legend.\n\n## Sensitive operations\n\n- Delete saved answers\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
     files: ['ios/Map.swift'],
     stages: [
       { name: 'Plan', state: 'waiting on you', working_ms: 120000 },
@@ -2650,6 +2650,7 @@ test('plan approval shows steps, expected files, testing notes and separate foll
   };
   const services = { esc, md, duration, actions: '', controls: '', more: '' };
   const html = planApproval(task, { author: 'Codex', check: 'The plan check found one issue.' }, services);
+  assert.match(html, /What will behave differently[\s\S]*The legend names each colour\.[\s\S]*Check <strong>contrast/);
   assert.match(html, /Written by Codex\. 2 min of planning\./);
   assert.match(html, /<ol[^>]*><li>Check <strong>contrast<\/strong>\.<ul><li>Adjust <code>ink<\/code>\.<\/li><\/ul><\/li><li>Update the legend\.<\/li><\/ol>/);
   assert.match(html, /card notice tone-wait"><h3>Open plan check findings[\s\S]*Contrast is low\.[\s\S]*Suggested fix: Use a darker label\.[\s\S]*Ask for changes/);

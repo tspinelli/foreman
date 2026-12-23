@@ -1,5 +1,5 @@
-import { planningRetry } from './plan-answer.ts';
-import { planSpec } from '../core/standing-spec.ts';
+import { InvalidPlanningAnswer, planningRetry, specPlanningRetry } from './plan-answer.ts';
+import { InvalidSpec, planSpec } from '../core/standing-spec.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -322,6 +322,25 @@ export async function researchReports(host: Host, ctx: Context, project: Project
   }
 }
 
+export async function batchSpecs(store: ForemanStore, task: Task, answer: any, planned: ReturnType<typeof batchPlan>,
+  snapshot: Context['specSnapshot'], omit: boolean) {
+  const faults: string[] = [];
+  const plans: NonNullable<Task['batch']>['plans'] = [];
+  for (const [index, itemPlan] of planned.plans.entries()) {
+    const item = { ...answer.items[index] };
+    const length = item.plan_markdown.length;
+    try {
+      const spec = await planSpec(store, { ...task, owner_notes: '' }, item, snapshot, omit);
+      plans.push({ ...itemPlan, spec, plan: item.plan_markdown + itemPlan.plan.slice(length) });
+    } catch (error) {
+      if (!(error instanceof InvalidSpec)) throw error;
+      faults.push(itemPlan.task + '. ' + error.message);
+    }
+  }
+  if (faults.length) throw new InvalidSpec(faults.join('\n'));
+  return { ...planned, plans };
+}
+
 export async function runResearch(host: Host & {
   move: (ctx: Context, action: 'research' | 'report-ready') => Promise<Task>;
   freshStart: (ctx: Context, project: Project, task: Task) => Promise<Task>;
@@ -345,17 +364,17 @@ export async function runResearch(host: Host & {
     const cwd = await workdir(task.worktree!, project.subdir);
     const run = (extra: string) => host.agent(ctx, project, 'plan', cwd, extra);
     const retry = planningRetry(reason => host.event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }));
-    const planned = project.standing_spec ? await retry('', async extra => {
-      const answer = await run(extra);
-      const planned = batchPlan(answer, task.batch!.items);
-      if (object(answer)) for (const [index, itemPlan] of planned.plans.entries()) {
-        const item = answer.items[index];
-        const length = item.plan_markdown.length;
-        const spec = await planSpec(host.store, task, item, ctx.specSnapshot);
-        Object.assign(itemPlan, { spec, plan: item.plan_markdown + itemPlan.plan.slice(length) });
+    const retrySpec = specPlanningRetry(reason => host.event(ctx.id, 'plan-retry', 'Correcting the standing spec once. ' + reason, { reason }));
+    const readBatch = async (prompt: string) => {
+      const answer = await run(prompt);
+      try { return { answer, planned: batchPlan(answer, task.batch!.items), snapshot: ctx.specSnapshot }; }
+      catch (error) {
+        if (error instanceof ForemanError) throw new InvalidPlanningAnswer(error.message);
+        throw error;
       }
-      return planned;
-    }) : batchPlan(await run(''), task.batch!.items);
+    };
+    const planned = project.standing_spec ? await retrySpec('', (extra, correction) => correction ? readBatch(extra) : retry(extra, readBatch),
+      ({ answer, planned, snapshot }, omit) => batchSpecs(host.store, task, answer, planned, snapshot, omit)) : batchPlan(await run(''), task.batch!.items);
     await host.save(ctx, t => ({ ...t, batch: { ...t.batch!, ...planned } }));
     await host.move(ctx, 'report-ready');
     return;

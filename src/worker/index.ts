@@ -1,6 +1,6 @@
 import { sleepResumed } from './sleep-retry.ts';
 import { codexFixPrompt, codexFixSession, codexFixTokens, removeCodexFixSessions } from './codex-fix.ts';
-import { planSpec, stageSpecs } from '../core/standing-spec.ts';
+import { captureCodeSpec, planSpec, specInstructions, specResult, stageSpecs } from '../core/standing-spec.ts';
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
@@ -84,7 +84,7 @@ import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
 import { planFindings, object } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
-import { dependencyIds, planSentBack, planWithRetry, validatePlan } from './plan-answer.ts';
+import { dependencyIds, planSentBack, planWithRetry, specPlanningRetry, validatePlan } from './plan-answer.ts';
 import { claimRun, reportRuns, runResearch, teamAttemptBudget, withdrawTeamTurn, type TeamTurn } from './team.ts';
 import { agentAttemptBudget, NetworkInterruption, researchFollowUpSession, retryAgentNetwork, SleepRetryFailed } from './agent-network.ts';
 import { ReferenceError } from './references.ts';
@@ -150,6 +150,7 @@ export interface Context {
   testsCommit?: string;
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
   specSnapshot?: Map<string, string>;
+  specPlanNotes?: string;
   skipPictures?: boolean;
   reask?: { session: string; text: string; fullPromptStarted?: boolean; reviewer?: Pick<RunReceipt, 'agent' | 'model' | 'independence'> }; teamTurn?: TeamTurn;
 }
@@ -992,12 +993,22 @@ export class Worker {
       task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
       const specs = new WeakMap<object, Task['spec']>();
-      const plan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
-        reason => this.#event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }), async answer => {
-          validatePlan(answer);
-          if (project.standing_spec && ['code', 'staged'].includes(answer.outcome))
-            specs.set(answer, await planSpec(this.store, task, answer, ctx.specSnapshot));
+      const runPlan = planWithRetry(extra => this.#agent(ctx, project, 'plan', cwd, extra),
+        reason => this.#event(ctx.id, 'plan-retry', 'Trying planning once more. ' + reason, { reason }));
+      const retrySpec = specPlanningRetry(reason => this.#event(ctx.id, 'plan-retry', 'Correcting the standing spec once. ' + reason, { reason }));
+      const plan = (extra: string, attempt?: (extra: string) => Promise<any>) => {
+        const evidence = new WeakMap<object, { snapshot: Context['specSnapshot']; notes: string }>();
+        return retrySpec(extra, async (prompt, correction) => {
+          const answer = await runPlan(prompt, attempt, correction);
+          if (object(answer)) evidence.set(answer, { snapshot: ctx.specSnapshot, notes: ctx.specPlanNotes ?? task.owner_notes });
+          return answer;
+        }, async (answer, omit) => {
+          const context = object(answer) && evidence.get(answer);
+          if (project.standing_spec && context && answer.questions === undefined && answer.wrong_project === undefined && ['code', 'staged'].includes(answer.outcome))
+            specs.set(answer, await planSpec(this.store, { ...task, owner_notes: context.notes }, answer, context.snapshot, omit));
+          return answer;
         });
+      };
       const packageFact = task.package_plan_done ? undefined : task.package_fact;
       const revision = (await this.store.readEvents(ctx.id)).findLast(event => event.data.action === 'request-changes' || event.data.action === 'approve' || event.data.action === 'approve-later');
       const keepPlanApproval = (revision?.data.action === 'request-changes' && (!hasWrittenPlan(task) || ownerRevisionNeedsPlan(project, revision))) || Boolean(packageFact && (task.lane === 'full' && task.lane_source === 'owner' ||
@@ -1072,7 +1083,7 @@ export class Worker {
       const open = mentioned.length ? all.filter(other => other.id !== task.id && other.state !== 'done' && compatibleLandingTargets(task, other)) : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
       task = await this.#save(ctx, task => ({
-        ...task, ...plannedCategory(task, value.category), spec, replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined,
+        ...task, ...plannedCategory(task, value.category), spec, spec_code: undefined, replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined,
         options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm,
         requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size,
         steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined,
@@ -1194,7 +1205,7 @@ export class Worker {
           }
           if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !processQuestion && !finished && !task.plan_problem && !answered || !await taskHasChanges(task, project, ctx.controller.signal)) throw error;
           if (!processQuestion || retry) await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.', retry && !task.plan_problem ? { retry: true } : {});
-          result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
+          result = await this.#codingResult(ctx, project, 'code', cwd, '', { ...codeResult(error.value, false), spec: (error.value as { spec?: unknown }).spec });
         }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
@@ -1242,9 +1253,10 @@ export class Worker {
     const { task: checked, stop } = await checkPages(this.store, project, await this.#task(ctx), ctx.controller.signal, update => this.#save(ctx, update), note => this.#event(ctx.id, 'page-check', note), this.#capturePage);
     if (checked.worker?.pending_fix?.gate === 'layout') return this.#verifyPages(ctx, project, checked, cwd, 'fix');
     const outcomes = gateOutcomes(checked);
+    const specNotes = project.standing_spec ? await specResult(this.store, checked) : '';
     const screen_proof = await runScreenProof(this.store, project, checked, ctx.controller.signal);
     if (screen_proof || checked.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}${unrunNote(task)}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}${unrunNote(task)}${specNotes}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await carry(this.#landingHost(), ctx, stop);
   }
   #prepareProposal(ctx: Context, project: Project, task: Task, fetched?: string): Promise<Task> {
@@ -1500,13 +1512,17 @@ export class Worker {
       if (task.worktree && step !== 'research') {
         if (independence !== 'fresh-session') {
           await prepareTaskContext(this.store, project, task, task.worktree);
-          if (project.standing_spec && step === 'plan') ctx.specSnapshot = await stageSpecs(this.store, task);
         }
         else {
           const notes = await selectNotes(this.store, project, 'named', step === 'critic' ? { ...task, plan: extra } : task);
           const includeAttachments = Boolean(requiredReview && task.attachments.length);
           if (includeAttachments || notes.length || step === 'review' && task.snapshot_update?.files?.length)
             await prepareTaskContext(this.store, project, task, task.worktree, notes, includeAttachments);
+        }
+        if (project.standing_spec && !instructionsOnly &&
+            (step === 'plan' || step === 'code' || step === 'fix' || step === 'review' && !task.decision && (task.spec?.behaviour || task.spec_code))) {
+          ctx.specSnapshot = await stageSpecs(this.store, task);
+          if (step === 'plan') ctx.specPlanNotes = task.owner_notes;
         }
       }
       if (step === 'review' && task.snapshot_update?.files?.length) {
@@ -1544,7 +1560,7 @@ export class Worker {
         ...rule, project, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? researchFollowUpSession(reportRuns(task, receipts), rule.agent) : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: ctx.teamTurn || probes ? turn.web : undefined, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         ...(codexResumable ? { codexResumable: true, sessionId: fixSession } : {}),
         ...(reask?.session ? { sessionId: reask.session, prompt: reask.text } : {}),
-        ...(fixSession ? { prompt: codexFixPrompt(extra) } : {}),
+        ...(fixSession ? { prompt: codexFixPrompt(extra) + (project.standing_spec && task.worktree ? specInstructions(task, 'fix') : '') } : {}),
         ...(turn.prompt ? { prompt: turn.prompt, historyPrompt: turn.prompt } : {}), ...(turn.fresh ? { sessionId: undefined } : {}),
         onSpawn: async (pid, resuming) => {
           if (reask && !resuming) reask.fullPromptStarted = true;
@@ -1754,7 +1770,8 @@ export class Worker {
       },
     });
   }
-  async #codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra = '', completed?: CodeResult): Promise<CodeResult> {
+  async #codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra = '',
+    completed?: CodeResult & { spec?: unknown }): Promise<CodeResult> {
     let value = completed ?? await this.#agent(ctx, project, step, cwd, extra);
     if (!hasCheckSteps(value)) {
       const supplied = await this.#agent(ctx, project, 'code', cwd, `FOREMAN_CHECK_STEPS_ONLY: Do not edit files. Supply the missing owner instructions for the completed change. Return STRICT JSON only: {"check_steps":["Open this screen, tap this, expect this"],"watch_for":["Nearby behaviour to check"]}. At least one check step is required. ${ownerCheckInstructions}\nCompleted result:\n${JSON.stringify(value)}`, true);
@@ -1762,6 +1779,8 @@ export class Worker {
     }
     const result = codeResult(value);
     let task = await this.#task(ctx);
+    if (project.standing_spec && value.spec !== undefined)
+      task = await this.#save(ctx, current => captureCodeSpec(current, value.spec, ctx.specSnapshot));
     if (needsQuickRequirements(task) || (Array.isArray(value.requirement_edits) && value.requirement_edits.length))
       task = await this.#save(ctx, t => refineRequirements(t, value.requirement_edits, value.requirements));
     if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) result.summary = task.worker?.result?.summary ?? result.summary;

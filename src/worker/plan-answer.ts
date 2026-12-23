@@ -44,14 +44,46 @@ const retryableAnswers = [
   invalidFiles,
 ];
 
+export class InvalidPlanningAnswer extends Error {}
+
 export function planWithRetry(run: (extra: string) => Promise<any>, recordRetry: (reason: string) => Promise<void>,
   validate: (value: any) => void | Promise<void> = validatePlan) {
   const retry = planningRetry(recordRetry);
-  return (extra: string, attempt = run) => retry(extra, async prompt => {
-    const value = await attempt(prompt);
-    if (value?.questions === undefined && value?.wrong_project === undefined) await validate(value);
-    return value;
-  });
+  return (extra: string, attempt = run, correction = false) => {
+    const answer = async (prompt: string) => {
+      const value = await attempt(prompt);
+      if (value?.questions === undefined && value?.wrong_project === undefined) {
+        try { await validate(value); }
+        catch (error) {
+          if (correction && error instanceof Error) throw new InvalidPlanningAnswer(error.message);
+          throw error;
+        }
+      }
+      return value;
+    };
+    return correction ? answer(extra) : retry(extra, answer);
+  };
+}
+
+export function specPlanningRetry(recordRetry: (reason: string) => Promise<void>) {
+  return async <T>(extra: string, run: (prompt: string, correction: boolean) => Promise<any>, apply: (value: any, omit: boolean) => Promise<T>) => {
+    const value = await run(extra, false);
+    try { return await apply(value, false); }
+    catch (error) {
+      if (!(error instanceof InvalidSpec)) throw error;
+      await recordRetry(error.message);
+      const correction = 'Correct the standing spec lines in this same answer. Keep the rest of the plan and return the complete JSON. ' +
+        error.message + '\nPrevious answer:\n' + JSON.stringify(value);
+      let revised;
+      try { revised = await run([extra, correction].filter(Boolean).join('\n\n'), true); }
+      catch (retryError) {
+        if (!(retryError instanceof InvalidPlanningAnswer) &&
+            (!(retryError instanceof Error) || !retryableAnswers.includes(retryError.message))) throw retryError;
+        return apply(value, true);
+      }
+      return apply(revised?.questions !== undefined || revised?.wrong_project !== undefined ? value : revised, true);
+    }
+  };
 }
 
 export function planningRetry(recordRetry: (reason: string) => Promise<void>) {
@@ -59,7 +91,7 @@ export function planningRetry(recordRetry: (reason: string) => Promise<void>) {
   return async <T>(extra: string, answer: (prompt: string) => Promise<T>) => {
     try { return await answer(extra); }
     catch (error) {
-      if (retried || !(error instanceof Error) || !(error instanceof InvalidSpec) && !retryableAnswers.includes(error.message)) throw error;
+      if (retried || !(error instanceof Error) || !retryableAnswers.includes(error.message)) throw error;
       retried = true;
       await recordRetry(error.message);
       const guidance = error.message === invalidFiles

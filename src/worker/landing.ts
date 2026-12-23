@@ -446,8 +446,15 @@ export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, bas
   return task;
 }
 
-export function gatesForChecking(project: Project, task: Task, files: string[]): Gate[] {
+export function codeGates(project: Project, task: Task, files: string[]): Gate[] {
   const gates = requiredGates(project, task, files);
+  if (project.standing_spec && task.spec_code && (task.lane === 'fast' || task.plan.startsWith('Quick change:')) && !gates.some(g => g.key === 'review'))
+    gates.push({ key: 'review', name: 'Adversarial review', why: 'The coder reported a behaviour change for the standing spec.', status: 'pending', detail: '', rounds: 0 });
+  return gates;
+}
+
+export function gatesForChecking(project: Project, task: Task, files: string[]): Gate[] {
+  const gates = codeGates(project, task, files);
   const landingFix = task.worker!.landing_fix;
   if (landingFix && !gates.some(g => g.key === landingFix.gate)) {
     const gate = task.gates?.find(g => g.key === landingFix.gate) ??

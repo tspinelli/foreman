@@ -51,7 +51,7 @@ function projectPanels(project, branches, path, lfs) {
     panel("connections", fields.connections),
     panel("agents", card(`${fields.coder}
       <details class="adv"><summary>Advanced</summary><div class="form">${fields.quick}${fields.critic}
-      <div><label><input type="checkbox" role="switch" id="pf-standing-spec" aria-describedby="pf-spec-hint" ${project.standing_spec ? "checked" : ""}> Keep a standing spec</label><p class="hint" id="pf-spec-hint">Save accepted requirements in Foreman when tasks land. Future plans can search them and cite what changes. Quick changes are skipped.</p></div><h3>Research</h3>${fields.research}</div></details>`)
+      <div><label><input type="checkbox" role="switch" id="pf-standing-spec" aria-describedby="pf-spec-hint" ${project.standing_spec ? "checked" : ""}> Keep a standing spec</label><p class="hint" id="pf-spec-hint">Save approved behaviour when tasks land. Future plans can add, change or remove spec lines. Quick changes need a review to add to the spec.</p></div><h3>Research</h3>${fields.research}</div></details>`)
       + lowRiskSettingsHost
       + '<section class="card form" id="project-model-table"><p class="empty">Loading model overrides…</p></section><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>'),
     panel("preparation", `<div class="card"><details class="adv" id="pf-setup-review"><summary>Check this project’s setup</summary><div class="form" id="project-setup"></div></details></div>

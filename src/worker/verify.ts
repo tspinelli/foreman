@@ -10,12 +10,12 @@ import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
 import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
-import { fastLaneExit, requiredGates } from './config.ts';
+import { fastLaneExit } from './config.ts';
 import { reviewRiskWithMinimum, riskIncreased, taskDiffRisk } from './review-risk.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
 import type { Context, CheckOrigin } from './index.ts';
-import { firstLine, Interrupted } from './landing.ts';
+import { codeGates, firstLine, Interrupted } from './landing.ts';
 import { batchFailureContext } from './landing-bisect.ts';
 import { acceptRuling, applyRulings, arbitrate, findingPaths, noteTrimOnStart, taskPodReport } from './reviews.ts';
 import { fitPromptDiff } from './prompt-budget.ts';
@@ -119,7 +119,7 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       if (launch) {
         for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';
         // A fix may introduce sensitive files; additions to policy must also be enforced.
-        const required = [...requiredGates(project, task, files), ...launch];
+        const required = [...codeGates(project, task, files), ...launch];
         for (const previous of task.gates!) if (previous.key !== 'launch' && !required.some(g => g.key === previous.key)) required.push(previous);
         task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
       }
@@ -190,7 +190,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
     if (!task.gates) {
       const files = await changedFiles(task, project, ctx.controller.signal);
       const launch = await launchGates(project, task, files);
-      task = await host.save(ctx, task => ({ ...task, gates: [...requiredGates(project, task, files), ...launch] }));
+      task = await host.save(ctx, task => ({ ...task, gates: [...codeGates(project, task, files), ...launch] }));
     }
     for (const key of ['review', 'security'] as const) {
       const entry = task.arbitration?.[key];
@@ -212,7 +212,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         await host.prepareTaskCopy(ctx, project, task);
         const files = await changedFiles(task, project, ctx.controller.signal);
         const launch = await launchGates(project, task, files);
-        task = await host.save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = [...requiredGates(project, task, files), ...launch].map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        task = await host.save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = [...codeGates(project, task, files), ...launch].map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         source = 'chat';
         task = await host.refreshScreenshotEvidence(ctx, task);
         task = await recordWeakening(host, ctx, project, task, source);
@@ -236,7 +236,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       task = await checkLane(host, ctx, project, task);
       if (!launchEnabled(project) && task.gates!.some(g => g.key === 'launch'))
         task = await host.save(ctx, current => ({ ...current, gates: current.gates!.filter(g => g.key !== 'launch') }));
-      const additional = [...requiredGates(project, task, files), ...await launchGates(project, task, files)].filter(required => !task.gates!.some(g => g.key === required.key));
+      const additional = [...codeGates(project, task, files), ...await launchGates(project, task, files)].filter(required => !task.gates!.some(g => g.key === required.key));
       if (additional.length) task = await host.save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
       for (const passed of task.gates!.filter(g => g.status === 'passed')) {
         if (passed.key !== 'review' && passed.key !== 'security') continue;
