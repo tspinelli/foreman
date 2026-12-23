@@ -1,11 +1,14 @@
-import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWrite, missing, safePath, textFile, withLock } from './files.ts';
+import { atomicWrite, safePath, textFile, withLock } from './files.ts';
 import { doneCriteria, wholeItems, type Requirement } from './requirements.ts';
 import type { ForemanStore } from './store.ts';
 import type { BehaviourSpec, ReviewRecord, SpecTarget, Task } from './types.ts';
+import {
+  cleanupSummary, clearSpecUndo, readAreas, restoreSpec, saveSpecBuild, type CleanSpec,
+} from './spec-clean.ts';
 
-const areaName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const areaName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const designPath = (store: ForemanStore, task: Task) =>
   store.path('projects', task.project, 'specs', 'features', encodeURIComponent(task.feature!) + '.md');
@@ -23,7 +26,7 @@ const designDescription = (note: string) => note.startsWith('# ') ? note.split('
 const approvedDesign = (note: string) => Boolean(designDescription(note)?.trim() && storyIds(note).length && !note.includes(draftDesign));
 
 const specShape = '{"area":"bird-details","added":["..."],"changed":[{"line":2,"text":"..."}],"removed":[4]}';
-const lineRules = [
+export const lineRules = [
   'Write each new spec line as one plain sentence on one line, in the present tense, up to 200 characters.',
   'Describe one behaviour a person or another system sees. It must make sense without the task.',
   'Exclude tests, reports, screenshots, documentation or build details that are work instructions.',
@@ -66,10 +69,7 @@ export async function stageSpecs(store: ForemanStore, task: Task) {
   const dir = await safePath(task.worktree!, '.foreman', 'context', 'specs');
   await mkdir(dir, { recursive: true });
   const root = await store.path('projects', task.project, 'specs');
-  const snapshot = new Map<string, string>();
-  for (const name of await areaFiles(root)) {
-    snapshot.set(name.slice(0, -3), await textFile(await safePath(root, name)));
-  }
+  const snapshot = await withLock(root, () => readAreas(root));
   if (task.feature) {
     const design = await textFile(await designPath(store, task), '');
     for (const story of await stories(store, task, design)) {
@@ -82,14 +82,15 @@ export async function stageSpecs(store: ForemanStore, task: Task) {
   return snapshot;
 }
 
-const sourceComment = / <!-- task: ([^ ]+) -->$/;
+const sourceComment = / <!-- task: ([^\s,]+(?:, [^\s,]+)*) -->$/;
+export const rowSources = (row: string) => sourceComment.exec(row)?.[1].split(', ') ?? [];
 const withoutSource = (row: string) => row.replace(sourceComment, '');
-const rowText = (row: string) => withoutSource(row).slice(2);
-const key = (text: string) => oneLine(text).toLowerCase().replace(/[.!?]+$/, '');
+export const rowText = (row: string) => withoutSource(row).slice(2);
+export const wordingKey = (text: string) => oneLine(text).toLowerCase().replace(/[.!?]+$/, '');
 const validArea = (area: unknown): area is string => typeof area === 'string' && area.length <= 80 && areaName.test(area);
 const hasLines = (spec?: BehaviourSpec | null) => Boolean(spec && (spec.added.length || spec.changed.length || spec.removed.length));
 
-function lineFault(text: unknown) {
+export function lineFault(text: unknown) {
   if (typeof text !== 'string' || !text.trim()) return 'Write a sentence.';
   if ([...text].length > 200) return 'Use at most 200 characters.';
   if (/[\r\n\u2028\u2029]|[.!?]["’”']?\s+[\p{L}\p{N}]/u.test(text.trim()) || !/[.!?]["’”']?$/.test(text.trim()))
@@ -113,7 +114,7 @@ export function checkSpec(value: any, snapshot?: Map<string, string>) {
   const spec: BehaviourSpec = { area, added: [], changed: [], removed: [] };
   const rows = snapshot?.get(area)?.split('\n') ?? [];
   const cited = new Set<number>();
-  const seen = new Set(rows.filter(row => row.startsWith('- ')).map(row => key(rowText(row))));
+  const seen = new Set(rows.filter(row => row.startsWith('- ')).map(row => wordingKey(rowText(row))));
   const list = (label: string, entries: unknown) => {
     if (Array.isArray(entries)) return entries;
     notes.push(label + ' must be a list.'); return [];
@@ -128,9 +129,9 @@ export function checkSpec(value: any, snapshot?: Map<string, string>) {
   const addText = (value: unknown, label: string): value is string => {
     const fault = lineFault(value);
     const text = typeof value === 'string' ? oneLine(value) : '';
-    const reason = fault ?? (seen.has(key(text)) ? 'This wording already appears in the spec or this proposal.' : '');
+    const reason = fault ?? (seen.has(wordingKey(text)) ? 'This wording already appears in the spec or this proposal.' : '');
     if (reason) { notes.push(label + (text ? ' “' + oneLine(text).slice(0, 200) + '”' : '') + '. ' + reason); return false; }
-    seen.add(key(text)); return true;
+    seen.add(wordingKey(text)); return true;
   };
   for (const [index, entry] of list('Changed', changed).entries()) {
     const old = target(entry?.line);
@@ -203,11 +204,11 @@ type Change = { id: string; spec: NonNullable<Task['spec']>; requirements: Task[
 const isLandedRequirement = (item: Requirement) =>
   !item.replacedBy && item.review?.verdict !== 'context' && item.review?.verdict !== 'other task';
 
-const splitRows = (text: string) => text ? text.replace(/\n$/, '').split('\n') : [];
-const joinRows = (rows: string[]) => rows.length ? rows.join('\n') + '\n' : '';
-const renderRow = (id: string, text: string) => '- ' + oneLine(text) + ' <!-- task: ' + id + ' -->';
+export const splitRows = (text: string) => text ? text.replace(/\n$/, '').split('\n') : [];
+export const joinRows = (rows: string[]) => rows.length ? rows.join('\n') + '\n' : '';
+export const renderRow = (id: string, text: string) => '- ' + oneLine(text) + (id ? ' <!-- task: ' + id + ' -->' : '');
 
-const sameTarget = (row: string, before: string) => sourceComment.test(before) ? row === before : withoutSource(row) === before;
+export const sameTarget = (row: string, before: string) => sourceComment.test(before) ? row === before : withoutSource(row) === before;
 
 function foldBehaviour(existing: string, id: string, spec: BehaviourSpec) {
   if (!validArea(spec.area)) throw new Error('Invalid standing spec area.');
@@ -218,7 +219,7 @@ function foldBehaviour(existing: string, id: string, spec: BehaviourSpec) {
     const matches = (row: string) => sameTarget(row, before);
     return rows[line - 1] && matches(rows[line - 1]) ? line - 1 : rows.findIndex(matches);
   };
-  const duplicate = (text: string) => rows.find(row => row.startsWith('- ') && key(rowText(row)) === key(text));
+  const duplicate = (text: string) => rows.find(row => row.startsWith('- ') && wordingKey(rowText(row)) === wordingKey(text));
   for (const removed of spec.removed) {
     const index = target(removed);
     if (index !== -1) rows[index] = '';
@@ -299,14 +300,14 @@ async function publish(store: ForemanStore, project: string, changes: Change[]) 
           applied.push(change);
         }
       }
-      if (updated !== existing) await atomicWrite(path, updated);
+      if (updated !== existing) await atomicWrite(path, updated, () => clearSpecUndo(root));
       pending.get(root)?.push(...applied);
     }
     return recorded;
   });
 }
 
-function replayChange(task: Pick<Task, 'id' | 'spec' | 'spec_landed' | 'requirements'>): Change | undefined {
+export function replayChange(task: Pick<Task, 'id' | 'spec' | 'spec_landed' | 'requirements'>): Change | undefined {
   if (task.spec_landed) return { id: task.id, spec: { area: task.spec_landed.area, behaviour: task.spec_landed }, requirements: undefined };
   if (task.spec_landed === undefined && task.spec && !task.spec.behaviour)
     return { id: task.id, spec: task.spec, requirements: task.requirements };
@@ -413,28 +414,32 @@ export async function recordSpec(store: ForemanStore, task: Task) {
   insertSpecNotes(task, outcome.notes);
 }
 
-async function areaFiles(root: string) {
-  const names = await readdir(root).catch(error => { if (missing(error)) return []; throw error; });
-  return names.filter(name => name.endsWith('.md') && areaName.test(name.slice(0, -3)));
+const running = new Set<string>();
+
+export async function undoSpec(store: ForemanStore, project: string) {
+  const root = await store.path('projects', project, 'specs');
+  return withLock(root, () => restoreSpec(root, running.has(root)));
 }
 
 export async function specSummary(store: ForemanStore, project: string, mode: 'status' | 'summary' | 'read' = 'summary') {
   try {
     const root = await store.path('projects', project, 'specs');
-    const status = JSON.parse(await textFile(await store.path('projects', project, 'spec-seed.json'), '{}'));
-    if (mode === 'status') return status;
+    const statusPath = await store.path('projects', project, 'spec-seed.json');
+    if (mode === 'status') return JSON.parse(await textFile(statusPath, '{}'));
     const titles = mode === 'read' ? new Map(await store.listTaskSummaries(project, task => [task.id, task.title] as const)) : null;
-    const areas = [];
-    for (const name of await areaFiles(root)) {
-      const content = await textFile(await safePath(root, name));
-      const rows = content.match(/^- .*$/gm) ?? [];
-      const requirements = titles && rows.map(row => {
-        const task = sourceComment.exec(row)?.[1];
-        return { text: withoutSource(row.slice(2)), task, title: task && titles.get(task) };
+    return await withLock(root, async () => {
+      const status = JSON.parse(await textFile(statusPath, '{}'));
+      const sourceTasks = (ids: string[]) => ids.map(task => ({ task, title: titles?.get(task) }));
+      const areas = [...await readAreas(root)].map(([name, content]) => {
+        const rows = content.match(/^- .*$/gm) ?? [];
+        const requirements = titles && rows.map(row => {
+          const sources = sourceTasks(rowSources(row));
+          return { text: rowText(row), task: sources[0]?.task, title: sources[0]?.title, sources };
+        });
+        return { name, lines: rows.length, ...(requirements && { requirements }) };
       });
-      areas.push({ name: name.slice(0, -3), lines: rows.length, ...(requirements && { requirements }) });
-    }
-    return { ...status, areas };
+      return { ...status, areas, running: running.has(root), ...await cleanupSummary(root, status.rebuild, titles) };
+    });
   } catch { return { failed: true, areas: [] }; }
 }
 
@@ -536,11 +541,23 @@ async function replay(store: ForemanStore, project: string, classify: ClassifySp
   return { areas, count: count + recordedCount };
 }
 
-export async function buildSpec(store: ForemanStore, project: string, classify: ClassifySpec, initial = false) {
-  const status = await store.path('projects', project, 'spec-seed.json');
-  return withLock(status, async () => {
-    if (initial && await textFile(status, '')) return;
-    const root = await store.path('projects', project, 'specs');
+export async function buildSpec(store: ForemanStore, project: string, classify: ClassifySpec,
+  options: boolean | { clean: CleanSpec; background?: boolean } = false) {
+  const root = await store.path('projects', project, 'specs');
+  if (running.has(root)) return;
+  running.add(root);
+  const initial = options === true;
+  const run = finishBuild(store, project, root, classify, initial, typeof options === 'object' ? options.clean : undefined);
+  if (typeof options === 'object' && options.background) void run.catch(() => console.warn('Could not save standing spec status for', project));
+  else await run;
+}
+
+async function finishBuild(store: ForemanStore, project: string, root: string, classify: ClassifySpec, initial: boolean, clean?: CleanSpec) {
+  try {
+    const status = await store.path('projects', project, 'spec-seed.json');
+    const saved = await textFile(status, '');
+    if (initial && saved) return;
+    const info = JSON.parse(saved || '{}');
     try {
       if (initial) await withLock(join(store.root, 'project-input'), async () => {
         const current = await store.getProject(project);
@@ -548,27 +565,43 @@ export async function buildSpec(store: ForemanStore, project: string, classify: 
       });
       if (!(await store.getProject(project)).standing_spec) return;
       const changes: Change[] = [];
-      pending.set(root, changes);
-      const { areas, count } = await replay(store, project, classify);
+      const snapshot = await withLock(root, async () => {
+        const areas = await readAreas(root);
+        pending.set(root, changes);
+        return areas;
+      });
+      const hasSpec = [...snapshot.values()].some(content => /^- /m.test(content));
+      if (initial && hasSpec) { await atomicWrite(status, '{}'); return; }
+      // A cleanup can leave no lines. Keep its report and Undo copy instead of replaying history.
+      if (!hasSpec && info.rebuild) return;
+      const finishCleanup = clean && hasSpec ? await clean(store, project, snapshot) : undefined;
+      const seed = finishCleanup ? undefined : await replay(store, project, classify);
       await withLock(root, async () => {
         if (!(await store.getProject(project)).standing_spec) {
           if (initial) await atomicWrite(status, '{}');
           return;
         }
+        const cleanup = await finishCleanup?.();
+        const areas = cleanup?.areas ?? seed!.areas;
         for (const change of changes) {
           const { area, behaviour } = change.spec;
-          if (behaviour) replayBehaviour(areas, change.id, behaviour);
+          if (behaviour && !cleanup) replayBehaviour(areas, change.id, behaviour);
           else areas.set(area, fold(areas.get(area) ?? '', change));
         }
-        const previous = await areaFiles(root);
-        for (const [area, content] of areas) await atomicWrite(await safePath(root, area + '.md'), content);
-        for (const name of previous) if (!areas.has(name.slice(0, -3))) await unlink(await safePath(root, name));
-        await atomicWrite(status, JSON.stringify({ count, built: new Date().toISOString() }));
+        await saveSpecBuild(root, status, areas, {
+          count: clean && info.built ? info.count : cleanup ? info.count : seed!.count,
+          built: info.built ?? (cleanup ? undefined : new Date().toISOString()),
+          rebuild: cleanup?.report ?? info.rebuild,
+        }, Boolean(cleanup));
+        pending.delete(root);
       });
     } catch {
-      await atomicWrite(status, JSON.stringify({ failed: true }));
-    } finally { pending.delete(root); }
-  });
+      await atomicWrite(status, JSON.stringify({ ...info, failed: true }));
+    }
+  } finally {
+    pending.delete(root);
+    running.delete(root);
+  }
 }
 
 export async function seedSpecs(store: ForemanStore, classify: ClassifySpec) {

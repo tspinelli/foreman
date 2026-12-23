@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { ForemanStore, atomicWrite, states as taskStates, transition } from '../src/core/index.ts';
 import { markdown, taskBody } from '../src/core/files.ts';
+import { specCleaner } from '../src/core/spec-clean.ts';
+import { buildSpec, renderRow } from '../src/core/standing-spec.ts';
 import { propose, saveProposal } from '../src/core/proposals.ts';
 import { suggestionHistory, suggestionImpact, type EvidenceTask } from '../src/core/suggestions.ts';
 import { renderResearch } from '../src/core/research.ts';
@@ -241,6 +243,21 @@ async function writeDemo(destination: string) {
         const result = await store.transition(task.id, action, action === 'stuck' ? "The offline guide disappears when a download is interrupted." : undefined,
           undefined, action === 'landed' ? { landed: { commit: landed, text: title, members: [task.id], test_ms: 0 } } : undefined);
         if (!result.ok) throw new Error(result.error.message);
+      }
+      if (state === 'done' && project === 'ibird-react') {
+        const lines = ['The photo viewer shows the bird name.', 'Read the view angle when a photo receives focus.',
+          'The photo viewer shows the name of the bird.', 'Run the photo accessibility tests.'];
+        await atomicWrite(await store.path('projects', project, 'specs', 'species-photos.md'),
+          lines.map(text => renderRow(task.id, text)).join('\n') + '\n');
+        await atomicWrite(await store.path('projects', project, 'spec-seed.json'), JSON.stringify({ count: 1, built: now }));
+        await buildSpec(store, project, async () => { throw new Error('The demo already has spec lines.'); }, {
+          clean: specCleaner(async (_, run) => run(async () => [
+            { id: 1, action: 'keep' },
+            { id: 2, action: 'rewrite', text: 'VoiceOver reads the view angle when a photo receives focus.' },
+            { id: 3, action: 'merge', into: 1 },
+            { id: 4, action: 'drop', reason: 'This line asks for a test.' },
+          ])),
+        });
       }
       const deviceRun = project === 'ibird-react' && deviceRuns[state];
       if (deviceRun) await store.updateTask(task.id, current => ({ ...current, trying: {

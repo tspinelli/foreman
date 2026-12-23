@@ -17,6 +17,10 @@ function contextTabs(data) {
   return data.standing_spec ? [...tabs, ["spec", "Spec", "Open an area to read its requirements. Select a task title to see where a requirement came from."]] : tabs;
 }
 
+function hasSpec(spec) {
+  return Boolean(spec?.rebuild) || spec?.areas.some(area => area.lines > 0);
+}
+
 function specRows(areas, filter) {
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   return areas.map(({ name, requirements }) => {
@@ -25,15 +29,22 @@ function specRows(areas, filter) {
       const content = (label + " " + text).toLowerCase();
       return words.every(word => content.includes(word));
     });
-    if (!matches.length) return "";
+    if (!matches.length && words.length) return "";
     return `<li id="spec-row-${esc(name)}"><details class="adv" id="spec-area-${esc(name)}"><summary>${esc(label)} <span class="sub">${matches.length} ${matches.length === 1 ? "requirement" : "requirements"}</span></summary>
-      <ul>${matches.map(({ text, task, title }) => `<li>${esc(text)} ${title ? `<a href="/t/${esc(encodeURIComponent(task))}">${esc(title)}</a>` : ""}</li>`).join("")}</ul></details></li>`;
+      ${matches.length ? `<ul>${matches.map(({ text, sources }) => `<li>${esc(text)} ${specSources(sources)}</li>`).join("")}</ul>` : '<p class="empty">This area has no requirements yet.</p>'}</details></li>`;
   }).join("") || '<li class="empty">No matching requirements. Try fewer words or clear the filter.</li>';
+}
+
+function specSources(sources = []) {
+  return sources.map(({ task, title }) => title
+    ? `<a href="/t/${esc(encodeURIComponent(task))}">${esc(title)}</a>`
+    : esc(task)).join(", ");
 }
 
 export const context = {
     async load({ p }) {
       clearTimeout(this.timer);
+      clearTimeout(this.specTimer);
       this.p = p; this.data = null; this.status = null; this.proposals = []; this.picked = new Set(); this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
       this.editor = null; this.expanded = new Set(); this.evaluation = null; this.selected = new Set(); this.evaluationLoaded = false; this.linkUrl = ""; this.linkSkill = null; this.linkError = null; this.linkBusy = null;
       this.pageToken = {}; this.tab = "waiting"; this.spec = null; this.specFilter = ""; this.specError = false;
@@ -88,20 +99,24 @@ export const context = {
       this.tab = id;
       this.paint();
       document.getElementById("context-tab-" + id)?.focus();
-      if (id === "spec" && (!this.spec || this.specError)) await this.loadSpec();
+      if (id === "spec") await this.loadSpec();
     },
     async loadSpec() {
-      const token = this.pageToken;
+      clearTimeout(this.specTimer);
+      const token = this.pageToken, request = this.specRequest = {};
       try {
         const spec = await api(`/api/projects/${encodeURIComponent(this.p)}/context/spec`);
-        if (current !== this || this.pageToken !== token) return;
+        if (current !== this || this.pageToken !== token || this.specRequest !== request) return;
         this.spec = spec;
         this.specError = false;
       } catch {
-        if (current !== this || this.pageToken !== token) return;
+        if (current !== this || this.pageToken !== token || this.specRequest !== request) return;
         this.specError = true;
       }
       this.paint();
+      if (this.spec?.running && this.tab === "spec") this.specTimer = pollWhenVisible(() => {
+        if (current === this && this.pageToken === token && this.tab === "spec") this.loadSpec();
+      }, 3000);
     },
     async refresh() {
       clearTimeout(this.timer); const p = this.p, token = this.pageToken;
@@ -118,6 +133,8 @@ export const context = {
         }
       } catch (e) { if (current !== this || this.pageToken !== token) return; this.fetchError = e.message; }
       this.paint();
+      if (this.tab === "spec" && this.data?.standing_spec) await this.loadSpec();
+      if (current !== this || this.pageToken !== token) return;
       if (this.status?.running || this.proposals.some((p) => p.status === "applying")) this.timer = pollWhenVisible(() => { if (current === this && this.pageToken === token) this.refresh(); }, 3000);
     },
     async act(action, id, enabled, button) {
@@ -133,7 +150,13 @@ export const context = {
         this.editor = { id, content }; this.paint(); document.getElementById("context-edit")?.focus(); return;
       }
       if (action === "cancel-edit") { this.editor = null; this.paint(); return; }
-      if (action === "build-spec" && !(await confirmAction({ action: this.data.standing_spec.built || this.data.standing_spec.failed ? "Rebuild" : "Build the first spec", message: "Replace all standing spec areas with the active requirements from landed tasks? Feature design notes stay unchanged." }, button))) return;
+      if (action === "build-spec") {
+        const rebuild = hasSpec(this.spec);
+        if (!(await confirmAction({ action: rebuild ? "Rebuild" : "Build the first spec", message: rebuild
+          ? "Clean the saved spec lines in the background? You can undo changes until a task updates the spec."
+          : "Build the first spec from behaviour recorded by landed tasks?" }, button))) return;
+      }
+      if (action === "undo-spec" && !(await confirmAction({ action: "Undo Rebuild", message: "Restore the spec lines saved just before the last Rebuild changed them?" }, button))) return;
       if (action === "delete-note" && !(await confirmAction({ action: "Delete note", message: `This permanently deletes ${id}, which cannot be undone.` }, button))) return;
       const budget = action === "save-rule-budget" ? Object.fromEntries(["shared", "project"].map(key => [key, document.getElementById("rule-budget-" + key).valueAsNumber])) : null;
       const token = this.pageToken, tab = this.tab;
@@ -147,6 +170,9 @@ export const context = {
           this.notice = "Rule budgets saved.";
         } else if (action === "build-spec") {
           await api(`/api/projects/${p}/context/spec`, { method: "POST", action: feedback, body: {} });
+        } else if (action === "undo-spec") {
+          await api(`/api/projects/${p}/context/spec/undo`, { method: "POST", action: feedback, body: {} });
+          this.notice = "The earlier spec is restored.";
         } else if (action === "save-edit") {
           const { id, content } = this.editor;
           await api(id === "managed" ? `/api/projects/${p}` : id === "whole" ? `/api/projects/${p}/context/rules-file` : id === "shared" ? `/api/projects/${p}/context/shared-rules-file` : `/api/projects/${p}/context/agents/${encodeURIComponent(id.slice(6))}`, { method: "PUT", action: feedback, body: id === "managed" ? { rules: content } : { content } });
@@ -180,10 +206,6 @@ export const context = {
         }
       } catch (e) { this.error = e.message; }
       if (current !== this || this.pageToken !== token) return;
-      if (action === "build-spec") {
-        await this.loadSpec();
-        if (current !== this || this.pageToken !== token) return;
-      }
       this.busy = null; await this.refresh();
       if (hadFocus && current === this && this.pageToken === token && this.tab === tab && document.activeElement === document.body) {
         (button.isConnected && !button.disabled ? button : document.getElementById("context-tab-" + tab))?.focus();
@@ -192,14 +214,23 @@ export const context = {
     specCard() {
       if (this.specError) return '<section class="card"><p class="inline-error" role="alert">Couldn’t load requirements. Select Spec to try again.</p></section>';
       if (!this.spec) return '<section class="card"><p class="empty" role="status">Loading requirements…</p></section>';
-      const { built, count, areas, failed } = this.spec;
+      const { built, count, areas, failed, running, rebuild, undo } = this.spec;
+      const existing = hasSpec(this.spec);
       return `<section class="card"><div class="sec-head"><h2>Standing spec</h2></div>
-        ${failed ? '<p class="inline-error" role="alert">Foreman couldn’t build the spec. Check that the project records are readable and try again.</p>' : ""}
+        ${running ? '<p class="hint" role="status">Foreman is working on the spec in the background.</p>' : ""}
+        ${failed && !running ? '<p class="inline-error" role="alert">The last spec build failed. Any saved lines are still available. Try again when the worker and planning agent are available.</p>' : ""}
         ${built ? `<p>Built from ${esc(count)} landed ${count === 1 ? "task" : "tasks"} on ${esc(new Date(built).toLocaleDateString())}</p>` : ""}
+        ${rebuild ? `<p>Last Rebuild kept ${esc(rebuild.kept)}, rewrote ${esc(rebuild.rewritten)}, merged ${esc(rebuild.merged)} and dropped ${esc(rebuild.dropped)}.</p>
+          ${rebuild.drops.length ? `<details class="adv" id="spec-dropped"><summary>Dropped lines (${rebuild.drops.length})</summary>
+            <ul class="rows flat">${rebuild.drops.map(({ text, reason, tasks }) => `<li><span class="source-text">${esc(text)}</span><p class="sub">${esc(reason)} ${specSources(tasks)}</p></li>`).join("")}</ul></details>` : ""}` : ""}
         ${areas.length ? `<label>Filter areas and requirements <input id="spec-filter" type="search" value="${esc(this.specFilter)}"></label>
-          <ul class="rows flat" id="spec-areas">${specRows(areas, this.specFilter)}</ul>` : '<p class="empty">No requirements yet. Build the spec after tasks with requirements land.</p>'}
-        <p class="hint">Build from active requirements in landed tasks. Planners can search the saved requirements without adding them to prompts.</p>
-        <button class="quiet" data-context-action="build-spec" ${this.busy ? "disabled" : ""}>${this.busy === "build-spec" ? "Building…" : built || failed ? "Rebuild" : "Build the first spec"}</button></section>`;
+          <ul class="rows flat" id="spec-areas">${specRows(areas, this.specFilter)}</ul>` : existing
+          ? '<p class="empty">No requirements remain. New behaviour will appear here when tasks land.</p>'
+          : '<p class="empty">No requirements to show. Build the spec after tasks with behaviour changes land.</p>'}
+        <p class="hint">${existing ? "Rebuild checks the saved lines for unclear, duplicate or outdated requirements." : "Build the first spec from landed tasks."}</p>
+        <button class="quiet" data-context-action="build-spec" ${this.busy || running ? "disabled" : ""}>${existing ? "Rebuild" : "Build the first spec"}</button>
+        ${undo ? `<button class="quiet" data-context-action="undo-spec" aria-describedby="spec-undo-hint" ${this.busy || running ? "disabled" : ""}>Undo</button>
+          <p class="hint" id="spec-undo-hint">Undo is available until a task changes this spec.</p>` : ""}</section>`;
     },
     closeChange(id) {
       const details = document.getElementById("proposal-diff-" + id);
