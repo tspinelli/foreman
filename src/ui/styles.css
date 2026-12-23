@@ -1240,7 +1240,8 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .machine-chart svg { height: 9rem; touch-action: pan-y; cursor: crosshair; }
 .machine-chart .row-actions { justify-content: flex-start; gap: var(--s2) var(--s4); }
 .machine-chart button { flex: none; min-height: 44px; }
-.machine-chart [data-reading] { overflow-wrap: anywhere; }
+.machine-chart [data-reading], .machine-incident { min-width: 0; overflow-wrap: anywhere; }
+.machine-incident .rows li { grid-template-columns: minmax(0, 1fr); }
 .machine-time { display: flex; justify-content: space-between; }
 .machine-failed { color: var(--bad-ink); }
 

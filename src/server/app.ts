@@ -14,6 +14,7 @@ import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
 import { Environment, problems, repair } from '../worker/environment.ts';
+import { machineIncidentMonitor } from '../worker/machine-incidents.ts';
 import { machineLive, machineMeasurements, machinePage } from './machine-page.ts';
 import { batteryNotice } from '../worker/power-watch.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
@@ -372,6 +373,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/machine/restart-helper' && method === 'POST') {
+      return send(res, await machineIncidents.restart(await body(req)));
+    }
     if (path === '/api/machine/repair' && method === 'POST') {
       await repair(store, (await body(req)).id);
       return send(res, { ok: true });
@@ -385,7 +389,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (path === '/api/machine/page' && method === 'GET') {
       const mode = url.searchParams.get('refresh');
-      const measurements = machineMeasurements();
+      const measurements = machineMeasurements().then(reading => ({ ...reading, incidents: machineIncidents.view() }));
       if (mode === 'live') return send(res, { ...await machineLive(store), ...await measurements });
       const [page, reading, warnings] = await Promise.all([machinePage(store, mode !== 'panels'), measurements, alerts.view()]);
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({
@@ -1229,6 +1233,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.', fix: expected ? error.fix : undefined }, expected ? error.status : 500);
     });
   });
+  const machineIncidents = machineIncidentMonitor(store);
+  server.on('listening', machineIncidents.start);
+  server.on('close', machineIncidents.stop);
   const proxy = new ProxyListener(store, server, options);
   server.on('listening', () => { void proxy.refresh(); });
   if (modelResearchEnabled) {

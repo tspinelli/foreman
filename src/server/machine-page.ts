@@ -7,14 +7,11 @@ import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts
 import { providerLevels } from '../worker/provider-levels.ts';
 import { sleptToday } from '../worker/power-watch.ts';
 import { tidyReport } from '../worker/size-tidy.ts';
-import { cpuBusy, readMachine } from '../worker/machine.ts';
-import { runnableThreadLeader } from '../worker/machine-processes.ts';
+import { readMachine } from '../worker/machine.ts';
 
-export async function machineMeasurements(threadLeader = runnableThreadLeader) {
+export async function machineMeasurements() {
   const reading = await readMachine();
-  const runnable_threads = reading.cpuPercent !== undefined && !cpuBusy(reading) && reading.load[0] > reading.cores * 2
-    ? await threadLeader() : undefined;
-  return { cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, runnable_threads };
+  return { cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess };
 }
 
 function currentJobs(store: ForemanStore) {

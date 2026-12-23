@@ -1,39 +1,250 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { canRestart, capture, detectIncidents, machineIncidentMonitor, stopHelper, watchRegistrations } from '../src/worker/machine-incidents.ts';
 import { Alerts } from '../src/server/alerts.ts';
 import { foldMachineReadings } from '../src/worker/machine-readings.ts';
 import { historySummary } from '../src/server/machine-page.ts';
 import { bindChart, chart, machine, renderMachine } from '../src/ui/page-machine.js';
 import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
-import { setMachineReader } from '../src/worker/machine.ts';
 import { fixture } from './server-fixture.ts';
 
-test('Machine identifies the runnable-thread leader only during high load with measured low CPU', async t => {
-  const { machineMeasurements } = await import('../src/server/machine-page.ts');
-  const { mostRunnableThreads } = await import('../src/worker/machine-processes.ts');
-  let cpuPercent: number | undefined = 35, load = 350, calls = 0;
-  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0], cpuPercent }));
-  t.after(() => setMachineReader());
-  const sample = async () => {
-    calls++;
-    return mostRunnableThreads([
-      'USER      PID TTY      %CPU STAT PRI     STIME     UTIME COMMAND',
-      'owner     123 ??        0.0 S    31T   0:00.00   0:00.01 /System/QuickLookUIService',
-      '                        0.0 R    31T   0:00.00   0:00.01',
-      '                        0.0 R    31T   0:00.00   0:00.01',
-      'owner     456 ??       80.0 R    31T   0:00.00   0:00.01 /Applications/Other',
-      '                        0.0 S    31T   0:00.00   0:00.01',
-    ].join('\n'));
+const minute = 60_000;
+const bootAge = 11 * 24 * 60 * minute;
+const quickLook = { pid: 123, parent: 1, uid: 501, start: 0, cpu: 0, bytes: 0, name: 'QuickLookUIService',
+  executable: '/System/Library/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService' };
+const fsevents = { ...quickLook, name: 'fseventsd', uid: 0,
+  executable: '/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd' };
+
+function sampleFor(minutes: number, row: typeof quickLook, threads: number, age = bootAge) {
+  let result = detectIncidents(new Map(), [], new Map(), 0, age, 501);
+  for (let i = 0; i <= minutes; i++) {
+    result = detectIncidents(result.next, [row], new Map([[row.pid, threads]]), i * minute, age + i * minute, 501);
+  }
+  return result.incidents;
+}
+
+test('Machine identifies the runnable-thread leader only during high load with measured low CPU', () => {
+  // The former load-based hint has been replaced by the sustained-thread card.
+  assert.equal(sampleFor(9, quickLook, 511).length, 0);
+  assert.deepEqual(sampleFor(10, quickLook, 511)[0].reasons, ['threads']);
+  const html = renderMachine({ now: 0, reading: undefined, history: { points: [], waiting: [], changes: [] }, incidents: [{
+    name: quickLook.name, description: 'Shows file previews', cpu: 0, bytes: 0,
+    uptimeMs: bootAge, reasons: ['threads'], threads: 511, details: undefined, restart: { pid: quickLook.pid, start: quickLook.start },
+  }] });
+  const cards = html.match(/<section class="card stack machine-incident">[\s\S]*?<\/section>/g);
+  assert.ok(cards, 'Machine should show a sustained-thread incident card');
+  assert.equal(cards.length, 1);
+  const [card] = cards;
+  assert.match(card, /<h2>QuickLookUIService<\/h2>/);
+  assert.match(card, /Shows file previews\. It has held 511 threads for at least 10 minutes\./);
+  assert.match(card, /data-helper-pid="123" data-helper-start="0">Restart<\/button>/);
+  assert.doesNotMatch(html, /has the most runnable threads/);
+  assert.equal(sampleFor(10, quickLook, 299).length, 0);
+  assert.equal(sampleFor(10, { ...quickLook, uid: 502 }, 511).length, 0);
+});
+
+test('Machine reports sustained Apple helper CPU or growing memory after startup', () => {
+  assert.equal(sampleFor(50, { ...fsevents, cpu: 100 }, 0).length, 0);
+  assert.deepEqual(sampleFor(60, { ...fsevents, cpu: 100 }, 0)[0].reasons, ['cpu']);
+  const unversioned = fsevents.executable.replaceAll('/Versions/A', '');
+  assert.deepEqual(sampleFor(60, { ...fsevents, executable: unversioned, cpu: 100 }, 0)[0].reasons, ['cpu']);
+  assert.equal(sampleFor(60, { ...fsevents, uid: 501, cpu: 100 }, 0).length, 0);
+  for (const name of ['cfprefsd', 'distnoted', 'notifyd']) {
+    const helper = { ...quickLook, name, executable: `/usr/sbin/${name}`, cpu: 100 };
+    assert.deepEqual(sampleFor(60, helper, 0)[0].reasons, ['cpu']);
+  }
+  assert.equal(sampleFor(60, { ...quickLook, name: 'notifyd', executable: '/usr/sbin/other/notifyd', cpu: 100 }, 0).length, 0);
+  assert.equal(sampleFor(60, { ...fsevents, cpu: 100 }, 0, 0).length, 0);
+  assert.equal(sampleFor(60, { ...fsevents, bytes: 1.2e9 }, 0).length, 0);
+  let result = detectIncidents(new Map(), [], new Map(), 0, bootAge, 501);
+  for (let i = 0; i <= 60; i++) {
+    result = detectIncidents(result.next, [{ ...fsevents, bytes: 1.2e9 + i * 1e6 }], new Map(), i * minute, bootAge, 501);
+  }
+  assert.deepEqual(result.incidents[0].reasons, ['memory']);
+  result = detectIncidents(new Map(), [], new Map(), 0, bootAge, 501);
+  for (let i = 0; i <= 60; i++) {
+    result = detectIncidents(result.next, [{ ...fsevents, bytes: i === 0 ? 1.2e9 : 1.3e9 }], new Map(), i * minute, bootAge, 501);
+  }
+  assert.equal(result.incidents.length, 0);
+  assert.equal(sampleFor(60, { ...fsevents, name: 'WindowServer', cpu: 100 }, 0).length, 0);
+});
+
+test('Machine withholds Restart for other programs and refuses a reused PID', async () => {
+  const other = { ...quickLook, name: 'Other', executable: '/Applications/Other' };
+  assert.equal(canRestart(other, 501), false);
+  const html = renderMachine({ now: 0, reading: undefined, history: { points: [], waiting: [], changes: [] }, incidents: [{
+    name: other.name, cpu: 0, bytes: 0, uptimeMs: bootAge, reasons: ['threads'], threads: 511,
+    description: undefined, restart: undefined, details: undefined,
+  }] });
+  assert.match(html, /Try quitting and reopening this program/);
+  assert.doesNotMatch(html, /data-helper-pid/);
+  const expected = { ...quickLook, uid: process.getuid!() };
+  const signals: string[] = [];
+  await assert.rejects(stopHelper(expected, async () => ({ ...other, uid: expected.uid }), (_, signal) => {
+    signals.push(String(signal));
+    return true;
+  }), /helper has changed or stopped/);
+  assert.equal(signals.length, 0);
+  const waits: number[] = [];
+  const signal: typeof process.kill = (_, value) => { signals.push(String(value)); return true; };
+  const wait = async (ms?: number) => { waits.push(ms ?? 0); };
+  const result = await stopHelper(expected, async () => expected, signal, wait);
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(waits, [5000, 250]);
+  assert.equal(result.stopped, false);
+  signals.length = 0;
+  let reads = 0;
+  const newer = { ...expected, start: expected.start + 1000 };
+  assert.equal((await stopHelper(expected, async () => reads++ === 0 ? expected : newer, signal, wait)).stopped, true);
+  assert.deepEqual(signals, ['SIGTERM']);
+});
+
+function incidentHarness(initial: typeof quickLook) {
+  let at = 0;
+  let row = initial;
+  let psFails = false;
+  let threads: number | undefined = 511;
+  let samples = 0, restarts = 0, captures = 0;
+  const monitor = machineIncidentMonitor({} as Parameters<typeof machineIncidentMonitor>[0], {
+    now: () => at, uptime: () => bootAge / 1000, owner: 501,
+    machineProcesses: async () => {
+      if (psFails) throw new Error('ps unavailable');
+      return { rows: [row], cpuTop: undefined, memoryTop: undefined, services: [] };
+    },
+    threadCounts: async () => {
+      samples++;
+      if (threads === undefined) throw new Error('top unavailable');
+      return new Map([[row.pid, threads]]);
+    },
+    stopHelper: async () => { restarts++; return { stopped: false, message: 'Still listed.' }; },
+    capture: async (_, incident, rows) => {
+      captures++;
+      incident.details = { cpu: incident.process.cpu, bytes: incident.process.bytes, uptimeMs: bootAge,
+        watches: watchRegistrations('fsevent_add_client: pid 123 /private/example', rows) };
+    },
+  });
+  return { monitor, samples: () => samples, restarts: () => restarts, captures: () => captures,
+    async read(minuteNumber: number, count: number | null = 511, fail = false, process = initial) {
+      at = minuteNumber * minute;
+      threads = count ?? undefined;
+      psFails = fail;
+      row = process;
+      await monitor.sample();
+    },
+    async warm(minutes: number) {
+      for (let i = 0; i <= minutes; i++) await this.read(i);
+    },
   };
-  assert.deepEqual((await machineMeasurements(sample)).runnable_threads, { name: 'QuickLookUIService', count: 2 });
-  cpuPercent = 97;
-  assert.equal((await machineMeasurements(sample)).runnable_threads, undefined);
-  cpuPercent = undefined;
-  assert.equal((await machineMeasurements(sample)).runnable_threads, undefined);
-  cpuPercent = 35;
-  load = 15;
-  assert.equal((await machineMeasurements(sample)).runnable_threads, undefined);
-  assert.equal(calls, 1);
+}
+
+test('Machine samples thread counts no more than once a minute and never restarts automatically', async () => {
+  const h = incidentHarness(quickLook);
+  await h.warm(10);
+  await h.read(10);
+  await h.read(10.5);
+  assert.equal(h.samples(), 11);
+  assert.deepEqual(h.monitor.view()[0].restart, { pid: 123, start: 0 });
+  assert.equal(h.restarts(), 0);
+  await assert.rejects(h.monitor.restart({ pid: 123, start: 0 }), /Confirm Restart/);
+  await assert.rejects(h.monitor.restart({ pid: 123, start: 1, confirmed: true }), /changed or stopped/);
+  assert.equal(h.restarts(), 0);
+  const restart = h.monitor.restart({ pid: 123, start: 0, confirmed: true });
+  await assert.rejects(h.monitor.restart({ pid: 123, start: 0, confirmed: true }), { status: 409, message: /already in progress/ });
+  assert.equal((await restart).message, 'Still listed.');
+  assert.equal(h.restarts(), 1);
+  assert.equal(h.monitor.view().length, 1);
+});
+
+test('Machine clears a thread card on recovery and keeps it through unavailable readings', async () => {
+  const h = incidentHarness(quickLook);
+  await h.warm(10);
+  await h.read(11, 511, true);
+  assert.equal(h.monitor.view().length, 1);
+  await h.read(12, 511);
+  await h.read(13, null);
+  await h.read(14, null);
+  assert.equal(h.monitor.view()[0].threads, 511);
+  await h.read(15, 299);
+  assert.deepEqual(h.monitor.view(), []);
+  assert.equal(h.restarts(), 0);
+  assert.equal(h.captures(), 0);
+});
+
+test('Machine captures system file-watch details once and shows Mac restart advice only for the system helper', async () => {
+  const h = incidentHarness({ ...fsevents, cpu: 100, bytes: 1.2e9 });
+  await h.warm(60);
+  const first = h.monitor.view()[0];
+  assert.equal(first.systemFileWatcher, true);
+  assert.equal(first.restart, undefined);
+  assert.deepEqual(first.details?.watches, [['fseventsd', 1]]);
+  assert.equal(h.captures(), 1);
+  await h.read(61, 511, true);
+  await h.read(62);
+  assert.equal(h.captures(), 1);
+  assert.deepEqual(h.monitor.view()[0].details, first.details);
+  const render = (incidents: ReturnType<typeof h.monitor.view>) => renderMachine({
+    now: 0, reading: undefined, history: { points: [], waiting: [], changes: [] }, incidents,
+  });
+  const html = render(h.monitor.view());
+  assert.match(html, /File changes may be noticed late and tests may fail at random\. Restart the Mac/);
+  assert.match(html, /<summary>Details<\/summary>[\s\S]*fseventsd \(1\)/);
+  assert.doesNotMatch(html, /data-helper-pid|private\/example/);
+  const impostor = incidentHarness({ ...fsevents, uid: 501, executable: '/Applications/fseventsd', cpu: 100 });
+  await impostor.warm(10);
+  assert.equal(impostor.captures(), 0);
+  assert.equal(impostor.monitor.view()[0].systemFileWatcher, undefined);
+  assert.match(render(impostor.monitor.view()), /Try quitting and reopening this program/);
+  assert.doesNotMatch(render(impostor.monitor.view()), /Restart the Mac|data-helper-pid/);
+});
+
+test('Machine saves the first fseventsd reading and recent file-watch counts once per incident', async t => {
+  const { store } = await fixture(t, undefined, { inMemory: true, sample: false });
+  const runLog = t.mock.fn(async (_file: string, _args: string[], _options: { timeout: number }) => ({
+    stdout: [
+      'fsevent_add_client: pid 456 /private/first',
+      'fsevent_add_client: pid=456 /private/second',
+      'fsevent_add_client: pid:789 /private/third',
+      'fsevent_add_client: pid 999 /private/fourth',
+      'fsevent_remove_client: pid 789 /private/third',
+    ].join('\n'),
+  }));
+  let at = bootAge;
+  let row = { ...fsevents, start: bootAge - 60 * minute, cpu: 100, bytes: 1.2e9 };
+  let saved: Promise<void> | undefined;
+  const monitor = machineIncidentMonitor(store, {
+    now: () => at, uptime: () => at / 1000, owner: 501,
+    threadCounts: async () => new Map(),
+    machineProcesses: async () => ({
+      rows: [row, { ...quickLook, pid: 456, name: 'Editor', executable: '/Applications/Editor' },
+        { ...quickLook, pid: 789, name: 'Finder', executable: '/System/Library/CoreServices/Finder' }],
+      cpuTop: undefined, memoryTop: undefined, services: [],
+    }),
+    capture: (store, incident, rows, at) => { saved = capture(store, incident, rows, at, runLog); return saved; },
+  });
+  for (; at < bootAge + 60 * minute; at += minute) await monitor.sample();
+  assert.deepEqual(monitor.view(), []);
+  assert.equal(runLog.mock.callCount(), 0);
+
+  await monitor.sample();
+  assert.ok(saved, 'The first fseventsd card should trigger a snapshot');
+  await saved;
+  assert.equal(runLog.mock.callCount(), 1);
+  const [file, args, options] = runLog.mock.calls[0].arguments;
+  assert.equal(file, '/usr/bin/log');
+  assert.deepEqual(args, ['show', '--last', '5m', '--style', 'compact', '--info', '--predicate',
+    'process == "fseventsd" AND eventMessage CONTAINS "fsevent_add_client"']);
+  assert.equal(options.timeout, 5000);
+
+  const recordedAt = at;
+  const details = { cpu: 100, bytes: 1.2e9, uptimeMs: 120 * minute,
+    watches: [['Editor', 2], ['Finder', 1], ['Unknown program', 1]] };
+  at += minute;
+  row = { ...row, cpu: 95, bytes: 1.3e9 };
+  await monitor.sample();
+  assert.equal(runLog.mock.callCount(), 1);
+  assert.deepEqual(monitor.view()[0].details, details);
+  assert.deepEqual(JSON.parse(await readFile(await store.path('fseventsd-incident.json'), 'utf8')), { at: recordedAt, ...details });
 });
 
 test('Machine cache-size warning displays measured MB and KB', async () => {
@@ -52,7 +263,8 @@ test('Machine cache-size warning displays measured MB and KB', async () => {
 
 test('Machine renders a plain runnable-thread hint', () => {
   const html = renderMachine({
-    now: 0, cpu_percent: 80.7, load_one: 22.4, runnable_threads: { name: 'node', count: 6 },
+    now: 0, cpu_percent: 80.7, load_one: 22.4, incidents: [{ name: 'node', reasons: ['threads'], threads: 305, uptimeMs: 2 * 60 * minute,
+      description: undefined, cpu: 0, bytes: 0, details: undefined, restart: undefined }],
     reading: { at: 0, logicalCores: 10, totalMemoryBytes: 32e9,
       cores: { jobs: 0.1, server: 1, other: 7.8, total: 8.9 },
       memory: { jobs: 0, server: 0.1e9, other: 30e9, total: 30.1e9 },
@@ -61,7 +273,8 @@ test('Machine renders a plain runnable-thread hint', () => {
   });
   const nowPanel = html.split('<h2>Now ')[1].split('</section>')[0];
   assert.ok(nowPanel.includes('CPU in use over the last minute: 80.7%. One-minute load average: 22.4.'));
-  assert.match(nowPanel, /<p class="hint">[^<]*node has the most runnable threads \(6\)\. Try quitting it if you do not need it\.<\/p>/);
+  assert.match(html, /<section class="card stack machine-incident"><h2>node<\/h2>[\s\S]*305 threads[\s\S]*Try quitting and reopening this program/);
+  assert.doesNotMatch(nowPanel, /305 threads/);
 });
 
 test('Machine replays the phone screenshot while minute CPU is still measuring', () => {
@@ -87,7 +300,8 @@ test('Machine renders Mac readings, jobs and history', () => {
   const html = renderMachine({
     now, task_titles: { 'guide-0001': 'First task', 'guide-0002': 'Next task' },
     reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60,
-    runnable_threads: { name: 'QuickLookUIService', count: 511 },
+    incidents: [{ name: 'QuickLookUIService', reasons: ['threads'], threads: 511, uptimeMs: bootAge,
+      description: undefined, cpu: 0, bytes: 0, details: undefined, restart: undefined }],
     reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
     alerts: [{ id: "machine-reading", title: "Machine readings unavailable", value: "No reading yet", firing: true }],
     cache: { bytes: 46500000, files: 600000, processes: [{ name: 'fseventsd', cpu: 95, bytes: 3 * 1024 ** 3 }], warning: 'The cache needs attention.' },
@@ -116,7 +330,7 @@ test('Machine renders Mac readings, jobs and history', () => {
   assert.ok(waiting.includes('<ul class="rows flat machine-rows machine-queue">'));
   assert.match(waiting, /<div class="row-actions"><span class="hint">At the front<\/span><\/div>/);
   assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
-  for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use over the last minute: 10%', 'QuickLookUIService has the most runnable threads (511). Try quitting it if you do not need it.', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
+  for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use over the last minute: 10%', 'It has held 511 threads for at least 10 minutes.', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
     'Allowed share', 'Everything else', 'data-reading', '40%', 'All task slots were in use',
     'Field Guide', 'Test files at once', '<p class="hint" role="status">The cache needs attention.</p>', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);

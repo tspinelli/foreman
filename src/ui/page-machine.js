@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirm-dialog.js";
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { api, esc, friendlyTime, md } from "./view-helpers.js";
 
@@ -295,6 +296,30 @@ function warningsPanel(alerts, now, showGuide = true) {
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
+const incidentUptime = ms => ms >= 86400000 ? number(ms / 86400000) + " days" : duration(ms);
+
+function incidentCard(incident) {
+  const { name, description, reasons, restart, details } = incident;
+  const signs = reasons.map(reason => {
+    if (reason === "threads") return `It has held ${number(incident.threads)} threads for at least 10 minutes.`;
+    if (reason === "cpu") return `It has used at least 80% of one core for an hour. It is now using ${number(incident.cpu)}%.`;
+    return `It is using ${number(incident.bytes / 1e9)} GB of memory and has grown over the past hour.`;
+  }).join(" ");
+  const advice = incident.systemFileWatcher === true
+    ? "File changes may be noticed late and tests may fail at random. Restart the Mac to fix this. Foreman picks up its work afterwards."
+    : restart ? "Restart this helper to clear the problem. macOS will open it again when needed."
+      : "Try quitting and reopening this program.";
+  return `<section class="card stack machine-incident"><h2>${esc(name)}</h2><p>${description ? esc(description) + ". " : ""}${signs} It has been running for ${incidentUptime(incident.uptimeMs)}.</p>
+    <p class="hint">${advice}</p>
+    ${restart ? `<button type="button" class="quiet" data-helper-pid="${esc(restart.pid)}" data-helper-start="${esc(restart.start)}">Restart</button>` : ""}
+    ${details ? `<details class="adv"><summary>Details</summary>
+      <p class="hint">When first detected, it was using ${number(details.cpu)}% of one core and ${memory(details.bytes)} of memory after running for ${incidentUptime(details.uptimeMs)}.</p>
+      ${details.watches?.length ? `<p>Recent file-watch registrations</p><ul class="rows">${details.watches.map(([program, count]) =>
+        `<li>${esc(program)} (${number(count)})</li>`).join("")}</ul>`
+        : empty(details.watches ? "No recent file-watch registrations were found." : "The Mac’s log did not provide file-watch registrations.")}
+    </details>` : ""}</section>`;
+}
+
 function waitingPanel(waiting, taskLink, projectName) {
   const tasks = new Map();
   for (const job of waiting) {
@@ -338,9 +363,9 @@ function waitingPanel(waiting, taskLink, projectName) {
  * environment?: ReturnType<typeof import("../worker/environment.ts").problems>,
  * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").tidyReport>>,
  * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object,
- * runnable_threads?: {name: string, count: number}, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
+ * incidents?: ReturnType<ReturnType<typeof import("../worker/machine-incidents.ts").machineIncidentMonitor>["view"]>, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
 export function renderMachine({ environment = [], now, reading, running = [],
-  waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, runnable_threads, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
+  waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, incidents = [], cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
   cores_share_while_active, file_sizes, task_titles = {} }, chartState = {}) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
@@ -369,9 +394,9 @@ export function renderMachine({ environment = [], now, reading, running = [],
     `${row.id ? `<a href="/t/${encodeURIComponent(row.id)}">${esc(row.id)}</a> ` : ""}<div class="prose">${md(row.message)}</div> ${row.action ? `<button class="quiet" data-repair="${esc(row.id)}" data-agent="${esc(row.agent)}">${esc(row.action)}</button>` : ""}`).join(" ")}</div>` : ""}
     ${node_warning ? `<section class="card notice tone-wait" role="status"><p>${esc(node_warning)}</p><button type="button" data-self-update="restart">Restart</button></section>` : ""}
     ${card('Now <span class="machine-live" aria-hidden="true"></span>', `<p>${mac}</p>` + nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
-    (runnable_threads ? `<p class="hint">The load average is high while CPU use is below the level that pauses work. ${esc(runnable_threads.name)} has the most runnable threads (${number(runnable_threads.count)}). Try quitting it if you do not need it.</p>` : "") +
     (cores_share_while_active === undefined ? "" : activeCpuControl(cores_share_while_active, reading)) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
+    ${incidents.map(incidentCard).join("")}
     ${node_restarts.length ? `<details class="adv"><summary>Node restart history</summary>${restarts(node_restarts.slice(0, 10))}
       ${node_restarts.length > 10 ? `<details class="adv"><summary>Show older</summary>${restarts(node_restarts.slice(10))}</details>` : ""}</details>` : ""}
     ${card("Running", list(running, job => {
@@ -436,7 +461,7 @@ export const machine = {
         else if (panels) data = { ...update, history: data.history };
         // JSON omits optional readings and notices once they clear.
         else data = { ...data, scheduler_notice: undefined, reading_error: undefined, reading: undefined,
-          top_process: undefined, runnable_threads: undefined, cpu_percent: undefined, load_one: undefined, ...update };
+          top_process: undefined, cpu_percent: undefined, load_one: undefined, ...update };
         if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement) && !document.activeElement.matches("[data-upgrade-test]")) return;
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
         this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data, chartState), undefined, true);
@@ -480,16 +505,25 @@ export const machine = {
     content.addEventListener("click", async event => {
       const upgrade = event.target.closest("[data-upgrade-test]");
       if (upgrade) { await testUpgrade(upgrade); panelsChanged = true; return; }
-      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache], [data-tidy-file]");
+      const button = event.target.closest("[data-machine-front], [data-alert-action], [data-repair], [data-clear-base-cache], [data-tidy-file], [data-helper-pid]");
       if (!button) return;
       if (moved) { feedback.textContent = "Wait for the current Machine action to finish."; return; }
       moved = true;
-      button.disabled = true;
-      delete feedback.dataset.refreshError;
-      const requestAction = { control: button, managed: true };
       try {
+        if (button.dataset.helperPid && !(await confirmAction({
+          action: "Restart QuickLookUIService",
+          message: "Open file previews may close. macOS will open the helper again when needed.",
+        }, button))) return;
+        button.disabled = true;
+        delete feedback.dataset.refreshError;
+        const requestAction = { control: button, managed: true };
         const action = button.dataset.alertAction;
-        if (button.dataset.tidyFile) {
+        if (button.dataset.helperPid) {
+          feedback.textContent = "Stopping the file preview helper…";
+          const result = await api("/api/machine/restart-helper", { method: "POST", action: requestAction,
+            body: { pid: Number(button.dataset.helperPid), start: Number(button.dataset.helperStart), confirmed: true } });
+          feedback.textContent = result.message;
+        } else if (button.dataset.tidyFile) {
           feedback.textContent = "Queuing a tidy task…";
           const { task } = await api("/api/machine/tidy", { method: "POST", action: requestAction, body: { file: button.dataset.tidyFile } });
           feedback.innerHTML = `Tidy task <a href="/t/${esc(task.id)}">${esc(task.id)}</a> is on the board.`;
@@ -516,8 +550,8 @@ export const machine = {
         feedback.textContent = error.message;
       } finally {
         moved = false;
+        if (button.disabled && root.isConnected) { feedback.tabIndex = -1; feedback.focus({ preventScroll: true }); }
         button.disabled = false;
-        if (root.isConnected) { feedback.tabIndex = -1; feedback.focus({ preventScroll: true }); }
         panelsChanged = true;
         void refresh();
       }
