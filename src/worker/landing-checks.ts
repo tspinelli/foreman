@@ -1,3 +1,4 @@
+import { checkLifetime } from './build-queue.ts';
 import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -25,30 +26,49 @@ interface LandingCheckHost {
   confirmProblems: Bound<typeof confirmProblems>;
 }
 
-export async function landingChecks(host: LandingCheckHost, ctx: Context, project: Project, cwd: string, base: string, origin: CheckOrigin, newFiles?: string[], { candidate, strict, testBase }: { candidate?: Task; strict?: boolean; testBase?: string } = {}): Promise<Check[]> {
+export async function landingChecks(host: LandingCheckHost, ctx: Context, project: Project, cwd: string, base: string, origin: CheckOrigin, newFiles?: string[], { candidate, strict, testBase, fetched, sources }: { candidate?: Task; strict?: boolean; testBase?: string; fetched?: string; sources?: string[] } = {}): Promise<Check[]> {
   const results: Check[] = [];
   const commands = new Set<string>();
   const task = candidate ?? await host.task(ctx);
   const files = await changedFilesFrom(task, task.base!, project.subdir, ctx.controller.signal);
   const runs = await host.store.readRuns(ctx.id);
-  for (const gate of requiredGates(project, strict ? { ...task, lane: undefined } : task, strict ? files : newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && (g.key !== 'build' || Boolean(task.feature_work)))) {
+  const gates = requiredGates(project, strict ? { ...task, lane: undefined } : task, strict ? files : newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && (g.key !== 'build' || Boolean(task.feature_work)));
+  for (const gate of gates) {
+    using check = checkLifetime();
+    await check.run(() => runGate(gate));
+    if (strict && results.at(-1)?.exit) break;
+  }
+  return results;
+
+  async function runGate(gate: Gate) {
     const full = gate.key === 'tests' && fullSuite(project);
     const recorded = task.gates?.some(g => g.key === gate.key);
-    if (full && !task.landing?.checks_pending && task.gates?.some(g => g.key === 'tests' && g.status === 'overridden')) continue;
-    if (!strict && !full && newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) continue;
+    if (full && !task.landing?.checks_pending && task.gates?.some(g => g.key === 'tests' && g.status === 'overridden')) return;
+    if (!strict && !full && newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) return;
     const signal = ctx.controller.signal;
     if (full && !project.gates?.tests_full_at_landing && !task.landing?.checks_pending && await passedTree(host.store, project, await cleanTree(cwd, signal), false, task.id)) {
       const previous = task.gates?.find(gate => gate.key === 'tests');
       const detail = 'Ran 0 of ' + ((previous?.tests_ran?.length ?? 0) + (previous?.tests_skipped ?? 0)) + ' test files at landing. The tests already passed on this exact code.';
       if (recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
       await host.event(ctx.id, 'gate-skipped', detail, { gate: gate.key, selected: true });
-      continue;
+      return;
     }
     const scoped = origin === 'landing-check' && !strict && newFiles !== undefined && task.landing?.checks_pending;
     const tests = full ? await planTests(host.store, project, cwd, [...new Set([...files, ...(newFiles ?? [])])], signal, true, testBase ?? task.base!) : undefined;
     let command = tests?.command ?? gateCommand(project, gate, scoped ? newFiles : files).command;
-    if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); continue; }
+    if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); return; }
     commands.add(command.trim());
+    // A task-gate pass alone never satisfies a required full landing suite.
+    const revisions = async () => JSON.stringify([task.id, task.landing_queued_at, fetched ?? task.base,
+      sources ?? await git(cwd, ['rev-parse', 'HEAD'], signal), command]);
+    const receipt = tests?.full && await revisions();
+    if (receipt && await passedTree(host.store, project, await cleanTree(cwd, signal), false, receipt)) {
+      const detail = 'The full landing suite already passed on these commits.';
+      if (recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
+      await host.event(ctx.id, 'gate-skipped', detail, { gate: gate.key, selected: true });
+      results.push({ gate: gate.key, command, exit: 0, output: detail });
+      return;
+    }
     const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;
     if (recorded && !tests) await host.gateSave(ctx, gate.key, { status: 'running', command });
     const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, narrow_tests: Boolean(tests), landing: true } : {}) };
@@ -60,7 +80,8 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', environment: undefined, load_related: undefined }
       : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work, undefined, gate.key === 'tests');
     command = tests?.command ?? command;
-    if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(host.store, project, tree, true, task.id);
+    let incomplete = result.incomplete || result.exit === 124 || (result.exit > 128 && result.exit <= 192)
+      || result.load_related?.retried === false || /^\s*No tests found/m.test(result.output);
     // Regular landings compare failures with the newer base. Feature checks use an empty baseline.
     let sorted: string | undefined, failureOutput: string | undefined, headline: string | undefined;
     let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '', stopped: string | undefined;
@@ -89,6 +110,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       const confirm = before.unusable ? !before.unusable.startsWith("The check itself couldn't run:") && tests?.node : added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length;
       if (confirm) {
         const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy, gate.key === 'tests');
+        if (rerun.unconfirmed) incomplete = true;
         output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
         if (tests?.node && flaky) {
           const failures = nodeFailures(tests, result.output, cwd);
@@ -132,6 +154,12 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
       if (unavailable) output = "The check itself couldn't run: " + output;
     }
+    // Only the landing receipt can use the final verdict after retries and baseline comparison.
+    if (tree && !incomplete && !stopped && !exit && tree === await cleanTree(cwd, signal)) {
+      if (fullSuitePassed(result)) await passedTree(host.store, project, tree, true, task.id);
+      if (receipt && tests?.full && fullSuitePassed({ exit, output }) && receipt === await revisions())
+        await passedTree(host.store, project, tree, true, receipt);
+    }
     results.push({ gate: gate.key, sorted, headline: headline ?? (failureOutput ? failureHeadline(failureOutput) : undefined), command, ...result, exit, output, environment: stopped });
     const status = exit ? 'failed' : 'passed';
     const outcome = exit ? headline ? output : firstLine(output) : gate.key === 'types' && project.gates?.types_strict ? 'Type check passed.' : knownTests || `No new problems (${known} were already there before this change).`;
@@ -139,7 +167,5 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
     if (recorded && (!tests || exit || task.gates?.find(g => g.key === gate.key)?.status === 'failed')) await host.gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
     await host.event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { ...event, status, ...(stopped && { outcome: 'environment' }) });
-    if (strict && exit) break;
   }
-  return results;
 }

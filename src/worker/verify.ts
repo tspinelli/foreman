@@ -1,3 +1,4 @@
+import { checkLifetime } from './build-queue.ts';
 import { dirname, join } from 'node:path';
 import { unlink } from 'node:fs/promises';
 import { safePath } from '../core/files.ts';
@@ -25,7 +26,7 @@ import { legacyFindingText } from './test-weakening.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { testsLimit } from './task-budget.ts';
 import { evaluateGate } from './verify-gate.ts';
-import { verifyJobs } from './verify-jobs.ts';
+import { Paused, verifyJobs } from './verify-jobs.ts';
 import { recordLaunchCheck } from './launch-check.ts';
 import { recordAndroidLaunch, type AndroidLaunchRunner } from './launch-android.ts';
 import { launchEnabled, launchGates } from './launch-gate.ts';
@@ -259,10 +260,17 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || !deferReview && g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;
       const prepare = (check: Context) => preparation ??= host.prepareTaskCopy(check.parallelParent ?? check, project, task, 'task-check');
+      using lifetimes = new DisposableStack();
+      const siblings: ReturnType<typeof checkLifetime>[] = [];
       const run = async (gate: Gate, check: Context, fail?: () => Promise<void>) => {
         if (gate.key === 'tests' && task.check_steps?.some(step => step.startsWith('Proof:')))
           await host.save(check, current => recordProofStep(current));
-        return evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail);
+        const lifetime = lifetimes.use(checkLifetime(() => {
+          // verifyJobs saves results together. A held sibling must yield so the others can finish saving.
+          if (check.parallelParent && siblings.some(other => other.started())) check.controller.abort(new Paused());
+        }));
+        siblings.push(lifetime);
+        return lifetime.run(() => evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail));
       };
       const root = task.worktree!;
       const signal = ctx.controller.signal;
@@ -320,6 +328,8 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         }
         await host.event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
+        // A paused sibling sorts after the failure that starts a repair.
+        if (failure || result === results.at(-1)) lifetimes.dispose();
         const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
         if (failure && reviewed && task.review_risk?.level === 'low') {
           const latest = reviewRounds(await host.store.readEvents(ctx.id), gate.key).at(-1);

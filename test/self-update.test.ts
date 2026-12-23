@@ -17,6 +17,7 @@ import { problems } from '../src/worker/environment.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
 import { macBusy, smokeTimeoutUnderLoad } from '../src/server/smoke-gate.ts';
 import { smokeTest } from '../src/server/smoke.ts';
+import { checkAdmission, queueBuild, runningChecks } from '../src/worker/build-queue.ts';
 import { setMachineReader } from '../src/worker/machine.ts';
 
 const run = promisify(execFile);
@@ -49,6 +50,33 @@ test('scenario: clean server update fast-forwards and requests one restart after
   await f.updater.maybeRestart();
   assert.equal(f.exits(), 1); await f.updater.maybeRestart(); assert.equal(f.exits(), 1);
 });
+test('an idle landing suite waits for the restart while Foreman checks the landed server change', async t => {
+  const f = await fixture(t);
+  const scope = f.store.root;
+  checkAdmission.set(scope, () => f.updater.holdsChecks());
+  t.after(() => { checkAdmission.delete(scope); });
+  f.updater.options.restartWork = () => runningChecks(scope);
+  const first = Promise.withResolvers<string>();
+  let suite: ReturnType<typeof queueBuild>;
+  f.updater.options.smoke = async () => {
+    suite = queueBuild('landing', AbortSignal.timeout(10000), undefined, {
+      shadow: { store: f.store, project: 'ibird-react', kind: 'test' }, kind: 'landing-check', landingTests: true,
+      checkScope: scope, onWait: (reason, _, kind) => { if (reason.includes('restart')) first.resolve(String(kind)); },
+    });
+    void suite.ready.then(release => { t.after(release); first.resolve('started'); }, first.reject);
+    await first.promise;
+  };
+  await f.change('src/server/example.ts');
+  await f.updater.check('landed');
+  assert.equal(await first.promise, 'restart');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(60000);
+  await f.updater.maybeRestart();
+  assert.equal(f.exits(), 1);
+  checkAdmission.delete(scope);
+  await (await suite!.ready)();
+});
+
 test('undismissed updates merge task receipts and dismissal starts a fresh notice', async t => {
   const f = await fixture(t);
   const tasks = await Promise.all(['First, rough title', 'Second title', 'Third title'].map(title => f.store.createTask('ibird-react', { title, request: '' })));

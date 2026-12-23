@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -30,7 +31,7 @@ interface Job extends Marker {
   tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string; rank?: SchedulerJob['rank'];
   heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean;
-  checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
+  checkId?: string; checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
 }
 interface State { holders: Job[]; pending: Job[] }
@@ -126,13 +127,27 @@ function update<T>(base: string, change: (state: State) => T, signal?: AbortSign
 // Probe process identity and command ownership outside the mutex. Only act if
 // both owner and child still match when we next hold it.
 export const checkAdmission = new Map<string, () => boolean>();
-const checksHeld = (job: Job) => job.checkScope !== undefined && checkAdmission.get(job.checkScope)?.();
+// A gate can release the machine between its first command, comparison and retries.
+const currentCheck = new AsyncLocalStorage<{ id: string; onHold?: () => void }>();
+const startedChecks = new Map<string, RunningCheck & { scope: string }>();
+export function checkLifetime(onHold?: () => void) {
+  const id = randomUUID();
+  return {
+    started: () => startedChecks.has(id),
+    run: <T>(work: () => T) => currentCheck.run({ id, onHold }, work),
+    [Symbol.dispose]() { startedChecks.delete(id); },
+  };
+}
+const checksHeld = (job: Job) => job.checkScope !== undefined && !(job.checkId && startedChecks.has(job.checkId)) && checkAdmission.get(job.checkScope)?.();
 const canLead = (job: Job, entry: Job) => (!job.parked || entry.checkScope === job.checkScope && (job.recoverUntil ?? Infinity) > Date.now())
   && (!checksHeld(job) || checksHeld(entry));
 export type RunningCheck = { token: string; started: number; project?: string };
 export function runningChecks(scope: string): RunningCheck[] {
-  return snapshot(root()).holders.flatMap(job => job.owner === process.pid && job.checkScope === scope && job.started !== undefined
-    ? [{ token: job.token, started: job.started, project: job.checkProject }] : []);
+  const checks = [...startedChecks.values()].filter(check => check.scope === scope)
+    .map(({ scope, ...check }) => check);
+  return checks.concat(snapshot(root()).holders.flatMap(job => job.owner === process.pid && job.checkScope === scope && job.started !== undefined
+    && !(job.checkId && startedChecks.has(job.checkId))
+    ? [{ token: job.token, started: job.started, project: job.checkProject }] : []));
 }
 
 const sameCheck = (a: Job, b: Job) => a.checkScope === b.checkScope && a.id === b.id && a.recovery === b.recovery;
@@ -310,7 +325,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const tests = !job.build_pid && (state.holders.find(other =>
           job.landingTests && (other.landingTests || other.testsGate) || job.testsGate && other.landingTests)
           || job.testsGate && !job.landingTests && state.pending.find(other =>
-            other.landingTests && !other.parked && byArrival(other, job) < 0));
+            other.landingTests && !other.parked && canLead(other, job) && byArrival(other, job) < 0));
         if (tests) {
           pressureSince = undefined;
           const reason = `Waiting for ${tests.id}'s tests to finish`;
@@ -350,10 +365,17 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         state.holders.push(job);
         return { granted: job };
       }, signal);
-      if (step.granted) { scheduled.start(); return releaseHandle(base, step.granted, preserve); }
+      if (step.granted) {
+        if (job.checkId && job.checkScope && !startedChecks.has(job.checkId)) {
+          startedChecks.set(job.checkId, { scope: job.checkScope, token: job.token, started: job.started!, project: job.checkProject });
+        }
+        scheduled.start();
+        return releaseHandle(base, step.granted, preserve);
+      }
       if (step.paused) {
         if (opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
-        await notify(undefined, 'Waiting for Foreman to restart before running this check.');
+        await notify(undefined, 'Waiting for Foreman to restart before running this check.', 'restart');
+        currentCheck.getStore()?.onHold?.();
         await sleep(100, undefined, { signal });
         continue;
       }
@@ -402,7 +424,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   // A second manager can attach to this exact existing group in this process.
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
-  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, recovery: opts.recovery,
+  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, checkId: opts.checkScope ? currentCheck.getStore()?.id : undefined, recovery: opts.recovery,
     heavy: opts.heavy, landingTests: opts.landingTests, testsGate: opts.testsGate, launchCheck: opts.launchCheck,
     checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow.project ?? opts.project : undefined,
     queued_at: Date.now(), build_pid: recoveringPid };

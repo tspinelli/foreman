@@ -38,7 +38,7 @@ interface LandingHost {
   task(ctx: Context): Promise<Task>;
   move(ctx: Context, action: 'stuck', note: string): Promise<Task>;
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
-  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: string[], options: { candidate: Task; strict: boolean; testBase: string }): Promise<Check[]>;
+  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: string[], options: { candidate: Task; strict: boolean; testBase: string; sources: string[] }): Promise<Check[]>;
 }
 
 export class Interrupted extends Error {}
@@ -247,7 +247,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
         const candidate = { ...first, worktree: copy!, base: fetched, lane: undefined, gates: undefined, lockfiles: undefined, landing: { checks_pending: true } };
         const testBase = await run(['merge-base', '--octopus', fetched, ...new Set(members.slice(0, count).map(({ task }) => task.base!))]);
         const inputs = await changedFilesFrom(candidate, testBase, project.subdir, signal);
-        const checks = await host.checks(ctx, project, await workdir(copy!, project.subdir), base, 'landing-batch', inputs, { candidate, strict: true, testBase });
+        const checks = await host.checks(ctx, project, await workdir(copy!, project.subdir), base, 'landing-batch', inputs, { candidate, strict: true, testBase, sources: members.slice(0, count).map(member => member.source) });
         const failure = checks.find(check => check.exit);
         if (failure?.output.startsWith("The check itself couldn't run:") || failure?.headline?.startsWith(checkSetupStop) ||
             await run(['rev-parse', 'HEAD']) !== tip || await run(['status', '--porcelain', '--untracked-files=no'])) return;
@@ -382,7 +382,7 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
 export interface Check { gate: string; sorted?: string; headline?: string; command: string; exit: number; output: string; environment?: string }
 
 interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> {
-  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;
+  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string; fetched?: string }): Promise<Check[]>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready' | 'landed', note?: string): Promise<Task>;
   resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: (resolvedFiles?: string[]) => Promise<void>, options?: { resume?: boolean }): Promise<boolean>;
@@ -714,7 +714,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             ? (await run(['diff', '--name-only', '--no-renames', '-z', since, fetched]))
               .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file))
             : undefined;
-          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate, testBase: since });
+          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate, testBase: since, fetched });
           if (finishing) {
             const names = new Map(requiredGates(project, task, []).map(gate => [gate.key, gate.name]));
             if (fullSuite(project)) names.set('tests', 'Full test suite');

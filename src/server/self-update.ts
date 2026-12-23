@@ -68,6 +68,7 @@ export class SelfUpdate {
   #project?: string; #state?: Update; #running = ''; #queue: Promise<unknown> = Promise.resolve(); #timer?: ReturnType<typeof setInterval>; #seen = new Set<string>();
   #pending = 0;
   #restartTick = false;
+  #checkingRestart = false;
   #restartCheckoutChanged = false;
   #checkLimits = new Map<string, number>();
   #checkWait?: { pendingSince: string; finishedAt?: number };
@@ -97,7 +98,9 @@ export class SelfUpdate {
   }
   holdsChecks() {
     const state = this.#state;
-    return this.enabled && Boolean(state && !this.#restartBlocked() && !state.message?.endsWith('Restart Foreman to finish updating') && (state.state === 'restarting' || state.state === 'restart-pending' && !this.#restartCheckoutChanged
+    if (!this.enabled || this.#restartBlocked()) return false;
+    if (this.#checkingRestart) return true;
+    return Boolean(state && !state.message?.endsWith('Restart Foreman to finish updating') && (state.state === 'restarting' || state.state === 'restart-pending' && !this.#restartCheckoutChanged
       || state.state === 'available' && state.pending_since && state.message === 'Applying Foreman update'));
   }
   view() {
@@ -204,6 +207,7 @@ export class SelfUpdate {
   check(reason: string, force = false) { return this.#serial(async () => {
     if (!this.enabled) return this.view();
     if (reason === 'smoke-retry' && (this.#smokeRetry.stopped || this.#state?.recovery || !['waiting', 'restart-pending'].includes(this.#state?.state ?? ''))) return this.view();
+    this.#checkingRestart = reason === 'landed';
     const previousPending = this.#state?.state === 'restart-pending' ? this.#state : undefined;
     let state = this.#state;
     try {
@@ -257,6 +261,9 @@ export class SelfUpdate {
         await this.#save({ ...state, at, message }); return this.view();
       }
       const files = (await this.#git(['diff', '--name-only', '--no-renames', '-z', `${old}..${current}`])).split('\0');
+      const restart = Boolean(previousPending || (this.#state?.smoke && !this.#state.changed && this.#state.restart)) || files.some(f => f === 'package.json' || f === 'package-lock.json' || f.startsWith('src/') && !f.startsWith('src/ui/'));
+      // Close admission before the smoke test and dependency install can race the next landing.
+      this.#checkingRestart = restart;
       const previousFailure = !this.#smokeRetry.manual && state.smoke?.commit === current ? state.smoke : undefined;
       if (!previousFailure) {
         if (this.#smokeRetry.exhausted) return await this.#waitForSmoke(state, checkout, last?.message || this.#smokeRetry.message);
@@ -323,7 +330,7 @@ export class SelfUpdate {
         (state.tasks.length ? state.tasks.filter(t => !pending?.tasks.some(x => x.id === t.id)).length
           : Number(await this.#git(['rev-list', '--count', '--first-parent', `${old}..${current}`])));
       state.tasks = [...(pending?.tasks ?? []), ...state.tasks.filter(t => !pending?.tasks.some(x => x.id === t.id))];
-      state.restart = Boolean(pending || (this.#state?.smoke && !this.#state.changed && this.#state.restart)) || files.some(f => f === 'package.json' || f === 'package-lock.json' || f.startsWith('src/') && !f.startsWith('src/ui/'));
+      state.restart = restart;
       // Save recovery information before changing the checkout or dependencies.
       await this.#save({ ...state, state: 'available', message: 'Applying Foreman update' });
       if (checkout !== current) await this.#git(['merge', '--ff-only', current]);
@@ -346,7 +353,7 @@ export class SelfUpdate {
       }
       if (previousPending) this.options.resume?.();
       if (state) await this.#save({ ...state, ...(this.#state && this.#state.state !== 'available' ? { previous: this.#state.previous, tasks: this.#state.tasks, changed: state.changed || this.#state.changed } : {}), state: 'blocked', message: `Could not update Foreman: ${error.message}` });
-    }
+    } finally { this.#checkingRestart = false; }
     return this.view();
   }); }
   maybeRestart() { return this.#serial(() => this.#maybeRestart()); }
