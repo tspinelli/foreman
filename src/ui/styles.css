@@ -1213,9 +1213,13 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .machine-job-timing { min-width: min(100%, 8rem); }
 :is(#machine-body, #usage-results) details.adv:not(.machine-chart details) > summary { color: var(--accent); }
 @media (max-width: 36rem) {
-  .machine-queue .machine-job-title, .machine-queue .machine-job-reason { flex: 1 1 0; }
-  .machine-queue li:has(> .machine-job-reason) > .machine-job-title { flex-basis: 100%; }
-  .machine-queue li > details { flex-basis: 100%; order: 1; }
+  .machine-queue li { column-gap: var(--s2); }
+  .machine-queue .machine-job-title { display: contents; }
+  .machine-queue .machine-job-title > :is(a, strong) { flex: 0 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .machine-queue .machine-job-title .hint { flex: 0 1 auto; max-width: 32%; }
+  .machine-queue .machine-job-reason { flex: 1 1 0; }
+  .machine-queue .hint { margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .machine-queue summary, .machine-queue button.quiet { font-size: var(--fs-2); padding-inline: 0; }
 }
 .machine-chart { margin: 0; }
 .machine-chart .sec-head { justify-content: space-between; }
