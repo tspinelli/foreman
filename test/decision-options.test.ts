@@ -33,7 +33,7 @@ test('independent choices use checkboxes and preserve selection order, alternati
 
 test('three selected improvements resume the first and create two linked tasks waiting for it', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-decision-'));
-  const store = await ForemanStore.open(dir);
+  const store = await ForemanStore.open(dir, { watch: false });
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   await addSampleProject(store, dir);
   const task = await store.createTask('ibird-react', { title: 'Review', request: 'Review the site' });

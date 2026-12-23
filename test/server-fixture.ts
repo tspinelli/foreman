@@ -19,7 +19,7 @@ export function addSampleProject(store: ForemanStore, repo: string) {
 
 export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({}), { sample = true, inMemory = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
-  const store = await ForemanStore.open(dir);
+  const store = await ForemanStore.open(dir, { watch: false });
   if (sample) await addSampleProject(store, dir);
   const settings = await store.readSettings();
   const cli = { command: process.execPath, args: [join(import.meta.dirname, 'fixtures/agent.mjs')] };

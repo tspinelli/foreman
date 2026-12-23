@@ -79,9 +79,10 @@ async function eventually(check: () => Promise<boolean>, timeout = 5000) {
 
 test('cached task and project records isolate callers and see both store writes and external edits', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-cache-'));
-  const store = await ForemanStore.open(dir);
-  await addSampleProject(store, dir);
+  const store = await ForemanStore.open(dir, { watch: false });
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  store.startWatching();
+  await addSampleProject(store, dir);
   const project = await store.getProject('ibird-react');
   project.checks.push('caller-local');
   assert.ok(!(await store.getProject(project.id)).checks.includes('caller-local'));
@@ -201,7 +202,7 @@ test('a feature update poll skips a task until its first task.md is written', as
 test('atomic writes and task locks preserve concurrent file updates', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-core-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = await ForemanStore.open(dir);
+  const store = await ForemanStore.open(dir, { watch: false });
   await addSampleProject(store, dir);
   t.after(() => store.close());
   assert.equal((await store.listTasks()).length, 0);
