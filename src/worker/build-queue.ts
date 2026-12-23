@@ -11,7 +11,7 @@ import { ownsCommand, stopCommand } from './command.ts';
 import { registerJob } from './scheduler-admission.ts';
 import { schedulerWaitMessage } from './machine-jobs.ts';
 import { declaredNeeds, processUsage, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
-import { MachineStillBusy, memoryPressureBusy, readMachine, type HeavyKind } from './machine.ts';
+import { MachineStillBusy, machineBusyCause, readMachine, type HeavyKind } from './machine.ts';
 import type { SchedulerJob } from './scheduler.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
@@ -285,8 +285,9 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }, signal);
       }
       const reading = job.testsGate && !job.build_pid ? await readMachine() : undefined;
-      const pressure = reading && (memoryPressureBusy(reading) ? 'heavy memory pressure'
-        : reading.load[0] > reading.cores * 2 ? `load ${reading.load[0].toFixed(1)} on ${reading.cores} cores` : undefined);
+      const pressure = reading && (machineBusyCause(reading) ??
+        (reading.cpuPercent === undefined && reading.load[0] > reading.cores * 2
+          ? `load ${reading.load[0].toFixed(1)} on ${reading.cores} cores` : undefined));
       const dead = await abandoned(snapshot(base), job.build_pid);
       const step: Admission = await update(base, state => {
         recover(state, dead);

@@ -13,7 +13,7 @@ import type { ForemanStore, Project } from '../core/index.ts';
 import { git } from './git.ts';
 import { quoteCommand } from './build-errors.ts';
 import { fullSuite, gateScope } from './config.ts';
-import { overloaded, readMachine } from './machine.ts';
+import { readMachine, reduceTestConcurrency } from './machine.ts';
 import { learnedRuleInEffect, runAloneRule } from './learned-rules.ts';
 import { enterSerialTestPhase, type BuildOptions, type BuildRelease } from './build-queue.ts';
 
@@ -349,7 +349,7 @@ export async function testConcurrency(store: ForemanStore, project: Project) {
   const [settings, machine] = await Promise.all([store.readSettings(), readMachine()]);
   const configured = project.gates?.test_files_at_once ?? settings.test_files_at_once;
   const limit = configured ?? Math.max(1, Math.min(16, machine.cores - 2));
-  return overloaded(machine) ? Math.max(1, Math.floor(limit / 2)) : limit;
+  return reduceTestConcurrency(machine) ? Math.max(1, Math.floor(limit / 2)) : limit;
 }
 export interface TestRun {
   proof?: import('./fix-proof.ts').Overlay;

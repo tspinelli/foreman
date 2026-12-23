@@ -1,14 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheSizeWarningValue } from '../src/server/cache-health.ts';
 import { Alerts } from '../src/server/alerts.ts';
 import { foldMachineReadings } from '../src/worker/machine-readings.ts';
 import { historySummary } from '../src/server/machine-page.ts';
 import { bindChart, chart, machine, renderMachine } from '../src/ui/page-machine.js';
 import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
+import { setMachineReader } from '../src/worker/machine.ts';
 import { fixture } from './server-fixture.ts';
 
-test('Machine cache-size warning displays measured MB and KB', () => {
+test('Machine identifies the runnable-thread leader only during high load with measured low CPU', async t => {
+  const { machineMeasurements } = await import('../src/server/machine-page.ts');
+  const { mostRunnableThreads } = await import('../src/worker/machine-processes.ts');
+  let cpuPercent: number | undefined = 35, load = 350, calls = 0;
+  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0], cpuPercent }));
+  t.after(() => setMachineReader());
+  const sample = async () => {
+    calls++;
+    return mostRunnableThreads([
+      'USER      PID TTY      %CPU STAT PRI     STIME     UTIME COMMAND',
+      'owner     123 ??        0.0 S    31T   0:00.00   0:00.01 /System/QuickLookUIService',
+      '                        0.0 R    31T   0:00.00   0:00.01',
+      '                        0.0 R    31T   0:00.00   0:00.01',
+      'owner     456 ??       80.0 R    31T   0:00.00   0:00.01 /Applications/Other',
+      '                        0.0 S    31T   0:00.00   0:00.01',
+    ].join('\n'));
+  };
+  assert.deepEqual((await machineMeasurements(sample)).runnable_threads, { name: 'QuickLookUIService', count: 2 });
+  cpuPercent = 97;
+  assert.equal((await machineMeasurements(sample)).runnable_threads, undefined);
+  cpuPercent = undefined;
+  assert.equal((await machineMeasurements(sample)).runnable_threads, undefined);
+  cpuPercent = 35;
+  load = 15;
+  assert.equal((await machineMeasurements(sample)).runnable_threads, undefined);
+  assert.equal(calls, 1);
+});
+
+test('Machine cache-size warning displays measured MB and KB', async () => {
+  const { cacheSizeWarningValue } = await import('../src/server/cache-health.ts');
   const usage = { jobs: 0, server: 0, other: 0, total: 0 };
   const reading = { at: 0, logicalCores: 1, totalMemoryBytes: 1024 ** 3, cores: usage, memory: usage,
     ownerActive: true, allowed: { cores: 1, memoryBytes: 1024 ** 3 } };
@@ -21,13 +50,42 @@ test('Machine cache-size warning displays measured MB and KB', () => {
   }
 });
 
+test('Machine renders a plain runnable-thread hint', () => {
+  const html = renderMachine({
+    now: 0, cpu_percent: 80.7, load_one: 22.4, runnable_threads: { name: 'node', count: 6 },
+    reading: { at: 0, logicalCores: 10, totalMemoryBytes: 32e9,
+      cores: { jobs: 0.1, server: 1, other: 7.8, total: 8.9 },
+      memory: { jobs: 0, server: 0.1e9, other: 30e9, total: 30.1e9 },
+      ownerActive: true, allowed: { cores: 0.2, memoryBytes: 9.6e9 } },
+    history: { points: [], waiting: [], changes: [] },
+  });
+  const nowPanel = html.split('<h2>Now ')[1].split('</section>')[0];
+  assert.ok(nowPanel.includes('CPU in use over the last minute: 80.7%. One-minute load average: 22.4.'));
+  assert.match(nowPanel, /<p class="hint">[^<]*node has the most runnable threads \(6\)\. Try quitting it if you do not need it\.<\/p>/);
+});
+
+test('Machine replays the phone screenshot while minute CPU is still measuring', () => {
+  // page-machine-390-dark-after.png shows load 19.1 with no minute CPU reading yet.
+  const html = renderMachine({
+    now: 0, load_one: 19.1,
+    reading: { at: 0, logicalCores: 10, totalMemoryBytes: 32e9,
+      cores: { jobs: 0, server: 1.5, other: 6.3, total: 7.9 },
+      memory: { jobs: 0, server: 0.1e9, other: 27.4e9, total: 27.5e9 },
+      ownerActive: false, allowed: { cores: 1.1, memoryBytes: 19.9e9 } },
+    history: { points: [], waiting: [], changes: [] },
+  });
+  const nowPanel = html.split('<h2>Now ')[1].split('</section>')[0];
+  assert.match(nowPanel, /CPU in use over the last minute: Measuring\. One-minute load average: 19\.1\./);
+  assert.doesNotMatch(nowPanel, /runnable threads/);
+});
+
 test('Machine renders Mac readings, jobs and history', () => {
   const now = Date.UTC(2026, 10, 27, 12);
   const usage = { jobs: 2, server: 0.2, other: 1, total: 3.2 };
   const job = { id: 'job', task: 'guide-0001', kind: 'code', project: 'guide', at: now - 90000, cores: 2, bytes: 1024 ** 3 };
   const point = { at: now - 30000, elapsed: 30000, waits: [0,0,0,0,0,30000], used: 2, allowed: 5, server: 0.2, idle: false };
   const html = renderMachine({
-    now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
+    now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, runnable_threads: { name: 'QuickLookUIService', count: 511 }, reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
     alerts: [{ id: "machine-reading", title: "Machine readings unavailable", value: "No reading yet", firing: true }],
     cache: { bytes: 46500000, files: 600000, processes: [{ name: 'fseventsd', cpu: 95, bytes: 3 * 1024 ** 3 }], warning: 'The cache needs attention.' },
     prepared_pruning: [{ project: 'Field Guide', before: 4 * 1024 ** 3, after: 1024 ** 3, at: now }],
@@ -55,7 +113,7 @@ test('Machine renders Mac readings, jobs and history', () => {
   assert.ok(waiting.includes('<ul class="rows flat cols">'));
   assert.match(waiting, /<div class="row-actions"><span class="hint">At the front<\/span><\/div>/);
   assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
-  for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use: 10%', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
+  for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use over the last minute: 10%', 'QuickLookUIService has the most runnable threads (511). Try quitting it if you do not need it.', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
     'Allowed share', 'Everything else', 'data-reading', '40%', 'All task slots were in use',
     'Field Guide', 'Test files at once', '<p class="hint" role="status">The cache needs attention.</p>', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);

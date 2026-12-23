@@ -18,9 +18,55 @@ const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
 test('full swap alone does not count as a busy Mac; low free memory under pressure does', () => {
   const quiet = { ...idle, cores: 10, load: [7.6, 8, 24] };
   assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'normal', freePercent: 58 }), false);
-  assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'warn', freePercent: 58 }), false);
+  assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'warn', freePercent: 58 }), true);
   assert.equal(overloaded({ ...quiet, pressure: 'warn', freePercent: 12 }), true);
   assert.equal(overloaded({ ...quiet, pressure: 'critical', freePercent: 40 }), true);
+});
+
+test('busy decisions use the full minute across the sample interval that contains the cutoff', async () => {
+  const { minuteCpuUsage } = await import('../src/worker/machine.ts');
+  const cores = 10;
+  const history = [{ at: 0, cores, used: 0, total: 0 }, { at: 30_000, cores, used: 6000, total: 30_000 }];
+  const current = { at: 60_100, cores, used: 35_498, total: 60_100 };
+  const cpuPercent = minuteCpuUsage(history, current);
+  assert.ok(cpuPercent !== undefined && Math.abs(cpuPercent - 59.13) < 0.001);
+  const reading = { ...idle, cores, load: [350, 0, 0], cpuPercent };
+  assert.equal(overloaded(reading), false);
+  assert.equal(overloaded({ ...reading, pressure: 'warn' }), true);
+  const busy = minuteCpuUsage([{ ...history[0], at: 100 }], { ...current, used: 58_200, total: 60_000 });
+  assert.equal(busy, 97);
+  assert.equal(overloaded({ ...reading, load: [15, 0, 0], cpuPercent: busy }), true);
+  const spike = minuteCpuUsage([history[0]], { at: 1000, cores, used: 970, total: 1000 });
+  assert.equal(spike, undefined);
+  assert.equal(overloaded({ ...reading, load: [15, 0, 0], cpuPercent: spike }), false);
+});
+
+test('waiting tests use measured CPU instead of load average when available', { timeout: 10000 }, async t => {
+  const { store } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const quiet = { ...idle, cores: 10, load: [350, 350, 350], cpuPercent: 35, pressure: 'normal' as const };
+  let reading: Reading = quiet;
+  setMachineReader(() => reading);
+  t.after(() => setMachineReader(idleReading));
+
+  const started = async (initial: Reading) => {
+    reading = initial;
+    const reasons: string[] = [];
+    const release = await acquireBuildSlot('waiting tests', AbortSignal.timeout(3000), undefined, {
+      shadow: { store, project: 'trial', kind: 'test' }, testsGate: true,
+      onWait: reason => { reasons.push(reason); reading = { ...quiet, load: [0, 0, 0] }; },
+    });
+    await release();
+    return reasons;
+  };
+  assert.deepEqual(await started(quiet), []);
+  assert.deepEqual(await started({ ...quiet, load: [15, 15, 15], cpuPercent: 97 }),
+    ['Waiting for the Mac to calm down before starting tests (CPU 97% in use)']);
+  assert.deepEqual(await started({ ...quiet, cpuPercent: undefined }),
+    ['Waiting for the Mac to calm down before starting tests (load 350.0 on 10 cores)']);
+  reading = quiet;
+  const failed = await observeCheck(async () => ({ exit: 1, output: 'Assertion failed' }), true);
+  assert.equal(failed.busy, false);
 });
 
 test('queueBuild requires a job description', () => {
@@ -130,7 +176,7 @@ test('Tests gate spends its budget only after the landing and machine waits', { 
   t.mock.method(store, 'activity', async (_id: string, reason: string) => {
     if (reason === "Waiting for landing's tests to finish") queueWait.resolve();
     if (reason.includes('load 100.0 on 4 cores')) loadWait.resolve();
-    if (reason.includes('heavy memory pressure')) memoryWait.resolve();
+    if (reason.includes('critical memory pressure')) memoryWait.resolve();
   });
   const result = shell({ store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false },
     ctx, 'sleep 0.05', repo, join(root, 'tests.log'), 'task-check', undefined, false, undefined, false, true);
@@ -200,7 +246,7 @@ test('a landing retry reports the 60-minute start limit and preserves a real rer
   const check = () => runCheck(host, ctx, 'echo failed && exit 1', repo, join(root, 'landing-tests.log'), 'landing-check',
     undefined, undefined, false, async () => { failures++; }, true);
   await assert.rejects(check(), error => error instanceof MachineStillBusy &&
-    error.message === 'The Mac stayed busy for 60 minutes (load 65.3 on 10 cores). The tests did not start. Choose Try again when the Mac is quieter.');
+    error.message === 'The Mac stayed busy for 60 minutes (CPU 100% in use). The tests did not start. Choose Try again when the Mac is quieter.');
   assert.equal(failures, 1);
   failures = 0;
   holdRetry = false;

@@ -48,3 +48,33 @@ export function machineProcesses() {
   if (!recent || Date.now() - recent.at >= 30_000) recent = { at: Date.now(), result: sampleProcesses() };
   return recent.result;
 }
+
+// macOS ps -M prints one row per thread, with the command on the first row of each process.
+export function mostRunnableThreads(stdout: string) {
+  const [header, ...rows] = stdout.split('\n');
+  const state = header.indexOf('STAT'), command = header.indexOf('COMMAND');
+  if (state < 0 || command < 0) return;
+  const counts = new Map<string, number>();
+  let name = '';
+  for (const row of rows) {
+    const executable = row.slice(command).trim();
+    if (executable) name = basename(executable);
+    if (name && row[state] === 'R') counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  let top: { name: string; count: number } | undefined;
+  for (const [name, count] of counts) {
+    if (!top || count > top.count) top = { name, count };
+  }
+  return top;
+}
+
+let runnable: { at: number; result: Promise<ReturnType<typeof mostRunnableThreads>> } | undefined;
+export async function runnableThreadLeader() {
+  if (process.platform !== 'darwin') return;
+  if (!runnable || Date.now() - runnable.at >= 30_000) {
+    runnable = { at: Date.now(), result: exec('/bin/ps', ['-axMwwc'], {
+      timeout: 3000, maxBuffer: 4 * 1024 ** 2, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    }).then(({ stdout }) => mostRunnableThreads(stdout)).catch(() => undefined) };
+  }
+  return runnable.result;
+}

@@ -330,6 +330,21 @@ test('recognized test commands are set up at project creation and migrated once 
   assert.deepEqual(created.gates, migrated.gates);
 });
 
+test('automatic Node test concurrency still drops during a CPU spike below the minute hold threshold', async t => {
+  const { store } = await fixture(t);
+  let instantCpuPercent = 97, recentHighLoad = false;
+  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [15.1, 0, 0], pressure: 'normal',
+    cpuPercent: 35, instantCpuPercent, recentHighLoad }));
+  t.after(() => setMachineReader());
+  const project = await store.getProject('trial');
+  assert.equal(await testConcurrency(store, project), 4);
+  instantCpuPercent = 85;
+  recentHighLoad = true;
+  assert.equal(await testConcurrency(store, project), 4);
+  recentHighLoad = false;
+  assert.equal(await testConcurrency(store, project), 8);
+});
+
 test('automatic Node test concurrency leaves two cores free and falls under pressure', async t => {
   const { store, repo, git } = await fixture(t);
   const project = await store.writeProject({ ...await store.getProject('trial'), gates: { tests: 'node --test {files}' } });

@@ -99,8 +99,9 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   const warning = await readMachineReading(store, true, probes);
   const budget = budgetFromReading(warning);
   assert.deepEqual(scheduleJobs(budget, [], [{ id: 'check', cores: 3, memory: 4, rank: 2, queuedAt: at }], at),
-    [{ id: 'check', start: true }]);
-  assert.equal(warning.allowed.memoryBytes, warning.memory.jobs + Math.floor(memory * 16 / 100));
+    [{ id: 'check', start: false, reason: 'The Mac is busy (warn memory pressure).' }]);
+  assert.equal(warning.allowed.cores, away.allowed.cores);
+  assert.equal(warning.allowed.memoryBytes, warning.memory.jobs + Math.floor(memory * 0.16));
 
   for (const expected of ['warn', 'critical'] as const) {
     at += 5000;

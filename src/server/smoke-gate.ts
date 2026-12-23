@@ -1,9 +1,9 @@
-import { overloaded, readMachine } from '../worker/machine.ts';
+import { machineBusyCause, overloaded, readMachine } from '../worker/machine.ts';
 
-export async function macBusy() { return overloaded(await readMachine(true)); }
+export async function macBusy() { return machineBusyCause(await readMachine(true)); }
 export async function smokeTimeoutUnderLoad() {
   const machine = await readMachine(true);
-  return overloaded(machine) || machine.load[0] >= machine.cores;
+  return overloaded(machine) || (machine.cpuPercent === undefined && machine.load[0] >= machine.cores);
 }
 export const waitingForMac = 'Waiting for the Mac to calm down before checking the new version.';
 const retryLimit = 3;

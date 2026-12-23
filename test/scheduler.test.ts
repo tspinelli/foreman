@@ -218,6 +218,14 @@ test('warn allows light work only within the budget left by running jobs', () =>
     job('code', { cores: 0.5, pressure: 'critical-only' }),
     job('heavy test', { rank: 2 }),
   ];
+  const warnWithFreeMemory = budgetFromReading({ pressure: 'warn', freePercent: 51,
+    allowed: { ...allowed, cores: 0 } });
+  assert.deepEqual(warnWithFreeMemory, { cores: 0, memory: 4, hold });
+  assert.deepEqual(scheduleJobs(warnWithFreeMemory, [], waiting, 0, undefined, true), [
+    { id: 'plan', start: false, reason: 'needs 0.3 cores, 0 free' },
+    { id: 'heavy test', start: false, reason: hold },
+    { id: 'code', start: false, reason: 'needs 0.5 cores, 0 free' },
+  ]);
   assert.deepEqual(scheduleJobs(warn, running, waiting, 0, undefined, true), [
     { id: 'plan', start: true },
     { id: 'heavy test', start: false, reason: hold },

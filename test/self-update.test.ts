@@ -494,10 +494,17 @@ test('Node removed during the start-up check counts as an environment reason', a
 });
 
 test('smoke timeouts can retry at the core count even when the scheduler allows startup', async t => {
-  let load = 10;
-  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0], cpuPercent: 70 }));
+  let load = 350, cpuPercent: number | undefined = 35;
+  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0], cpuPercent }));
   t.after(() => setMachineReader());
-  assert.equal(await macBusy(), false);
+  assert.equal(await macBusy(), undefined);
+  assert.equal(await smokeTimeoutUnderLoad(), false);
+  load = 9;
+  cpuPercent = 97;
+  assert.equal(await macBusy(), 'CPU 97% in use');
+  assert.equal(await smokeTimeoutUnderLoad(), true);
+  cpuPercent = undefined;
+  load = 10;
   assert.equal(await smokeTimeoutUnderLoad(), true);
   load = 9;
   assert.equal(await smokeTimeoutUnderLoad(), false);

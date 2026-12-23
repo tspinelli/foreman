@@ -28,7 +28,7 @@ const limits = { test_files_at_once: "Test files at once" };
 function nowPanel(reading, cpuPercent, loadOne, sleptToday) {
   const minutes = Math.floor(sleptToday / 60000);
   const sleep = sleptToday ? `Slept ${minutes >= 60 ? Math.floor(minutes / 60) + " h " : ""}${minutes % 60} min today` : "Has not slept today";
-  const current = `<p class="hint">CPU in use: ${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}. One-minute load average: ${number(loadOne)}. ${sleep}.</p>`;
+  const current = `<p class="hint">CPU in use over the last minute: ${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}. One-minute load average: ${number(loadOne)}. ${sleep}.</p>`;
   if (!reading) return current + empty("Keep this page open for the breakdown by job.");
   const meter = (name, used, capacity, allowed, format) => {
     const parts = [["Foreman’s jobs", used.jobs, "--running"], ["Foreman itself", used.server, "--soft"], ["Everything else", used.other, "--chart-4"]];
@@ -295,9 +295,9 @@ function warningsPanel(alerts, now) {
 /** @param {{now: number, reading: object, running?: object[], waiting?: ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>,
  * environment?: ReturnType<typeof import("../worker/environment.ts").problems>,
  * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").tidyReport>>,
- * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
+ * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, runnable_threads?: {name: string, count: number}, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
 export function renderMachine({ environment = [], now, reading, running = [],
-  waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
+  waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, runnable_threads, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
   cores_share_while_active, file_sizes }, chartState = {}) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
@@ -322,6 +322,7 @@ export function renderMachine({ environment = [], now, reading, running = [],
     ${node_restarts.length ? `<details class="adv"><summary>Node restart history</summary>${restarts(node_restarts.slice(0, 10))}
       ${node_restarts.length > 10 ? `<details class="adv"><summary>Show older</summary>${restarts(node_restarts.slice(10))}</details>` : ""}</details>` : ""}
     ${card('Now <span class="machine-live" aria-hidden="true"></span>', nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
+    (runnable_threads ? `<p class="hint">The load average is high while CPU use is below the level that pauses work. ${esc(runnable_threads.name)} has the most runnable threads (${number(runnable_threads.count)}). Try quitting it if you do not need it.</p>` : "") +
     (cores_share_while_active === undefined ? "" : activeCpuControl(cores_share_while_active, reading)) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
     ${card("Running", list(running, job => {
@@ -389,7 +390,7 @@ export const machine = {
         else if (panels) data = { ...update, history: data.history };
         // JSON omits optional readings and notices once they clear.
         else data = { ...data, scheduler_notice: undefined, reading_error: undefined, reading: undefined,
-          top_process: undefined, cpu_percent: undefined, load_one: undefined, ...update };
+          top_process: undefined, runnable_threads: undefined, cpu_percent: undefined, load_one: undefined, ...update };
         if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement) && !document.activeElement.matches("[data-upgrade-test]")) return;
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
         this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data, chartState), undefined, true);

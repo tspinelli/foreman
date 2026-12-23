@@ -31,14 +31,15 @@ export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: 
 }
 export interface Reading {
   cores: number; memory: number; load: number[];
-  cpuPercent?: number; recentHighLoad?: boolean;
+  cpuPercent?: number; instantCpuPercent?: number;
+  recentHighLoad?: boolean;
   swapUsed?: number; swapTotal?: number; pressure?: 'normal' | 'warn' | 'critical';
   freePercent?: number;
   topProcess?: ProcessReading;
 }
 const minute = 60000, week = 7 * 24 * 60 * minute;
-const loadPerCore = 1.5, lowFreePercent = 25, busyCpuPercent = 90, corroboratedCpuPercent = 80;
-let previousCpu: ReturnType<typeof cpuTicks> | undefined;
+const busyCpuPercent = 90, corroboratedCpuPercent = 80, loadPerCore = 1.5;
+const cpuHistory: ReturnType<typeof cpuTicks>[] = [];
 let highLoadSince: number | undefined, wasHighLoad: boolean | undefined;
 
 function cpuTicks() {
@@ -52,19 +53,44 @@ function cpuTicks() {
   return { at: performance.now(), cores: cores.length || 1, used, total };
 }
 
+type CpuTicks = ReturnType<typeof cpuTicks>;
+
+function cpuUsage(current: CpuTicks, since: CpuTicks) {
+  const used = current.used - since.used, total = current.total - since.total;
+  return current.cores === since.cores && total > 0 && used >= 0 && used <= total
+    ? 100 * used / total : undefined;
+}
+
+export function minuteCpuUsage(history: CpuTicks[], current: CpuTicks) {
+  const cutoff = current.at - minute;
+  while (history.length > 1 && history[1].at <= cutoff) history.shift();
+  const oldest = history[0];
+  if (!oldest || oldest.at > cutoff) return;
+  if (oldest.at === cutoff) return cpuUsage(current, oldest);
+
+  // Estimate cumulative ticks at the cutoff using the interval that contains it.
+  const next = history[1] ?? current;
+  if (oldest.cores !== next.cores || cpuUsage(next, oldest) === undefined) return;
+  const fraction = (cutoff - oldest.at) / (next.at - oldest.at);
+  return cpuUsage(current, {
+    at: cutoff, cores: oldest.cores,
+    used: oldest.used + fraction * (next.used - oldest.used),
+    total: oldest.total + fraction * (next.total - oldest.total),
+  });
+}
+
 async function currentCpu() {
   let current = cpuTicks();
-  let previous = previousCpu;
+  let previous = cpuHistory.at(-1);
   if (!previous || current.at - previous.at < 1000 || current.at - previous.at > 6000) {
     previous = current;
     await sleep(1000);
     current = cpuTicks();
   }
-  previousCpu = current;
-  const used = current.used - previous.used, total = current.total - previous.total;
-  const cpuPercent = current.cores === previous.cores && total > 0 && used >= 0 && used <= total
-    ? 100 * used / total : undefined;
-  return { cores: current.cores, cpuPercent };
+  if (previous !== cpuHistory.at(-1)) cpuHistory.push(previous);
+  const cpuPercent = minuteCpuUsage(cpuHistory, current);
+  cpuHistory.push(current);
+  return { cores: current.cores, cpuPercent, instantCpuPercent: cpuUsage(current, previous) };
 }
 export const maxMachineWait = 10 * minute;
 async function systemReading(): Promise<Reading> {
@@ -76,17 +102,17 @@ async function systemReading(): Promise<Reading> {
       if (!result.exit) return result.output.trim();
     } catch { /* A missing metric leaves the other pressure checks available. */ }
   }
-  const [{ cores, cpuPercent }, swap, level, free] = await Promise.all([
+  const [{ cores, cpuPercent, instantCpuPercent }, swap, level, free] = await Promise.all([
     cpu, sysctl('vm.swapusage'), sysctl('kern.memorystatus_vm_pressure_level'), sysctl('kern.memorystatus_level'),
   ]);
   const load = loadavg();
   const highLoad = load[0] > cores * loadPerCore;
   const now = performance.now();
-  // Only a crossing observed after startup can corroborate current CPU use.
+  // Only a crossing observed after startup can corroborate CPU use for test concurrency.
   if (!highLoad) highLoadSince = undefined;
   else if (wasHighLoad === false && process.uptime() >= 60) highLoadSince = now;
   wasHighLoad = highLoad;
-  const reading: Reading = { cores, cpuPercent, memory: totalmem(), load,
+  const reading: Reading = { cores, cpuPercent, instantCpuPercent, memory: totalmem(), load,
     recentHighLoad: highLoadSince !== undefined && now - highLoadSince < 2 * minute };
   if (process.platform !== 'darwin') return reading;
   function bytes(field: string) {
@@ -120,24 +146,30 @@ export async function readMachine(fresh = false): Promise<Reading> {
   }
   return latest.reading;
 }
-function cpuBusy(r: Reading) {
-  return (r.cpuPercent ?? 0) >= (r.recentHighLoad ? corroboratedCpuPercent : busyCpuPercent);
+export function cpuBusy(r: Reading) {
+  return (r.cpuPercent ?? 0) >= busyCpuPercent;
 }
-export function memoryPressureBusy(r: Pick<Reading, 'pressure' | 'freePercent'>) {
-  // Swap in use is not a signal on macOS: swap files grow on demand and stay full long after the pressure has passed.
-  // Memory counts as busy when the system says critical, or says warn while little memory is actually free.
-  return r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
+export function reduceTestConcurrency(r: Reading) {
+  const cpu = r.instantCpuPercent ?? r.cpuPercent ?? 0;
+  return cpu >= (r.recentHighLoad ? corroboratedCpuPercent : busyCpuPercent) || memoryPressureBusy(r);
+}
+export function memoryPressureBusy(r: Pick<Reading, 'pressure'>) {
+  return r.pressure === 'critical' || r.pressure === 'warn';
+}
+export function lowMemoryWarning(r: Pick<Reading, 'pressure' | 'freePercent'>) {
+  return r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < 25);
+}
+export function machineBusyCause(r: Reading) {
+  const causes = [];
+  if (r.cpuPercent !== undefined && cpuBusy(r)) causes.push(`CPU ${Math.round(r.cpuPercent)}% in use`);
+  if (memoryPressureBusy(r)) causes.push(`${r.pressure} memory pressure`);
+  return causes.length ? causes.join(', ') : undefined;
 }
 export function overloaded(r: Reading) { return cpuBusy(r) || memoryPressureBusy(r); }
 export function busyReason(r: Reading) {
-  const metrics = [];
-  if (r.cpuPercent !== undefined) metrics.push(`CPU ${Math.round(r.cpuPercent)}% in use`);
-  if (r.recentHighLoad && cpuBusy(r) && (r.cpuPercent ?? 0) < busyCpuPercent)
-    metrics.push(`load ${Number(r.load[0].toFixed(1))} on ${r.cores} cores`);
-  if (r.freePercent !== undefined) metrics.push(`${r.freePercent}% of memory free`);
-  if (r.pressure && memoryPressureBusy(r)) metrics.push(`${r.pressure} memory pressure`);
+  const metrics = [machineBusyCause(r)];
   if (r.topProcess) metrics.push(`top process: ${r.topProcess.name}`);
-  return `The Mac is busy (${metrics.join(', ')}); starting when it calms down`;
+  return `The Mac is busy (${metrics.filter(Boolean).join(', ')}); starting when it calms down`;
 }
 export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait, criticalOnly = false, changed }: {
   changed?: () => Promise<boolean>; maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown; criticalOnly?: boolean;

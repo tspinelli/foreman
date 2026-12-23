@@ -267,7 +267,12 @@ export class SelfUpdate {
       const previousFailure = !this.#smokeRetry.manual && state.smoke?.commit === current ? state.smoke : undefined;
       if (!previousFailure) {
         if (this.#smokeRetry.exhausted) return await this.#waitForSmoke(state, checkout, last?.message || this.#smokeRetry.message);
-        if (await (this.options.machineBusy ?? macBusy)()) return await this.#waitForSmoke(state, checkout, waitingForMac);
+        const busy = await (this.options.machineBusy ?? macBusy)();
+        if (busy) {
+          const message = typeof busy === 'string'
+            ? `Waiting for the Mac to calm down before checking the new version (${busy}).` : waitingForMac;
+          return await this.#waitForSmoke(state, checkout, message);
+        }
       }
       this.#smokeRetry.clear();
       try {

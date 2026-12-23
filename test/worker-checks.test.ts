@@ -519,7 +519,7 @@ cat <<'FAILURES'
 ${output.trimEnd()}
 FAILURES
 exit 1`;
-  const idle = { ...await readMachine(), pressure: 'normal' as const, cpuPercent: 0, recentHighLoad: false };
+  const idle = { ...await readMachine(), pressure: 'normal' as const, cpuPercent: 0 };
   let attempts = 0, startingBusy = false;
   const activity = f.store.activity.bind(f.store);
   t.mock.method(f.store, 'activity', async (...args: Parameters<typeof activity>) => {

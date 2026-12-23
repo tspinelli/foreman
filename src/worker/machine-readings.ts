@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
-import { memoryPressureBusy, readMachine } from './machine.ts';
+import { lowMemoryWarning, readMachine } from './machine.ts';
 import { runningProcesses, trackedProcessGroups } from './job-needs.ts';
 import { machineJobs } from './machine-jobs.ts';
 import { defaultCoresShareWhileActive } from '../core/types.ts';
@@ -245,7 +245,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     ]);
     const { own, jobs, processGroups } = processUsage(ps, probes.pid, probePids, trackedGroups);
     const logicalCores = machine.cores;
-    const cores = split(logicalCores * (machine.cpuPercent ?? 0) / 100, jobs.cores, own.cores);
+    const cores = split(logicalCores * (machine.instantCpuPercent ?? machine.cpuPercent ?? 0) / 100, jobs.cores, own.cores);
 
     const pageSize = Number(vm.match(/page size of (\d+) bytes/)?.[1]);
     const pages = (label: string) => Number(vm.match(new RegExp('^' + label + ':\\s+(\\d+)', 'm'))?.[1]);
@@ -257,7 +257,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const idleTimes = [...hid.matchAll(/"HIDIdleTime"\s*=\s*(\d+)/g)];
     const ownerActive = !idleTimes.length || idleTimes.some(match => Number(match[1]) < 300e9);
     const reservePercent = pressure === 'warn' ? 35 : 25;
-    const memoryHeadroom = !memoryPressureBusy({ pressure, freePercent: machine.freePercent }) && availablePercent <= 100
+    const memoryHeadroom = pressure !== 'critical' && !lowMemoryWarning(machine) && availablePercent <= 100
       ? Math.max(0, Math.floor(machine.memory * (availablePercent - reservePercent) / 100)) : 0;
     const settings = await store.readSettings?.().catch(() => undefined);
     const share = ownerActive ? settings?.cores_share_while_active ?? defaultCoresShareWhileActive : 0.9;

@@ -14,7 +14,7 @@ import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
 import { Environment, problems, repair } from '../worker/environment.ts';
-import { machineLive, machinePage } from './machine-page.ts';
+import { machineLive, machineMeasurements, machinePage } from './machine-page.ts';
 import { batteryNotice } from '../worker/power-watch.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
@@ -64,7 +64,7 @@ import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerQueueNotices } from '../worker/provider-levels.ts';
-import { machineReport, readMachine } from '../worker/machine.ts';
+import { machineReport } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, latestRelease, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus, appendLesson } from '../core/context.ts';
@@ -385,9 +385,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (path === '/api/machine/page' && method === 'GET') {
       const mode = url.searchParams.get('refresh');
-      const measurements = readMachine().then(reading => ({
-        cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess,
-      }));
+      const measurements = machineMeasurements();
       if (mode === 'live') return send(res, { ...machineLive(store), ...await measurements });
       const [page, reading, warnings] = await Promise.all([machinePage(store, mode !== 'panels'), measurements, alerts.view()]);
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({

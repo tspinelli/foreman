@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ForemanStore } from '../core/store.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { jobNeeds, type Job, type processUsage } from './job-needs.ts';
-import { memoryPressureBusy } from './machine.ts';
+import { lowMemoryWarning, memoryPressureBusy } from './machine.ts';
 import { readMachineReading } from './machine-readings.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
@@ -257,7 +257,7 @@ async function machineBudget(store: ForemanStore): Promise<SchedulerBudget> {
 
 export function budgetFromReading(reading: Pick<Awaited<ReturnType<typeof readMachineReading>>, 'pressure' | 'freePercent' | 'allowed'>): SchedulerBudget {
   const held = memoryPressureBusy(reading);
-  const smallBudget = held && reading.pressure === 'warn';
+  const smallBudget = lowMemoryWarning(reading);
   return {
     cores: smallBudget ? 2 : reading.allowed.cores,
     memory: smallBudget ? 2 : reading.allowed.memoryBytes / 1024 ** 3,
