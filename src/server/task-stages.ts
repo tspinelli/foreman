@@ -387,7 +387,7 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
       : active && state === 'in progress' && agentRunning && !reason ? { agent: task.agent, model: task.model } : 'foreman';
     const activity = name === 'Verify' ? check?.name : undefined;
     return { name, state, label: stageLabel(name, state, reason, quick, 0, activity), holder,
-      waiting_reason: reason, queue_ahead: active ? ahead : undefined, expected_ms: unfinished(state) ? expected?.stages.get(name) : undefined };
+      current: active, waiting_reason: reason, queue_ahead: active ? ahead : undefined, expected_ms: unfinished(state) ? expected?.stages.get(name) : undefined };
   }) };
 }
 
@@ -678,6 +678,7 @@ export class TaskStages {
     const machineWait = pressureWait(jobs, task.id, now);
     const worker = awaitingStart(task) ? this.#workerWait(task.id) : undefined;
     const startWait = awaitingStart(task) && (!live || worker) ? await this.#waits(records, jobs)(task, worker, machineWait) : undefined;
-    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait, startWait }), events, runs, landing_position };
+    const landed_at = task.state === 'done' ? events.findLast(event => event.data?.action === 'landed')?.t : undefined;
+    return { staged: { ...taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait, startWait }), landed_at }, events, runs, landing_position };
   }
 }

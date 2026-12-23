@@ -168,6 +168,10 @@ section > .sec-head + *, #release-notes .sec-head + * { margin-top: var(--s3); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); align-items: center; }
 foreman-suggestions { display: block; min-width: 0; overflow-wrap: anywhere; }
 foreman-suggestions .rows li { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 48rem) {
+  foreman-suggestions .flat .suggestion-row { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+}
+foreman-suggestions .flat .suggestion-row > .actions { margin-top: 0; }
 .suggestion-row[draggable="true"] { cursor: grab; }
 .suggestion-row button.quiet[data-move]:disabled { background: transparent; border-color: transparent; color: var(--soft); opacity: 0.6; cursor: default; text-decoration: none; }
 .suggestion-row details p { white-space: pre-wrap; max-width: var(--prose); }
@@ -576,6 +580,7 @@ main:has(.dv:not(.task-changes) table.split:not(.wrap)) { max-width: none; }
 .prose > p, .prose > ul, .prose > ol, .lede { max-width: var(--prose); }
 .research-answer { font-size: var(--fs-4); }
 .research-findings > li { grid-template-columns: minmax(0, 1fr); }
+.research-findings summary h3 { display: inline; }
 
 /* Long gate findings fold to a couple of lines */
 details.more { background: transparent; border: 0; border-radius: 0; padding: 0; display: inline; }
@@ -950,10 +955,13 @@ html { overflow-anchor: none; }
 .stage-steps .stage-button::before { order: 1; height: var(--s1); margin: 0; }
 .stage-steps strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-steps [data-skipped] { color: var(--soft); }
-.stage-current, .task-brief, .review-notes { max-width: var(--prose); overflow-wrap: anywhere; }
+#task > section.card > .prose { background: transparent; border: 0; padding: 0; }
+.task-brief.stack > * + * { margin-top: var(--s2); }
+.stage-current { max-width: var(--prose); }
+.stage-current, .task-brief, .review-notes { overflow-wrap: anywhere; }
 .stage-label { color: var(--soft); font-size: var(--fs-2); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-detail, .plan-approval { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
-.running-card, .stage-checks, .stage-detail section > p, .task-brief .prose { max-width: var(--prose); }
+.stage-checks, .stage-detail section > p, .task-brief .prose { max-width: var(--prose); }
 .stage-detail[hidden], .stage-detail section[hidden] { display: none; }
 .stage-side, .stage-side .actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s1) var(--s2); }
 .stage-side .actions { margin-top: 0; }
@@ -1099,6 +1107,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .needs-row .t { text-decoration: underline; }
 .board-failed, .needs-row .board-stuck, .needs-row .board-stuck summary { color: var(--bad-ink); }
 .stage-text { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s2); font-size: var(--fs-2); color: var(--soft); }
+.needs-row .stage-text { display: flex; }
 .stage-text .stage-rail { width: auto; max-width: none; }
 .stage-text .stage-rail > span { flex: none; width: var(--s3); }
 #home .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }

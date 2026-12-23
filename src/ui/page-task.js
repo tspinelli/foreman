@@ -1,5 +1,6 @@
-import { checkInstructions, ownerTurn, skippedLocalUpdate } from "./action-area.js";
+import { checkInstructions, ownerTurn } from "./action-area.js";
 import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { taskRequirements } from "./task-requirements.js";
 import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
@@ -103,13 +104,13 @@ function reviewRisk(t) {
   const canRaise = !t.kind && ["inbox", "plan-ready", "queued", "stuck"].includes(t.state) &&
     floor !== "high" && risk?.level !== "high";
   if (!risk && !floor && !canRaise) return "";
-  const label = risk ? risk.level[0].toUpperCase() + risk.level.slice(1) + " risk" : "Review risk";
-  const steps = risk?.level === "low" ? "After coding, Foreman skips security review and the arbiter. It skips the plan check on later plans."
-    : risk?.level === "normal" ? "If a blocker remains after a fix round, the arbiter may step in. Foreman checks later plans only if adversarial review still reports a blocker after that round."
-    : "All review steps run.";
-  return `<div class="card">
-    <p><strong>${label}</strong>${risk ? `: ${esc(risk.reason)}${risk.level === "low" ? ". At most one review pass" : ""}` : ". Foreman checks the diff after coding."}</p>
-    ${risk ? `<p class="hint">${steps}</p>` : ""}
+  const label = risk ? risk.level[0].toUpperCase() + risk.level.slice(1) : "Set after coding";
+  const steps = risk?.level === "low" ? "Foreman runs at most one review pass."
+    : risk?.level === "normal" ? "If a review issue stays open after a fix, Foreman may ask you what to do."
+    : risk?.level === "high" ? "Foreman runs all review steps, including a security review."
+    : "Foreman checks the changes after coding.";
+  return `<details class="adv" id="task-risk"><summary>Review risk (${label})</summary>
+    <p class="hint">${steps}</p>
     ${floor ? `<p class="hint">You set the minimum to ${esc(floor)}.</p>` : ""}
     ${canRaise ? `<details class="adv"><summary>Raise review risk</summary><form class="form" id="review-risk-form">
       <label for="review-risk-level">Minimum review risk</label>
@@ -117,12 +118,12 @@ function reviewRisk(t) {
       <p class="hint">Choose High to require a security review as well. Foreman applies the new minimum the next time it checks this task.</p>
       <button class="quiet">Raise risk</button><p class="inline-error" role="alert"></p>
     </form></details>` : ""}
-  </div>`;
+  </details>`;
 }
 function pageCheck(t) {
   const check = t.page_check;
   if (!check) return "";
-  return `<details class="adv card prose" id="page-check"><summary>Page check</summary>
+  return `<details class="adv" id="page-check"><summary>Page check${check.unchecked.length ? ` (${check.unchecked.length} still to check)` : ""}</summary>
     ${pageCheckComparison(t)}
     ${speedHtml(t)}
     ${wouldBlockHtml(t)}
@@ -397,14 +398,8 @@ export const task = {
         mountConversation();
         if (conversation.open) this.chatView?.repaint();
       };
-      const requirements = t.requirements?.length ? `<details class="adv card" open><summary>Requirements (${t.requirements.length})</summary>
-        <div class="prose"><ol>${t.requirements.map(({ text, replacedBy, review }) => {
-          if (replacedBy) return `<li class="hint"><s>${esc(text)}</s> Replaced by ${replacedBy === "plan" ? "the revised plan" : "#" + esc(replacedBy)}</li>`;
-          const detail = review?.verdict === "other task" ? `Belongs to <a href="/t/${esc(review.task)}">${esc(review.task)}</a>`
-            : review ? `<strong class="${review.verdict === "not met" ? "inline-error" : ""}">${esc(review.verdict)}</strong> ${md(review.evidence)}${review.test ? ` (Test: ${esc(review.test)})` : ""}` : "Not reviewed";
-          return `<li>${esc(text)} <div class="hint prose">${detail}</div></li>`;
-        }).join("")}</ol></div></details>` : "";
-      const howTo = t.check_steps?.length ? section("How to test it yourself", null, checkInstructions(t)) : "";
+      const requirements = taskRequirements(t.requirements);
+      const howTo = t.check_steps?.length ? section("How to test it yourself", null, checkInstructions(t), "card") : "";
       if (t.kind === "research") {
         const running = !stop && LIVE.has(t.state) && t.stages?.some(stage => stage.name === t.current_stage && stage.state === "in progress");
         patch(root, researchModule.researchPage(this, {
@@ -428,7 +423,7 @@ export const task = {
       const adversarialRounds = this.data.review_rounds?.review ?? [];
       const lastReview = adversarialRounds.at(-1);
       const reviewing = t.gates?.some(g => g.key === "review" && g.status === "running");
-      const visibleGates = (t.gates || []).filter(g => g.key !== "launch" || this.project?.release_launch_check === true);
+      const visibleGates = (t.gates || []).filter(g => g.key !== "launch" || this.project?.release_launch_check === true).filter(g => g.status !== "not set");
       const androidLaunch = t.android_launch_check;
       const androidLaunchRow = androidLaunch ? `<ul class="rows"><li><span class="t">Android release launch</span>
         <span class="state tone-${androidLaunch.status === "crashed" ? "bad" : androidLaunch.status === "launched" ? "good" : "quiet"}">${esc({ launched: "Launched", crashed: "Crashed", skipped: "Skipped", "did-not-build": "Did not build" }[androidLaunch.status])}</span>
@@ -452,7 +447,12 @@ export const task = {
       }) : "";
       const trySection = tryHtml({ ...t, launch_waiting: this.data.launch_waiting, launch_check: this.data.launch_check && t.launch_check }, this.project);
       const featureTry = t.feature_work?.action === "try" && t.state === "ready";
-      const firstHowTo = turn || skippedLocalUpdate(this);
+      const finished = t.state === "done";
+      const completedAt = t.landed_at;
+      const landingDate = completedAt ? `<p class="hint">Landed <time datetime="${esc(completedAt)}">${esc(new Date(completedAt).toLocaleString())}</time></p>` : "";
+      const result = `${t.result?.trim() ? section("Result", null, landingDate + (t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`), "card") : ""}
+        ${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}`;
+      const finishedStatus = finished ? result.trim() || section("Finished", null, landingDate + (t.change_report?.plain_words ? `<p>${esc(t.change_report.plain_words)}</p>` : ""), "card") : "";
       const railActions = (task, options) => {
         if (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) return "";
         return rows.rail(task, options);
@@ -479,31 +479,26 @@ export const task = {
         stop: this.data.recommendation?.key === "use-resolution" ? taskStop(task, this.data.recommendation, statusSentence(task)) : {} });
       const jiraHint = this.jira && jiraDoneHint({ ...this.jira, build: t.build, pending: t.jira_pending?.reason });
       const jiraHintHtml = jiraHint ? `<p class="hint" role="status">${esc(jiraHint.text)}</p>` : "";
+      const findings = `${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
+        ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}`;
       const waitingRelease = !t.build && !t.jira_pending && (this.jira?.waiting || this.project?.release);
       patch(root, `
         ${finish}
-        ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
+        ${finishOverview && !finished ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
         ${taskTop(this, { esc, clock, md, projectName, stateWord, stateClass, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
           latestRetry, reviewGate, activeRounds, missingShareEvents, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
-          reviewFindings, agentNote, actionsHtml: railActions, howTo: firstHowTo ? howTo : "", tryArea: featureTry ? trySection : "",
+          reviewFindings, agentNote, actionsHtml: railActions, afterStatus: (finished ? "" : result) + howTo + findings, finishedStatus, detailSections: consoleDetail + reviewRisk(t) + taskDecisions(this.decisions?.task === t.id ? this.decisions.entries : []) + pageCheck(t), tryArea: featureTry ? trySection : "",
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
-        ${finishOverview ? "</details>" : ""}
-        ${reviewRisk(t)}
+        ${finishOverview && !finished ? "</details>" : ""}
         ${lowRiskTask(t)}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
-        ${consoleDetail}
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${launchCheckCard(t, this.data.launch_check, esc, this.project)}
         ${showingChanges || featureTry ? "" : finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
-        ${pageCheck(t)}
-        ${taskDecisions(this.decisions?.task === t.id ? this.decisions.entries : [])}
-        ${firstHowTo ? "" : howTo}
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
-        ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
-        ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}
         ${sinceAcceptedCard(t, esc)}
         ${tabBar}
         ${showingChanges && remarks.length ? `<details class="adv card" id="test-review-remarks" open><summary>What the reviewer said about tests</summary>
@@ -555,7 +550,7 @@ export const task = {
         return !shown || (latest.reused_from ?? latest.id) !== record.id;
       });
       const pages = {
-        overview: () => `${requirements}${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
+        overview: () => `${requirements}
           ${reviewNotes(this.data.review_notes)}
           ${t.state !== "decision" && !t.result?.trim() && !t.owner_notes?.trim() && !Object.values(this.data.review_notes || {}).some(notes => notes.length) ? '<p class="empty">The result appears here when the work is done.</p>' : ""}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,

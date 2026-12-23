@@ -30,7 +30,9 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
       ready: item.kind === "research" ? ["Report ready: read it and finish", "Read report"]
         : ["Result ready: check it, then accept or ask for changes", "Review result"],
     })[item.state] || [reason || "Waiting for you: open the task to continue", "Open task"];
-  const nextStep = advice || (!item.href && (stuck || merge || item.state === "decision" && !item.decision?.choices?.length) ? "" : line);
+  const nextStep = !stuck && (advice || (!item.href && (merge || item.state === "decision" && !item.decision?.choices?.length) ? "" : line));
+  const failedCheck = item.gates?.find(gate => gate.status === "failed");
+  const stuckStatus = failedCheck ? `${failedCheck.name} failed` : reason?.split(/\r?\n/, 1)[0] || "open the task to review the issue";
   const retry = stuck && retryNote(item);
   const since = Date.parse(item.since || item.stage_since || item.updated || item.created);
   const stages = merge ? item.stages?.map(stage => stage.current ? { ...stage, state: "waiting on you" } : stage) : item.stages;
@@ -46,7 +48,9 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
   return `<li class="needs-row" data-key="${esc(item.id)}"><div><a class="t" href="${href}">${esc(item.title)}</a>
     ${nextStep ? `<p class="stage-decision">${esc(nextStep)}</p>` : ""}
     ${stages?.length ? `<span class="stage-text">${compactStageRail(stages, esc, stuck)}${esc(stageText(stages))}</span>` : ""}
+    ${stuck ? `<p class="stage-failure">Stuck: ${esc(stuckStatus.replace(/^Stuck:\s*/i, ""))}</p>` : ""}
     ${item.deep_review ? `<p class="hint">${esc(deepReviewLabel(item))}</p>` : ""}
+    ${stuck && advice ? `<p class="hint">${esc(advice)}</p>` : ""}
     ${stuck ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><div class="prose">${md(reason || "Open the task to see what happened.")}</div>${retry ? `<p><strong>Try again</strong>: ${esc(retry)}</p>` : ""}</details>` : ""}
     ${controls ? '<p class="hint" role="alert"></p>' : ""}</div>
     <div class="meta">${showProject ? `<span>${pdot(item.project)}${esc(projectName(item.project))}</span>` : ""}

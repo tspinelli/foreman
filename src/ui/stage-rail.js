@@ -144,6 +144,13 @@ function checkTime(check) {
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
 
+export function stageRemaining(expected, elapsed) {
+  if (!(expected > 0)) return "Foreman hasn’t estimated the remaining time.";
+  if (elapsed >= expected) return "This stage is taking longer than usual.";
+  const remaining = expected - elapsed;
+  return remaining < 60000 ? "Less than a minute left in this stage." : `About ${duration(remaining)} left in this stage.`;
+}
+
 function runningHeader(task, stage, activity, live, controls, esc) {
   const reviewing = stage.checks?.some(check => ["review", "security"].includes(check.key) && check.status === "running");
   const heading = { Plan: "Planning", Build: "Building", Verify: reviewing ? "Reviewing" : "Checking", Ship: "Landing", Research: "Researching" }[stage.name];
@@ -162,6 +169,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
   const watchStyle = /<(?:button|a)\b[^>]* class="(?:primary|btn board-primary)"/.test(controls) ? "quiet" : "primary";
   return `<div class="head-row"><h2>${heading}</h2>${live ? `<button type="button" class="${watchStyle}" data-task-open="console-detail">Watch the agent</button>` : ""}</div>
     <p class="stage-live" role="status"><span${batch ? "" : ` data-activity="${esc(task.id)}" data-fallback="${esc(fallback)}"`}>${esc(batch || activity || fallback)}${tryWaitLink(batch || activity || fallback)}</span></p>
+    ${!stage.waiting_reason ? `<p class="hint"><span data-stage-remaining>${stageRemaining(stage.expected_ms, work)}</span> You can leave this running.</p>` : ""}
     <div class="stage-timing sec-head hint"${tick} data-key="stage-timing-${esc(task.id)}">${timing}</div>
     <p class="hint">${esc(who)}.${stage.queue_ms > 0 ? ` Queue time: ${estimateDuration(stage.queue_ms)}.` : ""}</p>`;
 }
@@ -233,8 +241,8 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           duration_ms: (stage.state === "waiting on you" ? stage.waiting_ms : stage.working_ms) || undefined,
           expected_ms: stage.expected_ms,
         };
-        const checks = stage.checks?.length ? [...stage.checks] : [step];
-        if (activeStop && stage.name !== "Verify") checks.push(...(task.stages.find(item => item.name === "Verify")?.checks || []).filter(check => !checks.some(item => item.key === check.key)));
+        const checks = stage.checks?.length ? stage.checks.filter(check => subject !== "Task" || check.status !== "not set") : [step];
+        if (activeStop && stage.name !== "Verify") checks.push(...(task.stages.find(item => item.name === "Verify")?.checks || []).filter(check => check.status !== "not set" && !checks.some(item => item.key === check.key)));
         if (stage.checks?.length && present(stage) && stage.state === "waiting on you") {
           checks.push({ ...step, name: "Choose what happens next", duration_ms: stage.waiting_ms });
         }
@@ -243,7 +251,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           ${showHolder && !activeStop && !landing ? `<p class="hint">${esc(holderLine)}</p>` : ""}
           ${!(decisionTurn && activeStop) && (landing || showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}${tryWaitLink(explanation)}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
-          ${stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
+          ${!checks.length || stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
           ${stage === running ? (showActions ? runningActions() : "") + "</div>" : ""}
         </section>`;
@@ -280,14 +288,14 @@ function taskBrief(request, events, id, { esc, clock }) {
   }
   return `<div class="task-brief stack">
     <details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>
-    <section class="stack"><h2>Latest</h2>
+    <details class="adv" id="task-latest"><summary>Latest activity</summary>
       ${groups.size ? `<ol class="log">${[...groups].map(([text, { time, count }]) => {
         const repeats = count === 1 ? "" : count === 2 ? " (twice)" : ` (${count} times)`;
         return `<li><time datetime="${esc(time)}">${esc(friendlyTime(time))}</time><div class="prose">${md(text + repeats)}</div></li>`;
       }).join("")}</ol>`
         : '<p class="empty">Task activity will appear here as work begins.</p>'}
       <p><a href="/t/${esc(id)}#task-rest" data-task-history>View full history</a></p>
-    </section>
+    </details>
   </div>`;
 }
 
@@ -317,7 +325,7 @@ export function bindStageRail(root, page, currentStage = page.data.task?.current
     button.onclick = () => {
       const disclosure = document.getElementById(button.dataset.taskOpen);
       if (!disclosure) return;
-      disclosure.open = true;
+      for (let panel = disclosure; panel; panel = panel.parentElement?.closest("details")) panel.open = true;
       disclosure.querySelector("summary")?.focus();
     };
   });
@@ -332,7 +340,7 @@ export function runningActionRow(t, backlogControls, sideActions, featureControl
 export function taskTop(page, {
   esc, clock, md, breadcrumb, projectName, stateWord, stateClass, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
   updateHint, live, activity = page.data.latest_activity, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
-  taskLinks, taskEditor, imagePreview, tnum, mergeReview = "", howTo = "", tryArea = "", missingShareEvents = [],
+  taskLinks, taskEditor, imagePreview, tnum, mergeReview = "", afterStatus = "", finishedStatus = "", detailSections = "", tryArea = "", missingShareEvents = [],
 }) {
   const { data, buildDetails, jira, jiraError } = page;
   const { task: t } = data;
@@ -355,7 +363,7 @@ export function taskTop(page, {
   const optionRows = areaNotes && t.state === "decision" ? [] : null;
   const acts = actionsHtml(t, { areaNotes, optionRows, mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main", stop,
     label: stop?.setup ? action => action.key === "retry" ? "Run checks again" : action.label : undefined });
-  const checks = optionRows && t.stages?.find(stage => stage.name === "Verify")?.checks;
+  const checks = optionRows && t.stages?.find(stage => stage.name === "Verify")?.checks?.filter(check => check.status !== "not set");
   const decisionChecks = checks?.length ? `<details class="adv" id="decision-checks"><summary>Checks so far</summary>
     ${checkList(checks, check => checkRow(check, esc), "rows stage-checks", false)}</details>` : "";
   const sideActions = actionsHtml(t, { areaNotes, stagePart: "side", stop });
@@ -391,22 +399,30 @@ export function taskTop(page, {
   const tryLink = !tryArea ? "" : hasTarget ? '<a class="btn board-primary" href="#try-it">Choose a target</a>'
     : `<a class="btn board-primary" href="/p/${encodeURIComponent(t.project)}/settings?section=release">Set up a Try it target</a>`;
   const mergeLink = reviewingMerge ? '<a class="btn board-primary" href="#merge-review">Merge review</a>' : "";
+  const progress = stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
+      controls: turn || finishedStatus ? "" : stageControls, side: turn || finishedStatus ? "" : stageSide, compact: turn });
   return `
     ${taskHeading(t, breadcrumb, { esc, featureName: taskFeatureName(data), projectName, stateWord, stateClass })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
-    ${stageRail(t, page.selectedStage, { esc, reason: stageReason, stop, live, activity, runningActions: () => runningActionRow(t, backlogControls, sideActions, featureControls),
-      controls: turn ? "" : stageControls, side: turn ? "" : stageSide, compact: turn })}
+    ${finishedStatus}
+    ${finishedStatus && !turn && (t.unlanded || stageControls.trim() || stageSide.trim()) ? `<section class="card stack" id="finished-actions">
+      ${t.unlanded ? `<p class="hint">${esc(statusSentence(t))}</p>` : ""}
+      ${stageControls}<div class="stage-side">${stageSide}</div></section>` : ""}
+    ${finishedStatus ? "" : progress}
     ${data.chosen ? `<p role="status">You chose "${esc(data.chosen)}". Foreman is working on it. <a href="#task-stage-${esc(t.current_stage.toLowerCase().replaceAll(" ", "-"))}">Current stage</a></p>` : ""}
     ${data.chosen && t.state === "decision" ? "" : approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: acts, more, controls }) : turn ? actionArea({
       ...turnCopy(t, { stop, reason: stageReason, mergeTitle: reviewingMerge && mergeReadyHeadline, hasTarget, pictureStop }), turn: true,
       lead: (optionRows?.join("") || "") + decisionChecks,
       body: tryArea + controls + stopDetails(t, stop, esc),
       actions: tryLink + mergeLink + acts, more,
-    }) + howTo : skipped ? actionArea({ title: "Your local branch was not updated",
-      why: skipped.text.replace(/ Pull when ready\.$/, " Pull it in your own folder when you are ready.") }) + howTo : ""}
+    }) : skipped ? actionArea({ title: "Your local branch was not updated",
+      why: skipped.text.replace(/ Pull when ready\.$/, " Pull it in your own folder when you are ready.") }) : ""}
+    ${afterStatus}
     ${turn ? "" : tryArea}
     ${mergeReview}
+    <div class="card stack">${finishedStatus && progress ? `<details class="adv" id="finished-progress"><summary>Task progress and timing</summary>${progress}</details>` : ""}
     ${taskBrief(request, latest, t.id, { esc, clock })}
+    ${detailSections}</div>
     ${details}`;
 }
 

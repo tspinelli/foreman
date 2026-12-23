@@ -1,4 +1,4 @@
-import { duration } from "./stage-rail.js";
+import { duration, stageRemaining } from "./stage-rail.js";
 
 // Navigation can overlap a slow load. Only the latest page can end its quiet window.
 let generation = 0, muted = true, installed = false;
@@ -71,6 +71,11 @@ function tick(el, now) {
   const text = el.lastChild;
   if (text?.nodeType !== 3) return;
   const expected = Number(el.dataset.tickOf);
+  const remaining = el.previousElementSibling?.querySelector("[data-stage-remaining]");
+  if (remaining) {
+    const label = stageRemaining(expected, elapsed);
+    if (remaining.textContent !== label) remaining.textContent = label;
+  }
   const suffix = expected > 0 ? " working. Typical working time: " + (expected < 60000 ? "under a minute" : duration(expected)) + "." : el.hasAttribute("data-tick-of") ? " working so far" : " elapsed";
   const label = " " + tickText(elapsed) + suffix;
   if (text.data !== label) text.data = label;

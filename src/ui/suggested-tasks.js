@@ -68,19 +68,26 @@ export function installSuggestionLists(api, stateWord) {
         const draggable = batch && position >= 0;
         const destination = row.project && row.project !== source_project;
         const earlier = row.after?.map(index => this.rows.find(r => r.index === index)).filter(Boolean) || [];
-        return `<li class="${flat ? "" : "card "}suggestion-row" data-index="${row.index}" ${draggable ? 'draggable="true"' : ""}>
-          <strong>${esc(row.title)}</strong>
+        const guidance = `
           ${row.alternative ? '<p class="hint">Alternative. Pick one option.</p>' : ""}
-          ${row.order_reason ? `<p class="hint"><span class="actions flush"><span>Agent’s order</span><span>${esc(row.order_reason)}</span></span></p>` : ""}
-          ${row.size ? `<p class="hint"><span class="actions flush"><span>${esc(row.size[0].toUpperCase() + row.size.slice(1))}</span>${row.finding ? `<span>Finding ${esc(row.finding)}</span>` : ""}</span></p>` : ""}
-          <details class="adv"><summary>${row.evidence ? "Finding and task details" : "Task details"}</summary>
-            ${row.evidence ? `<p><strong>${esc(row.evidence.title)}</strong><br>${esc(row.evidence.detail)}</p>` : ""}<p>${esc(row.request)}</p></details>
           ${earlier.length && !row.task ? `<p class="hint">When making this task individually, create ${esc(earlier.map(r => r.title).join(", "))} first.</p>` : ""}
           ${destination ? `<p class="hint"><span class="actions flush"><span>Suggested project: ${esc(row.project)}</span>${row.reason ? `<span>${esc(row.reason)}</span>` : ""}</span></p>` : ""}
+        `;
+        const context = `
+          ${row.order_reason ? `<p class="hint"><span class="actions flush"><span>Agent’s order</span><span>${esc(row.order_reason)}</span></span></p>` : ""}
+          ${row.size ? `<p class="hint"><span class="actions flush"><span>${esc(row.size[0].toUpperCase() + row.size.slice(1))}</span>${row.finding ? `<span>Finding ${esc(row.finding)}</span>` : ""}</span></p>` : ""}
+        `;
+        return `<li class="${flat ? "" : "card "}suggestion-row" data-index="${row.index}" ${draggable ? 'draggable="true"' : ""}>
+          <div>
+            <strong>${esc(row.title)}</strong>
+            ${guidance}${flat ? "" : context}
+          <details class="adv"><summary>${row.evidence ? "Finding and task details" : "Task details"}</summary>
+            ${row.evidence ? `<p><strong>${esc(row.evidence.title)}</strong><br>${esc(row.evidence.detail)}</p>` : ""}<p>${esc(row.request)}</p>${flat ? context : ""}</details>
+          </div>
           <div class="actions compact">
             ${row.task ? this.result(row.task) : `<button type="button" class="quiet" ${pending ? "disabled" : ""} data-single ${row.project ? `data-project="${esc(row.project)}"` : ""}>Make this a task</button>${destination ? `<button type="button" class="quiet" ${pending ? "disabled" : ""} data-single data-project="${esc(source_project)}">Make in ${esc(source_project)}</button>` : ""}`}
-            ${draggable ? `<button type="button" class="quiet" data-move="-1" aria-label="Move ${esc(row.title)} up" ${position === 0 ? "disabled" : ""}>Move up</button>
-              <button type="button" class="quiet" data-move="1" aria-label="Move ${esc(row.title)} down" ${position === together.length - 1 ? "disabled" : ""}>Move down</button>` : ""}
+            ${draggable ? `<span class="actions flush"><button type="button" class="quiet" data-move="-1" aria-label="Move ${esc(row.title)} up" ${position === 0 ? "disabled" : ""}>Move up</button>
+              <button type="button" class="quiet" data-move="1" aria-label="Move ${esc(row.title)} down" ${position === together.length - 1 ? "disabled" : ""}>Move down</button></span>` : ""}
           </div>
         </li>`;
       }).join("")}</ul>

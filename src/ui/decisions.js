@@ -1,4 +1,4 @@
-import { api, esc, section } from "./view-helpers.js";
+import { api, esc } from "./view-helpers.js";
 
 function decisionsUrl(project) {
   return `/api/projects/${encodeURIComponent(project)}/decisions`;
@@ -10,8 +10,8 @@ export function readTaskDecisions(task) {
 
 export function taskDecisions(entries) {
   if (!entries?.length) return "";
-  return section("Decisions from this task", null, `<ul class="rows knowledge-results">${entries.map(entry =>
-    `<li><span class="t">${esc(entry.decided)}</span><span class="meta">${esc(entry.id)}</span></li>`).join("")}</ul>`, "card");
+  return `<details class="adv" id="task-decisions"><summary>Decisions (${entries.length})</summary><ul class="rows knowledge-results">${entries.map(entry =>
+    `<li><span class="t">${esc(entry.decided)}</span><time class="meta" datetime="${esc(entry.date)}">${esc(entry.date)}</time>${entry.why && entry.why !== "(not recorded)" ? `<p class="sub">${esc(entry.why)}</p>` : ""}</li>`).join("")}</ul></details>`;
 }
 
 export const decisionsSection = `<details class="adv card" id="project-decisions"><summary>Decisions</summary>

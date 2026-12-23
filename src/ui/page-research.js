@@ -13,20 +13,24 @@ export function researchPage(page, {
 }) {
   const { task: t } = page.data;
   const report = t.research?.report;
+  const answer = report ? reportAnswer(report, esc) : "";
   const featureName = taskFeatureName(page.data);
   const turn = ownerTurn(t);
   const areaNotes = turn ? [] : null;
   const reason = statusSentence(t);
   const sideActions = actionsHtml(t, { stagePart: "side", areaNotes, stop });
   const actions = actionsHtml(t, { stagePart: "main", areaNotes, stop, move: page.featureMove });
+  const copy = report && t.state === "ready"
+    ? { title: "The short answer", lead: answer + '<p class="hint">Close this research when you’re done reading, or ask a follow-up.</p>' }
+    : turnCopy(t, { stop, reason });
   const progress = stageRail(t, page.selectedStage, {
     esc, activity, live, reason, stop, compact: turn, runningActions: () => runningActionRow(t, backlogControls, sideActions),
     controls: turn ? "" : agentNote(t) + actions, side: turn ? "" : backlogControls(t) + sideActions,
   });
   const extra = (t.jira_key ? `<span>${esc(t.jira_key)}</span>` : "") + (t.deep_review ? `<span>${esc(deepReviewLabel(t))}</span>` : "");
   return `${taskHeading(t, trail([`/p/${t.project}`, projectName(t.project)]), { esc, projectName, featureName, stateWord, stateClass }, extra)}
-    ${turn ? progress + actionArea({ ...turnCopy(t, { stop, reason }), turn, body: agentNote(t) + stopDetails(t, stop, esc) + areaNotes.join(""), actions, more: backlogControls(t) + sideActions }) + howTo : ""}
-    ${report ? reportAnswer(report, esc) : ""}
+    ${turn ? progress + actionArea({ ...copy, turn, body: agentNote(t) + stopDetails(t, stop, esc) + areaNotes.join(""), actions, more: backlogControls(t) + sideActions }) + howTo : ""}
+    ${report && (!turn || t.state !== "ready") ? `<section class="card stack"><h2>The short answer</h2>${answer}</section>` : ""}
     ${researchTeamCard(t)}${waitingTeamField(t)}
     ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}
     ${turn ? "" : progress || `<div class="card stack"><p>${esc(reason)}</p>${agentNote(t)}${actionsHtml(t, { move: page.featureMove })}${backlogControls(t)}</div>`}
@@ -51,11 +55,10 @@ function verdictCard(verdicts, esc) {
 }
 
 function reportAnswer(report, esc) {
-  return `<section class="card stack prose"><h2>The short answer</h2>
-    <p class="research-answer">${esc(report.short_answer)}</p>
+  return `<p class="research-answer">${esc(report.short_answer)}</p>
     ${report.confidence ? `<p class="hint"><strong>Confidence:</strong> ${esc(report.confidence.level)}. ${esc(report.confidence.basis)}</p>`
       : '<p class="hint">This report did not record a confidence rating.</p>'}
-  </section>`;
+  `;
 }
 
 function reportDetails(task, report, { esc, md }) {
@@ -68,9 +71,9 @@ function reportDetails(task, report, { esc, md }) {
     ${!report.proposals.length ? '<p class="empty">This report suggests no tasks to create.</p>'
       : canCreate ? suggestionList("tasks", task.id, "research")
         : '<p class="hint">Open the full report to read its suggested tasks.</p>'}
-    ${unpaired.length ? `<ul class="rows research-findings">${unpaired.map(f => `<li><div class="prose"><strong>${esc(f.title)}</strong><p>${esc(f.detail)}</p></div></li>`).join("")}</ul>` : ""}
+    ${unpaired.length ? `<ul class="rows research-findings">${unpaired.map(f => `<li><details class="adv"><summary><h3>${esc(f.title)}</h3></summary><p class="prose">${esc(f.detail)}</p></details></li>`).join("")}</ul>` : ""}
   </section>
-  <section class="card stack prose"><h2>How it was found</h2>
+  <section class="card stack"><h2>How it was found</h2>
     ${report.method ? `<p>${esc(report.method)}</p>` : '<p class="hint">This report did not record its method. See the full report for the evidence and reasoning.</p>'}
     ${task.research.note ? `<p><a href="/p/${encodeURIComponent(task.project)}/notes/${encodeURIComponent(task.research.note)}">Read the full report</a></p>` : ""}
     ${full ? `<details class="adv" id="research-full-report"><summary>Read the report on this page</summary><div class="prose">${md(full).replaceAll('rel="noopener"', 'rel="noopener noreferrer"')}</div></details>` : ""}

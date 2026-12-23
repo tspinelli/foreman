@@ -29,8 +29,8 @@ export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureSto
     todo: "Answer each question, then select Send answers.",
   };
   if (task.kind === "research") return {
-    title: "Research ready for you", why: "The report is ready to read.",
-    todo: "Read the short answer below, then close this research or ask a follow-up.",
+    title: "Research ready for you",
+    todo: "Read the short answer, then close this research or ask a follow-up.",
   };
   if (task.feature_work?.action === "try") return {
     title: "Try the feature", why: "The combined feature is ready for you to try.",
