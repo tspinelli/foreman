@@ -1096,7 +1096,7 @@ document.addEventListener("click", async (e) => {
     const cleanupView = current, cleanupProject = cleanup.dataset.cleanup;
     api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST", body: { item: cleanup.dataset.item }, action: { control: cleanup, busy: "Cleaning up…" } }).then(st => {
       const health = cleanup.closest("#health");
-      cleanup.closest("[data-build-storage]").outerHTML = setupModule.buildStorageHtml(cleanup.dataset.cleanup, st.builds, folderPath);
+      cleanup.closest("[data-build-storage]").outerHTML = setupModule.buildStorageHtml(cleanup.dataset.cleanup, st.builds, folderPath, { compact: Boolean(health) });
       health?.querySelector('[data-health-check="disk"]')?.click();
       if (current === cleanupView && current?.p === cleanupProject && current?.storage) { current.storage = st; current.paint(); }
     }).catch(() => {}); return;

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, opendir, readdir, realpath } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { missing } from '../core/files.ts';
 import type { Project } from '../core/types.ts';
@@ -23,13 +23,13 @@ export async function* fileEntries(folder: string, signal?: AbortSignal): AsyncG
   }
 }
 
-export async function dataFolderChecks(root: string, options: Partial<typeof dataLimits> = {}) {
+export async function dataFolderChecks(root: string, options: Partial<typeof dataLimits> & { cacheRoot?: string; cacheMoveFailed?: boolean } = {}) {
   const { bytes: byteLimit, files: fileLimit } = { ...dataLimits, ...options };
   const items = [];
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (entry.isDirectory() && ['projects', 'features'].includes(entry.name) || entry.isFile() && settingsFiles.has(entry.name)) continue;
     const path = join(root, entry.name);
-    const row = { group: 'disk' as const, id: 'data-size-' + entry.name, title: 'Foreman data size' };
+    const row = { group: 'disk' as const, id: 'data-size-' + entry.name, title: entry.name, detail: path };
     try {
       let bytes = 0, files = 0;
       const entries = entry.isDirectory() ? fileEntries(path) : [path];
@@ -40,11 +40,18 @@ export async function dataFolderChecks(root: string, options: Partial<typeof dat
         files++;
         if (bytes <= byteLimit && files <= fileLimit) continue;
         const limit = bytes > byteLimit ? `${byteLimit / 1e6} MB` : `${fileLimit.toLocaleString('en-US')} files`;
-        items.push({ ...row, status: 'fail' as const, message: `${path} exceeds the ${limit} data limit. Move rebuildable output to Foreman’s cache and archive durable records you need to keep.` });
+        const message = entry.isDirectory() && entry.name === 'cache'
+          ? path === (options.cacheRoot ?? join(root, 'cache'))
+            ? options.cacheMoveFailed
+              ? 'Foreman’s rebuildable cache is inside its data folder and can make backups larger. Follow the cache move warning to fix the destination.'
+              : 'Foreman’s rebuildable cache is inside its data folder and can make backups larger. Your work is safe, and Foreman moves the cache on restart if the selected cache folder is empty.'
+            : 'An old Foreman cache is still inside the data folder and can make backups larger. Foreman uses its separate cache now, so there is nothing to do.'
+          : `${entry.name} exceeds the ${limit} data limit, which can make backups larger. Move rebuildable files to Foreman’s cache or archive records you need to keep.`;
+        items.push({ ...row, status: 'warn' as const, message });
         break;
       }
     } catch {
-      items.push({ ...row, status: 'warn' as const, message: `Foreman could not measure ${path}. Check its permissions and check disk space again.` });
+      items.push({ ...row, status: 'warn' as const, message: `Foreman could not measure ${entry.name}. Check its permissions and check disk space again.` });
     }
   }
   return items;
@@ -62,7 +69,7 @@ export function timeMachineAdvice(path: string) {
 }
 
 export async function projectBackupChecks(project: Project, signal: AbortSignal) {
-  const items: { group: 'disk'; id: string; title: string; status: 'warn'; message: string }[] = [];
+  const items: { group: 'disk'; id: string; title: string; status: 'warn'; message: string; detail: string }[] = [];
   if (process.platform !== 'darwin') return items;
   const repo = await realpath(project.repo).catch(() => undefined);
   if (!repo) return items;
@@ -75,7 +82,7 @@ export async function projectBackupChecks(project: Project, signal: AbortSignal)
     if (bytes === undefined || bytes <= dataLimits.bytes) continue;
     items.push({
       group: 'disk' as const, id: 'project-backup-' + project.id + '-' + path, title: project.name + ' rebuildable files in Time Machine', status: 'warn' as const,
-      message: `Time Machine includes ${(bytes / 1e6).toLocaleString('en-US', { maximumFractionDigits: 0 })} MB of rebuildable output. ${timeMachineAdvice(path)}`,
+      detail: path, message: `Time Machine includes ${(bytes / 1e6).toLocaleString('en-US', { maximumFractionDigits: 0 })} MB of rebuildable output in ${basename(path)}, which takes up backup space. To leave it out, add the folder shown in Details under System Settings › General › Time Machine › Options.`,
     });
   }
   return items;

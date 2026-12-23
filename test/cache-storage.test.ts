@@ -76,7 +76,24 @@ test('data folder health fails at both limits and skips project records and dire
   for (const name of ['first', 'second', 'third']) await writeFile(join(root, 'many', name), '');
 
   const results = await dataFolderChecks(root, { files: 2 });
-  assert.deepEqual(results.map(row => [row.id, row.status]).sort(), [['data-size-logs', 'fail'], ['data-size-many', 'fail']]);
+  assert.deepEqual(results.map(row => [row.id, row.status]).sort(), [['data-size-logs', 'warn'], ['data-size-many', 'warn']]);
   assert.match(results.find(row => row.id === 'data-size-logs')!.message, /200 MB/);
   assert.match(results.find(row => row.id === 'data-size-many')!.message, /2 files/);
+});
+
+test('a rebuildable Foreman cache inside the data folder is a warning with its path in Details', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-misplaced-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cache = join(root, 'cache');
+  await mkdir(cache);
+  await writeFile(join(cache, 'sample'), 'rebuildable');
+  const [row] = await dataFolderChecks(root, { bytes: 5, cacheRoot: cache });
+  assert.equal(row.status, 'warn');
+  assert.equal(row.title, 'cache');
+  assert.equal(row.detail, cache);
+  assert.match(row.message, /rebuildable cache is inside its data folder/);
+  assert.match(row.message, /on restart if the selected cache folder is empty/);
+  assert.ok(!row.message.includes(cache));
+  const [leftover] = await dataFolderChecks(root, { bytes: 5, cacheRoot: root + '-external-cache' });
+  assert.match(leftover.message, /uses its separate cache now, so there is nothing to do/);
 });

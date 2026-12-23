@@ -128,7 +128,7 @@ test('CLI checks distinguish subscription replies, deferred prompts, login and m
     assert.match(signedOut.fix!, /login/);
     assert.equal(signedOut.detail, 'signed out');
     const wrongReply = await cliCheck(agent, idle, run, model);
-    assert.equal(wrongReply.status, 'fail');
+    assert.equal(wrongReply.status, 'warn');
     assert.equal(wrongReply.detail, failure);
     const missing = await cliCheck(agent, idle, run, model);
     assert.equal(missing.fix, 'type -a ' + agent);
@@ -144,6 +144,16 @@ test('a signed-in CLI skips the reply when no light model is available', async (
   });
   assert.equal(result.status, 'warn');
   assert.deepEqual(calls, [['--version'], ['login', 'status']]);
+});
+
+test('CLI health explains when no action is needed and what to try when verification is incomplete', async () => {
+  const run = async (_agent: string, args: string[]) =>
+    args[0] === '--version' ? '1.2.3' : args[0] === 'login' ? 'Logged in using ChatGPT' : 'OK';
+  const passed = await cliCheck('codex', async () => true, run, 'gpt-6-luna');
+  assert.match(passed.message, /There is nothing to do/);
+  const skipped = await cliCheck('codex', async () => true, run);
+  assert.match(skipped.message, /Sign-in works.*skipped the reply test/);
+  assert.match(skipped.message, /If work with this agent stalls, check that it can answer in a terminal/);
 });
 
 test('disk checks preserve other results and only full checks refresh every timestamp', async t => {

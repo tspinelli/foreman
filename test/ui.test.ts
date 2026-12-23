@@ -3061,6 +3061,38 @@ test('prose lists keep their markers inside history rows', async () => {
   assert.match(css, /\.log \.prose ul \{ list-style: disc;/);
 });
 
+test('Health check opens problem groups and folds away passing checks and small cleanups', async () => {
+  const source = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
+  const { buildStorageHtml } = await import('../src/ui/setup.js');
+  const render = runInNewContext(source.slice(source.indexOf('function healthCard('), source.indexOf('\ndocument.addEventListener')) + '\nhealthCard', {
+    esc: String, when: () => '2:13 PM', setupModule: { buildStorageHtml }, folderPath: String,
+  });
+  const html = render({ checked_at: '2026-12-22T19:13:00Z', items: [
+    { group: 'remote', title: 'Trial remote', status: 'pass', message: 'Connected.' },
+    { group: 'remote', title: 'Remote note', status: 'info', message: 'Nothing to do.' },
+    { group: 'disk', title: 'Disk note', status: 'info', message: 'Nothing to do.' },
+    { group: 'disk', id: 'space', title: 'Disk space is low', status: 'fail', message: 'Free space to build.' },
+    { group: 'disk', project: 'trial', title: 'Trial storage', status: 'pass',
+      storage: { copies: [], total_removable: 9_999_999 } },
+  ] });
+  assert.match(html, /id="health-disk" open>/);
+  assert.match(html, /id="health-remote"><summary>/);
+  assert.ok(html.indexOf('id="health-disk"') < html.indexOf('id="health-remote"'));
+  assert.match(html, /Remotes: 1 check is fine<\/span><span class="health-meta"><span class="hint">checked 2:13 PM<\/span><span class="state good">Pass/);
+  assert.match(html, /Remote note/);
+  assert.ok(html.indexOf('Disk space is low') < html.indexOf('Disk note'));
+  assert.match(html, /<summary>1 check is fine<\/summary>/);
+  assert.match(html, /Nothing to clean up/);
+  assert.doesNotMatch(html, /data-cleanup=|<h3>Project storage/);
+  const withCleanup = render({ items: [
+    { group: 'disk', id: 'space', title: 'Low disk space', status: 'fail', message: 'Free space to build.' },
+    { group: 'disk', project: 'trial', title: 'Trial storage', status: 'pass',
+      storage: { copies: [], total_removable: 10_000_000 } },
+  ] });
+  assert.match(withCleanup, /look for Clean up all in the project storage rows/);
+  assert.match(buildStorageHtml('trial', { copies: [], total_removable: 10_000_000 }, String), /data-cleanup="trial"/);
+});
+
 test('task requirements lead with unmet items and keep evidence and other requirements closed', () => {
   const html = taskRequirements([
     { text: 'Context only', review: { verdict: 'context' } },

@@ -5,40 +5,59 @@ import { api, esc, folderPath, when, numberOptions, testFileLimits, timeOptions 
 import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 
-function healthCard(health, openGroup) {
+function healthCard(health) {
   const buttons = { secrets: "Check secret files", remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
   const hints = { secrets: "Lists secret files allowed in agent copies. Open Agent file access in Project settings to withhold one.", remote: "Checks whether each project can fetch and make a trial push to its remote.",
     cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
   const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
-  const waiting = items.filter(i => i.group === "waiting");
-  const timings = items.filter(i => i.group === "performance");
-  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + ", " : ""}${esc(i.title)}, <span class="state ${{ info: "info", pass: "good", warn: "", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
-    <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
-    ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button data-copy="${esc(i.fix)}">Copy command</button>` : ""}
-    ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
-    ${i.storage ? setupModule.buildStorageHtml(i.project, i.storage, folderPath) : ""}
-    ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
-  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh them all.</p>
-    ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
-    <details class="adv" id="health-waiting"><summary>Waiting on you (${waiting.length})</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
-    <details class="adv" id="health-performance"><summary>Server performance${timings.some(i => i.status === "warn") ? " (Warning)" : ""}</summary>${timings.length ? `<ul class="rows">${timings.map(row).join("")}</ul>` : '<p class="empty">Open the board to record its response time. CPU results appear after Foreman has been idle for a minute.</p>'}</details>
-    ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space", secrets: "Secret files" }).map(([key, name]) => {
-      const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
-      const checked = health?.checked?.[key] ?? health?.checked_at;
-      return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name}, ${labels[worst] || "No results"}${checked ? ", " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
-        <button type="button" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
+  const badge = status => `<span class="state ${{ info: "info", pass: "good", warn: "", fail: "bad" }[status] ?? ""}">${labels[status] || "No results"}</span>`;
+  const canClean = items.some(i => i.group === "disk" && i.storage?.total_removable >= 10_000_000);
+  const row = i => `<li${i.storage ? ' class="health-storage"' : ""}><div class="health-line"><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + " — " : ""}${esc(i.title)}</span>${badge(i.status)}</div>
+    ${i.storage ? setupModule.buildStorageHtml(i.project, i.storage, folderPath, { compact: true }) : ""}
+    ${!i.storage || i.status === "warn" && i.storage.warnings?.length ? `<p>${esc(i.message)}</p>` : ""}
+    ${i.id === "space" && (i.status === "fail" || i.status === "warn") && canClean
+      ? '<p class="hint">To free space, look for Clean up all in the project storage rows. Open the passing checks below if your project is listed there.</p>' : ""}
+    ${i.href ? `<a class="btn quiet" href="${esc(i.href)}">${i.group === "secrets" ? "Open project settings" : i.href === "/machine" ? "Open Machine" : "Review it"}</a>` : ""}
+    ${i.detail ? `<details class="adv"><summary>Details</summary><pre class="log"><code>${esc(i.detail)}</code></pre></details>` : ""}
+    ${i.fix ? `<details class="adv"><summary>Command to try</summary><p class="hint">Replace any text in angle brackets before running the command.</p><pre class="log"><code>${esc(i.fix)}</code></pre></details><button type="button" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
+
+    ${i.group === "disk" && i.project ? `<a class="btn quiet" href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
+  const names = { waiting: "Waiting on you", performance: "Server performance", remote: "Remotes", cli: "Agent CLIs", disk: "Disk space", secrets: "Secret files" };
+  const groups = Object.entries(names).map(([key, name]) => {
+    const group = items.filter(i => i.group === key);
+    const worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
+    return { key, name, group, worst, problem: worst === "fail" || worst === "warn" };
+  }).sort((a, b) => Number(b.problem) - Number(a.problem));
+  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a group to see its checks, or choose Check everything to refresh them all.</p>
+    ${health?.checked_at ? `<p class="hint">Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
+    ${groups.map(({ key, name, group, worst, problem }) => {
+      const passing = group.filter(i => i.status === "pass");
+      const other = ["fail", "warn", "info"].flatMap(status => group.filter(i => i.status === status));
+      const fine = `${passing.length} ${passing.length === 1 ? "check is" : "checks are"} fine`;
+      const checked = buttons[key] && (health?.checked?.[key] ?? health?.checked_at);
+      const rows = list => `<ul class="rows">${list.map(row).join("")}</ul>`;
+      const empty = key === "waiting" ? "Nothing is waiting on you." : key === "performance" ? "Open the board to record its response time. CPU results appear after Foreman has been idle for a minute." : "No results yet. Use the button below to check.";
+      return `<details class="adv health-group" id="health-${key}"${problem ? " open" : ""}><summary><span class="health-line"><span>${name}${worst === "pass" ? ": " + fine : ""}</span><span class="health-meta">${checked ? `<span class="hint">checked ${esc(when(checked))}</span>` : ""}${badge(worst)}</span></span></summary>
+        ${other.length ? rows(other) : ""}
+        ${passing.length ? problem ? `<details class="adv"><summary>${fine}</summary>${rows(passing)}</details>` : rows(passing) : ""}
+        ${group.length ? "" : `<p class="empty">${empty}</p>`}
+        ${buttons[key] ? `<button type="button" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p>` : ""}</details>`;
     }).join("")}<button type="button" data-health-check="">Check everything</button><p class="hint" role="status"></p></section>`;
 }
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-health-check]");
   if (!button) return;
-  const section = button.closest("section"), status = section.querySelector('[role="status"]');
+  const section = button.closest("section"), status = section.querySelector(':scope > [role="status"]');
   const group = button.dataset.healthCheck;
   const buttons = section.querySelectorAll("[data-health-check]");
   buttons.forEach(b => { b.disabled = true; }); status.textContent = "Checking… this can take a minute.";
   try {
     const health = await api("/api/health/check" + (group ? "?group=" + encodeURIComponent(group) : ""), { method: "POST" });
-    if (section.isConnected) { current.data.health = health; section.outerHTML = healthCard(health, group); document.querySelector(`[data-health-check="${group}"]`)?.focus(); }
+    if (section.isConnected) {
+      current.data.health = health;
+      section.outerHTML = healthCard(health);
+      document.querySelector(group ? `#health-${group} > summary` : '[data-health-check=""]')?.focus();
+    }
     await loadOverview();
   } catch (error) { status.textContent = "Check could not finish. Try again. " + error.message; }
   finally { buttons.forEach(b => { b.disabled = false; }); }

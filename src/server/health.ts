@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWrite, shellQuote, textFile } from '../core/files.ts';
 import type { Agent, ForemanStore, Project, Settings } from '../core/index.ts';
 import { buildStorage, derivedDataRoot, worktreeRoot } from '../worker/cleanup.ts';
@@ -26,11 +26,11 @@ const groups: Group[] = ['remote', 'cli', 'disk', 'secrets'];
 type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
 function offItem(agent: Agent): Item {
   return { group: 'cli', agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI',
-    status: 'info', message: 'Turned off in Settings. Foreman doesn’t use it.' };
+    status: 'info', message: 'This provider is turned off in Settings, so Foreman skips it. There is nothing to do.' };
 }
 async function addPressureWarning(store: ForemanStore, items: Item[]) {
   const warning = await pressureWarning(store);
-  if (warning) items.push({ group: 'disk', id: 'machine-pressure', title: 'Sustained pressure on this Mac', status: 'warn', message: warning });
+  if (warning) items.push({ group: 'disk', id: 'machine-pressure', title: 'Sustained pressure on this Mac', status: 'warn', message: warning + ' Open Machine to see what was running.', href: '/machine' });
 }
 export async function readHealth(store: ForemanStore, waiting?: Awaited<ReturnType<typeof waitingItems>>): Promise<Result> {
   const result: Result = JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
@@ -45,14 +45,14 @@ export async function readHealth(store: ForemanStore, waiting?: Awaited<ReturnTy
 
 export function classifyGitError(text: string, remote = 'origin'): Pick<Item, 'status' | 'message' | 'fix'> {
   if (/could not resolve host|repository moved|repository has moved|repository .*not found|does not appear to be a git repository/i.test(text))
-    return { status: 'fail', message: 'Remote host moved or could not be found. Confirm the new address with the host.', fix: 'git remote -v\ngit remote set-url ' + remote + ' <new-address>' };
+    return { status: 'fail', message: 'The remote host moved or could not be found, so Foreman cannot fetch or push. Confirm the new address with the host.', fix: 'git remote -v\ngit remote set-url ' + remote + ' <new-address>' };
   if (/host key verification failed|remote host identification has changed/i.test(text))
-    return { status: 'fail', message: 'The SSH host key is untrusted. Verify the fingerprint with the host before replacing the saved key.', fix: 'ssh-keygen -R <host>\nssh -T git@<host>' };
+    return { status: 'fail', message: 'Foreman blocked the connection because it could not trust the SSH host key. Verify the fingerprint with the host before replacing the saved key.', fix: 'ssh-keygen -R <host>\nssh -T git@<host>' };
   if (/permission denied \(publickey\)|authentication failed|\b403\b/i.test(text))
-    return { status: 'fail', message: 'The host rejected Foreman’s sign-in. Check repository access and the key registered with the host.', ...(/publickey/i.test(text) ? { fix: 'ssh -T git@<host>' } : {}) };
-  if (/network is unreachable|timed? out/i.test(text)) return { status: 'warn', message: 'The network is unavailable. Try again when connected.' };
+    return { status: 'fail', message: 'The host rejected Foreman’s sign-in and blocked access. Check repository access and the key registered with the host.', ...(/publickey/i.test(text) ? { fix: 'ssh -T git@<host>' } : {}) };
+  if (/network is unreachable|timed? out/i.test(text)) return { status: 'warn', message: 'Foreman could not reach the remote. Check the connection and try again.' };
   if (/non-fast-forward|fetch first|src refspec .* does not match any/i.test(text)) return { status: 'warn', message: 'The local remote branch may be out of date. Fetch and check again.', fix: 'git fetch ' + remote };
-  return { status: 'fail', message: 'Git could not verify the remote. Check its output below.' };
+  return { status: 'warn', message: 'Foreman could not confirm that it can fetch and push. Open Details for the Git error and check again after resolving it.' };
 }
 
 function detail(output: string) {
@@ -83,14 +83,14 @@ export async function remoteCheck(p: Project): Promise<Item> {
   let remote = 'origin';
   try {
     const remotes = (await git('remote')).stdout.trim().split('\n').filter(Boolean);
-    if (!remotes.length) return { ...item, status: 'pass', message: 'This project has no remote. Landing stays on this computer.' };
+    if (!remotes.length) return { ...item, status: 'pass', message: 'This project has no remote, so landing stays on this computer. There is nothing to do.' };
     remote = remotes.includes('origin') ? 'origin' : remotes[0];
     const base = p.base || (await git('ls-remote', '--symref', '--', remote, 'HEAD')).stdout.match(/^ref: refs\/heads\/(.+)\tHEAD/m)?.[1];
     if (!base) throw new Error('The remote did not announce a default branch.');
     const configured = (await git('config', '--get', 'branch.' + base + '.remote').catch(() => ({ stdout: '' }))).stdout.trim();
     if (remotes.includes(configured)) remote = configured;
     const output = await checkRemote(resolve(p.repo, p.subdir || '.'), base, AbortSignal.timeout(30000), remote);
-    return { ...item, status: 'pass', message: 'Fetch and trial push succeeded for ' + base + '.', detail: output };
+    return { ...item, status: 'pass', message: 'Fetch and trial push succeeded for ' + base + '. There is nothing to do.', detail: output };
   } catch (error: any) {
     const output = detail((error.killed ? 'Connection timed out.\n' : '') + (error.stderr || error.message));
     return { ...item, ...classifyGitError(output, /^[\w./-]+$/.test(remote) ? remote : "'" + remote.replaceAll("'", "'\\''") + "'"), detail: output };
@@ -144,7 +144,7 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
       version = match[0];
       item.installed = true; item.version = version;
     }
-    catch (error) { return { ...item, installed: false, detail: errorDetail(error), status: 'fail', message: 'Foreman could not run the installed CLI. Check its location.', fix: 'type -a ' + agent }; }
+    catch (error) { return { ...item, installed: false, detail: errorDetail(error), status: 'fail', message: 'Foreman cannot start work with this agent because its command did not run. Check that it is installed and that Foreman can find it.', fix: 'type -a ' + agent }; }
     try {
       const login = await run(agent, agent === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'], dir);
       let authMethod: unknown;
@@ -152,15 +152,15 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
         try { authMethod = JSON.parse(login)?.authMethod; } catch { /* Report the original CLI response below. */ }
       }
       if (!(agent === 'claude' ? authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login))) throw new Error(login || 'No sign-in status output');
-    } catch (error) { return { ...item, signed_in: false, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
+    } catch (error) { return { ...item, signed_in: false, detail: errorDetail(error), status: 'fail', message: 'Foreman cannot start work with this agent until you sign in using your subscription. Sign in and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
     item.signed_in = true;
-    if (!model) return { ...item, status: 'warn', message: 'Signed in. The CLI reported no light or standard model, so Foreman skipped the reply test to avoid using its most costly one.', detail: version };
-    if (!await idle()) return { ...item, status: 'pass', message: 'Signed in with your subscription. The reply test runs when the board is idle.', detail: version };
+    if (!model) return { ...item, status: 'warn', message: 'Sign-in works, but Foreman skipped the reply test because no light or standard model was available. If work with this agent stalls, check that it can answer in a terminal.', detail: version };
+    if (!await idle()) return { ...item, status: 'pass', message: 'Signed in with your subscription. The reply test runs when the board is idle, so there is nothing to do.', detail: version };
     const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1', '--model', model] : ['exec', '--model', model, '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
     const firstLine = reply.trim().split(/\r?\n/, 1)[0].trim();
     if (!/^\W*OK\b/i.test(firstLine)) throw new Error(reply || 'No prompt output');
-    return { ...item, status: 'pass', message: 'Signed in with a subscription and answered the test prompt.', detail: version + '\n' + detail(reply) };
-  } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'The subscription prompt did not return OK. Try the CLI and check again.' }; }
+    return { ...item, status: 'pass', message: 'The agent signed in with a subscription and answered the test prompt. There is nothing to do.', detail: version + '\n' + detail(reply) };
+  } catch (error) { return { ...item, detail: errorDetail(error), status: 'warn', message: 'The agent did not answer the test as expected, so Foreman could not confirm it is ready. Try the agent in a terminal and check again.' }; }
   finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -187,34 +187,34 @@ export class HealthCheck {
     const cache = this.options.cache?.();
     if (cache?.backup === 'excluded') result.items.push({
       group: 'disk', id: 'cache-backup', title: 'Foreman cache in Time Machine',
-      status: 'info', message: `Time Machine excludes the Foreman cache at ${cache.path}.`,
+      status: 'info', message: `Time Machine leaves out ${basename(cache.path)}, Foreman’s rebuildable cache. There is nothing to do.`, detail: cache.path,
     });
     if (this.store.cacheWarning) result.items.push({
-      group: 'disk', id: 'cache-migration', title: 'Foreman cache move needs attention', status: 'warn', message: this.store.cacheWarning,
+      group: 'disk', id: 'cache-migration', title: 'Foreman cache move needs attention', status: 'warn', message: 'Foreman could not move its rebuildable cache out of the data folder. See Details for the destination and how to retry the move.', detail: this.store.cacheWarning,
     });
     if (cache?.warning) result.items.push({
-      group: 'disk', id: 'cache-warning', title: 'Foreman cache needs attention', status: 'warn', message: cache.warning,
+      group: 'disk', id: 'cache-warning', title: 'Foreman cache needs attention', status: 'warn', message: 'Foreman found a cache issue that can use extra disk space or slow down this Mac. Open Machine for the recommended action.', detail: cache.warning, href: '/machine',
     });
     if (cache?.cleanupError) result.items.push({
       group: 'disk', id: 'cache-cleanup', title: 'Cleanup could not finish', status: 'warn',
-      message: cache.cleanupError + ' Check the path and permissions, then choose Clean up now in the affected project’s storage settings.',
+      detail: cache.cleanupError, message: 'Some rebuildable files could not be removed and still use disk space. Check the path and permissions in Details, then retry from the affected project’s storage settings.',
     });
     if (this.overviewSample) {
       const { ms, bytes } = this.overviewSample;
       result.items.push({
-        group: 'performance', id: 'overview-duration', title: 'Board response time',
+        group: 'performance', id: 'overview-duration', title: 'Board response time', href: ms >= 300 ? '/machine' : undefined,
         status: ms >= 300 ? 'warn' : 'pass',
-        message: `The last board overview took ${ms.toFixed(1)} ms on the server. The warning threshold is 300 ms.`,
+        message: `The last board overview took ${ms.toFixed(1)} ms on the server. ${ms >= 300 ? "The board may feel slow. Check Machine for other activity." : "There is nothing to do."}`,
       }, {
         group: 'performance', id: 'overview-size', title: 'Board response size',
         status: bytes > 300_000 ? 'warn' : 'pass',
-        message: `The last board overview sent ${(bytes / 1000).toFixed(1)} KB of JSON. The limit is 300 KB.`,
+        message: `The last board overview sent ${(bytes / 1000).toFixed(1)} KB of JSON. ${bytes > 300_000 ? "A large response can slow the board. Check again after the board refreshes." : "There is nothing to do."}`,
       });
     }
     if (this.idleCorePercent !== undefined) result.items.push({
-      group: 'performance', id: 'idle-cpu', title: 'Server CPU while idle',
+      group: 'performance', id: 'idle-cpu', title: 'Server CPU while idle', href: this.idleCorePercent >= 5 ? '/machine' : undefined,
       status: this.idleCorePercent >= 5 ? 'warn' : 'pass',
-      message: `Foreman averaged ${this.idleCorePercent.toFixed(1)}% of one CPU core over an idle minute. The warning threshold is 5%.`,
+      message: `Foreman averaged ${this.idleCorePercent.toFixed(1)}% of one CPU core over an idle minute. ${this.idleCorePercent >= 5 ? "This can slow other apps. Open Machine to see what is running." : "There is nothing to do."}`,
     });
     return result;
   }
@@ -269,13 +269,13 @@ export class HealthCheck {
     const items: Item[] = [];
     if (!group || group === 'secrets') {
       for (const project of projects) {
-        const row = { group: 'secrets' as const, id: 'secrets-' + project.id, project: project.id, title: project.name + ': Secret files readable by agents' };
+        const row = { group: 'secrets' as const, id: 'secrets-' + project.id, project: project.id, title: project.name + ': Secret files readable by agents', href: '/p/' + encodeURIComponent(project.id) + '/settings' };
         try {
           const names = await readableSecretFiles(project);
           items.push({ ...row, status: names.length ? 'fail' : 'pass', message: names.length
-            ? 'Available in agent copies: ' + names.slice(0, 10).join(', ') + (names.length > 10 ? ` and ${names.length - 10} more.` : '.') + ' Review Agent file access in Project settings.'
-            : 'No secret files are marked readable in the agent copy.' });
-        } catch { items.push({ ...row, status: 'fail', message: 'Could not inspect file names. Check the project folder and shared paths.' }); }
+            ? 'Available in agent copies: ' + names.slice(0, 10).join(', ') + (names.length > 10 ? ` and ${names.length - 10} more.` : '.') + ' Agents could read these files. Review Agent file access in Project settings.'
+            : 'No secret files are marked readable in the agent copy. There is nothing to do.' });
+        } catch { items.push({ ...row, status: 'warn', message: 'Foreman could not check which files agents can read. Review the project folder and Agent file access in Project settings.' }); }
       }
     }
     if (!group || group === 'remote') {
@@ -295,20 +295,27 @@ export class HealthCheck {
     if (!group || group === 'disk') {
       const settings = await this.store.readSettings();
       await addPressureWarning(this.store, items);
-      items.push(...await dataFolderChecks(this.store.root));
+      items.push(...await dataFolderChecks(this.store.root, { cacheRoot: this.store.cacheRoot, cacheMoveFailed: Boolean(this.store.cacheWarning) }));
       const disk = { group: 'disk' as const, id: 'space', title: 'Space for a build and release' };
       try {
         const copies = await freeGB(worktreeRoot(settings)), builds = await freeGB(derivedDataRoot(settings)), free = Math.min(copies, builds);
-        items.push({ ...disk, status: free < failGB ? 'fail' : free < warnGB ? 'warn' : 'pass', message: 'Free for copies: ' + copies.toFixed(1) + ' GB. Free for builds: ' + builds.toFixed(1) + ' GB. Allow 20 GB for a build and release.' });
+        items.push({
+          ...disk,
+          status: free < failGB ? 'fail' : free < warnGB ? 'warn' : 'pass',
+          detail: 'Free for copies: ' + copies.toFixed(1) + ' GB. Free for builds: ' + builds.toFixed(1) + ' GB.',
+          message: free < warnGB
+            ? 'There may be too little space to finish a build or release. Remove eligible files in project storage or move other files off this drive until 20 GB is free.'
+            : 'There is enough space for a build and release. There is nothing to do.',
+        });
       } catch { items.push({ ...disk, status: 'warn', message: 'Free space could not be measured. Check the configured storage folders.' }); }
       for (const project of projects) {
         items.push(...await projectBackupChecks(project, this.controller.signal));
         const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
         try {
           const storage = await buildStorage(this.store, project, weight('health').background);
-          const amount = (storage.total_removable / GB).toFixed(2) + ' GB can be freed.';
+          const amount = storage.total_removable < 10_000_000 ? 'Nothing to clean up.' : 'You can free space by removing eligible project files.';
           items.push({ ...row, status: storage.total_removable > 10 * GB || storage.warnings.length ? 'warn' : 'pass', message: [amount, ...storage.warnings].join(' '), storage });
-        } catch { items.push({ ...row, status: 'warn', message: 'Storage could not be measured. Review the project storage settings.' }); }
+        } catch { items.push({ ...row, status: 'warn', message: 'Foreman could not measure storage, so it cannot tell what can be freed. Open project settings to try again.' }); }
       }
     }
     const now = new Date().toISOString(), path = await this.store.path('health.json');
