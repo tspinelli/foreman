@@ -32,10 +32,10 @@ function pressScript({ pick, count, press }: Action) {
 }
 
 export async function pressActions(check: PageCheck, side: 'before' | 'after', demo: ActionDemo,
-  table: PageActions, baseline: { newPages: Set<string> }) {
+  table: PageActions, baseline: { newPages: Set<string>; unavailable?: Set<string> }) {
   if (!demo.press) return;
   for (const page of check.pages) {
-    if (!Object.hasOwn(table, page) || baseline.newPages.has(page)) continue;
+    if (!Object.hasOwn(table, page) || baseline.newPages.has(page) || baseline.unavailable?.has(page)) continue;
     const action = table[page];
     const path = check.screenshots.find(s => s.page === page && s.side === side)!.path;
     await demo.capture(path, 1280, 'light');

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { demoNetworkFlags, openBrowser } from '../src/worker/devtools.ts';
 import { LAYOUT_SCRIPT, MASK_SCRIPT, UNMASK_SCRIPT } from '../src/worker/page-layout.ts';
 
@@ -14,11 +15,12 @@ test('Chrome exempts the demo host from resolver blocking and only the demo orig
   ]);
 });
 
-function fakeBrowser(ignore?: string) {
+function fakeBrowser(ignore?: string, loadingFor = 0, loadingText = 'Loading…', loadingVisible = true) {
   const calls: { id: number; method: string; params?: any; sessionId?: string }[] = [];
-  let launches = 0, stops = 0;
+  let launches = 0, stops = 0, loadingUntil = 0;
   const replies: Record<string, object> = {
     'Target.createTarget': { targetId: 'page' },
+    'Target.closeTarget': { success: true },
     'Target.attachToTarget': { sessionId: 'session' },
     'Runtime.evaluate': { result: { value: true } },
     'Page.navigate': { loaderId: 'page-load' },
@@ -32,10 +34,20 @@ function fakeBrowser(ignore?: string) {
       calls.push(call);
       if (call.method === ignore) return;
       queueMicrotask(() => {
-        if (call.method === 'Page.navigate') this.message({
-          sessionId: 'session', method: 'Page.lifecycleEvent', params: { name: 'load', loaderId: 'page-load' },
-        });
-        this.message({ id: call.id, result: replies[call.method] ?? {} });
+        if (call.method === 'Page.navigate') {
+          loadingUntil = performance.now() + loadingFor;
+          this.message({ sessionId: 'session', method: 'Page.lifecycleEvent', params: { name: 'load', loaderId: 'page-load' } });
+        }
+        const loading = performance.now() < loadingUntil;
+        let result = replies[call.method] ?? {};
+        if (call.params?.expression?.includes('#view p.empty')) {
+          const document = { querySelectorAll: () => loading ? [{
+            textContent: loadingText, getClientRects: () => [{}], checkVisibility: () => loadingVisible,
+          }] : [] };
+          result = { result: { value: runInNewContext(call.params.expression, { document }) } };
+        }
+        if (call.method === 'Page.captureScreenshot' && loading && loadingVisible) result = { data: Buffer.from('Loading…').toString('base64') };
+        this.message({ id: call.id, result });
       });
     }
     close() { this.dispatchEvent(new Event('close')); }
@@ -59,19 +71,22 @@ test('one DevTools session captures four variants and navigates once per page', 
     [768, 'light'], [768, 'dark'], [1920, 'light'], [1920, 'dark']] as const;
   try {
     for (const [width, theme] of variants) assert.deepEqual(await session.capture('/a', width, theme), png);
-    await session.capture('/b', 1280, 'light');
+    for (const path of ['/b', '/c', '/d', '/e', '/f']) await session.capture(path, 1280, 'light');
   } finally { await session.close(); }
-  assert.equal(fake.calls('Target.createTarget').length, 1);
-  assert.deepEqual(fake.calls('Page.navigate').map(call => call.params.url), [origin + '/a', origin + '/b']);
-  const expected = [...variants, variants[0]];
+  assert.deepEqual(fake.calls().map(call => call.method).filter(method =>
+    ['Target.createTarget', 'Target.closeTarget', 'Page.navigate'].includes(method)),
+    ['Target.createTarget', 'Page.navigate', ...Array.from({ length: 5 }, () =>
+      ['Target.closeTarget', 'Target.createTarget', 'Page.navigate']).flat()]);
+  assert.deepEqual(fake.calls('Page.navigate').map(call => call.params.url), ['a', 'b', 'c', 'd', 'e', 'f'].map(path => origin + '/' + path));
+  const expected = [...variants, ...Array.from({ length: 5 }, () => variants[0])];
   const heights = { 390: 844, 768: 1024, 1280: 900, 1920: 1080 };
   assert.deepEqual(fake.calls('Emulation.setDeviceMetricsOverride').map(call => call.params), expected.map(([width]) =>
     ({ width, height: heights[width], screenWidth: width, screenHeight: heights[width], mobile: width === 390, deviceScaleFactor: 1 })));
   assert.deepEqual(fake.calls('Emulation.setEmulatedMedia').map(call => call.params.features), expected.map(([, theme]) =>
     [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }]));
-  assert.deepEqual(fake.calls('Emulation.setTimezoneOverride').map(call => call.params), [{ timezoneId: 'UTC' }]);
-  assert.deepEqual(fake.calls('Emulation.setLocaleOverride').map(call => call.params), [{ locale: 'en_US' }]);
-  assert.equal(fake.calls('Page.addScriptToEvaluateOnNewDocument').length, 1);
+  assert.deepEqual(fake.calls('Emulation.setTimezoneOverride').map(call => call.params), Array.from({ length: 6 }, () => ({ timezoneId: 'UTC' })));
+  assert.deepEqual(fake.calls('Emulation.setLocaleOverride').map(call => call.params), Array.from({ length: 6 }, () => ({ locale: 'en_US' })));
+  assert.equal(fake.calls('Page.addScriptToEvaluateOnNewDocument').length, 6);
   const captureOrder = [LAYOUT_SCRIPT, MASK_SCRIPT, 'Page.captureScreenshot', UNMASK_SCRIPT];
   assert.deepEqual(fake.calls().map(call => call.params?.expression ?? call.method).filter(step => captureOrder.includes(step)),
     expected.flatMap(() => captureOrder));
@@ -128,5 +143,30 @@ test('a DevTools call timeout rejects capture and stops Chrome', async () => {
   try {
     await assert.rejects(session.capture('/a', 1280, 'light'), /Chrome did not answer Page\.captureScreenshot\./);
     assert.deepEqual(fake.count(), { launches: 1, stops: 1 });
+  } finally { await session.close(); }
+});
+
+test('DevTools captures a page after its one-second loading message disappears', async () => {
+  const session = await fakeBrowser(undefined, 1000, 'Loading project context…').open();
+  try {
+    assert.deepEqual(await session.capture('/t/slow', 1280, 'light'), png);
+  } finally { await session.close(); }
+});
+
+test('DevTools reports persistent loading without taking a screenshot', async () => {
+  const fake = fakeBrowser(undefined, Infinity);
+  const session = await fake.open();
+  try {
+    await assert.rejects(session.capture('/t/stuck', 1280, 'light'), /still showed “Loading…” after 10 seconds/);
+    assert.equal(fake.calls('Page.captureScreenshot').length, 0);
+  } finally { await session.close(); }
+});
+
+test('DevTools captures a page with a loading message inside a closed section without polling', async () => {
+  const fake = fakeBrowser(undefined, Infinity, 'Loading decisions…', false);
+  const session = await fake.open();
+  try {
+    assert.deepEqual(await session.capture('/notes', 1280, 'light'), png);
+    assert.equal(fake.calls('Runtime.evaluate').filter(call => call.params.expression.includes('#view p.empty')).length, 1);
   } finally { await session.close(); }
 });

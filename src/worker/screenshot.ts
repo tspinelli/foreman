@@ -21,7 +21,7 @@ import { prepareCopy } from './preparation.ts';
 import { compareSpeed, dataPrint, type Baseline } from './page-speed.ts';
 import { compareProblems } from './page-problems.ts';
 import { pressActions, validActions, type PageActions } from './page-actions.ts';
-import { openBrowser } from './devtools.ts';
+import { openBrowser, PageStillLoading } from './devtools.ts';
 import { comparePng, compareViews } from './page-diff.ts';
 import { compareLayout, layoutDetail, type LayoutView } from './page-layout.ts';
 
@@ -170,6 +170,7 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
     if (!ids?.project || !ids.id) throw new Error('The demo needs an open task to check these pages.');
   }
   const prior = side === 'before' && table ? await readRouteTable(demo.tree).catch(() => undefined) : undefined;
+  const unavailable = new Set<string>();
   for (const [index, page] of check.pages.entries()) {
     const path = pattern(page).replaceAll('{project}', encodeURIComponent(ids?.project ?? '')).replaceAll('{task}', encodeURIComponent(ids?.id ?? ''));
     if (side === 'before' && table && !localPath(page)) {
@@ -182,13 +183,24 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
         if (!check.notes.includes(note)) check.notes.push(note);
       }
     }
+    const capture = async (width: number, theme: 'light' | 'dark') => {
+      try { return await demo.capture(path, width, theme); }
+      catch (error) {
+        if (!(error instanceof PageStillLoading)) throw error;
+        unavailable.add(page);
+        check.incomplete = true;
+        if (!check.unchecked.includes(page)) check.unchecked.push(page);
+        captures.notes.push(`Page check did not finish: could not check ${path} on the ${side === 'before' ? 'base' : 'task'} copy. ${error.message}`);
+      }
+    };
     for (const { width, theme } of variants) {
       signal.throwIfAborted();
       const stem = 'page-' + (localPath(page) ? 'path.' + index : page) + '-' + width + '-' + theme + '-' + side;
       let name = stem + '.png';
       // An owner attachment can happen to share the generated name.
       for (let n = 2; task.attachments.some(a => a.name === name) && !task.page_check?.screenshots.some(s => s.name === name); n++) name = stem + '-' + n + '.png';
-      const image = await demo.capture(path, width, theme);
+      const image = await capture(width, theme);
+      if (!image) break;
       if (!image.length) throw new Error('The browser returned an empty screenshot.');
       signal.throwIfAborted();
       await store.writeAttachment(task.id, { name, base64: image.toString('base64') });
@@ -206,7 +218,8 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
         if (timing) check.speed!.push({ page, side, ...timing, idle_frames: idle.frames, data: baseline.data });
       }
       if (side === 'before' && index === 0 && width === 1280 && theme === 'light') {
-        const repeated = await demo.capture(path, width, theme);
+        const repeated = await capture(width, theme);
+        if (!repeated) break;
         try {
           const { changed, regions } = comparePng(image, repeated);
           if (changed) captures.notes.push(`Captures were not stable for ${path} at 1280 wide, light. Changed regions: ` + regions.map(r =>
@@ -230,7 +243,7 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
     }
     demo.problems();
   }
-  if (table) await pressActions(check, side, demo, table.pageActions, baseline);
+  if (table) await pressActions(check, side, demo, table.pageActions, { newPages, unavailable });
   return baseline;
 }
 
@@ -277,6 +290,8 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     const attempt = async () => {
       signal.throwIfAborted();
       captures = emptyCaptures();
+      check.incomplete = false;
+      check.unchecked = [];
       const newPages = new Set<string>();
       baselines.before = { newPages };
       baselines.after = {};
@@ -330,7 +345,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     check.notes.push(...captures.notes);
     const complete = (page: string, side: Side) => variants.every(({ width, theme }) =>
       captures.screenshots.some(s => s.page === page && s.side === side && s.width === width && s.theme === theme));
-    check.unchecked = check.pages.filter(page => !complete(page, 'before') || !complete(page, 'after'));
+    check.unchecked = check.pages.filter(page => check.unchecked.includes(page) || !complete(page, 'before') || !complete(page, 'after'));
     const reason = deadline.signal.aborted ? 'The deadline expired.' : error instanceof Error ? error.message.split('\n')[0].slice(0, 400) : 'Capture failed.';
     const unfinished = check.unchecked.length ? 'these pages were not checked: ' + check.unchecked.join(', ') + '. ' : '';
     check.notes.push(check.screenshots.length

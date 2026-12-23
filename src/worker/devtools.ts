@@ -54,6 +54,11 @@ function allowedRequest(url: string, origin: string) {
   return parsed?.protocol === 'http:' && parsed.origin === origin;
 }
 
+export class PageStillLoading extends Error {}
+
+const loadingText = `[...document.querySelectorAll('#view p.empty, #view [role="status"]')].some(
+  element => /^Loading(?: [^\\r\\n]+?)?(?:…|\\.\\.\\.)$/.test(element.textContent.trim()) && element.checkVisibility({ visibilityProperty: true }))`;
+
 export async function openBrowser(browser: string, origin: string, profile: string, options: RunOptions, deps = realDeps, fixedNow = Math.floor(Date.now() / 60_000) * 60_000) {
   const chrome = await deps.launch(browser, origin, profile, options);
   const controller = new AbortController();
@@ -68,7 +73,7 @@ export async function openBrowser(browser: string, origin: string, profile: stri
   const loaded = new Set<string>();
   let idleSince = performance.now();
   let socket: BrowserSocket | undefined, stopped: Promise<void> | undefined;
-  let id = 0, sessionId: string | undefined, currentPath: string | undefined;
+  let id = 0, sessionId: string | undefined, targetId: string, currentPath: string | undefined;
   const callMs = deps.callMs ?? 15000;
   const closed = new Error('Chrome closed its DevTools connection.');
   const cancel = () => shutdown(new Error('The page check was cancelled.'));
@@ -143,7 +148,15 @@ export async function openBrowser(browser: string, origin: string, profile: stri
       await pause(20);
     }
     if (socket.readyState !== WebSocket.OPEN) throw closed;
-    const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
+    await openTarget();
+  } catch (error) {
+    shutdown(error as Error);
+    await stopped;
+    throw error;
+  }
+
+  async function openTarget() {
+    ({ targetId } = await call('Target.createTarget', { url: 'about:blank' }));
     ({ sessionId } = await call('Target.attachToTarget', { targetId, flatten: true }));
     await page('Runtime.enable');
     await page('Log.enable');
@@ -154,10 +167,6 @@ export async function openBrowser(browser: string, origin: string, profile: stri
     await page('Page.setLifecycleEventsEnabled', { enabled: true });
     await page('Network.enable');
     await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-  } catch (error) {
-    shutdown(error as Error);
-    await stopped;
-    throw error;
   }
 
   async function pause(ms: number) {
@@ -169,13 +178,22 @@ export async function openBrowser(browser: string, origin: string, profile: stri
     async capture(path: string, width: number, theme: 'light' | 'dark') {
       const url = new URL(path, origin).href;
       if (!allowedRequest(url, origin)) throw new Error('Choose a page on the local demo site.');
+      const navigating = path !== currentPath;
+      if (navigating && currentPath !== undefined) {
+        // Destroy the old document and its streams before the next route can open connections.
+        currentPath = undefined;
+        sessionId = undefined;
+        await call('Target.closeTarget', { targetId });
+        inFlight.clear();
+        await openTarget();
+      }
       layout = undefined;
       const height = ({ 390: 844, 768: 1024, 1920: 1080 } as Record<number, number>)[width] ?? 900;
       await page('Emulation.setDeviceMetricsOverride', { width, height, screenWidth: width, screenHeight: height, mobile: width === 390, deviceScaleFactor: 1 });
       await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
-      const navigating = path !== currentPath;
       if (navigating) {
         loaded.clear();
+        currentPath = path;
         const { loaderId, errorText } = await page('Page.navigate', { url });
         if (errorText) throw new Error('Chrome could not open ' + path + '.');
         idleSince = performance.now();
@@ -184,7 +202,15 @@ export async function openBrowser(browser: string, origin: string, profile: stri
           await pause(50);
         }
         if (loaderId && !loaded.has(loaderId)) throw new Error('Chrome did not finish loading ' + path + '.');
-        currentPath = path;
+      }
+      const loadingUntil = performance.now() + 10000;
+      while (true) {
+        const loading = await page('Runtime.evaluate', { expression: loadingText });
+        if (loading.exceptionDetails) throw new Error('Chrome could not check whether the page was still loading.');
+        if (loading.result.value !== true) break;
+        const remaining = loadingUntil - performance.now();
+        if (remaining <= 0) throw new PageStillLoading('The page still showed “Loading…” after 10 seconds.');
+        await pause(Math.min(100, remaining));
       }
       const painted = await page('Runtime.evaluate', { expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))', awaitPromise: true });
       if (painted.exceptionDetails) throw new Error('Chrome could not wait for the page to paint.');

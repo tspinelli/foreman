@@ -263,6 +263,45 @@ test('page check compares problems on both copies', async t => {
   assert.deepEqual((await store.getTask(task.id)).page_check?.verdicts, { [item]: 'real' });
 });
 
+test('page check reports persistent loading on the base copy and continues to other pages', async t => {
+  const { PageStillLoading } = await import('../src/worker/devtools.ts');
+  const { store, git, repo } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Check loading', request: 'Check tickets and settings.' });
+  const source = 'src/ui/routes.js';
+  await mkdir(join(repo, 'src/ui'), { recursive: true });
+  const routes = [
+    'export const pageFiles = {\n  "src/ui/routes.js": "tickets", "src/ui/settings.js": "settings"\n};',
+    'export const pagePaths = {\n  "tickets": "/tickets", "settings": "/settings"\n};',
+    'export const ownScreenFiles = {\n};',
+    'export const pageActions = {\n  "tickets": {"label":"Start these","pick":"input","count":2,"press":"button"}\n};',
+  ].join('\n');
+  await writeFile(join(repo, source), routes);
+  git('add', source); git('commit', '-qm', 'Map demo routes');
+  const input = { ...task, base: git('rev-parse', 'HEAD'), worktree: repo };
+  await writeFile(join(repo, source), routes + '\n');
+  await writeFile(join(repo, 'src/ui/settings.js'), 'export const settings = true;');
+  git('add', source, 'src/ui/settings.js');
+  const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
+  const pressed: string[] = [];
+  const reason = 'The page still showed “Loading…” after 10 seconds.';
+  const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+    await visit({ tree: repo, tasks: async () => [], speed: async () => undefined, problems: () => [],
+      capture: async path => {
+        if (side === 'before' && path === '/tickets') throw new PageStillLoading(reason);
+        return Buffer.from('image');
+      },
+      press: async () => { pressed.push(side); return 'pressed'; },
+    });
+  });
+  assert.ok(check?.incomplete);
+  assert.deepEqual(check.unchecked, ['tickets']);
+  assert.ok(check.notes.includes('Page check did not finish: could not check /tickets on the base copy. ' + reason));
+  assert.equal(check.screenshots.filter(s => s.side === 'before' && s.page === 'tickets').length, 0);
+  assert.equal(check.screenshots.filter(s => s.side === 'before' && s.page === 'settings').length, 8);
+  assert.equal(check.screenshots.filter(s => s.side === 'after' && s.page === 'tickets').length, 8);
+  assert.deepEqual(pressed, ['after']);
+});
+
 test('page check presses mapped actions after capture and compares their problems in trial mode', async t => {
   const { store, git, repo, root } = await fixture(t);
   const task = await store.createTask('trial', { title: 'Check backlog actions', request: 'Check Start these.' });
