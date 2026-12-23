@@ -37,6 +37,38 @@ test('shared builds wait for an active or earlier task until the overlap clears'
   assert.equal(await hold(task, [{ ...other, feature: 'feature/other' }]), undefined);
 });
 
+test('shared builds keep their blocker across reordered passes until it lands', async t => {
+  const { store } = await fixture(t);
+  const created = await store.createTask('trial', { title: 'Edit styles', request: '' });
+  const files = ['styles.css', 'app.js'];
+  const task = await store.updateTask(created.id, current => ({ ...current, state: 'queued', backlog: false, files }));
+  const oldest: Task = { ...task, id: 'trial-9998', created: '2026-01-01T00:00:00Z', state: 'running' };
+  const newer: Task = { ...oldest, id: 'trial-9999', created: '2026-01-02T00:00:00Z' };
+  const saves = t.mock.method(store, 'updateTask');
+  const events = async () => (await store.readEvents(task.id)).filter(event => event.type === 'overlap-wait').map(event => event.data.task);
+  const pass = async (blockers: Task[], namedFiles = files) =>
+    buildHold(store, { ...await store.getTask(task.id), files: namedFiles }, blockers, [], new Map(), () => {});
+
+  const first = await pass([oldest, newer]);
+  assert.match(first ?? '', new RegExp(oldest.id));
+  assert.equal(await pass([newer, oldest], [...files].reverse()), first);
+  assert.equal(saves.mock.callCount(), 1);
+  assert.deepEqual(await events(), [oldest.id]);
+
+  const landed: Task = { ...oldest, state: 'done' };
+  const second = await pass([landed, newer]);
+  assert.match(second ?? '', new RegExp(newer.id));
+  assert.equal(await pass([newer, landed]), second);
+  assert.equal(saves.mock.callCount(), 2);
+  assert.deepEqual(await events(), [oldest.id, newer.id]);
+
+  const changed = await pass([oldest, { ...newer, files: ['app.js'] }]);
+  assert.equal(changed, `Waiting for ${newer.id}: both change app.js.`);
+  assert.equal(await pass([{ ...newer, files: ['app.js'] }, oldest]), changed);
+  assert.equal(saves.mock.callCount(), 3);
+  assert.deepEqual(await events(), [oldest.id, newer.id, newer.id]);
+});
+
 test('freshness compares named files to the latest base, refreshes once per commit and waits for a failed fetch', async t => {
   const { repo, git, store } = await fixture(t);
   const project = await store.getProject('trial');

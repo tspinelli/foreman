@@ -27,12 +27,17 @@ export async function buildHold(store: ForemanStore, task: Task, tasks: Task[], 
     }
     if (!task.overlap_ok) {
       const blockers = tasks.filter(other => ['running', 'checking', 'landing'].includes(other.state) || other.state === 'queued' && active.has(other.id));
-      for (const other of blockers.concat(earlier.filter(other => other.state === 'queued'))) {
+      blockers.push(...earlier.filter(other => other.state === 'queued'));
+      blockers.sort((a, b) => Number(b.id === previous?.id) - Number(a.id === previous?.id)
+        || Date.parse(a.created) - Date.parse(b.created) || a.id.localeCompare(b.id));
+      for (const other of blockers) {
         if (other.id === task.id || !isCodeTask(other) || landingKey(other) !== landingKey(task)) continue;
         const files = sharedFiles(task, other).filter(file => sharedFileCanHold(project, file));
         if (!files.length) continue;
-        const reason = `Waiting for ${other.id}: both change ${files.join(', ')}.`;
-        if (task.overlap?.task !== other.id || JSON.stringify(task.overlap.files) !== JSON.stringify(files)) {
+        const saved = task.overlap;
+        const unchanged = saved?.task === other.id && saved.files.length === files.length && files.every(file => saved.files.includes(file));
+        const reason = `Waiting for ${other.id}: both change ${(unchanged ? saved.files : files).join(', ')}.`;
+        if (!unchanged) {
           const t = new Date().toISOString();
           const updated = await store.updateTask(task.id, current => current.state === 'queued' && !current.backlog && !current.overlap_ok
             ? { ...current, overlap: { task: other.id, files, since: t } } : current);
