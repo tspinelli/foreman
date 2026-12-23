@@ -19,11 +19,12 @@ export async function withLock<T>(key: string, work: () => Promise<T>): Promise<
   finally { release(); if (locks.get(key) === current) locks.delete(key); }
 }
 
-export async function atomicWrite(path: string, content: string | Uint8Array): Promise<void> {
+export async function atomicWrite(path: string, content: string | Uint8Array, beforeReplace?: (temporary: string) => Promise<void>): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, content, { flag: 'wx' });
+    if (beforeReplace) await beforeReplace(temporary);
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
 }

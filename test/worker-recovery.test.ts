@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { writeFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFileSync, existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import files, { mkdir, writeFile, readdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { markdown, taskBody } from '../src/core/files.ts';
+import type { RunReceipt } from '../src/core/types.ts';
+import { restartStop } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
@@ -248,6 +252,111 @@ test('crash recovery reconstructs receipt usage/session from transcript exactly 
   assert.equal(receipt.session_id, 'recovered-session'); assert.deepEqual(receipt.tokens, { input: 222, cached: 50, output: 3 });
   assert.equal((await f.store.readUsage()).length, 2);
   await f.start(); assert.equal((await f.store.readUsage()).length, 2);
+});
+
+test('scenario: deferred recovery still asks the owner after the restart retry was spent', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const { id, project } = f.task, epoch = 'interrupted-run';
+  await f.store.updateTask(id, task => ({ ...task, state: 'running', worker: { epoch, spent_ms: 0, tokens: 0 } }));
+  assert.ok((await f.store.transition(id, 'stuck', restartStop, { epoch })).ok);
+  assert.equal((await f.store.getTask(id)).state, 'running');
+  const receipt: RunReceipt = { run: 2, agent: 'codex', model: '', step: 'code', started: f.task.created,
+    ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: epoch };
+  await f.store.writeRun(id, receipt);
+  const usage = await f.store.path('usage.jsonl');
+  const saved = join(dirname(await f.store.taskFile(id)), 'runs', '2', 'receipt.json');
+  // Write between the receipt replacement and the second usage stamp check.
+  const append = ({ path }: { path: string }) => {
+    if (path !== saved) return;
+    f.store.changes.off('change', append);
+    appendFileSync(usage, JSON.stringify({ ...receipt, task: id, project, run: 1, ended: receipt.started, exit: 0 }) + '\n');
+  };
+  f.store.changes.on('change', append);
+  const worker = await f.start();
+  worker.pauseForRestart();
+  assert.ok((await f.store.readRunReceipt(id, 2)).ended);
+  assert.deepEqual((await f.store.readUsage()).map(line => line.run), [1]);
+  worker.resume();
+  await until(async () => (await f.store.readEvents(id)).some(event => event.type === 'stuck' || event.type === 'recovered'));
+  await worker.stop();
+  const stopped = await f.store.getTask(id);
+  assert.equal(stopped.state, 'stuck');
+  assert.ok(stopped.needs_you);
+  assert.match(stopped.needs_you_reason, /This happened again/);
+  assert.deepEqual((await f.store.readUsage()).map(line => [line.run, line.exit]), [[1, 0], [2, -1]]);
+});
+
+test('scenario: a restart checks finished tasks in groups, retries one and cleans up after the last group', { timeout: 120000 }, async t => {
+  const f = await fixture(t);
+  const prefix = f.task.id.split('-')[0], tasks = dirname(dirname(await f.store.taskFile(f.task.id)));
+  const ids = Array.from({ length: 502 }, (_, n) => prefix + '-' + (1000 + n));
+  const [retry, recorded] = ids, interrupted = ids[500], dependency = ids[501], between = ids[251];
+  // Load the finished dependency without starting a plan that also reads usage.
+  await f.store.updateTask(f.task.id, task => ({ ...task, backlog: true, after: [dependency] }));
+  await writeFile(await f.store.path('projects', 'trial', 'improvement.json'), JSON.stringify({ retry_after: Date.now() + 600000 }));
+  const old = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  t.after(() => { try { process.kill(-old.pid!, 'SIGKILL'); } catch {} });
+  const date = new Date().toISOString();
+  const receipt: RunReceipt = { run: 1, agent: 'codex', model: '', step: 'code', started: date, ended: date,
+    exit: 0, tokens: { input: 1, cached: 0, output: 1 }, commits: [], session_id: '' };
+  const { request, plan, result, owner_notes, attachments, ...header } = f.task;
+  for (const [n, id] of ids.entries()) {
+    const dir = join(tasks, id);
+    await mkdir(dir);
+    await writeFile(join(dir, 'task.md'), markdown({ ...header, id, state: 'done', updated: new Date(Date.parse(date) - n * 10000).toISOString() },
+      taskBody({ request, plan, result, owner_notes })));
+    if (![retry, recorded, interrupted, between].includes(id)) continue;
+    const run = join(dir, 'runs', '1');
+    await mkdir(run, { recursive: true });
+    await writeFile(join(run, 'receipt.json'), JSON.stringify({
+      ...receipt, ...(id === interrupted || id === retry ? { ended: null, exit: null } : {}),
+      ...(id === retry ? { process_pid: old.pid } : {}),
+    }));
+    if (id === interrupted) {
+      await mkdir(join(dir, 'runs', '2'));
+      await writeFile(join(dir, 'runs', '2', 'receipt.json'), JSON.stringify({ ...receipt, run: 2, ended: null, exit: null }));
+    }
+  }
+  await f.store.appendUsage({ ...receipt, project: 'trial', task: recorded });
+  const runs = t.mock.method(f.store, 'readRuns');
+  const usagePath = await f.store.path('usage.jsonl');
+  const io = t.mock.method(files, 'readFile');
+  syncBuiltinESMExports();
+  t.after(() => { io.mock.restore(); syncBuiltinESMExports(); });
+  const usageReads = () => io.mock.calls.filter(call => call.arguments[0] === usagePath).length;
+  const path = t.mock.method(f.store, 'path');
+  const sweeps = () => path.mock.calls.filter(call => call.arguments.join('/') === 'cleanup').length;
+  const reads = () => runs.mock.calls.map(call => call.arguments[0]).filter(id => id !== f.task.id && id !== retry);
+  const worker = await f.start();
+  worker.pauseForRestart();
+  assert.equal(reads().length, 250); // The first 250 plus the dependency, excluding the retry.
+  assert.ok(reads().includes(dependency));
+  assert.ok(!reads().includes(between));
+  assert.equal(sweeps(), 0);
+
+  await f.store.appendUsage({ ...receipt, project: 'trial', task: between });
+  assert.equal(await worker.pauseWhenIdle(), true);
+  assert.equal(reads().length, 250);
+  assert.equal(usageReads(), 2); // Initial lookup and the atomic save while paused.
+  worker.resume();
+  await until(async () => existsSync(await f.store.path('cleanup.json')));
+  assert.equal(sweeps(), 1);
+  assert.deepEqual([...reads()].sort(), ids.filter(id => id !== retry).sort());
+  assert.ok((await f.store.readEvents(retry)).some(event => event.type === 'recovery-waiting'));
+  assert.ok(!(await f.store.readRunReceipt(retry, 1)).ended);
+  const exited = new Promise<void>(resolve => old.once('exit', () => resolve()));
+  process.kill(-old.pid!, 'SIGTERM');
+  await exited;
+  await until(async () => (await f.store.readRunReceipt(retry, 1)).ended);
+  assert.equal(await worker.pauseWhenIdle(), true);
+  assert.equal(sweeps(), 1);
+  assert.equal(usageReads(), 4); // Both interrupted receipts in the final group share one read.
+  assert.deepEqual((await f.store.readUsage()).map(line => line.task + ':' + line.run).sort(),
+    [retry + ':1', recorded + ':1', between + ':1', interrupted + ':1', interrupted + ':2'].sort());
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'done' }));
+  worker.resume();
+  await until(async () => sweeps() === 2);
+  await worker.stop();
 });
 
 test('restart waits for an unverifiable surviving process group instead of launching a second writer', { timeout: 120000 }, async t => {

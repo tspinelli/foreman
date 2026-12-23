@@ -35,7 +35,7 @@ import { dependencyState } from '../core/suggested-tasks.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
-import { FinishedProposals, WorkerPass, finishWorkFor, pendingTaskChats, workerStartup } from './worker-pass.ts';
+import { FinishedProposals, WorkerPass, WorkerRestart, finishWorkFor, pendingTaskChats } from './worker-pass.ts';
 import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat } from './task-budget.ts';
 import { planCheckFallback, PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
@@ -179,6 +179,7 @@ export class Worker {
   #pumping = false;
   #sourceTidy = new AutomaticSourceTidy();
   #pass = new WorkerPass();
+  #restart = new WorkerRestart();
   #finishedWork = new Set<string>();
   #finishedProposals = new FinishedProposals(id => { this.#finishedWork.add(id); this.#pass.request(); });
   #paused = false;
@@ -222,7 +223,7 @@ export class Worker {
     if (!this.#closed) return;
     this.#closed = false; void startupShutdown(this.store, this.#simulator);
     void startupAndroidShutdown(this.store);
-    const providerTasks = await workerStartup(this.store, this.#recovering, this.#finishedWork);
+    const providerTasks = await this.#restart.start(this.store, this.#recovering);
     this.store.changes.on('proposal', this.#finishedProposals.changed);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
     const settings = await this.store.readSettings();
@@ -241,6 +242,7 @@ export class Worker {
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     recordDependencyWaits(this.store, new Map());
     pruneShadowTasks(this.store, new Set(), new Set(), this.#active);
+    this.store.clearRecoveryUsage();
     await this.#cleanup; await this.#nightly.stop();
     for (const chat of this.#chats.values()) chat.controller.abort();
     await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise)));
@@ -263,7 +265,10 @@ export class Worker {
     this.#pumping = true;
     try {
       const pending = new Set<string>();
-      const selection = { scheduler: true as const, include: this.#active.keys(), finished: this.#finishedWork, pending };
+      const group = this.#paused ? [] : this.#restart.finished.group();
+      for (const id of group) this.#finishedWork.add(id);
+      const selection = { scheduler: true as const, include: this.#active.keys(), finished: this.#finishedWork, pending,
+        startupFinished: this.#restart.finished.size ? this.#restart.finished : undefined };
       let [tasks, settings] = await Promise.all([this.store.listTasks(undefined, selection), this.store.readSettings()]);
       const pumpChat = async () => {
         const pendingTasks = await pendingTaskChats(this.store, tasks, pending, this.#active);
@@ -281,10 +286,18 @@ export class Worker {
       }
       const featurePoll = this.#featureUpdates.poll(this.store, tasks, settings, () => this.store.listTasks(undefined, { ...selection, include: this.#active.keys() }));
       if (featurePoll) tasks = await featurePoll;
+      this.#restart.loaded(group, tasks, this.#recovering);
       const waiting = new Set<string>();
+      const recoveredRuns = new Map<string, RunReceipt[]>();
+      let usage: ReturnType<ForemanStore['recoveryUsage']> | undefined;
       for (const task of tasks) if (this.#recovering.has(task.id)) {
-        if (await this.#recover(task)) this.#recovering.delete(task.id); else waiting.add(task.id);
+        const runs = await this.store.readRuns(task.id);
+        if (await this.#recover(task, runs, () => usage ??= this.store.recoveryUsage())) {
+          this.#recovering.delete(task.id);
+          if (this.#finishedWork.has(task.id)) recoveredRuns.set(task.id, runs);
+        } else waiting.add(task.id);
       }
+      if (!this.#restart.finished.size && !waiting.size) this.store.clearRecoveryUsage();
       if (waiting.size) this.#pass.keepPolling();
       for (const ctx of this.#active.values()) {
         const task = tasks.find(task => task.id === ctx.id);
@@ -295,11 +308,10 @@ export class Worker {
           if (!ctx.controller.signal.aborted && Date.now() - ctx.lastSave > 1000) { ctx.lastSave = Date.now(); await this.#save(ctx, task => task); }
         }
       }
-      const freed: Record<string, number> = {};
+      const freed = this.#restart.freed;
       const countRemoved = (task: Task, entries: { bytes: number }[]) => {
         freed[task.project] = (freed[task.project] ?? 0) + entries.reduce((sum, entry) => sum + entry.bytes, 0);
       };
-      let finishedTasks = false;
       for (let task of tasks) {
         if (this.#closed) break;
         const finished = task.state === 'done' || task.state === 'cancelled';
@@ -340,7 +352,7 @@ export class Worker {
         if ((task.state === 'done' || task.state === 'cancelled') && !waiting.has(task.id) &&
             !this.#active.has(task.id) && !this.#recovering.has(task.id) && !this.#codexCleaned.has(task.id)) {
           try {
-            await removeCodexFixSessions(await this.store.readRuns(task.id));
+            await removeCodexFixSessions(recoveredRuns.get(task.id) ?? await this.store.readRuns(task.id));
             this.#codexCleaned.add(task.id);
           } catch (error) {
             this.store.changes.emit('warning', `Could not remove Codex threads for ${task.id}: ${firstLine(error)}`);
@@ -349,7 +361,7 @@ export class Worker {
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
           if (chat) { chat.controller.abort(); await chat.promise; continue; }
-          this.#cleaned.add(task.id); finishedTasks = true;
+          this.#cleaned.add(task.id); this.#restart.cleaned(task.id);
           const project = await this.store.getProject(task.project);
           let part = 'folder', folderRemoved = false;
           try {
@@ -376,10 +388,10 @@ export class Worker {
           }
         }
         if (task.state === 'done' && !task.unlanded && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
-          this.#cleaned.add(task.id); finishedTasks = true;
+          this.#cleaned.add(task.id); this.#restart.cleaned(task.id);
           try {
-            const project = await this.store.getProject(task.project);
             if (task.worktree) {
+              const project = await this.store.getProject(task.project);
               countRemoved(task, await removeBuildOutput(this.store, worktreeRoot(settings), task));
               if (task.landed_commit && !task.trying?.running && !task.worker?.process && !task.worker?.verify_processes?.length) {
                 // No force: unexpected untracked work is kept and reported.
@@ -395,7 +407,8 @@ export class Worker {
           codexCleaned: this.#codexCleaned.has(task.id), cleaned: this.#cleaned.has(task.id), proposalPending: this.#finishedProposals.pending(task),
         });
       }
-      if (finishedTasks) this.#cleanup = sweep(this.store, undefined, undefined, freed).catch(error => this.store.changes.emit('warning', firstLine(error)));
+      const sweepFreed = this.#closed ? undefined : this.#restart.cleanup(this.#finishedWork);
+      if (sweepFreed) this.#cleanup = sweep(this.store, undefined, undefined, sweepFreed).catch(error => this.store.changes.emit('warning', firstLine(error)));
       await pumpChat();
       let availability: Awaited<ReturnType<typeof providerState>> | undefined;
       if (Date.now() >= this.#nextProviderCheck) {
@@ -485,10 +498,14 @@ export class Worker {
       if (!this.#closed && !this.#paused) await this.#improvements.pump(Infinity);
       void this.#sourceTidy.poll(this.store, tasks, tidyIdle);
       this.#nightly.pump(this.store, tasks, () => !this.#closed && !this.#paused && !this.#active.size && !this.#chats.size && !this.#improvements.active.size && !this.releasing?.() && !tasks.some(task => task.trying?.running || task.state !== 'inbox' && activeStates.includes(task.state) && !task.backlog));
+      if (this.#restart.finished.size && !this.#closed && !this.#paused) setImmediate(() => {
+        if (!this.#closed && !this.#paused) { this.#pass.request(); void this.#pump(); }
+      });
     } catch (error) {
       // Keep the scheduler alive if an owner is halfway through a hand edit.
       this.store.changes.emit('warning', `The worker will retry: ${firstLine(error)}.`);
-    } finally { this.#pumping = false; }
+      if (this.#restart.finished.size) this.#pass.request();
+    } finally { this.store.endRecoveryUsagePass(); this.#pumping = false; }
   }
   async #recoverProjectChat(id: string): Promise<boolean> {
     const dir = await this.store.chatPath('project', id, 'chat-runs');
@@ -651,8 +668,7 @@ export class Worker {
     };
     if (scope === 'project') await withLock(await this.store.chatPath(scope, id, 'chat-control'), saveAnswer); else await saveAnswer();
   }
-  async #recover(task: Task): Promise<boolean> {
-    const runs = await this.store.readRuns(task.id);
+  async #recover(task: Task, runs: RunReceipt[], usageForPass: () => ReturnType<ForemanStore['recoveryUsage']>): Promise<boolean> {
     const processes: { pid: number; identity?: string }[] = runs.filter(run => !run.ended && run.process_pid).map(run => ({ pid: run.process_pid!, identity: run.process_identity }));
     if (task.worker?.process) processes.push(task.worker.process);
     processes.push(...task.worker?.verify_processes ?? []);
@@ -669,9 +685,10 @@ export class Worker {
       if (!this.#waiting.has(task.id)) { this.#waiting.add(task.id); await this.#event(task.id, 'recovery-waiting', 'Waiting for the previous agent process to stop before picking this back up.'); }
       return false;
     }
-    const interrupted = task.worker && !task.merge_review && !task.landing?.review_head && !task.resolve_files && !task.snapshot_update?.inspect && task.snapshot_update?.state !== 'started' && (task.worker.process || task.worker.verify_processes?.length || runs.some(run => !run.ended && run.budget_epoch === task.worker!.epoch));
-    const usage = await this.store.readUsage();
-    for (const receipt of runs) if (!usage.some(line => line.task === task.id && line.run === receipt.run)) {
+    const interrupted = activeStates.includes(task.state) && this.#restart.interrupted(task, runs);
+    const usage = runs.length ? await usageForPass() : undefined;
+    if (runs.length && !usage) return false;
+    for (const receipt of runs) if (!usage?.has(task.id + ':' + receipt.run)) {
       if (!receipt.ended) {
         const files = await this.store.readRunFiles(task.id, receipt.run);
         const parser = new EventParser(receipt.agent);
@@ -680,16 +697,18 @@ export class Worker {
         if (parser.usage) receipt.usage = parser.usage;
         receipt.ended = new Date().toISOString(); receipt.exit = -1;
       }
-      await this.store.recordRun(task.id, receipt);
+      if (await this.store.recordRun(task.id, receipt, undefined, usage) === false) return false;
     }
     if (task.worker) {
       const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input - run.tokens.cached + run.tokens.output, 0); // cached input is re-read context, not new work
       if (task.worker.process || task.worker.verify_processes?.length || tokens > task.worker.tokens) await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; delete latest.worker.verify_processes; } return latest; });
     }
-    if (interrupted && task.worker && activeStates.includes(task.state)) {
+    if (interrupted && task.worker) {
       const result = await this.#ask(task, 'stuck', restartStop, { epoch: task.worker.epoch, state: task.state });
+      if (result.ok) this.#restart.resolved(task.id);
       return result.ok && result.task.state !== 'stuck';
     }
+    this.#restart.resolved(task.id);
     if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
     return true;
   }

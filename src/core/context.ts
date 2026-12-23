@@ -263,6 +263,17 @@ export async function eventLesson(store: ForemanStore, project: string, task: st
 export async function passState(store: ForemanStore, project: string) {
   return JSON.parse(await textFile(await store.path('projects', project, 'improvement.json'), '{}'));
 }
+type ImprovementTask = Pick<Task, 'state' | 'created' | 'updated'> & { fromSuggestion?: boolean };
+export async function improvementReason(store: ForemanStore, id: string, state: { last_pass?: string }, tasks?: Iterable<ImprovementTask>) {
+  let finished = 0, created: string | undefined;
+  for (const task of tasks ?? await store.improvementRows(id)) {
+    if (task.fromSuggestion) continue;
+    if (task.state === 'done' && (!state.last_pass || task.updated > state.last_pass) && ++finished >= 10) return '10-tasks';
+    if (created === undefined || task.created < created) created = task.created;
+  }
+  const since = state.last_pass ?? created ?? (await stat(await store.path('projects', id, 'project.md'))).birthtime.toISOString();
+  return Date.now() - Date.parse(since) >= 7 * 86400000 ? 'weekly' : null;
+}
 export async function improvementStatus(store: ForemanStore, id: string) {
   await store.getProject(id);
   const state = await passState(store, id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id);
@@ -292,9 +303,7 @@ export async function projectContext(store: ForemanStore, id: string) {
   const state = await passState(store, id);
   const lessons = jsonLines<any>(await textFile(await store.path('projects', id, 'lessons.jsonl'), ''));
   const since = lessons.slice(state.lesson_count ?? 0);
-  const finished = tasks.filter(t => t.state === 'done' && (!state.last_pass || t.updated > state.last_pass));
-  const created = tasks.map(t => t.created).sort()[0] ?? (await stat(await store.path('projects', id, 'project.md'))).birthtime.toISOString();
-  const reason = finished.length >= 10 ? '10-tasks' : Date.now() - Date.parse(state.last_pass ?? created) >= 7 * 86400000 ? 'weekly' : null;
+  const reason = await improvementReason(store, id, state, tasks);
   const [{ skills, recent }, rulesData, agents] = await Promise.all([
     skillInventory(store, project), rulesInfo(project), listAgents(project),
   ]);

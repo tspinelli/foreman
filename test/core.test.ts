@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { ForemanStore, transition, states, atomicWrite, withLock } from '../src/core/index.ts';
-import type { Task, Action } from '../src/core/index.ts';
+import type { Task, Action, RunReceipt } from '../src/core/index.ts';
 import { defaultSettings } from '../src/core/store.ts';
 import { TaskIndex } from '../src/core/task-index.ts';
 import { withBenchmarkFolder } from '../scripts/bench-scheduler.ts';
@@ -241,6 +241,49 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
 });
 
+test('recovery preserves usage appended by another writer after the atomic replace', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-recovery-usage-'));
+  const store = new ForemanStore(root);
+  t.after(async () => {
+    store.close();
+    await rm(root, { recursive: true, force: true }).catch(error => { if (error.code !== 'EPERM') throw error; });
+  });
+  await mkdir(join(root, 'features'));
+  await store.writeSettings(defaultSettings);
+  await addSampleProject(store, root);
+  const task = await store.createTask('ibird-react', { title: 'Recover runs', request: '' });
+  const date = task.created;
+  const receipt: RunReceipt = { run: 1, agent: 'codex', model: '', step: 'code', started: date, ended: date,
+    exit: 0, tokens: { input: 1, cached: 0, output: 1 }, commits: [], session_id: '' };
+  await store.appendUsage({ ...receipt, task: task.id, project: task.project });
+  const path = await store.path('usage.jsonl');
+  const seen = await store.recoveryUsage();
+  assert.ok(seen);
+
+  const rename = fs.rename;
+  let appended = false;
+  const mock = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    await rename(from, to);
+    if (to !== path || appended) return;
+    appended = true;
+    await fs.appendFile(path, JSON.stringify({ ...receipt, task: task.id, project: task.project, run: 4, exit: 17 }) + '\n');
+  });
+  syncBuiltinESMExports();
+  try {
+    await store.recordRun(task.id, { ...receipt, run: 2 }, undefined, seen);
+    assert.ok(appended);
+    assert.equal(await store.recordRun(task.id, { ...receipt, run: 3 }, undefined, seen), false);
+    assert.equal(await store.recordRun(task.id, { ...receipt, run: 4 }, undefined, seen), false);
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+
+  store.endRecoveryUsagePass();
+  const next = await store.recoveryUsage();
+  assert.ok(next?.has(task.id + ':4'));
+  await store.recordRun(task.id, { ...receipt, run: 4 }, undefined, next);
+  await store.recordRun(task.id, { ...receipt, run: 3 }, undefined, next);
+  assert.deepEqual((await store.readUsage()).map(run => [run.run, run.exit]), [[1, 0], [2, 0], [4, 17], [3, 0]]);
+});
+
 async function taskPrefixFixture(t: test.TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-prefix-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -465,6 +508,62 @@ test('scheduler index refreshes task and chat lists after edits, folder changes,
   assert.deepEqual(await reopened.pendingTaskIds(), [first.id]);
   await writeFile(chat, history);
   assert.deepEqual((await reopened.listTasks(undefined, { scheduler: true })).map(task => task.id), ['ibird-9999']);
+  const duplicate = join(dirname(added), 'ibird-9999-duplicate');
+  await mkdir(duplicate);
+  await writeFile(join(duplicate, 'task.md'), queued.replace('state: inbox', 'state: queued'));
+  await writeFile(join(duplicate, 'chat.jsonl'), JSON.stringify(message) + '\n');
+  changed(duplicate);
+  assert.equal((await pass())[0]?.state, 'queued');
+  // Remove the shadow, then recreate it and remove the row that currently wins.
+  await rm(added, { recursive: true });
+  changed(added);
+  assert.equal((await pass())[0]?.state, 'queued');
+  await mkdir(added);
+  await writeFile(addedFile, queued);
+  changed(added);
+  assert.equal((await pass())[0]?.state, 'inbox');
+  await rm(added, { recursive: true });
+  changed(added);
+  assert.deepEqual((await pass()).map(task => task.state), ['queued']);
+  assert.deepEqual(await store.pendingTaskIds(), ['ibird-9999']);
+  await rm(duplicate, { recursive: true });
+  changed(duplicate);
+  await mkdir(added);
+  await writeFile(addedFile, queued);
+  changed(added);
+
+  const index = new TaskIndex();
+  const rows = Array.from({ length: 501 }, (_, n) => ({
+    ...first, id: 'ibird-' + (1000 + n), updated: new Date(Date.UTC(2026, 0, n + 1)).toISOString(),
+  }));
+  const paths = new Map(rows.map(row => [join(projects, project, 'tasks', row.id), row]));
+  const files = {
+    projects: async () => [project], directories: async () => new Set(paths.keys()), creating: () => false,
+    read: async (dir: string) => paths.get(dir), pending: async () => false, recordStamp: (task: Task) => task.result,
+  };
+  await index.refresh(files);
+  const startup = index.startup().finished;
+  assert.deepEqual(index.schedulerRows([], new Set(), startup), []);
+  const rebuilt = new TaskIndex();
+  await rebuilt.refresh(files);
+  assert.deepEqual(rebuilt.schedulerRows([], new Set(), startup), []);
+  index.invalidate(project);
+  await index.refresh(files);
+  assert.deepEqual(index.schedulerRows([], new Set(), startup), []);
+  const edited = rows[0];
+  paths.set(join(projects, project, 'tasks', edited.id), { ...edited, result: 'Edited without changing the task date' });
+  index.invalidate(project);
+  await index.refresh(files);
+  assert.deepEqual(index.schedulerRows([], new Set(), startup).map(task => task.id), [edited.id]);
+  const groups = [250, 250, 1].map(size => {
+    const group = startup.group();
+    assert.equal(group.length, size);
+    for (const id of group) startup.delete(id);
+    return group;
+  });
+  assert.deepEqual(groups.flat(), rows.reverse().map(row => row.id));
+  assert.deepEqual(startup.group(), []);
+
   listeners.get(projects)!.watcher.emit('error', new Error('Watcher stopped'));
   await writeFile(path, record);
   assert.deepEqual(new Set((await pass()).map(task => task.id)), new Set([first.id, 'ibird-9999']));

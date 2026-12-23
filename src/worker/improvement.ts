@@ -15,7 +15,7 @@ import type { ForemanStore } from '../core/store.ts';
 import type { Project, RunReceipt } from '../core/types.ts';
 import { atomicWrite, textFile, jsonLines, withLock } from '../core/files.ts';
 import { lastJson } from './index.ts';
-import { contextSizes, contextIndex, listSkills, listAgents, managedRules, passState, projectContext, prepareSkills, repoPath } from '../core/context.ts';
+import { contextSizes, contextIndex, listSkills, listAgents, managedRules, passState, improvementReason, prepareSkills, repoPath } from '../core/context.ts';
 import { propose, listProposals } from '../core/proposals.ts';
 import { checkSuggestion, flaggedRemoval, flaggedRemovals, suggestionHistory, suggestionImpact, suggestionKinds } from '../core/suggestions.ts';
 import { oneShotRule } from './providers.ts';
@@ -52,8 +52,7 @@ export class ImprovementRunner {
       if (this.active.has(project.id)) continue;
       const state = await passState(this.store, project.id);
       if (state.retry_after > Date.now()) continue;
-      const context = await projectContext(this.store, project.id);
-      if (!state.pending && !context.next_pass_reason) continue;
+      if (!state.pending && !await improvementReason(this.store, project.id, state)) continue;
       const controller = new AbortController();
       const job = { controller, promise: Promise.resolve() };
       this.active.set(project.id, job);

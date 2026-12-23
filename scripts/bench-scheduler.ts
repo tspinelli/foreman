@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ForemanStore, Task } from '../src/core/index.ts';
+import type { ForemanStore, RunReceipt, Task } from '../src/core/index.ts';
 
 const script = fileURLToPath(import.meta.url);
 const defaultCode = resolve(dirname(script), '..');
@@ -35,9 +35,9 @@ async function median(read: () => Promise<unknown>, count = 5): Promise<Cost> {
 async function measure(code: string, root: string, count: number) {
   const load = (path: string) => import(pathToFileURL(join(code, 'src', path)).href);
   const [{ ForemanStore, defaultSettings }, { markdown, taskBody }, { Worker }, { NightlySuite },
-    { FeatureUpdates }, { landingLimitHolds }, { liveScheduler }] = await Promise.all([
+    { FeatureUpdates }, { landingLimitHolds }, { liveScheduler }, { improvementReason, passState }] = await Promise.all([
     load('core/store.ts'), load('core/files.ts'), load('worker/index.ts'), load('worker/suite-check.ts'),
-    load('worker/feature-updates.ts'), load('worker/landing-limit.ts'), load('worker/scheduler-admission.ts'),
+    load('worker/feature-updates.ts'), load('worker/landing-limit.ts'), load('worker/scheduler-admission.ts'), load('core/context.ts'),
   ]);
   const data = join(root, 'data');
   const repo = join(root, 'repo');
@@ -69,12 +69,19 @@ async function measure(code: string, root: string, count: number) {
     result: ('Checked task updates and navigation with generated project records. ' + id + '\n').repeat(100),
     owner_notes: '',
   });
+  const usage: string[] = [];
   async function seed(task: Task) {
     const path = join(data, 'projects', task.project, 'tasks', task.id);
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await mkdir(path);
     await writeFile(join(path, 'task.md'), markdown(header, taskBody({ request, plan, result, owner_notes })));
     await writeFile(join(path, 'events.jsonl'), JSON.stringify({ t: date, type: 'created', text: 'Created task.', data: {} }) + '\n');
+    const receipt: RunReceipt = { run: 1, agent: 'codex', model: '', step: 'code', started: date, ended: date,
+      exit: 0, tokens: { input: 100, cached: 0, output: 25 }, commits: [], session_id: '' };
+    const run = join(path, 'runs', '1');
+    await mkdir(run, { recursive: true });
+    await writeFile(join(run, 'receipt.json'), JSON.stringify(receipt));
+    usage.push(JSON.stringify({ ...receipt, task: task.id, project: task.project }));
   }
   for (let i = 0; i < count; i += 32) {
     await Promise.all(Array.from({ length: Math.min(32, count - i) }, (_, offset) => {
@@ -87,6 +94,9 @@ async function measure(code: string, root: string, count: number) {
   await seed(candidate);
   await seed(makeTask('beta-9002', 'bench-b', 'ready'));
   await seed(makeTask('alpha-9003', project, 'ready'));
+
+  await writeFile(join(data, 'usage.jsonl'), usage.join('\n') + '\n');
+  usage.length = 0;
 
   const store: ForemanStore = new ForemanStore(data);
   const warnings: string[] = [];
@@ -128,11 +138,12 @@ async function measure(code: string, root: string, count: number) {
     if (warnings.some(warning => warning.includes('file watcher is unavailable'))) throw new Error(warnings.join('\n'));
     // Wait for the startup cleanup to finish before measuring steady-state passes.
     const cleanup = join(data, 'cleanup.json');
-    const deadline = performance.now() + 30000;
+    const deadline = performance.now() + 180000;
     while (!await stat(cleanup).then(() => true, () => false)) {
       if (performance.now() >= deadline) throw new Error('Startup cleanup did not finish. ' + warnings.join('\n'));
       await delay(25);
     }
+    const restartWork = elapsed(first);
     const pass = await median(() => new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Pass did not finish. ' + warnings.join('\n'))), 30000);
       complete = () => { clearTimeout(timeout); complete = undefined; resolve(); };
@@ -159,6 +170,7 @@ async function measure(code: string, root: string, count: number) {
       board_overview: await median(allSummaries),
       stage_estimates: await median(summaries),
       improvement_check: await median(async () => {
+        if (typeof improvementReason === 'function') return improvementReason(store, project, await passState(store, project));
         const tasks = await store.listTasks(project);
         await Promise.all(tasks.filter(task => !task.proposal_id).map(task => store.readEvents(task.id)));
       }),
@@ -186,7 +198,7 @@ async function measure(code: string, root: string, count: number) {
       automatic_source_tidy: await median(() => store.listTasks()),
     };
     if (warnings.some(warning => warning.includes('file watcher is unavailable'))) throw new Error(warnings.join('\n'));
-    return { finished_tasks: count, first_load: firstLoad, first_pass_after_restart: firstPass, rss_mb: rss / 1e6, heap_mb: heapUsed / 1e6, calls };
+    return { finished_tasks: count, first_load: firstLoad, first_pass_after_restart: firstPass, restart_work: restartWork, rss_mb: rss / 1e6, heap_mb: heapUsed / 1e6, calls };
   } finally {
     await worker.stop();
     store.close();

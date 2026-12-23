@@ -4,7 +4,7 @@ import { utimes, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Worker } from '../src/worker/index.ts';
 import { promptFor } from '../src/worker/prompts.ts';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { changeRetiredNote } from '../src/core/note-usage.ts';
 import { fixture, skill } from './context-fixture.ts';
@@ -94,6 +94,8 @@ test('lessons capture stuck and owner corrections, receipts, learned facts and w
 test('cadence is weekly or ten completions; promotions need no repo change and unmanaged Claude files stay untouched', async t => {
   const f = await fixture(t);
   const { propose, decideProposal, applyProposalFile } = await import('../src/core/proposals.ts');
+  const { improvementReason, passState } = await import('../src/core/context.ts');
+  const due = async () => improvementReason(f.store, 'trial', await passState(f.store, 'trial'));
   const state = join(f.store.root, 'projects/trial/improvement.json');
   await writeFile(state, JSON.stringify({ last_pass: new Date(Date.now() - 8 * 86400000).toISOString(), lesson_count: 0 }));
   assert.equal((await projectContext(f.store, 'trial')).next_pass_reason, 'weekly');
@@ -103,6 +105,20 @@ test('cadence is weekly or ten completions; promotions need no repo change and u
     await f.store.updateTask(task.id, task => ({ ...task, state: 'done' }));
   }
   assert.equal((await projectContext(f.store, 'trial')).next_pass_reason, '10-tasks');
+  assert.equal(await due(), '10-tasks');
+  const suggestion = (await f.store.listTasks('trial')).find(task => task.state === 'done')!;
+  await f.store.updateTask(suggestion.id, task => ({ ...task, proposal_id: 'suggestion' }));
+  assert.equal(await due(), null);
+  const other = (await f.store.listTasks('trial')).find(task => task.state === 'done' && task.id !== suggestion.id)!;
+  const record = await f.store.taskFile(other.id);
+  const duplicate = join(dirname(dirname(record)), other.id + '-duplicate');
+  await mkdir(duplicate);
+  await writeFile(join(duplicate, 'task.md'), await readFile(record));
+  assert.equal((await projectContext(f.store, 'trial')).next_pass_reason, '10-tasks');
+  assert.equal(await due(), '10-tasks');
+  await rm(duplicate, { recursive: true });
+  await writeFile(state, JSON.stringify({ last_pass: new Date(Date.now() - 8 * 86400000).toISOString() }));
+  assert.equal(await due(), 'weekly');
   await mkdir(join(f.repo, '.claude/skills/check-build'), { recursive: true });
   await writeFile(join(f.repo, '.claude/skills/check-build/SKILL.md'), skill);
   const promotion = await propose(f.store, 'trial', { kind: 'skill-promote', name: 'check-build', title: 'Share check-build', why: 'Another project needs the same steps.', after: null });

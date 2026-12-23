@@ -77,7 +77,14 @@ const creatingTasks = new Set<string>();
 const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
   'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
-type SchedulerRead = { scheduler: true; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string> };
+type SchedulerRead = { scheduler: true; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string>; startupFinished?: ReadonlySet<string> };
+const usageRun = (task: string, run: number) => task + ':' + run;
+const usageChanged = new Error('Usage changed during recovery.');
+async function usageVersion(path: string) {
+  const info = await lstat(path, { bigint: true }).catch(error => { if (!missing(error)) throw error; });
+  const content = info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` : 'missing';
+  return { content, stamp: info ? `${content}:${info.ctimeNs}` : content };
+}
 
 export class ForemanStore {
   suggestStopAdvice?: (task: Task) => Promise<string | undefined>;
@@ -97,11 +104,13 @@ export class ForemanStore {
   #projectDirectories = new WatchedReads<string[]>();
   #taskDirectories = new WatchedReads<{ paths: Set<string>; byId: Map<string, string> }>();
   #taskRecords = new WatchedReads<Task>();
+  #taskRecordStamps = new WeakMap<Task, string>();
   #taskIndex = new TaskIndex();
   #updatingTaskIndex = Promise.resolve();
   observeTaskRead?: (id: string) => void;
   #fullTasks = new WatchedReads<Task>();
   #pendingChats = new WatchedReads<ChatMessage[]>();
+  #recoveryUsage?: { stamp: string; runs: Set<string>; text?: string };
   #lastActivity = new Map<string, ActivityLine>();
   constructor(root: string) { this.root = resolve(root); }
 
@@ -206,13 +215,13 @@ export class ForemanStore {
     this.#fullTasks.clear();
     this.#pendingChats.clear();
   }
-  async #parsedFile<T>(path: string, parse: (source: string) => T, fallback?: string): Promise<T> {
+  async #parsedFile<T>(path: string, parse: (source: string, stamp: string) => T, fallback?: string): Promise<T> {
     const info = await lstat(path).catch(error => { if (!missing(error)) throw error; });
     if (info?.isSymbolicLink()) throw new ForemanError('Symbolic links are not allowed inside the data folder.');
     const stamp = info ? `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}` : 'missing';
     const cached = this.#parsed.get(path);
     if (cached?.stamp === stamp) return cached.value as Promise<T>;
-    const value = textFile(path, fallback).then(parse);
+    const value = textFile(path, fallback).then(source => parse(source, stamp));
     const entry = { stamp, value };
     this.#parsed.set(path, entry);
     try { return await value; }
@@ -532,12 +541,13 @@ export class ForemanStore {
     return structuredClone(projectTask(await this.#taskRecord(await this.taskFile(id))));
   }
   async #taskRecord(path: string): Promise<Task> {
-    const task = await this.#parsedFile(path, source => {
+    const task = await this.#parsedFile(path, (source, stamp) => {
       const { header, body } = frontMatter(source);
       const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
       validateTask(task);
       // Older stops predate event advice. Only the recorded rules apply on a read.
       if (needsStopAdvice(task) && task.stop_advice === undefined) task.stop_advice = recordedStopAdvice(task) ?? '';
+      this.#taskRecordStamps.set(task, stamp);
       return task;
     });
     this.observeTaskRead?.(task.id);
@@ -556,6 +566,7 @@ export class ForemanStore {
         return undefined;
       }),
       pending: startup ? undefined : async dir => (await this.#taskPendingChats(dir)).length > 0,
+      recordStamp: task => this.#taskRecordStamps.get(task),
       stamp: this.#watcher ? undefined : async (dir, file) => {
         const info = await lstat(await this.path(relative(this.root, dir), file)).catch(error => { if (!missing(error)) throw error; });
         return info ? `${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}` : 'missing';
@@ -566,6 +577,7 @@ export class ForemanStore {
     return index === this.#taskIndex ? index : this.#refreshTaskIndex(startup);
   }
   async schedulerStartup() { return (await this.#refreshTaskIndex(true)).startup(); }
+  async improvementRows(project: string) { return (await this.#refreshTaskIndex()).improvementRows(project); }
   async pendingTaskIds() { return (await this.#refreshTaskIndex()).messages(); }
   async featureFinishes() {
     const index = await this.#refreshTaskIndex();
@@ -578,7 +590,7 @@ export class ForemanStore {
         selection.pending.clear();
         for (const id of index.messages()) selection.pending.add(id);
       }
-      const rows = index.schedulerRows(selection.include ?? [], selection.finished)
+      const rows = index.schedulerRows(selection.include ?? [], selection.finished, selection.startupFinished)
         .filter(row => !project || row.project === project);
       const tasks = await this.#readTasksIn(rows.map(row => row.dir), this.#readTask);
       // A write between selection and loading can introduce a reference we didn't select.
@@ -1372,7 +1384,7 @@ export class ForemanStore {
     await this.#write(await this.#insideTask(id, 'runs', n, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
   }
   async writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> { await withLock(join(this.root, id), () => this.#writeRun(id, receipt, files)); }
-  async recordRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> {
+  async recordRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>, recovering?: ReadonlySet<string>): Promise<void | false> {
     if (receipt.ended) {
       const saved = { ...await this.readRunFiles(id, receipt.run), ...files };
       receipt.skills_used ??= detectSkillsUsed(saved.transcript);
@@ -1384,18 +1396,84 @@ export class ForemanStore {
         if (saved.transcript.trim()) Object.assign(receipt, evidence);
       }
     }
-    await withLock(join(this.root, id), async () => { const task = await this.getTask(id); await this.#writeRun(id, receipt, files); await this.appendUsage({ ...receipt, project: task.project, task: id }); await appendLesson(this, task.project, { key: `run:${id}:${receipt.run}`, task: id, kind: 'run', tokens: receipt.tokens.input + receipt.tokens.output, run: receipt.run, exit: receipt.exit }); });
-  }
-  async appendUsage(usage: Usage): Promise<void> {
-    receiptFile(usage); required(usage.project, 'a usage project'); required(usage.task, 'a usage task');
-    await withLock(join(this.root, 'usage'), async () => {
-      const path = await this.path('usage.jsonl'); const previous = await textFile(path, '');
-      await this.#write(path, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(usage) + '\n');
+    return withLock(join(this.root, id), async () => {
+      const task = await this.getTask(id);
+      const usage = { ...receipt, project: task.project, task: id };
+      if (recovering) {
+        try {
+          if (!await this.#appendUsage(usage, { runs: recovering, saveReceipt: () => this.#writeRun(id, receipt, files) })) return;
+        } catch (error) {
+          if (error === usageChanged) return false;
+          throw error;
+        }
+      } else {
+        await this.#writeRun(id, receipt, files);
+        await this.appendUsage(usage);
+      }
+      await appendLesson(this, task.project, { key: `run:${id}:${receipt.run}`, task: id, kind: 'run', tokens: receipt.tokens.input + receipt.tokens.output, run: receipt.run, exit: receipt.exit });
     });
+  }
+  async recoveryUsage(): Promise<ReadonlySet<string> | undefined> {
+    return withLock(join(this.root, 'usage'), async () => {
+      const path = await this.path('usage.jsonl'), { stamp } = await usageVersion(path);
+      if (stamp !== this.#recoveryUsage?.stamp) {
+        this.clearRecoveryUsage();
+        const text = await textFile(path, '');
+        if ((await usageVersion(path)).stamp !== stamp) return;
+        const runs = new Set(this.#usageRecords(text).map(line => usageRun(line.task, line.run)));
+        this.#recoveryUsage = { stamp, runs, text };
+      }
+      return this.#recoveryUsage?.runs;
+    });
+  }
+  endRecoveryUsagePass() { if (this.#recoveryUsage) delete this.#recoveryUsage.text; }
+  clearRecoveryUsage() { this.#recoveryUsage = undefined; }
+  async appendUsage(usage: Usage): Promise<void> { await this.#appendUsage(usage); }
+  async #appendUsage(usage: Usage, recovery?: { runs: ReadonlySet<string>; saveReceipt: () => Promise<void> }) {
+    receiptFile(usage); required(usage.project, 'a usage project'); required(usage.task, 'a usage task');
+    return withLock(join(this.root, 'usage'), async () => {
+      const path = await this.path('usage.jsonl'), cache = this.#recoveryUsage;
+      const before = cache && (await usageVersion(path)).stamp;
+      const matches = cache !== undefined && cache.stamp === before;
+      const run = usageRun(usage.task, usage.run);
+      // An outside edit invalidates this pass's run keys. Let the next pass read it once.
+      if (recovery && (!matches || recovery.runs !== cache.runs)) throw usageChanged;
+      if (recovery?.runs.has(run)) return false;
+
+      const previous = (matches ? cache.text : undefined) ?? await textFile(path, '');
+      const text = previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(usage) + '\n';
+      if (!matches) {
+        await this.#write(path, text);
+        if (cache) this.clearRecoveryUsage();
+        return true;
+      }
+
+      let staged: string | undefined;
+      await atomicWrite(path, text, async temporary => {
+        staged = (await usageVersion(temporary)).content;
+        if (recovery) {
+          if ((await usageVersion(path)).stamp !== before) throw usageChanged;
+          await recovery.saveReceipt();
+          if ((await usageVersion(path)).stamp !== before) throw usageChanged;
+        }
+      });
+      const written = await usageVersion(path).catch(() => undefined);
+      // Rename can change ctime. Check the staged inode, size and mtime before adopting the new stamp.
+      if (written && written.content === staged) {
+        cache.runs.add(run);
+        cache.stamp = written.stamp;
+        if (recovery || cache.text !== undefined) cache.text = text;
+      } else this.clearRecoveryUsage();
+      this.#notify(path);
+      return true;
+    });
+  }
+  #usageRecords(text: string) {
+    const usage = jsonLines<Usage>(text); usage.forEach(receiptFile); return usage;
   }
   async readUsage(filters: { project?: string; from?: string; to?: string } = {}): Promise<Usage[]> {
     const { from, to } = usagePeriod(filters);
-    const usage = jsonLines<Usage>(await textFile(await this.path('usage.jsonl'), '')); usage.forEach(receiptFile);
+    const usage = this.#usageRecords(await textFile(await this.path('usage.jsonl'), ''));
     return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
   }
   #noteName(file: string) { component(file.replace(/^(?:research|map|sources)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }

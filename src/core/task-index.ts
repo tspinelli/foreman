@@ -1,4 +1,5 @@
 import { basename, dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { Task } from './types.ts';
 
 export const finishedTask = (task: Pick<Task, 'state'>) => task.state === 'done' || task.state === 'cancelled';
@@ -6,19 +7,21 @@ export const finishedTask = (task: Pick<Task, 'state'>) => task.state === 'done'
 type TaskRow = Pick<Task, 'id' | 'project' | 'title' | 'state' | 'created' | 'updated' | 'kind' |
   'backlog' | 'needs_you' | 'after' | 'links' | 'feature' | 'reverts' | 'undone' | 'landed_commit'> & {
   dir: string;
+  stamp?: string;
   overlap?: string;
   finishBranch?: string;
   trying: boolean;
+  fromSuggestion: boolean;
   pause?: NonNullable<Task['worker']>['pause'];
 };
 
-function row(dir: string, task: Task): TaskRow {
+function row(dir: string, task: Task, stamp?: string): TaskRow {
   // Serialize only the selected fields so string slices cannot retain the source Markdown.
   const { id, project, title, state, created, updated, kind, backlog, needs_you, after, links, feature, reverts, undone, landed_commit } = task;
   return JSON.parse(JSON.stringify({
-    dir, id, project, title, state, created, updated, kind, backlog, needs_you, after, links, feature, reverts, undone, landed_commit,
+    dir, stamp, id, project, title, state, created, updated, kind, backlog, needs_you, after, links, feature, reverts, undone, landed_commit,
     overlap: task.overlap?.task, finishBranch: task.feature_work?.action === 'finish' && state !== 'cancelled' ? task.feature_work.branch : undefined,
-    trying: Boolean(task.trying?.running), pause: task.worker?.pause,
+    trying: Boolean(task.trying?.running), pause: task.worker?.pause, fromSuggestion: Boolean(task.proposal_id),
   }));
 }
 
@@ -30,19 +33,25 @@ type TaskFiles = {
   creating: (dir: string) => boolean;
   read: (dir: string) => Promise<Task | undefined>;
   pending?: (dir: string) => Promise<boolean>;
+  recordStamp?: (task: Task) => string | undefined;
   stamp?: (dir: string, file: string) => Promise<string>;
 };
+
+export class StartupFinished extends Set<string> {
+  group() { return Array.from(this.values().take(250)); }
+}
 
 export class TaskIndex {
   #rows = new Map<string, TaskRow>();
   #byDir = new Map<string, TaskRow>();
+  #duplicates = new Map<string, Set<TaskRow>>();
   #directories = new Map<string, Set<string>>();
   #unfinished = new Set<string>();
   #messages = new Set<string>();
   #held = new Set<string>();
   #finishes = new Map<string, Set<string>>();
   #landedUndos = new Map<string, Set<string>>();
-  #changedFinished = new Set<string>();
+  #changedFinished = new Map<string, boolean>();
   #dirty = new Map<string, number>();
   #layout = new Set<string>();
   #rescan = new Set<string>();
@@ -114,37 +123,16 @@ export class TaskIndex {
       if (mask & record) {
         const task = await files.read(dir);
         if (!task) { this.#remove(dir); dirty.delete(dir); return; }
-        const next = row(dir, task);
-        if (previous && previous.id !== next.id) this.#remove(dir);
-        if (previous?.finishBranch) this.#removeFinish(previous);
-        if (previous?.reverts) this.#removeUndo(previous);
-        this.#rows.set(next.id, next); this.#byDir.set(dir, next);
-        if (next.state === 'done' && next.landed_commit && next.reverts) {
-          const original = next.reverts.task;
-          if (!this.#landedUndos.has(original)) this.#landedUndos.set(original, new Set());
-          this.#landedUndos.get(original)!.add(next.id);
-        }
-        if (!next.undone) {
-          for (const undo of this.#landedUndos.get(next.id) ?? []) this.#changedFinished.add(undo);
-        }
-        if (finishedTask(next)) {
-          this.#unfinished.delete(next.id);
-          this.#changedFinished.add(next.id);
-        } else this.#unfinished.add(next.id);
-        if (finishedTask(next) && (next.trying || next.pause)) this.#held.add(next.id);
-        else this.#held.delete(next.id);
-        if (next.finishBranch) {
-          const key = this.#finishKey(next.project, next.finishBranch);
-          if (!this.#finishes.has(key)) this.#finishes.set(key, new Set());
-          this.#finishes.get(key)!.add(next.id);
-        }
+        const next = row(dir, task, files.recordStamp?.(task));
+        // A broad watcher event can reread every task without changing any records.
+        if (!isDeepStrictEqual(previous, next)) this.#setRow(next, previous);
       }
       const current = this.#byDir.get(dir);
       if (current && (mask & chat || !previous || previous.id !== current.id)) {
         // Startup runs before the worker can retry malformed chat files.
         if (!files.pending) this.#mark(dir, chat);
-        else if (await files.pending(dir)) this.#messages.add(current.id);
-        else this.#messages.delete(current.id);
+        else if (await files.pending(dir)) this.#messages.add(dir);
+        else this.#messages.delete(dir);
       }
       dirty.delete(dir);
     }).catch(error => {
@@ -178,48 +166,112 @@ export class TaskIndex {
     if (!ids?.size) this.#landedUndos.delete(original);
   }
 
-  #remove(dir: string) {
-    const row = this.#byDir.get(dir);
-    this.#stamps.delete(dir);
-    if (!row) return;
-    this.#byDir.delete(dir);
+  #setRow(next: TaskRow, previous?: TaskRow) {
+    const { id, dir } = next;
+    if (previous && previous.id !== id) this.#remove(dir);
+    const current = this.#rows.get(id);
+    if (current) {
+      this.#unlink(current);
+      if (current.dir !== dir) {
+        const other = this.#duplicates.get(id) ?? new Set();
+        if (previous) other.delete(previous);
+        other.add(current);
+        this.#duplicates.set(id, other);
+      }
+    }
+    this.#rows.set(id, next); this.#byDir.set(dir, next);
+    if (next.state === 'done' && next.landed_commit && next.reverts) {
+      const original = next.reverts.task;
+      if (!this.#landedUndos.has(original)) this.#landedUndos.set(original, new Set());
+      this.#landedUndos.get(original)!.add(id);
+    }
+    if (!next.undone) {
+      for (const undo of this.#landedUndos.get(id) ?? []) this.#changedFinished.set(undo, true);
+    }
+    if (finishedTask(next)) {
+      this.#changedFinished.set(id, previous !== undefined);
+      if (next.trying || next.pause) this.#held.add(id);
+    } else this.#unfinished.add(id);
+    if (next.finishBranch) {
+      const key = this.#finishKey(next.project, next.finishBranch);
+      if (!this.#finishes.has(key)) this.#finishes.set(key, new Set());
+      this.#finishes.get(key)!.add(id);
+    }
+  }
+
+  #unlink(row: TaskRow) {
     this.#rows.delete(row.id);
     this.#unfinished.delete(row.id);
-    this.#messages.delete(row.id);
     this.#held.delete(row.id);
     this.#changedFinished.delete(row.id);
     if (row.finishBranch) this.#removeFinish(row);
     if (row.reverts) this.#removeUndo(row);
   }
 
-  messages() { return [...this.#messages]; }
+  #remove(dir: string) {
+    const row = this.#byDir.get(dir);
+    this.#stamps.delete(dir);
+    this.#messages.delete(dir);
+    if (!row) return;
+    this.#byDir.delete(dir);
+    const other = this.#duplicates.get(row.id);
+    other?.delete(row);
+    if (this.#rows.get(row.id) === row) {
+      this.#unlink(row);
+      const replacement = other?.values().next().value;
+      if (replacement) {
+        other!.delete(replacement);
+        this.#setRow(replacement, replacement);
+        this.#mark(replacement.dir, chat);
+      }
+    }
+    if (!other?.size) this.#duplicates.delete(row.id);
+  }
+
+  messages() {
+    return [...this.#messages].flatMap(dir => {
+      const row = this.#byDir.get(dir);
+      return row && this.#rows.get(row.id) === row ? [row.id] : [];
+    });
+  }
   startup() {
+    const newest = (a: TaskRow, b: TaskRow) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id);
     const rows = [...this.#rows.values()];
-    const paused = rows.filter(row => row.pause).sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
+    const paused = rows.filter(row => row.pause).sort(newest);
+    const finished = new StartupFinished(rows.filter(finishedTask).sort(newest).map(row => row.id));
+    // Startup already queued these rows. Later record changes are handled in the next pass.
+    this.#changedFinished.clear();
     return {
-      ids: rows.map(row => row.id),
-      finished: rows.filter(finishedTask).map(row => row.id),
+      ids: rows.map(row => row.id), finished,
       checking: rows.filter(row => row.state === 'checking' && !row.needs_you && !row.pause).map(row => row.id),
       providerTasks: paused.map(row => ({ worker: { pause: structuredClone(row.pause) } })),
     };
   }
+  improvementRows(project: string) {
+    return this.#byDir.values().filter(row => row.project === project)
+      .map(({ state, created, updated, fromSuggestion }) => ({ state, created, updated, fromSuggestion }));
+  }
   unfinished() { return [...this.#unfinished].map(id => this.#rows.get(id)!); }
   hasFinish(project: string, branch: string) { return this.#finishes.has(this.#finishKey(project, branch)); }
 
-  schedulerRows(include: Iterable<string>, finished?: Set<string>) {
+  schedulerRows(include: Iterable<string>, finished?: Set<string>, startupFinished?: ReadonlySet<string>) {
     if (finished) {
-      for (const id of this.#changedFinished) finished.add(id);
+      for (const [id, updated] of this.#changedFinished) {
+        // A watcher reset rediscovers queued rows without changing their place in startup recovery.
+        if (updated || !startupFinished?.has(id)) finished.add(id);
+      }
       this.#changedFinished.clear();
       for (const id of finished) if (!this.#rows.has(id)) finished.delete(id);
     }
-    const ids = new Set([...this.#unfinished, ...this.#messages, ...this.#held, ...include, ...(finished ?? [])]);
-    for (const id of [...ids]) {
+    const ids = new Set([...this.#unfinished, ...this.messages(), ...this.#held, ...include, ...(finished ?? [])]);
+    for (const id of startupFinished ? ids : [...ids]) {
       const row = this.#rows.get(id);
       if (!row) continue;
       if (!finishedTask(row)) {
         for (const dependency of row.after ?? []) ids.add(dependency);
         if (row.overlap) ids.add(row.overlap);
       }
+      if (startupFinished?.has(id)) finished?.add(id);
       if (row.reverts && (!finishedTask(row) || finished?.has(id))) ids.add(row.reverts.task);
     }
     return [...ids].flatMap(id => {

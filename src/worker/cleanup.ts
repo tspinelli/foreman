@@ -112,8 +112,13 @@ export async function erase(root: string, path: string, eligible?: () => Promise
   if (!await insideRoot(root, path)) throw new Error('Cleanup path changed');
   await rm(path, { recursive: true, force: true }); return { path, bytes };
 }
-const finished = (task: Task) => (task.state === 'cancelled' || task.state === 'done' && !task.unlanded) && !task.worker?.process && !task.trying?.running;
-async function finishedAt(store: ForemanStore, task: Task) {
+type StorageTask = Pick<Task, 'id' | 'project' | 'state' | 'updated' | 'branch' | 'worktree' | 'landed_commit' | 'unlanded'> & {
+  worker?: Pick<NonNullable<Task['worker']>, 'process'>;
+  trying?: Pick<NonNullable<Task['trying']>, 'running'>;
+  preparation?: Pick<NonNullable<Task['preparation']>, 'key'>;
+};
+const finished = (task: StorageTask) => (task.state === 'cancelled' || task.state === 'done' && !task.unlanded) && !task.worker?.process && !task.trying?.running;
+async function finishedAt(store: ForemanStore, task: StorageTask) {
   const event = (await store.readEvents(task.id)).findLast(e => e.data.to === 'done' || e.data.to === 'cancelled');
   return Date.parse(event?.t ?? task.updated);
 }
@@ -137,7 +142,7 @@ async function untracked(copy: string, path: string) {
   if ((await lstat(path)).isDirectory() && await exists(join(path, '.git'))) return false;
   return !await gitRead(copy, ['--literal-pathspecs', 'ls-files', '-z', '--', relative(copy, path)]);
 }
-async function disposableBuildPath(store: ForemanStore, root: string, task: Task, path: string) {
+async function disposableBuildPath(store: ForemanStore, root: string, task: StorageTask, path: string) {
   const copy = task.worktree!;
   if (!finished(task) || dirname(copy) !== join(root, task.project) || !await insideRoot(root, path) || await protectedOwner(store, path) || await unsafeGitDir(copy)) return false;
   if (basename(copy) !== task.id && !(task.branch?.startsWith('foreman/chat-') && basename(copy) === task.branch.slice('foreman/'.length) + '-task')) return false;
@@ -151,7 +156,7 @@ async function disposableBuildPath(store: ForemanStore, root: string, task: Task
   }
   return !await gitRead(project.repo, ['--literal-pathspecs', 'ls-tree', '-z', ref, '--', relative(copy, path)]).catch(() => 'unknown');
 }
-async function buildOutputPaths(store: ForemanStore, root: string, task: Task) {
+async function buildOutputPaths(store: ForemanStore, root: string, task: StorageTask) {
   const paths: string[] = [];
   if (!task.worktree || !finished(task)) return paths;
   for (const name of ['ios/build', 'android/build', 'android/app/build']) {
@@ -160,7 +165,7 @@ async function buildOutputPaths(store: ForemanStore, root: string, task: Task) {
   }
   return paths;
 }
-export async function removeBuildOutput(store: ForemanStore, root: string, task: Task) {
+export async function removeBuildOutput(store: ForemanStore, root: string, task: StorageTask) {
   const copy = task.worktree!;
   return withLock(resolve(copy) + ':cleanup', async () => {
     const removed: Removal[] = [];
@@ -443,7 +448,10 @@ async function chatReason(store: ForemanStore, project: Project, copy: string) {
 }
 async function inventory(store: ForemanStore, id: string, project?: Project): Promise<StorageItem[]> {
   const settings = await store.readSettings(), root = worktreeRoot(settings), dd = derivedDataRoot(settings);
-  const tasks = project ? await store.listTasks(id) : [], items: StorageItem[] = [];
+  const tasks = project ? await store.listTaskSummaries(id, ({ id, project, state, updated, branch, worktree, landed_commit, unlanded, worker, trying, preparation }): StorageTask => ({
+    id, project, state, updated, branch, worktree, landed_commit, unlanded,
+    worker: worker && { process: worker.process }, trying: trying && { running: trying.running }, preparation: preparation && { key: preparation.key },
+  })) : [], items: StorageItem[] = [];
   const cutoff = Date.now() - (project?.keep_finished_days ?? 1) * day;
   const projectRoot = join(root, id);
   if (!await insideRoot(root, projectRoot)) throw new Error('The project copy folder is a symbolic link.');

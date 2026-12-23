@@ -1,7 +1,7 @@
 import { relative } from 'node:path';
 import { json, textFile } from '../core/files.ts';
-import { ForemanError, type ForemanStore, type Task } from '../core/index.ts';
-import { finishedTask } from '../core/task-index.ts';
+import { ForemanError, type ForemanStore, type RunReceipt, type Task } from '../core/index.ts';
+import { finishedTask, StartupFinished } from '../core/task-index.ts';
 import { recoverCheckActivity } from './build-queue.ts';
 import { getProposal, saveProposal, type Proposal } from '../core/proposals.ts';
 
@@ -31,12 +31,58 @@ export class WorkerPass {
   }
 }
 
-export async function workerStartup(store: ForemanStore, recovering: Set<string>, finished: Set<string>) {
-  const inventory = await store.schedulerStartup();
-  for (const id of inventory.ids) recovering.add(id);
-  for (const id of inventory.finished) finished.add(id);
-  for (const id of inventory.checking) await recoverCheckActivity(store, await store.getTask(id));
-  return inventory.providerTasks;
+export class WorkerRestart {
+  finished = new StartupFinished();
+  #interrupted = new Map<string, string>();
+  #sweepPending = false;
+  #startupCleanup = new Set<string>();
+  freed: Record<string, number> = {};
+
+  async start(store: ForemanStore, recovering: Set<string>) {
+    const inventory = await store.schedulerStartup();
+    this.finished = inventory.finished;
+    this.#sweepPending = this.finished.size > 0;
+    this.#startupCleanup.clear();
+    this.freed = {};
+    recovering.clear();
+    for (const id of inventory.ids) if (!this.finished.has(id)) recovering.add(id);
+    for (const id of inventory.checking) await recoverCheckActivity(store, await store.getTask(id));
+    return inventory.providerTasks;
+  }
+
+  loaded(group: string[], tasks: Task[], recovering: Set<string>) {
+    for (const task of tasks) if (this.finished.delete(task.id)) {
+      recovering.add(task.id);
+      if (finishedTask(task)) this.#startupCleanup.add(task.id);
+    }
+    // Any selected IDs missing from the refreshed inventory were removed.
+    for (const id of group) this.finished.delete(id);
+  }
+
+  interrupted(task: Task, runs: RunReceipt[]) {
+    const { id, worker } = task;
+    if (!worker || task.merge_review || task.landing?.review_head || task.resolve_files || task.snapshot_update?.inspect || task.snapshot_update?.state === 'started') return false;
+    // A usage conflict can defer recovery after the receipt has already been marked ended.
+    if (worker.process || worker.verify_processes?.length || runs.some(run => !run.ended && run.budget_epoch === worker.epoch)) {
+      this.#interrupted.set(id, worker.epoch);
+    }
+    return this.#interrupted.get(id) === worker.epoch;
+  }
+
+  resolved(id: string) { this.#interrupted.delete(id); }
+
+  cleaned(id: string) {
+    if (!this.#startupCleanup.has(id)) this.#sweepPending = true;
+  }
+
+  cleanup(finished: ReadonlySet<string>) {
+    for (const id of this.#startupCleanup) if (!finished.has(id)) this.#startupCleanup.delete(id);
+    if (this.finished.size || !this.#sweepPending) return;
+    this.#sweepPending = false;
+    const freed = this.freed;
+    this.freed = {};
+    return freed;
+  }
 }
 
 export async function pendingTaskChats(store: ForemanStore, tasks: Task[], pending: Set<string>, active: ReadonlyMap<string, { chatId?: string }>) {
