@@ -181,7 +181,7 @@ export function chart(history, capacity, state = {}) {
     <div class="machine-time hint">${[0,.25,.5,.75,1].map(f => `<span>${time(from + f*(end-from))}</span>`).join("")}</div></div>
     <h3>Why work waited</h3>
     ${list(shown, i => `${swatch(waitColours[i])}<span>${waitNames[i]}</span><strong>${duration(totals.get(i))}</strong>`, "No waiting time was recorded in this range.", "machine-waits")}
-    <div class="hint" style="min-height:7lh" data-reading aria-live="polite" aria-atomic="true"></div></figure>`;
+    <div class="hint" data-reading aria-live="polite" aria-atomic="true"></div></figure>`;
 }
 
 export function bindChart(content, data, state) {
@@ -244,11 +244,12 @@ export function bindChart(content, data, state) {
   if (state.at >= lo && state.at <= hi) inspect(state.at);
 }
 
-function cachePanel(cache, pruning, topProcess) {
-  const size = bytes => bytes >= 1e9 ? number(bytes / 1e9) + " GB"
+const size = bytes => bytes >= 1e9 ? number(bytes / 1e9) + " GB"
     : bytes >= 1e6 ? number(bytes / 1e6) + " MB" : number(bytes / 1e3) + " KB";
+
+function cachePanel(cache, pruning, topProcess) {
   const names = ["fseventsd", "mds", "backupd", "photoanalysisd"];
-  return `<ul class="rows flat cols"><li><strong class="t">Cache folder</strong><div><code>${esc(cache?.path ?? "unavailable")}</code>
+  return `<ul class="rows flat machine-rows"><li><strong class="t">Cache folder</strong><div><code>${esc(cache?.path ?? "unavailable")}</code>
     <p class="hint">${cache?.bytes == null ? "Cache size is still being measured or is unavailable." : `Cache size is ${size(cache.bytes)}.`}
     ${cache?.files == null ? "File count is still being measured or is unavailable." : `${cache.files.toLocaleString()} files.`}</p></div></li></ul>
     ${cache?.byteLimit ? `<p class="hint">Foreman warns if Time Machine includes the cache, Spotlight can index it, disk usage exceeds ${size(cache.byteLimit)}, or cleanup fails.</p>` : ""}
@@ -258,7 +259,7 @@ function cachePanel(cache, pruning, topProcess) {
       ${list(names, name => {
         const reading = cache?.processes?.find(row => row.name === name);
         return `<strong>${name}</strong><span>${reading ? `${number(reading.cpu)}% of one CPU core, ${memory(reading.bytes)} of memory` : cache?.processes ? "Not running at the last sample" : "No reading yet"}</span>`;
-      }, "", "cols")}
+      }, "")}
     </details>
     <button type="button" class="quiet" data-clear-base-cache>Clear saved base results</button><p class="hint">The next failed check will compare against the original code again.</p>
     <details class="adv"><summary>Last prepared cache cleanup by project</summary>
@@ -269,40 +270,83 @@ function cachePanel(cache, pruning, topProcess) {
     </details>`;
 }
 
-function warningsPanel(alerts, now) {
-  const stamp = value => value == null ? "Never" : `<time title="${esc(new Date(value).toLocaleString())}">${ago(value, now)}</time>`;
-  return `<p class="hint">See what each warning checks and choose which messages Foreman can send.</p>
+function warningsPanel(alerts, now, showGuide = true) {
+  const stamp = value => `<time title="${esc(new Date(value).toLocaleString())}">${ago(value, now)}</time>`;
+  const guide = `<p class="hint">See what each warning checks and choose which messages Foreman can send.</p>
     <details class="adv"><summary>How warnings work</summary><p class="prose">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review.
-    Silence pauses messages for that warning. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days. Always sends marks a safety alarm: it sends as soon as it fires and cannot be silenced.</p></details>
-    ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, rule, canSilence, silenced }) => {
+    Silence pauses messages for that warning. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days. Always sends marks a safety alarm: it sends as soon as it fires and cannot be silenced.</p></details>`;
+  return `${showGuide ? guide : ""}${list(alerts, ({ id, title, measure, action, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, rule, canSilence, silenced }) => {
       const trying = trial && trial.endedAt == null;
       const status = trying ? (trial.days.length >= 3 ? '<span class="state tone-wait">Needs your look</span> Fired on 3 days. Read the trial message, then choose Looks right if you agree.' : `<span title="${esc(new Date(trial.startedAt).toLocaleString())}">In trial since ${esc(new Date(trial.startedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}</span>`)
         : rule ? "In use" : !canSilence ? "Always sends" : silenced ? "Silenced" : "Can send messages";
       const approve = rule ? "Looks right, use it" : "Looks right, allow messages";
       return `<div><strong class="t">${esc(title)}</strong>
-        ${rule && !firing ? "" : `<div class="hint">${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</div>`}
+        ${firing ? '<span class="hint">Active now</span>' : lastFiredAt != null ? '<span class="hint">Cleared</span>' : ""}
+        ${rule && !firing ? "" : `<div class="hint">${lastSeenOnly ? (lastFiredAt == null ? "" : `Last seen: ${stamp(lastFiredAt)}`) : [measure, value].filter(Boolean).map(esc).join(". ")}</div>`}
         ${trial?.text ? `<details class="adv"><summary>Trial message for ${esc(title)}</summary><p class="prose">${esc(trial.text)}</p><p class="hint">Recorded ${trial.count} ${trial.count === 1 ? "time" : "times"} during the trial.</p></details>` : ""}
       </div>
+      ${action && (firing || lastFiredAt != null) ? `<p class="hint">${firing ? "" : "If it returns: "}${esc(action)}</p>` : ""}
       <div>${status}${trying && silenced ? ". Silenced" : ""}</div>
-      <div class="hint">${lastSeenOnly ? "" : `<div>Fired: ${stamp(lastFiredAt)}</div>`}${rule ? "" : `<div>Sent: ${stamp(lastSentAt)}</div>`}</div>
-      <div class="row-actions">
+      ${(!lastSeenOnly && lastFiredAt != null) || (!rule && lastSentAt != null) ? `<div class="hint">${lastSeenOnly || lastFiredAt == null ? "" : `<div>Fired: ${stamp(lastFiredAt)}</div>`}${rule || lastSentAt == null ? "" : `<div>Sent: ${stamp(lastSentAt)}</div>`}</div>` : ""}
+      ${trying || canSilence ? `<div class="row-actions">
         ${trying ? `<button type="button" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="${approve} for ${esc(title)}">${approve}</button>` : ""}
         ${canSilence ? `<button type="button" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>` : ""}
-      </div>`;
-    }, "No warnings are listed yet. Keep this page open for the next reading.", "cols")}`;
+      </div>` : ""}`;
+    }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
-/** @param {{now: number, reading: object, running?: object[], waiting?: ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>,
+function waitingPanel(waiting, taskLink, projectName) {
+  const tasks = new Map();
+  for (const job of waiting) {
+    const key = job.task || job.id;
+    if (!tasks.has(key)) tasks.set(key, []);
+    tasks.get(key).push(job);
+  }
+  const groups = new Map();
+  for (const jobs of tasks.values()) {
+    const job = jobs[0];
+    const blocker = /^(?:Waiting for |Waiting its turn: |Starts after )/.test(job.reason)
+      ? job.reason.split(": both change ")[0].match(/\b[a-z][a-z0-9-]*-\d{4,}\b/i)?.[0] : undefined;
+    const files = job.reason.match(/: both change (.+)\.$/)?.[1];
+    const landing = job.reason.match(/^Waiting: (\d+) tasks? (?:is|are) built and not yet landed, and the limit is (\d+)\./);
+    const busy = /^(Waiting for the Mac to calm down|The Mac is busy)/.test(job.reason);
+    const heading = blocker ? "Waiting for another task to finish" : landing ? "Waiting for a landing slot" : busy ? "Waiting for the Mac to calm down" : job.reason;
+    const key = landing ? `landing:${job.project}` : heading;
+    if (!groups.has(key)) groups.set(key, { heading, landing, rows: [] });
+    groups.get(key).rows.push({ job, jobs, blocker, files, landing });
+  }
+  const render = ({ job, jobs, blocker, files }) => `<div class="machine-job-title">${job.task ? taskLink(job.task, true) : `<strong>${esc(job.label)}</strong>`}</div>
+    ${blocker ? `<span class="machine-job-reason hint">After ${taskLink(blocker)}</span>` : ""}
+    ${files || jobs.some(item => item.reason !== job.reason) ? `<details class="adv" id="waiting-task-${encodeURIComponent(job.task || job.id)}"><summary>Details</summary>
+      ${files ? `<p>${esc(files)}</p>` : ""}${jobs.filter(item => item.reason !== job.reason).map(item => `<p>${md(item.reason)}</p>`).join("")}</details>` : ""}
+    <div class="row-actions">${jobs.some(item => item.front) ? '<span class="hint">At the front</span>' :
+      `<button class="quiet" type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`;
+  return waiting.length ? [...groups].map(([key, { heading, landing, rows }]) => {
+    const [count, limit] = landing?.slice(1) ?? [];
+    const sameLimit = landing && rows.every(row => row.landing?.[1] === count && row.landing?.[2] === limit);
+    return `<div><h3>${esc(heading)} (${rows.length})${landing ? ` for ${esc(projectName(rows[0].job.project))}` : ""}</h3>
+    ${landing ? `<p class="hint">${sameLimit
+      ? `${count} built ${count === "1" ? "task has" : "tasks have"} yet to land. The limit is ${limit} ${limit === "1" ? "task" : "tasks"}.`
+      : "This project is at its limit for built tasks waiting to land."} Accept or send back a task at Ready.</p>` : ""}
+    ${list(rows.slice(0, 5), render, "", "machine-rows machine-queue")}
+    ${rows.length > 5 ? `<details class="adv" id="waiting-group-${encodeURIComponent(key)}"><summary>Show ${rows.length - 5} more</summary>${list(rows.slice(5), render, "", "machine-rows machine-queue")}</details>` : ""}</div>`;
+  }).join("")
+    : empty("No jobs are waiting for the scheduler.");
+}
+
+/** @param {{now: number, task_titles?: Record<string, string | null>, reading?: object, running?: object[], waiting?: ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>,
  * environment?: ReturnType<typeof import("../worker/environment.ts").problems>,
  * file_sizes?: Awaited<ReturnType<typeof import("../worker/size-tidy.ts").tidyReport>>,
- * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object, runnable_threads?: {name: string, count: number}, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
+ * history?: object, scheduler_notice?: object, reading_error?: string, provider_levels?: object[], costs?: object[], projects?: object[], cache?: object, prepared_pruning?: object[], top_process?: object,
+ * runnable_threads?: {name: string, count: number}, cpu_percent?: number, load_one?: number, alerts?: object[], node_warning?: string, node_restarts?: {at: string, text: string}[], slept_today_ms?: number, cores_share_while_active?: number}} data */
 export function renderMachine({ environment = [], now, reading, running = [],
   waiting = /** @type {ReturnType<typeof import("../worker/machine-jobs.ts").machineJobs>} */ ([]), history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, runnable_threads, cpu_percent, load_one, alerts = [], node_warning, node_restarts = [], slept_today_ms = 0,
-  cores_share_while_active, file_sizes }, chartState = {}) {
+  cores_share_while_active, file_sizes, task_titles = {} }, chartState = {}) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
+  const taskLink = (id, showNumber = false) => `<a href="/t/${encodeURIComponent(id)}">${esc(task_titles[id] || id)}</a>${showNumber && task_titles[id] ? ` <span class="hint">${esc(id)}</span>` : ""}`;
   const jobLabel = job => job.task
-    ? `<a href="/t/${encodeURIComponent(job.task)}">${esc(job.task)}</a> <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
+    ? `${taskLink(job.task, true)} <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
   const restarts = rows => `<ul class="rows">${rows.map(row =>
@@ -312,19 +356,24 @@ export function renderMachine({ environment = [], now, reading, running = [],
       ? { ...alert, firing: false, title: "Machine readings", value: `Latest reading ${ago(reading.at, now)}` }
       : alert);
   }
-  const warnings = warningsPanel(alerts, now);
-  const needsLook = alerts.some(a => a.firing || (a.trial && a.trial.endedAt == null && a.trial.days.length >= 3));
-  const lastWarning = alerts.reduce((last, a) => Math.max(last, a.lastFiredAt ?? 0), 0);
-  const clear = `<details class="adv" id="machine-warnings"><summary>All clear. ${lastWarning ? "Last warning " + ago(lastWarning, now) + "." : "No warnings recorded."}</summary>${warnings}</details>`;
+  const attention = alerts.filter(a => a.firing || now - (a.lastFiredAt ?? -Infinity) <= 7 * 86400000 ||
+    (a.trial?.endedAt == null && a.trial?.days.length >= 3));
+  const quiet = alerts.filter(a => !attention.includes(a));
+  const warnings = (attention.length ? warningsPanel(attention, now) : "") +
+    (quiet.length ? `<details class="adv" id="machine-warnings"><summary>${quiet.length} ${quiet.length === 1 ? "check is" : "checks are"} fine</summary>${warningsPanel(quiet, now, !attention.length)}</details>` : "");
+  const queue = `${waiting.length} Foreman ${waiting.length === 1 ? "job is" : "jobs are"} waiting`;
+  const busy = waiting.some(job => /Mac is busy|Mac to calm down/.test(job.reason));
+  const mac = reading ? `${busy ? "Busy: other" : "Other"} apps are using ${number(reading.cores.other)} of ${number(reading.logicalCores)} cores, and ${queue}.`
+    : `Foreman is waiting for a Mac reading, and ${queue}.`;
   return `${environment.length ? `<div class="card notice tone-wait" role="status">Waiting on the Mac: ${environment.map(row =>
     `${row.id ? `<a href="/t/${encodeURIComponent(row.id)}">${esc(row.id)}</a> ` : ""}<div class="prose">${md(row.message)}</div> ${row.action ? `<button class="quiet" data-repair="${esc(row.id)}" data-agent="${esc(row.agent)}">${esc(row.action)}</button>` : ""}`).join(" ")}</div>` : ""}
     ${node_warning ? `<section class="card notice tone-wait" role="status"><p>${esc(node_warning)}</p><button type="button" data-self-update="restart">Restart</button></section>` : ""}
-    ${node_restarts.length ? `<details class="adv"><summary>Node restart history</summary>${restarts(node_restarts.slice(0, 10))}
-      ${node_restarts.length > 10 ? `<details class="adv"><summary>Show older</summary>${restarts(node_restarts.slice(10))}</details>` : ""}</details>` : ""}
-    ${card('Now <span class="machine-live" aria-hidden="true"></span>', nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
+    ${card('Now <span class="machine-live" aria-hidden="true"></span>', `<p>${mac}</p>` + nowPanel(reading, cpu_percent, load_one, slept_today_ms) +
     (runnable_threads ? `<p class="hint">The load average is high while CPU use is below the level that pauses work. ${esc(runnable_threads.name)} has the most runnable threads (${number(runnable_threads.count)}). Try quitting it if you do not need it.</p>` : "") +
     (cores_share_while_active === undefined ? "" : activeCpuControl(cores_share_while_active, reading)) +
     (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
+    ${node_restarts.length ? `<details class="adv"><summary>Node restart history</summary>${restarts(node_restarts.slice(0, 10))}
+      ${node_restarts.length > 10 ? `<details class="adv"><summary>Show older</summary>${restarts(node_restarts.slice(10))}</details>` : ""}</details>` : ""}
     ${card("Running", list(running, job => {
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
       const elapsed = Math.max(0, now - job.at);
@@ -332,22 +381,19 @@ export function renderMachine({ environment = [], now, reading, running = [],
       const expected = duration(usual == null ? null : usual * 1000);
       const timing = usual > 0 ? `${expected.endsWith(" " + unit) ? amount : duration(elapsed)} of about ${expected}
         <div class="ins-track" aria-hidden="true"><span style="width:${Math.min(100, elapsed / (usual * 10))}%"></span></div>` : duration(elapsed) + " so far";
-      return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><div>${timing}</div>`;
-    }, "Nothing is running. Jobs will appear here as they start.", "cols"))}
+      return `<div class="machine-job-title">${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><div class="machine-job-timing">${timing}</div>`;
+    }, "Nothing is running. Jobs will appear here as they start."))}
     ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
-    ${card("Waiting", `${waiting.length ? `<p class="hint">Move one waiting job to the front of the queue. It starts when its resources are free.</p>` : ""}
-      ${list(waiting, job => `<div>${jobLabel(job)}</div><div class="prose">${md(job.reason)}</div>
-        <span></span><div class="row-actions">${job.front ? `<span class="hint">At the front</span>` : `<button type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`,
-      "No jobs are waiting for the scheduler.", "cols")}`)}
-    ${needsLook ? card("Warnings and limits", warnings) : clear}
+    ${card("Waiting", waitingPanel(waiting, taskLink, name))}
+    ${warnings ? card("Warnings and limits", warnings) : ""}
     <section class="card stack">${chart(history, reading?.logicalCores, chartState)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
     </section>
     ${card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
-      `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
-      "Agent levels will appear when the scheduler loads them.", "cols"))}
-    ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
-    <section class="card"><details class="adv"><summary>Largest source files</summary>
+      `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running.${level === null ? "" : ` Foreman allows ${esc(level)} turns at a time this hour.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
+      "Agent levels will appear when the scheduler loads them."))}
+    <section class="card"><details class="adv" id="machine-cache"><summary>System processes and cache${cache?.bytes == null ? "" : ` (${size(cache.bytes)} cached)`}</summary>${cachePanel(cache, prepared_pruning, top_process)}</details>
+    <details class="adv" id="machine-source-files"><summary>Largest source files${file_sizes?.length ? ` (${file_sizes.length} files)` : ""}</summary>
       <p class="hint">Foreman’s ten largest committed source files and their change over 14 days. Review the findings or file a tidy task. When the queue is idle, Foreman can start one tidy for a file that grew by at least 5%. Tidies never block work.</p>
       ${list(file_sizes ?? [], ({ file, size, growth, findings, can_tidy }) =>
         `<code>${esc(file)}</code><span class="hint">${number(size)} bytes. ${growth === null ? "No history from 14 days ago." : growth === 0 ? "No change." : `${growth > 0 ? "+" : ""}${number(growth)} bytes.`}
@@ -355,14 +401,14 @@ export function renderMachine({ environment = [], now, reading, running = [],
             <ul>${findings.map(finding => `<li>${esc(finding)}</li>`).join("")}</ul></details>
             ${can_tidy ? `<div class="row-actions"><button class="quiet" data-tidy-file="${esc(file)}">Tidy this file</button></div>` : ""}`
           : `<span class="hint">${findings ? "No unused or duplicate code found." : "Scan unavailable. Check that TypeScript is installed in the Foreman checkout."}</span>`}`,
-      file_sizes ? "No source sizes available. Check that Foreman’s code folder has a Git checkout." : "Scanning source files…")}</details></section>
-    ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
+      file_sizes ? "No source sizes available. Check that Foreman’s code folder has a Git checkout." : "Scanning source files…")}</details>
+    <details class="adv" id="machine-learned"><summary>Learned settings and job costs (${measured.length} measured groups)</summary><h3>Job costs by project</h3>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
-      "No job costs measured yet. Measurements appear after jobs finish.", "cols")}</details>
+      "No job costs measured yet. Measurements appear after jobs finish.")}
       <details class="adv"><summary>Limits changed today</summary>${list(history.changes, change =>
         `<strong>${esc(limits[change.limit] ?? change.limit)}</strong><span>${change.before ?? "Automatic"} to ${change.after ?? "Automatic"} at ${time(change.at)}</span>`,
-      "No limit changes recorded today.", "cols")}</details>`)}`;
+      "No limit changes recorded today.")}</details></details></section>`;
 }
 
 export const machine = {

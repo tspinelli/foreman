@@ -125,9 +125,11 @@ export async function loadLowRiskUsage(host, filters) {
     if (!host.isConnected || usageQueries.get(host) !== request) return;
     const rows = projects.map(item => `<li><strong class="t">${esc(item.name)}</strong>
       <span>${item.landings} landed, ${item.undone} undone, ${item.fixed_again} fixed again within 14 days, ${item.unknown} unknown</span></li>`);
-    host.innerHTML = `<h2>Low-risk landings</h2>${projects.some(item => item.landings) ? `<ul class="rows flat cols">${rows.join("")}</ul>
+    const landings = projects.reduce((count, item) => count + item.landings, 0);
+    host.previousElementSibling.textContent = `Low-risk landings (${landings} landed in this period)`;
+    host.innerHTML = landings ? `<ul class="rows flat cols">${rows.join("")}</ul>
       <p class="hint">Fixed again counts later tasks that edited lines from these landings. Unknown means Foreman could not finish checking a landing.</p>`
-      : '<p class="empty">No low-risk landings in this period. Choose a longer period or another project to check earlier landings.</p>'}`;
+      : '<p class="empty">No low-risk landings in this period. Choose a longer period or another project to check earlier landings.</p>';
   } catch (error) {
     if (host.isConnected && usageQueries.get(host) === request) host.innerHTML = `<p class="empty" role="alert">${esc(error.message)} Reload Usage to try again.</p>`;
   } finally { request.loading = false; }

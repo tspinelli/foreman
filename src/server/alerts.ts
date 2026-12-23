@@ -187,7 +187,7 @@ export class Alerts {
     return [...this.#states].map(([id, state]) => {
       const definition = this.#definitions.get(id);
       const rule = definition?.rule ?? false;
-      return { id, title: definition?.title ?? state.text ?? 'Other scheduler alarm', measure: definition?.measure,
+      return { id, title: definition?.title ?? state.text ?? 'Other scheduler alarm', measure: definition?.measure, action: definition?.action,
         lastSeenOnly: definition?.lastSeenOnly ?? !definition, rule, canSilence: !!state.trial && !rule, ...structuredClone(state) };
     });
   }

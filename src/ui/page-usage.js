@@ -1,7 +1,7 @@
 import { figure, short } from "./number-format.js";
 import { usageFigures, savings } from "./usage-tiles.js";
 import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum, knownTasks, MODELS } from "./app.js";
-import { esc, api, cacheUsage, section, dayLabel } from "./view-helpers.js";
+import { esc, api, cacheUsage, dayLabel } from "./view-helpers.js";
 import { outcomeText, insightsHtml, stepName, suggestionsHtml, suggestionKey } from "./insights.js";
 import { stageTimeBar } from "./stage-rail.js";
 import { loadLowRiskUsage } from "./low-risk.js";
@@ -14,7 +14,7 @@ const timeSplit = (work, wait) => [
 ].join(", ");
 const choices = (label, key, options, selected) => `<div class="usage-choices" role="group" aria-label="${label}">${options.map(([value, text]) =>
   `<button class="quiet" type="button" data-usage-${key}="${value}" aria-pressed="${value === selected}">${text}</button>`).join("")}</div>`;
-const disclosure = (title, content) => `<section class="card" data-key="${esc(title)}"><details class="adv"><summary>${esc(title)}</summary>${content}</details></section>`;
+const details = (title, content, id) => `<details class="adv"${id ? ` id="${id}"` : ""}><summary>${esc(title)}</summary>${content}</details>`;
 const modelName = label => {
   const [agent, ...parts] = label.split(" ");
   const model = parts.join(" ");
@@ -26,21 +26,64 @@ function dayChart(days, cached = false) {
   const label = cached ? "cached input tokens" : "new tokens";
   const rows = [...days].reverse().map(d => ({ date: d.k, total: cached ? d.c : d.i - d.c + d.o }));
   const peak = rows.reduce((best, row) => !best || row.total > best.total ? row : best, null);
-  const stride = Math.max(1, Math.ceil(rows.length / 5));
+  const stride = Math.max(1, Math.ceil(rows.length / 4));
+  const dateLabel = date => new Date(date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const detail = row => esc(`${dateLabel(row.date)}: ${row.total.toLocaleString()} ${label}`);
   const chart = peak?.total > 0
-    ? `<p class="hint">${cached ? "Most cached input" : "Busiest day"}: ${esc(dayLabel(peak.date))}, ${figure(peak.total)} ${label}.</p>
+    ? `${cached ? `<p class="hint">Most cached input: ${esc(peak.date)}, ${figure(peak.total)} ${label}.</p>` : ""}
       <div class="usage-plot"><div class="hint usage-axis">${[peak.total, peak.total / 2, 0].map(value => `<span>${short(value)}</span>`).join("")}</div>
-      <ol class="usage-day-bars" role="list" aria-label="${label} by recorded day">${rows.map(row => {
-        const detail = esc(dayLabel(row.date) + ", " + row.total + " " + label);
-        return `<li tabindex="0" aria-label="${detail}" title="${detail}"><span aria-hidden="true" style="height:${100 * row.total / peak.total}%"></span></li>`;
-      }).join("")}</ol><div></div><div class="usage-chart-dates hint" style="grid-template-columns:repeat(${rows.length},minmax(0,1fr))">
-        ${rows.map((row, i) => i % stride === 0 ? `<span style="grid-column:${i + 1};justify-self:${i && i >= rows.length - stride ? "end" : "start"}">${new Date(row.date + "T12:00:00").toLocaleDateString(undefined, { weekday: "short" })}</span>` : "").join("")}</div></div>`
+      <div class="usage-day-plot">
+        <ol class="usage-day-bars" ${cached ? `role="list" aria-label="${label} by recorded day"` : 'aria-hidden="true"'}>${rows.map(row => {
+          const size = `--bar-size:${100 * row.total / peak.total}%`;
+          if (cached) {
+            const text = esc(`${row.date}, ${row.total.toLocaleString()} ${label}`);
+            return `<li><button type="button" aria-label="${text}" style="${size}"></button></li>`;
+          }
+          return `<li${row === peak ? " data-selected" : ""} data-day-value="${detail(row)}"><span style="${size}"></span></li>`;
+        }).join("")}</ol>
+        ${cached ? "" : `<input type="range" id="usage-day-slider" aria-label="New tokens by day" min="0" max="${rows.length - 1}" step="1"
+          value="${rows.indexOf(peak)}" aria-valuetext="${detail(peak)}">`}
+      </div><div></div><div class="usage-chart-dates hint" style="grid-template-columns:repeat(${rows.length},minmax(0,1fr))">
+        ${rows.map((row, i) => i % stride === 0 ? `<span style="grid-column:${i + 1};justify-self:${i && i >= rows.length - stride ? "end" : "start"}">${dateLabel(row.date)}</span>` : "").join("")}</div></div>
+      ${cached ? "" : `<p class="hint" id="usage-day-value">${detail(peak)}</p>`}`
     : '<p class="empty">No tokens recorded. Choose a longer period to see earlier work.</p>';
   return cached ? `<details class="adv"><summary>Cached input by day</summary>${chart}</details>`
     : `<section class="card stack"><h2>Tokens by day</h2>${chart}</section>`;
 }
 
-function savedCard(data, cache) {
+function bindDayChart(slider, readout) {
+  if (!slider) return;
+  const bars = slider.previousElementSibling.children;
+  let selected = Array.from(bars).find(bar => bar.hasAttribute("data-selected"));
+  const selectDay = () => {
+    const bar = bars[slider.valueAsNumber];
+    selected?.removeAttribute("data-selected");
+    bar.setAttribute("data-selected", "");
+    selected = bar;
+    slider.setAttribute("aria-valuetext", bar.dataset.dayValue);
+    readout.textContent = bar.dataset.dayValue;
+  };
+  const selectPointerDay = event => {
+    const { left, width } = slider.getBoundingClientRect();
+    const index = Math.floor((event.clientX - left) / width * bars.length);
+    slider.valueAsNumber = Math.max(0, Math.min(bars.length - 1, index));
+    selectDay();
+  };
+  bind(slider, "input", selectDay);
+  bind(slider, "pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    slider.focus({ preventScroll: true });
+    slider.setPointerCapture(event.pointerId);
+    selectPointerDay(event);
+  });
+  bind(slider, "pointermove", event => {
+    if (event.pointerType === "mouse" || slider.hasPointerCapture(event.pointerId)) selectPointerDay(event);
+  });
+  selectDay();
+}
+
+function savedDetails(data, cache, project) {
   const cacheActivity = (data.cache ?? []).filter(row => row.tokens.cached || row.tokens.written);
   const dollars = savings(data.cache);
   const cantTell = "Can't tell yet";
@@ -50,7 +93,7 @@ function savedCard(data, cache) {
     ? "This compares API list prices with and without caching. Subscription charges are unchanged. The estimate includes known five-minute write prices and uses Opus 5.5 prices for runs recorded as Opus. Older runs may lack write counts."
     : cacheActivity.length ? "Foreman has no list prices for the models with cache activity in this period."
     : "No cache hits or writes were recorded. Choose a longer period to see earlier work.";
-  const activity = group => `${figure(group.offered)} offered, ${figure(group.opened)} opened`;
+  const activity = group => `offered in ${figure(group.offered)} ${group.offered === 1 ? "run" : "runs"}, opened in ${figure(group.opened)} ${group.opened === 1 ? "run" : "runs"}`;
   const labels = { reads: ["file read", "file reads"], searches: ["search", "searches"], tokens: ["new token", "new tokens"], minutes: ["minute", "minutes"], fixes: ["fix round", "fix rounds"] };
   const comparison = group => {
     const differences = Object.entries(group.difference ?? {}).filter(([, value]) => value !== null);
@@ -62,11 +105,13 @@ function savedCard(data, cache) {
   };
   const projects = (data.context_usage ?? []).map(row => ({ ...row, name: projectName(row.project) }));
   projects.sort((a, b) => a.name.localeCompare(b.name));
-  const canTell = row => [row.difference, row.trial?.difference].some(group => Object.values(group || {}).some(Number.isFinite));
-  const table = rows => `<div class="table-wrap usage-context"><table><thead><tr>${["Project", "Notes offered and opened", "Map offered and opened", "First coding runs", "Map trial"].map(label => `<th scope="col">${label}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map(row => `<tr><th scope="row">${esc(row.name)}</th><td>${activity(row.notes)}</td><td>${activity(row.map)}</td><td>${comparison(row)}</td><td>${row.trial ? comparison(row.trial) : cantTell}</td></tr>`).join("")}</tbody></table></div>`;
-  const ready = projects.filter(canTell), pending = projects.filter(row => !canTell(row));
-  return `<section class="card stack" id="usage-saved"><h2>Saved</h2>
+  const verdict = row => {
+    const tokens = row.difference?.tokens;
+    if (row.offered < 15 || row.withheld < 15 || !Number.isFinite(tokens)) return "Too few comparable runs to tell";
+    if (!tokens) return "Comparable runs used the same number of new tokens";
+    return `Runs offered notes or map used ${tokens > 0 ? "more" : "fewer"} new tokens`;
+  };
+  return `<details class="adv" id="usage-saved"><summary>Cache, notes and map (${projects.length} projects)</summary>
     <section><h3 class="sec-head">AI cache</h3>
       <dl class="totals usage-figures">
         <div><dt>Cached input tokens</dt><dd>${data.totals.input ? figure(cache.read) : cantTell}</dd></div>
@@ -77,12 +122,16 @@ function savedCard(data, cache) {
       ${cache.read > 0 ? dayChart(data.days, true) : ""}
     </section>
     <section><h3>Notes and map</h3>
-      <p class="hint">Offers and openings count only recorded first coding runs in the selected dates. The map trial includes finished tasks across all dates. Each comparison matches tasks by size, with changes shown for the group that received the list. The first-run comparison needs 5 matched runs on each side and the trial needs 15 matched tasks on each side.</p>
-      ${ready.length ? table(ready) : ""}
-      ${pending.length ? `<details class="adv"><summary>${figure(pending.length)} ${pending.length === 1 ? "project" : "projects"} can't tell yet</summary>${table(pending)}</details>` : ""}
+      ${project ? "" : '<p class="hint">Choose a project to see whether its notes and map help.</p>'}
+      <p class="hint">Offers and openings count only recorded first coding runs in the selected dates. The map trial includes finished tasks across all dates. Each comparison matches tasks by size, with changes shown for the group that received the list.
+        The numbers for first runs need at least 5 matched runs on each side. A project summary needs at least 15 recorded runs on each side. The map trial needs 15 matched tasks on each side.</p>
+      ${projects.map(row => `<details class="adv"><summary><strong>${esc(row.name)}</strong>. ${verdict(row)}</summary>
+        <p>Notes in the selected period: ${activity(row.notes)}. Map: ${activity(row.map)}.</p>
+        <p>First coding runs: ${comparison(row)}.</p>
+        <p>Map trial across all dates: ${row.trial ? comparison(row.trial) : cantTell}.</p></details>`).join("")}
       ${projects.length ? "" : `<p class="empty">${cantTell}. Add a project and finish a coding run to see activity here.</p>`}
     </section>
-  </section>`;
+  </details>`;
 }
 
 function usageReadings({ metrics, titles }) {
@@ -92,11 +141,13 @@ function usageReadings({ metrics, titles }) {
     ${field === "rate" && row.low ? `<p class="hint">Below recent average (${figure(row.baseline, "percent")})</p>` : ""}</div>
     <span>${row[field] === null ? "Not available" : figure(row[field], "percent")}</span></li>`).join("")}</ul>`
     : '<p class="empty">No readings in this period. Choose a longer period or check after more agent runs.</p>';
-  return disclosure("Cache hit rate by provider and step", `<p class="hint">Share of input tokens read from cache. A drop of at least 10 percentage points is marked against the same provider and step in the 30 days before the selected period. All time has no prior period.</p>
-    ${cacheRows(cache.filter(row => row.rate !== null), "rate")}`)
-    + disclosure("Cache on new sessions", `<p class="hint">Share of input read from cache on the first request of a new Claude session, available for runs recorded after tracking starts. Codex reports only whole-run totals.</p>
-    ${cacheRows(cache.filter(row => row.first !== null || row.agent === "codex"), "first")}`)
-    + `<section class="card stack" data-key="runs-per-task"><h2>Runs per task</h2>
+  return details(runs.median === null ? "Run and cache readings (no task runs)" : `Run and cache readings (median ${short(runs.median)} runs per task)`,
+    `<details class="adv"><summary>Cache hit rate by provider and step</summary>
+    <p class="hint">Share of input tokens read from cache. A drop of at least 10 percentage points is marked against the same provider and step in the 30 days before the selected period. All time has no prior period.</p>
+    ${cacheRows(cache.filter(row => row.rate !== null), "rate")}</details>
+    <details class="adv"><summary>Cache on new sessions</summary><p class="hint">Share of input read from cache on the first request of a new Claude session, available for runs recorded after tracking starts. Codex reports only whole-run totals.</p>
+    ${cacheRows(cache.filter(row => row.first !== null || row.agent === "codex"), "first")}</details>
+    <details class="adv" data-key="runs-per-task"><summary>Runs per task</summary>
     <p class="hint">Counts agent runs recorded in the selected period for each task with activity.</p>
     ${runs.median === null ? '<p class="empty">No task runs in this period. Choose a longer period to see earlier runs.</p>' :
     `<dl class="totals"><div><dt>Median</dt><dd>${figure(runs.median)}</dd></div>
@@ -104,7 +155,7 @@ function usageReadings({ metrics, titles }) {
     ${runs.above15.length ? `<details class="adv"><summary>Tasks above 15 runs (${figure(runs.above15.length)})</summary>
       <ul class="rows">${runs.above15.map(row => `<li><div class="prose"><a href="/t/${encodeURIComponent(row.task)}">${tnum(row.task)}${esc(titles[row.task] || row.task)}</a>
       <p class="hint">${esc(projectName(row.project))}</p></div><span>${figure(row.runs)} runs</span></li>`).join("")}</ul></details>`
-      : '<p class="hint">No tasks above 15 runs in this period.</p>'}`}</section>`;
+      : '<p class="hint">No tasks above 15 runs in this period.</p>'}`}</details>`, "usage-readings");
 }
 
 function timeChart(stages) {
@@ -148,15 +199,15 @@ function reviewsHtml(report) {
   const tasks = n => `${figure(n)} task${n === 1 ? "" : "s"}`;
   const metric = (name, value) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
   const cost = measure => `${measure.median == null ? "—" : figure(measure.median)} (${figure(measure.records)} reviews, ${tasks(measure.tasks)})`;
-  const cards = (heading, groups, label) => `<h3>${heading}</h3><div class="stack">${groups.map(g => `<details class="adv card"><summary class="prose">${esc(label(g))} (${tasks(g.tasks)})</summary>
+  const cards = (heading, groups, label) => `<h3>${heading}</h3><div class="stack">${groups.map(g => `<details class="adv"><summary class="prose">${esc(label(g))} (${tasks(g.tasks)})</summary>
     ${g.enough ? "" : '<p class="hint">Not enough reviews yet. About ten reviewed tasks are needed before these shares mean much.</p>'}
     <dl class="totals">${metric("Findings", figure(g.findings) + " (" + tasks(g.finding_tasks) + ")")}
     ${Object.entries(labels).map(([k, name]) => { const o = g.outcomes[k]; return metric(name, `${figure(o.count)}, ${figure(o.share, "percent")} (${tasks(o.tasks)})`); }).join("")}
     ${metric("Reused reviews", figure(g.reused.count) + " (" + tasks(g.reused.tasks) + ")")}
     ${metric("Median fix rounds", cost(g.fix_rounds))}${metric("Median fix minutes", cost(g.fix_minutes))}</dl></details>`).join("")}</div>`;
-  return `<section class="sheet"><details class="adv" id="usage-reviews"><summary>Reviews</summary><p class="hint">See what happened to blocking findings and how many fix rounds and minutes each failed review cost. Each percentage is a share of all findings in that group.</p>${report?.by_project.length
+  return `<details class="adv" id="usage-reviews"><summary>Reviews (${figure(report?.by_project.length ?? 0)} project groups)</summary><p class="hint">See what happened to blocking findings and how many fix rounds and minutes each failed review cost. Each percentage is a share of all findings in that group.</p>${report?.by_project.length
     ? cards("Reviews by project", report.by_project, g => projectName(g.project)) + cards("Reviews by reviewer, model and effort", report.by_model, g => `${g.agent}, ${g.model || "Default model"}, ${g.effort || "Default effort"}`)
-    : '<p class="empty">No reviews recorded yet for this period. They appear here after a task passes through review. Choose a longer period to see earlier reviews.</p>'}</details></section>`;
+    : '<p class="empty">No reviews recorded yet for this period. They appear here after a task passes through review. Choose a longer period to see earlier reviews.</p>'}</details>`;
 }
 
 export const usage = {
@@ -165,9 +216,11 @@ export const usage = {
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">See how many new tokens Foreman used and where tasks spent their time.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
-        <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-results" class="stack"><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
-        <section id="usage-low-risk" class="card stack"></section>
-        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div></div>`;
+        <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-results" class="stack"><p id="usage-period-label" class="hint"></p><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
+        <section class="card" aria-label="Usage details">
+          <details class="adv"><summary>Low-risk landings and follow-up fixes</summary><div id="usage-low-risk" class="stack"></div></details>
+          <div id="insights-body"></div><div id="usage-body"><p class="empty">Loading…</p></div>
+        </section></div>`;
       document.title = "Usage — Foreman";
       document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); usage.refresh.call(this, true); });
       view.querySelectorAll("[data-usage-period]").forEach(button => bind(button, "click", () => {
@@ -231,51 +284,60 @@ export const usage = {
         for (const id of ["usage-headlines", "usage-breakdown", "usage-time", "insights-body"]) update(document.getElementById(id), "");
         return update(body, `<p class="inline-error" role="alert">${esc(this.error)} Choose another filter or reload Usage to try again.</p>`);
       }
+      const periodLabel = document.getElementById("usage-period-label");
+      if (periodLabel) periodLabel.textContent = this.days ? `Figures cover the last ${this.days} calendar days, including today, unless stated otherwise.` : "Figures cover all recorded usage unless stated otherwise.";
       const { headlines } = this.insights;
       const cache = cacheUsage(this.data.cache ?? []);
       update(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
       usage.paintBreakdown.call(this, immediate);
-      update(document.getElementById("usage-time"), timeChart(headlines.stages) + savedCard(this.data, cache) + usageReadings(this.data));
+      update(document.getElementById("usage-time"), timeChart(headlines.stages));
       const suggestions = [...this.insights.suggestions];
       for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
         const index = suggestions.findIndex((item) => suggestionKey(item) === key);
         if (index >= 0) suggestions[index] = s; else suggestions.push(s);
       }
       const host = document.getElementById("insights-body");
-      const options = { project: this.project, states: this.tuningStates, allowDismiss: true, quietApply: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" };
-      update(host, section("Suggestions", null, suggestionsHtml(suggestions, options)) + insightsHtml(this.insights, options));
+      const options = { flat: true, project: this.project, states: this.tuningStates, allowDismiss: true, quietApply: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" };
+      update(host, `<details class="adv" id="usage-suggestions" data-live>
+        <summary>Suggestions (${suggestions.filter(s => s.apply || (s.action?.href && s.action?.label)).length})</summary>
+        ${suggestionsHtml(suggestions, options)}</details>` + insightsHtml(this.insights, options));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { days, models, biggest, totals, builds } = this.data;
       const testCell = (stats) => stats ? `${stats.running == null ? "—" : figure(stats.running) + " min"} running<br>${stats.waiting == null ? "—" : figure(stats.waiting) + " min"} waiting<br>${figure(stats.runs)} runs` : "—";
-      const testTime = disclosure("Test minutes per task", `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length
+      const testTime = details("Test minutes per task", `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length
         ? `<div class="table-wrap"><table><thead><tr><th scope="col">Project</th><th scope="col" style="white-space:normal">Full suite</th><th scope="col" style="white-space:normal">Related tests only</th></tr></thead><tbody>${this.insights.project_test_minutes.map(row => `<tr><th scope="row" style="white-space:normal;overflow-wrap:anywhere">${esc(projectName(row.project))}</th>${[row.full, row.related].map(stats => `<td style="white-space:normal">${testCell(stats)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
         : '<p class="empty">Complete a test check to start tracking time for its project.</p>'}`);
       const landing = this.insights.landing_minutes;
-      const landingTime = landing ? disclosure("Minutes from acceptance to landing", `<p class="hint">Median time until a task landed, including waiting and checks. Choose a longer period to see earlier landings.</p><dl class="totals">${[["Landed separately", landing.separate], ["Landed together", landing.together]].map(([label, group]) => `<div><dt>${label}</dt><dd>${group.median == null ? "—" : figure(group.median) + " min"}, ${figure(group.tasks)} task${group.tasks === 1 ? "" : "s"}</dd></div>`).join("")}</dl>`) : "";
-      const appBuilds = disclosure("App builds", `<p class="hint">Foreman compiles tasks that changed native files. Build time is counted separately from agent tokens.</p>${builds?.runs
+      const landingTime = landing ? details("Minutes from acceptance to landing", `<p class="hint">Median time until a task landed, including waiting and checks. Choose a longer period to see earlier landings.</p><dl class="totals">${[["Landed separately", landing.separate], ["Landed together", landing.together]].map(([label, group]) => `<div><dt>${label}</dt><dd>${group.median == null ? "—" : figure(group.median) + " min"}, ${figure(group.tasks)} task${group.tasks === 1 ? "" : "s"}</dd></div>`).join("")}</dl>`) : "";
+      const appBuilds = details("App builds", `<p class="hint">Foreman compiles tasks that changed native files. Build time is counted separately from agent tokens.</p>${builds?.runs
         ? `<dl class="totals"><div><dt>Builds</dt><dd>${figure(builds.runs)}</dd></div><div><dt>Failed</dt><dd>${figure(builds.failed)}</dd></div><div><dt>Mac time</dt><dd>${figure(builds.ms, "time")}</dd></div></dl>`
         : '<p class="empty">No app builds in this period. Choose a longer period to see earlier builds.</p>'}`);
       const stepModels = this.insights.by_step_model || [];
       const estimatedCost = (n) => n == null ? "—" : `≈ ${figure(n, "money")}`;
-      const table = (head, rows, label) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${figure(g.runs)}</td><td class="num">${figure(g.i)}</td><td class="num">${figure(g.c)}</td><td class="num">${figure(g.o)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No runs recorded. Choose a longer period to see earlier work.</p>';
-      update(body, `
+      const table = (head, rows, label) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">Input tokens</th><th class="num">Cached tokens</th><th class="num">Output tokens</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${figure(g.runs)}</td><td class="num">${figure(g.i)}</td><td class="num">${figure(g.c)}</td><td class="num">${figure(g.o)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No runs recorded. Choose a longer period to see earlier work.</p>';
+      update(body, savedDetails(this.data, cache, this.project) + usageReadings(this.data) +
+        details(`Detailed totals (${short(totals.runs)} runs)`, `
         ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
-        ${disclosure("Token and cache totals", `<dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${figure(totals.runs)}</dd></div><div class="tone-info"><dt>Uncached input</dt><dd>${figure(cache.input)}</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${figure(totals.output)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${figure(cache.write)}</dd></div></dl>`)}
-        ${disclosure("Allowance", allowanceSection(this.data, figure))}
-        ${appBuilds}${testTime}${landingTime}
-        ${reviewsHtml(this.insights.reviews)}
-        ${disclosure("By day table", days.length ? `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="num">New tokens</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td class="num">${figure(d.i - d.c + d.o)}</td><td class="num">${figure(d.runs)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No daily totals yet. Choose a longer period to see earlier work.</p>')}
-        ${disclosure("By agent and model", table("Agent and model", models, (g) => esc(g.k)))}
-        ${disclosure("Biggest tasks", table("Task", biggest, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && g.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
-        <section class="sheet"><details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
+        ${details("Token and cache totals", `<dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${figure(totals.runs)}</dd></div><div class="tone-info"><dt>Uncached input tokens</dt><dd>${figure(cache.input)}</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${figure(totals.output)}</dd></div><div class="tone-info"><dt>Cache write tokens</dt><dd>${figure(cache.write)}</dd></div></dl>`)}
+        ${details("Allowance", allowanceSection(this.data, figure))}
+        ${details("By day table", days.length ? `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="num">New tokens</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td class="num">${figure(d.i - d.c + d.o)}</td><td class="num">${figure(d.runs)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No daily totals yet. Choose a longer period to see earlier work.</p>')}
+        ${details("By agent and model", table("Agent and model", models, (g) => esc(g.k)))}
+        ${details("Biggest tasks", table("Task", biggest, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && g.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
+        <details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
           <p class="hint">Each task counts once per step, using its first effort for that step. Accepted tasks finished without owner changes or review and check fixes. Tokens include every run, including retries and fixes.</p>
-          ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)}, ${esc(g.step === "critic" ? "Plan check" : g.step)}, ${esc(g.agent)} ${esc(g.model || "default")}, ${esc(g.effort || "Agent default")}</strong><p>${outcomeText(g, figure)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}
-        </details></section>
-        <section class="sheet"><details class="adv" id="usage-by-step" ${this.stepOpen ? "open" : ""}><summary>By step, model and effort (${figure(stepModels.length)} groups)</summary>
+          ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)}, ${esc(g.step === "critic" ? "Plan check" : g.step)}, ${esc(g.agent)} ${esc(g.model || "default")}, ${esc(g.effort || "Agent default")}</strong>
+            <p>${outcomeText(g, figure)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}
+        </details>
+        <details class="adv" id="usage-by-step" ${this.stepOpen ? "open" : ""}><summary>By step, model and effort (${figure(stepModels.length)} groups)</summary>
           <p class="hint">Costs are client-side estimates from the agent SDK, not billing. Runs without a cost or turn count are left out of those columns. Success means the task landed without a fix round or owner change; only runs on done or cancelled tasks count. Few runs mean the comparison is weak.</p>
-          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent and model</th><th>Effort</th><th class="num">Runs</th><th class="num">Median est. cost</th><th class="num">Total est. cost</th><th class="num">Median out</th><th class="num">Median turns</th><th class="num">Success</th></tr></thead><tbody>
-            ${stepModels.map((g) => `<tr><td>${esc(g.step === "critic" ? "Plan check" : g.step)}</td><td>${esc(g.model)}</td><td>${esc(g.effort ?? "Not recorded")}</td><td class="num">${figure(g.runs)}</td><td class="num">${estimatedCost(g.median_cost)}</td><td class="num">${estimatedCost(g.total_cost)}</td><td class="num">${figure(g.median_output)}</td><td class="num">${figure(g.median_turns)}</td><td class="num">${figure(g.success_rate, "percent")}</td></tr>`).join("")}</tbody></table></div>
-        </details></section>`);
+          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent and model</th><th>Effort</th><th class="num">Runs</th><th class="num">Median est. cost</th><th class="num">Total est. cost</th><th class="num">Median output tokens</th><th class="num">Median turns</th><th class="num">Success</th></tr></thead><tbody>
+            ${stepModels.map((g) => `<tr><td>${esc(g.step === "critic" ? "Plan check" : g.step)}</td><td>${esc(g.model)}</td><td>${esc(g.effort ?? "Not recorded")}</td><td class="num">${figure(g.runs)}</td><td class="num">${estimatedCost(g.median_cost)}</td><td class="num">${estimatedCost(g.total_cost)}</td>
+              <td class="num">${figure(g.median_output)}</td><td class="num">${figure(g.median_turns)}</td><td class="num">${figure(g.success_rate, "percent")}</td></tr>`).join("")}</tbody></table></div>
+        </details>`, "usage-totals") +
+        details(`Build and check times (${short(builds?.runs ?? 0)} app builds)`, appBuilds + testTime + landingTime, "usage-check-times") +
+        reviewsHtml(this.insights.reviews));
+      bindDayChart(document.getElementById("usage-day-slider"), document.getElementById("usage-day-value"));
+      body.querySelectorAll(".usage-day-bars button").forEach(button => bind(button, "click", () => button.focus()));
       document.getElementById("usage-by-step").ontoggle = e => { this.stepOpen = e.target.open; };
     },
 };

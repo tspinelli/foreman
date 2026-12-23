@@ -85,12 +85,15 @@ test('Machine renders Mac readings, jobs and history', () => {
   const job = { id: 'job', task: 'guide-0001', kind: 'code', project: 'guide', at: now - 90000, cores: 2, bytes: 1024 ** 3 };
   const point = { at: now - 30000, elapsed: 30000, waits: [0,0,0,0,0,30000], used: 2, allowed: 5, server: 0.2, idle: false };
   const html = renderMachine({
-    now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, runnable_threads: { name: 'QuickLookUIService', count: 511 }, reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
+    now, task_titles: { 'guide-0001': 'First task', 'guide-0002': 'Next task' },
+    reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60,
+    runnable_threads: { name: 'QuickLookUIService', count: 511 },
+    reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
     alerts: [{ id: "machine-reading", title: "Machine readings unavailable", value: "No reading yet", firing: true }],
     cache: { bytes: 46500000, files: 600000, processes: [{ name: 'fseventsd', cpu: 95, bytes: 3 * 1024 ** 3 }], warning: 'The cache needs attention.' },
     prepared_pruning: [{ project: 'Field Guide', before: 4 * 1024 ** 3, after: 1024 ** 3, at: now }],
     running: [{ ...job, cores: 1 }], waiting: [{ ...job, label: 'First job', waiting: true, front: true, reason: 'Waiting for resources.' },
-      { ...job, id: 'next', label: 'Next job', waiting: true, reason: 'Waiting for another job.' }],
+      { ...job, id: 'next', task: 'guide-0002', label: 'Next job', waiting: true, reason: 'Waiting for another job.' }],
     history: { from: now - 86400000, now, utilization: 0.4, waiting: [['Task slots are full.', 30000]],
       points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'test_files_at_once', before: 2, after: 3 }] },
     costs: [{ project: 'guide', kind: 'code', samples: 5, usualSeconds: 120, measured: { cores: 2, memory: 1 } }],
@@ -106,17 +109,67 @@ test('Machine renders Mac readings, jobs and history', () => {
   assert.equal((html.match(/<line x1=/g) || []).length, 2);
   assert.ok(html.indexOf('<h2>Running') < html.indexOf('<h2>Waiting'));
   assert.match(html, /Largest source files[\s\S]*14 days[\s\S]*src\/ui\/styles\.css[\s\S]*\+5\D?000 bytes\.[\s\S]*1 scan findings[\s\S]*8 duplicate lines[\s\S]*Tidy this file/);
-  assert.match(html, /<summary>All clear. No warnings recorded./);
+  assert.match(html, /<summary>1 check is fine/);
   assert.match(html, /data-guide/);
   assert.equal(html.split('class="machine-time hint">')[1].split('</div>')[0].match(/<span>/g)?.length, 5);
   const waiting = html.split('<h2>Waiting</h2>')[1].split('</section>')[0];
-  assert.ok(waiting.includes('<ul class="rows flat cols">'));
+  assert.ok(waiting.includes('<ul class="rows flat machine-rows machine-queue">'));
   assert.match(waiting, /<div class="row-actions"><span class="hint">At the front<\/span><\/div>/);
   assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
   for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use over the last minute: 10%', 'QuickLookUIService has the most runnable threads (511). Try quitting it if you do not need it.', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
     'Allowed share', 'Everything else', 'data-reading', '40%', 'All task slots were in use',
     'Field Guide', 'Test files at once', '<p class="hint" role="status">The cache needs attention.</p>', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
+});
+
+test('Machine groups waiting tasks once and keeps extra tasks and conflict files behind disclosures', () => {
+  const waiting = Array.from({ length: 9 }, (_, i) => ({
+    id: String(i), task: `guide-100${i}`, project: 'guide', label: `Job ${i}`, kind: 'test',
+    reason: 'Waiting for guide-9999: both change shared.ts.', waiting: true, at: 0,
+  }));
+  const html = renderMachine({
+    now: 0, waiting: [...waiting, { ...waiting[0], id: 'duplicate', kind: 'typecheck' }],
+    task_titles: { 'guide-9999': 'Update the guide', 'guide-1000': 'First waiting task' },
+    history: { from: 0, now: 0, points: [], changes: [], waiting: [], utilization: null },
+  });
+  assert.match(html, /Waiting for another task to finish \(9\)/);
+  assert.equal((html.match(/href="\/t\/guide-1000"/g) || []).length, 1);
+  assert.match(html, /First waiting task<\/a>/);
+  assert.match(html, /After <a href="\/t\/guide-9999">Update the guide<\/a>/);
+  assert.match(html, /id="waiting-task-guide-1000"><summary>Details<\/summary>\s*<p>shared\.ts<\/p>/);
+  assert.match(html, /<details class="adv" id="waiting-group-[^"]+"><summary>Show 4 more<\/summary>/);
+});
+
+test('Machine leads with current load and links the running task title', () => {
+  const usage = { jobs: 2, server: 0.2, other: 6.4, total: 8.6 };
+  const job = { id: 'running', label: 'guide-1234 Tests', task: 'guide-1234', project: 'guide',
+    kind: 'test', at: 0, cores: 2, bytes: 1024, waiting: false, reason: '' };
+  const html = renderMachine({ now: 0, task_titles: { 'guide-1234': 'Check the guide' },
+    reading: { at: 0, logicalCores: 10, totalMemoryBytes: 4096, cores: usage, memory: usage,
+      ownerActive: true, allowed: { cores: 9, memoryBytes: 4096 } },
+    running: [job], waiting: [{ ...job, id: 'waiting', waiting: true, reason: 'Waiting for the Mac to calm down before starting tests' }],
+    history: { from: 0, now: 0, points: [], changes: [], waiting: [], utilization: null },
+  });
+  assert.match(html, /Now[^<]*<span[^>]*><\/span><\/h2><p>Busy: other apps are using 6\.4 of 10 cores, and 1 Foreman job is waiting\.<\/p>/);
+  assert.match(html, /<h2>Running<\/h2>[\s\S]*?<a href="\/t\/guide-1234">Check the guide<\/a> <span class="hint">guide-1234<\/span> <span>Tests<\/span>/);
+});
+
+test('Machine links blocker titles and groups landing limits by project', () => {
+  const reasons = ['Waiting for Try it to start for guide-9999', 'Waiting for the test copy for guide-9999 to stop.',
+    'Waiting for the landing tests for guide-9999 to finish.', 'Waiting for a build for guide-9999 to release its shared resources.',
+    'Waiting its turn: Build for guide-9999 is ahead for the shared build folder.',
+    'Waiting: 1 task is built and not yet landed, and the limit is 1.',
+    'Waiting: 2 tasks are built and not yet landed, and the limit is 2.'];
+  const html = renderMachine({ now: 0, waiting: reasons.map((reason, i) => ({
+    id: String(i), task: `guide-100${i}`, project: i === 6 ? 'atlas' : 'guide', label: 'Tests',
+    kind: 'test', at: 0, waiting: true, reason,
+  })), task_titles: { 'guide-9999': 'Update the guide' },
+    projects: [{ id: 'guide', name: 'Field Guide' }, { id: 'atlas', name: 'Atlas' }],
+    history: { from: 0, now: 0, points: [], changes: [], waiting: [], utilization: null } });
+  assert.match(html, /Waiting for another task to finish \(5\)/);
+  assert.equal([...html.matchAll(/After <a href="\/t\/guide-9999">Update the guide<\/a>/g)].length, 5);
+  assert.match(html, /Waiting for a landing slot \(1\) for Field Guide<\/h3>\s*<p class="hint">1 built task has yet to land\. The limit is 1 task\./);
+  assert.match(html, /Waiting for a landing slot \(1\) for Atlas<\/h3>\s*<p class="hint">2 built tasks have yet to land\. The limit is 2 tasks\./);
 });
 
 test('Machine shows warning trials and offers silence only for the three cache thresholds', async t => {
@@ -137,8 +190,8 @@ test('Machine shows warning trials and offers silence only for the three cache t
   const act = (id: string, action: string) => json('/api/alerts', 'POST', { id, action });
   const html = await page();
   for (const text of ['Warnings and limits', 'In trial since', 'Needs your look</span> Fired on 3 days', '<div>Always sends</div>',
-    'Limit 25 GB', 'Fired: <time title="', '1 day ago</time>', 'Sent:', '<summary>How warnings work</summary>', 'class="rows flat cols"', '<details class="adv"><summary>Trial message for Spotlight can index the cache',
-    'Looks right, allow messages', 'Last seen: Never']) assert.ok(html.includes(text), text);
+    'Limit 25 GB', 'Fired: <time title="', '1 day ago</time>', '<summary>How warnings work</summary>', 'class="rows flat machine-rows"', '<details class="adv"><summary>Trial message for Spotlight can index the cache',
+    'Looks right, allow messages']) assert.ok(html.includes(text), text);
   assert.deepEqual([...html.matchAll(/data-alert-id="([^"]+)" data-alert-action="silence" aria-pressed="false"/g)].map(match => match[1]),
     ['cache-backup', 'cache-indexing', 'cache-size']);
   assert.match(html, /data-alert-id="learned-run-alone" data-alert-action="seen" aria-label="Looks right, use it for Learned rule: tests that run alone"/);
@@ -341,7 +394,7 @@ test('Machine page shows learned provider levels', async t => {
   assert.deepEqual(modern.provider_levels.map(({ agent, level }: { agent: string; level: number | null }) => ({ agent, level })), [
     { agent: 'claude', level: null }, { agent: 'codex', level: null },
   ]);
-  assert.match(renderMachine(modern), /Agent turns[\s\S]*Claude[\s\S]*No learned limit for this hour[\s\S]*Codex/);
+  assert.match(renderMachine(modern), /Agent turns[\s\S]*Claude[\s\S]*0 running\.[\s\S]*Codex/);
 });
 
 test('Machine readings fold older minutes and keep recent rows, test process groups and wait time', () => {

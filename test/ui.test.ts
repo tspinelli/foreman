@@ -160,14 +160,29 @@ test('Usage formats counts, money and elapsed time with an exact hover value', (
   assert.match(figure(194000123), /title="194000123">194M</);
 });
 
+test('Usage headlines judge directional changes and explain rework share', () => {
+  const html = usageFigures({
+    new_tokens: 1000, tokens_per_landed: 125, rework_share: 0.2,
+    median_time: { working_ms: 60000, waiting_ms: 0 },
+    previous: { new_tokens: 800, tokens_per_landed: 100, rework_share: 0.4,
+      median_time: { working_ms: 60000, waiting_ms: 0 } },
+  }, 14).replace(/<span title="[^"]*">([^<]*)<\/span>/g, '$1');
+  assert.match(html, /25% higher than the previous 14 days\. Total new tokens depend on how much work ran/);
+  assert.match(html, /Worse\. 25% higher than the previous 14 days\. More new tokens went to each completed task/);
+  assert.match(html, /Better\. 50% lower than the previous 14 days\. Less of the new tokens went to redoing work/);
+  assert.match(html, /Unchanged\. Same as the previous 14 days\. This measures active working time/);
+});
+
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {
   const source = await readFile(new URL('../src/ui/page-usage.js', import.meta.url), 'utf8');
   const lowRisk = await readFile(new URL('../src/ui/low-risk.js', import.meta.url), 'utf8');
   const date = '2026-11-25';
   const data = {
-    days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, input: 70e6, output: 700000 },
+    days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }, { k: '2026-11-24', i: 100, c: 0, o: 0, runs: 1 }],
+    models: [], biggest: [], totals: { runs: 2, input: 70e6, output: 700000 },
     cache: [{ model: 'opus', tokens: { input: 70e6, cached: 2e6, written: 500000 } }],
     titles: { 'guide-0001': 'Example task' },
+    builds: { runs: 3, failed: 0, ms: 60000 },
     metrics: {
       cache: [
         { agent: 'claude', step: 'code', rate: 0.6, baseline: 0.9, first: 0.4, low: true },
@@ -176,7 +191,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
       runs: { median: 5, p90: 16, above15: [{ task: 'guide-0001', project: 'guide', runs: 16 }] },
     },
     context_usage: [
-      { project: 'guide', notes: { offered: 5, opened: 3 }, map: { offered: 5, opened: 2 }, offered: 5, withheld: 5,
+      { project: 'guide', notes: { offered: 5, opened: 3 }, map: { offered: 5, opened: 2 }, offered: 15, withheld: 15,
         difference: { reads: -3, searches: 1, tokens: -100 },
         trial: { offered: 15, withheld: 15, difference: { reads: -2, searches: 1, tokens: -200, minutes: -1, fixes: 0 } } },
       { project: 'atlas', notes: { offered: 1, opened: 1 }, map: { offered: 0, opened: 0 }, offered: 1, withheld: 0,
@@ -200,7 +215,24 @@ test('Usage loads demo totals through the router and switches the token breakdow
   };
   let focused = false;
   const model = { dataset: { usageBreakdown: 'model' }, click: () => {}, focus() { focused = true; } };
-  const lowRiskCard = { innerHTML: '', isConnected: true };
+  const dayListeners = new Map<string, (event?: object) => void>();
+  const bars = ['Nov 24: 100 new tokens', 'Nov 25: 68,700,000 new tokens'].map((dayValue, index) => ({
+    dataset: { dayValue }, selected: index === 1,
+    hasAttribute() { return this.selected; },
+    removeAttribute() { this.selected = false; },
+    setAttribute() { this.selected = true; },
+  }));
+  const readout = { textContent: '' };
+  let captured = false;
+  const slider = {
+    valueAsNumber: 1, valueText: '', previousElementSibling: { children: bars },
+    getBoundingClientRect: () => ({ left: 10, width: 100 }),
+    setAttribute(_name: string, value: string) { this.valueText = value; },
+    focus() {},
+    setPointerCapture() { captured = true; },
+    hasPointerCapture: () => captured,
+  };
+  const lowRiskCard = { innerHTML: '', isConnected: true, previousElementSibling: { textContent: '' } };
   const nodes = new Map(['u-p', 'usage-progress', 'usage-results', 'usage-body', 'usage-headlines', 'usage-breakdown', 'usage-time', 'insights-body', 'usage-by-step'].map(id => [id, {
     innerHTML: '', hidden: false, isConnected: true, addEventListener() {},
     querySelectorAll: () => id === 'usage-breakdown' ? [model] : [],
@@ -209,14 +241,17 @@ test('Usage loads demo totals through the router and switches the token breakdow
   }]));
   const page = runInNewContext([lowRisk, source, 'usage'].join('\n').replace(/^import .*;\n/gm, '').replace(/^export /gm, ''), {
     URLSearchParams, location: { search: '' }, view: { querySelectorAll: () => [] },
-    document: { getElementById: (id: string) => nodes.get(id) },
+    document: { getElementById: (id: string) => id === 'usage-day-slider' ? slider : id === 'usage-day-value' ? readout : nodes.get(id) },
     store: { overview: { projects: [] } },
     api: async (path: string) => {
       if (path.startsWith('/api/low-risk?')) return { projects: [{ name: 'Field Guide', landings: 1, undone: 0, fixed_again: 0, unknown: 0 }] };
       return path.startsWith('/api/usage?') ? data : insights;
     },
     patch: (node: { innerHTML: string }, html: string) => { node.innerHTML = html; },
-    bind: (button: typeof model, event: 'click', handler: () => void) => { button[event] = handler; },
+    bind: (node: typeof model | typeof slider, event: string, handler: (event?: object) => void) => {
+      if (node === slider) dayListeners.set(event, handler);
+      else if ('click' in node && event === 'click') node.click = handler;
+    },
     stageTimeBar, insightsHtml, stepName, suggestionsHtml, figure, short, usageFigures, savings,
     esc: String, tnum: () => "", dayLabel: String, MODELS: {},
     section: (_title: string, _action: null, html: string) => html,
@@ -228,7 +263,14 @@ test('Usage loads demo totals through the router and switches the token breakdow
 
   const html = (id: string) => nodes.get(id)!.innerHTML.replace(/<span title="[^"]*">([^<]*)<\/span>/g, '$1');
   assert.match(lowRiskCard.innerHTML, /Field Guide<\/strong>\s*<span>1 landed, 0 undone, 0 fixed again within 14 days, 0 unknown/);
-  const headlines = html('usage-headlines'), time = html('usage-time');
+  assert.equal(lowRiskCard.previousElementSibling.textContent, 'Low-risk landings (1 landed in this period)');
+  assert.doesNotMatch(lowRiskCard.innerHTML, /<h2>Low-risk landings/);
+  assert.match(html('insights-body'), /<details class="adv" id="usage-suggestions" data-live>/);
+  const headlines = html('usage-headlines'), time = html('usage-time'), details = html('usage-body');
+  const rawDetails = nodes.get('usage-body')!.innerHTML;
+  assert.match(rawDetails, /<summary>Run and cache readings \(median 5 runs per task\)<\/summary>/);
+  assert.match(rawDetails, /<summary>Detailed totals \(2 runs\)<\/summary>/);
+  assert.match(rawDetails, /<summary>Build and check times \(3 app builds\)<\/summary>/);
   assert.match(headlines, /New tokens<\/dt><dd>68\.7M/);
   assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
   assert.match(headlines, /Rework share<\/dt><dd>20%/);
@@ -236,20 +278,35 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.doesNotMatch(headlines, /\$7\.1/);
   assert.doesNotMatch(headlines, /role="img" aria-label="Daily values range from/);
   assert.match(headlines, /What these mean[\s\S]*?popover/);
-  assert.match(headlines, /Busiest day: 2026-11-25, 68\.7M new tokens/);
-  assert.match(headlines, /usage-axis[\s\S]*tabindex="0"[\s\S]*Wed/);
-  assert.match(time, /<section class="card stack" id="usage-saved"><h2>Saved<\/h2>/);
-  assert.match(time, /Share of input cached<\/dt><dd>2\.86%/);
-  assert.match(time, /Estimated API cache price difference<\/dt><dd>\$7\.1/);
-  assert.match(time, /Cached input by day<\/summary>[\s\S]*?2M cached input tokens/);
-  assert.match(time, /Field Guide<\/th><td>5 offered, 3 opened<\/td><td>5 offered, 2 opened/);
-  assert.match(time, /-3 file reads, \+1 search, -100 new tokens/);
-  assert.match(time, /-2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
-  assert.match(time, /1 project can't tell yet<\/summary>[\s\S]*Field Atlas[\s\S]*can't tell yet \(0 with, 0 without\)/);
-  assert.match(time, /Cache hit rate by provider and step.*Below recent average \(90%\).*60%/s);
-  assert.match(time, /Cache on new sessions.*Codex reports only whole-run totals.*Claude, Coding.*40%.*Codex, Coding.*Not available/s);
-  assert.match(time, /Median<\/dt><dd>5<\/dd>.*90th percentile<\/dt><dd>16<\/dd>/s);
-  assert.match(time, /Tasks above 15 runs.*Example task.*Field Guide.*16 runs/s);
+  assert.match(headlines, /<input type="range" id="usage-day-slider"[^>]*max="1"[^>]*value="1" aria-valuetext="Nov 25: 68,700,000 new tokens">/s);
+  assert.match(headlines, /<li data-selected data-day-value="Nov 25: 68,700,000 new tokens"><span/);
+  assert.match(headlines, /id="usage-day-value">Nov 25: 68,700,000 new tokens<\/p>/);
+  assert.doesNotMatch(headlines, /Busiest day|usage-day-bars[^]*<button/);
+  dayListeners.get('pointermove')!({ pointerType: 'mouse', clientX: 20 });
+  assert.equal(readout.textContent, bars[0].dataset.dayValue);
+  assert.equal(slider.valueText, readout.textContent);
+  assert.deepEqual(bars.map(bar => bar.selected), [true, false]);
+  dayListeners.get('pointerdown')!({ isPrimary: true, button: 0, pointerId: 1, clientX: 90, preventDefault() {} });
+  assert.equal(slider.valueAsNumber, 1);
+  dayListeners.get('pointermove')!({ pointerType: 'touch', pointerId: 1, clientX: 20 });
+  assert.equal(slider.valueAsNumber, 0);
+  slider.valueAsNumber = 1;
+  dayListeners.get('input')!();
+  assert.equal(readout.textContent, bars[1].dataset.dayValue);
+  assert.equal(slider.valueText, readout.textContent);
+  assert.equal((headlines.match(/<dt>/g) || []).length, 10);
+  assert.match(details, /id="usage-saved"><summary>Cache, notes and map/);
+  assert.match(details, /Share of input cached<\/dt><dd>2\.86%/);
+  assert.match(details, /Estimated API cache price difference<\/dt><dd>\$7\.1/);
+  assert.match(details, /Cached input by day<\/summary>[\s\S]*?2M cached input tokens/);
+  assert.match(details, /Field Guide<\/strong>\. Runs offered notes or map used fewer new tokens<\/summary>\s*<p>Notes in the selected period: offered in 5 runs, opened in 3 runs\. Map: offered in 5 runs, opened in 2 runs/);
+  assert.match(details, /-3 file reads, \+1 search, -100 new tokens/);
+  assert.match(details, /-2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
+  assert.match(details, /Field Atlas<\/strong>\. Too few comparable runs to tell<\/summary>/);
+  assert.match(details, /Cache hit rate by provider and step.*Below recent average \(90%\).*60%/s);
+  assert.match(details, /Cache on new sessions.*Codex reports only whole-run totals.*Claude, Coding.*40%.*Codex, Coding.*Not available/s);
+  assert.match(details, /Median<\/dt><dd>5<\/dd>.*90th percentile<\/dt><dd>16<\/dd>/s);
+  assert.match(details, /Tasks above 15 runs.*Example task.*Field Guide.*16 runs/s);
   assert.match(time, /Build waited longest, at 3 h/);
   assert.match(time, /Stage time legend"><li>Working<\/li><li>Waiting<\/li>/);
   assert.match(time, /Plan<\/strong><span class="hint">under 1 s working, no waiting time<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:0\.\d+%"><\/span>\s*<\/div>/);
@@ -266,13 +323,13 @@ test('Usage loads demo totals through the router and switches the token breakdow
   data.cache[0].model = 'gpt-6.1-sol';
   data.cache.push({ model: 'opus-5-5', tokens: { input: 0, cached: 0, written: 0 } });
   route.paint();
-  const unpriced = html('usage-time');
+  const unpriced = html('usage-body');
   assert.match(unpriced, /Estimated API cache price difference<\/dt><dd>List prices unavailable/);
   assert.match(unpriced, /Foreman has no list prices for the models with cache activity in this period/);
   data.cache[0].tokens = { input: 70e6, cached: 0, written: 0 };
   data.days[0].c = 0;
   route.paint();
-  assert.match(html('usage-time'), /Estimated API cache price difference<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
+  assert.match(html('usage-body'), /Estimated API cache price difference<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
 });
 
 test('task durations use minutes, hours and days', () => {

@@ -72,6 +72,8 @@ class Element extends EventTarget {
   }
   get value(): string { return this.inputValue ?? (this.localName === 'select' ? this.selectedOptions[0]?.value ?? '' : this.defaultValue); }
   set value(value: string) { this.inputValue = value; }
+  get valueAsNumber(): number { return this.value === '' ? NaN : Number(this.value); }
+  set valueAsNumber(value: number) { this.value = String(value); }
   get selectedOptions() {
     const options = this.options;
     const selected = options.filter(option => option.selected);
@@ -581,8 +583,8 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const cards = () => view.querySelector('#usage-headlines dl')!.children;
     const rework = cards()[2];
     const readings = (runs: number) => {
-      const time = view.querySelector('#usage-time')!.textContent;
-      assert.match(time, new RegExp(`Cache hit rate by provider and step.*${runs * 10}%.*Cache on new sessions.*${runs}%`, 's'));
+      const text = view.querySelector('#usage-readings')!.textContent;
+      assert.match(text, new RegExp(`Cache hit rate by provider and step.*${runs * 10}%.*Cache on new sessions.*${runs}%`, 's'));
       assert.match(view.querySelector('[data-key="runs-per-task"]')!.textContent, new RegExp(`Median${runs}.*90th percentile${runs}`, 's'));
     };
     readings(5);

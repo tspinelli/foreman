@@ -146,10 +146,14 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
   };
 }
 
-export function machineLive(store: ForemanStore, now = Date.now()) {
+export async function machineLive(store: ForemanStore, now = Date.now()) {
   const jobs = currentJobs(store);
   jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
-  return { now, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
+  const ids = new Set([...jobs.running, ...jobs.waiting].flatMap(job =>
+    [job.task, ...('reason' in job ? job.reason.match(/\b[a-z][a-z0-9-]*-\d{4,}\b/gi) ?? [] : [])].filter((id): id is string => Boolean(id))));
+  const task_titles = Object.fromEntries(await Promise.all([...ids].map(async id =>
+    [id, await store.getTask(id).then(task => task.title, () => null)] as const)));
+  return { now, task_titles, slept_today_ms: sleptToday(now), scheduler_notice: schedulerNotice(store),
     reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs };
 }
 
@@ -173,7 +177,7 @@ export async function machinePage(store: ForemanStore, includeHistory = true) {
     machineCosts(store), store.listProjects(),
     providerLevels(store), store.readSettings(),
   ]);
-  return { ...machineLive(store, now), cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive,
+  return { ...await machineLive(store, now), cores_share_while_active: settings.cores_share_while_active ?? defaultCoresShareWhileActive,
     history: includeHistory ? await machineHistory(store, now) : undefined,
     ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     file_sizes, projects: projects.map(({ id, name }) => ({ id, name })) };

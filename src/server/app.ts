@@ -386,7 +386,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/machine/page' && method === 'GET') {
       const mode = url.searchParams.get('refresh');
       const measurements = machineMeasurements();
-      if (mode === 'live') return send(res, { ...machineLive(store), ...await measurements });
+      if (mode === 'live') return send(res, { ...await machineLive(store), ...await measurements });
       const [page, reading, warnings] = await Promise.all([machinePage(store, mode !== 'panels'), measurements, alerts.view()]);
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
