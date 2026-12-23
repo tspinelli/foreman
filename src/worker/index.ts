@@ -36,7 +36,7 @@ import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass, WorkerRestart, finishWorkFor, pendingTaskChats } from './worker-pass.ts';
-import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, releaseTaskSlotWait, timeChat } from './task-budget.ts';
+import { BudgetStop, budgetReason, checkpointTime, releaseTaskSlotWait, restoreTestsTime, saveTestsTime, timeChat } from './task-budget.ts';
 import { planCheckFallback, PromptTooLarge } from './prompt-budget.ts';
 import { prepareProposal } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills } from '../core/context.ts';
@@ -147,6 +147,7 @@ const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong proje
 export interface Context {
   id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean; tests: boolean };
   spent: number; testsSpent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
+  testsCommit?: string;
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
   specSnapshot?: Map<string, string>;
   skipPictures?: boolean;
@@ -180,6 +181,7 @@ export class Worker {
   #sourceTidy = new AutomaticSourceTidy();
   #pass = new WorkerPass();
   #restart = new WorkerRestart();
+  #testsSession = '';
   #finishedWork = new Set<string>();
   #finishedProposals = new FinishedProposals(id => { this.#finishedWork.add(id); this.#pass.request(); });
   #paused = false;
@@ -221,6 +223,7 @@ export class Worker {
   resume() { this.#paused = false; this.#pass.request(); void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;
+    this.#testsSession = randomUUID();
     this.#closed = false; void startupShutdown(this.store, this.#simulator);
     void startupAndroidShutdown(this.store);
     const providerTasks = await this.#restart.start(this.store, this.#recovering);
@@ -718,7 +721,7 @@ export class Worker {
       if (task.worker?.epoch !== ctx.epoch) throw new Interrupted('The owner changed the task.');
       const next = update(task);
       next.worker = { ...next.worker!, spent_ms: checkpointTime(runtime), tokens: runtime.tokens };
-      return { ...next, tests_spent_ms: checkpointTestsTime(runtime) || undefined };
+      return { ...next, ...saveTestsTime(runtime, this.#testsSession) };
     });
   }
   async #task(ctx: Context): Promise<Task> {
@@ -795,7 +798,7 @@ export class Worker {
       await this.store.updateTask(task.id, latest => ({ ...latest, overlap_ran: [...new Set([...(latest.overlap_ran ?? []), ...parallel])] }));
       await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
     }
-    const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, testsSpent: current.tests_spent_ms ?? 0, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
+    const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, ...restoreTestsTime(current, this.#testsSession), tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx); taskShadow(this.store, current, 'start', 'The worker admitted the task.');
     ctx.promise = runTaskStart(this.store, current, () => this.#flow(ctx)).catch(async error => {
       if (error instanceof Environment && repeated(await this.store.getTask(ctx.id), error)) error = new Error(error.issue.message);

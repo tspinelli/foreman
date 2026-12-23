@@ -1279,13 +1279,13 @@ test('scenario: a fix marked Land this first lands ahead of waiting quick and re
 
 test('scenario: the Tests gate keeps its active time across retries and gets its own extension', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  const startSpent = 45 * 60000 - 100;
-  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'sleep 0.3' } });
-  await f.store.updateTask(f.task.id, task => ({ ...task, tests_spent_ms: startSpent }));
-  await f.start();
+  const minutes = 1 / 60;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'sleep 2' } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, tests_budget_minutes: minutes }));
+  const worker = await f.start();
   const stopped = await f.state('stuck');
-  assert.equal(stopped.needs_you_reason, 'The Tests gate ran out of its time budget. Running sleep 0.3');
-  assert.ok(stopped.tests_spent_ms! >= startSpent + 100);
+  assert.equal(stopped.needs_you_reason, 'The Tests gate ran out of its time budget. Running sleep 2');
+  assert.ok(stopped.tests_spent_ms! >= 1000);
   assert.ok(stopped.worker?.result);
 
   assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
@@ -1294,12 +1294,21 @@ test('scenario: the Tests gate keeps its active time across retries and gets its
   assert.deepEqual(retried.budget, stopped.budget);
   assert.equal(retried.worker?.spent_ms, stopped.worker?.spent_ms);
 
+  await worker.stop();
+  const oldSpent = 44 * 60000;
+  await f.store.updateTask(f.task.id, task => ({ ...task, tests_spent_ms: oldSpent }));
+  await f.start();
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  const restarted = await f.state('stuck');
+  assert.equal(restarted.needs_you_reason, stopped.needs_you_reason);
+  assert.ok(restarted.tests_spent_ms! >= 1000 && restarted.tests_spent_ms! < oldSpent);
+
   const extended = await f.store.transition(f.task.id, 'more-budget');
   assert.ok(extended.ok);
-  assert.equal(extended.task.tests_budget_minutes, 90);
+  assert.equal(extended.task.tests_budget_minutes, minutes + 45);
   assert.deepEqual(extended.task.budget, stopped.budget);
   const ready = await f.state('ready');
-  assert.ok(ready.tests_spent_ms! > retried.tests_spent_ms!);
+  assert.ok(ready.tests_spent_ms! > restarted.tests_spent_ms!);
   assert.equal(ready.worker?.spent_ms, stopped.worker?.spent_ms);
   assert.equal((await f.store.readRuns(ready.id)).filter(run => run.step === 'code').length, 1);
 

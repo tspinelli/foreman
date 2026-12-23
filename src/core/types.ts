@@ -312,6 +312,7 @@ export interface Task {
     batch?: { commit: string; source: string; tip: string; members: string[]; test_ms: number; checked: boolean };
   };
   tests_spent_ms?: number; tests_budget_minutes?: number;
+  tests_round?: { session: string; commit: string };
   worker?: WorkerCheckpoint;
 }
 export interface TaskInput {

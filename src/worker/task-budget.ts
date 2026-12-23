@@ -24,9 +24,27 @@ export function checkpointTime(ctx: Context) {
   return ctx.spent + activeTime(running(ctx).filter(run => !run.check));
 }
 
-// Replayed tests still share the allowance with the time already used before a restart.
 export function checkpointTestsTime(ctx: Context) {
   return ctx.testsSpent + activeTime(running(ctx).filter(run => run.tests));
+}
+
+export function saveTestsTime(ctx: Context, session: string): Pick<Task, 'tests_spent_ms' | 'tests_round'> {
+  return {
+    tests_spent_ms: checkpointTestsTime(ctx) || undefined,
+    tests_round: ctx.testsCommit ? { session, commit: ctx.testsCommit } : undefined,
+  };
+}
+
+export function restoreTestsTime(task: Task, session: string) {
+  const testsCommit = task.tests_round?.session === session ? task.tests_round.commit : undefined;
+  return { testsCommit, testsSpent: testsCommit ? task.tests_spent_ms ?? 0 : 0 };
+}
+
+export function startTestsRound(ctx: Context, commit: string) {
+  const parent = ctx.parallelParent ?? ctx;
+  if (parent.testsCommit === commit) return;
+  parent.testsCommit = commit;
+  parent.testsSpent = 0;
 }
 
 export function testsLimit(task: Task) {

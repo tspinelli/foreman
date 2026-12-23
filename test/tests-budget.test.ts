@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import type { Gate } from '../src/core/index.ts';
 import type { Context } from '../src/worker/index.ts';
@@ -74,21 +74,57 @@ test('Tests resumes the failed run, keeps partial confirmations and sends 25 fai
   assert.match(busy!.detail, /6 flaky, passed on re-run/);
 });
 
+test('three twenty-minute Tests rounds on different commits each get a full allowance', async t => {
+  const { repo, store, git } = await fixture(t);
+  const project = { ...await store.getProject('trial'), gates: { tests: 'fake suite' } };
+  const task = { ...await store.createTask('trial', { title: 'Tests', request: 'Add a check' }), worktree: repo };
+  const parent = { id: task.id, controller: new AbortController(), testsSpent: 0 } as Context;
+  const gate = { key: 'tests', name: 'Tests', rounds: 0 } as Gate;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  type VerifyHost = Parameters<typeof evaluateGate>[0];
+  const host: Partial<VerifyHost> = {
+    store, event: async () => {}, gateSave: async () => task,
+    runCheck: async (check, command) => {
+      const deadline = new AbortController();
+      const stop = timeProcess(check, task, () => false, true, deadline, command)();
+      now += 20 * 60000;
+      t.mock.timers.tick(20 * 60000);
+      stop();
+      deadline.signal.throwIfAborted();
+      return { exit: 0, output: '', busy: false, detail: '' };
+    },
+  };
+  for (let round = 0; round < 3; round++) {
+    await writeFile(join(repo, 'base.txt'), 'Revision ' + round + '\n');
+    git('add', 'base.txt');
+    git('commit', '-qm', 'Revision ' + round);
+    const ctx = { ...parent, parallelParent: parent };
+    const outcome = await evaluateGate(host as VerifyHost, ctx, project, task, repo, ['base.txt'], gate, async () => {});
+    assert.equal(outcome?.failure, '');
+  }
+  assert.equal(parent.testsSpent, 20 * 60000);
+});
+
 test('only active test time expires the command and leaves the task available for a fix', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = performance.now();
   t.mock.method(performance, 'now', () => now);
-  const ctx = { controller: new AbortController(), testsSpent: 44 * 60000 } as Context;
+  const ctx = { controller: new AbortController(), testsSpent: 0 } as Context;
   const deadline = new AbortController();
   const start = timeProcess(ctx, {} as Parameters<typeof timeProcess>[1], () => false, true, deadline, 'fake suite');
   now += 90 * 60000;
   t.mock.timers.tick(90 * 60000);
   const stop = start();
   assert.equal(deadline.signal.aborted, false);
-  now += 60000;
-  t.mock.timers.tick(60000);
+  now += 44 * 60000;
+  t.mock.timers.tick(44 * 60000);
+  assert.equal(deadline.signal.aborted, false);
+  now += 2 * 60000;
+  t.mock.timers.tick(2 * 60000);
   stop();
   assert.ok(deadline.signal.reason instanceof TestsTimeout);
   assert.equal(ctx.controller.signal.aborted, false);
-  assert.equal(ctx.testsSpent, 45 * 60000);
+  assert.equal(ctx.testsSpent, 46 * 60000);
 });
