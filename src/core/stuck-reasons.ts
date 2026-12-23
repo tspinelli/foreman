@@ -69,3 +69,52 @@ export function circling(events: TaskEvent[]) {
   const last = events.filter(e => e.type === 'stuck').slice(-2);
   return last.length === 2 && stuckReason(last[0].text).key === stuckReason(last[1].text).key;
 }
+
+// Owner-facing symptom and the work a backlog task would propose.
+const suggestions: Record<string, [string, string]> = {
+  'dependency-base': ['Tasks cannot start without earlier changes', 'bring in missing changes before work starts'],
+  'withheld-tracked': ['A private file blocks the task copy', 'flag tracked private files during setup'],
+  'withheld-history': ['A private file in earlier work blocks the task', 'identify the offending change before work starts'],
+  'base-self': ['Tasks stop when their own work appears on the base branch', 'detect branch mix-ups earlier'],
+  proposals: ['Approved instructions no longer fit the files', 'refresh outdated proposals before approval'],
+  prepare: ['Tasks stall during setup', 'find and repair the failing setup step'],
+  'package-fact': ['Missing package details block work', 'check for missing details during setup'],
+  layout: ['Tasks stop for you when a page has a layout problem', 'try a layout fix before asking you'],
+  snapshots: ['Page screenshots fail to update', 'repair the failing screenshot step'],
+  'root-cause': ['Repeat fixes stall without an explanation', 'require the cause in the first plan'],
+  'no-change': ['You get a task back with no changes', 'clarify what the agent needs to change'],
+  push: ['The server rejects finished work', 'find why the server refuses the update'],
+  secrets: ['Private values block finished work', 'catch private values earlier'],
+  'secrets-scan': ['Work stops when the privacy check cannot finish', 'repair the check before landing'],
+  'merge-sensitive': ['Combining changes needs your review of sensitive files', 'prepare a resolution for you to review'],
+  merge: ['Tasks stop when newer work changes the same lines', 'try to resolve conflicts before asking you'],
+  'landing-git': ['Finished work stalls while updating the project', 'diagnose the failed project update'],
+  'fix-no-change': ['A repair leaves the problem untouched', 'show the agent what still needs fixing'],
+  'absorbed-work': ['Other changes get mixed into your task', 'keep unrelated work separate'],
+  'fork-point': ['Foreman cannot tell which changes belong to your task', 'record where the task started'],
+  'arbiter-final': ['Review still fails after your extra attempt', 'find what repeated repairs missed'],
+  'fix-rounds': ['You still get failures after automatic repairs', 'identify what the repairs missed'],
+  'low-risk-review': ['Review blocks a simple change', 'catch the recurring issue earlier'],
+  'plan-risk-increased': ['A change needs more review than planned', 'spot higher risks during planning'],
+  'high-risk-provider': ['Security review stalls without a second reviewer', 'check reviewer availability earlier'],
+  'check-setup': ['Checks fail even without your changes', 'repair the project check setup'],
+  'after-merge': ['Tasks stop when checks fail after newer work is added', 'find which changes broke the checks'],
+  'tests-budget': ['Tests time out before you get a result', 'find which tests take too long'],
+  budget: ['Tasks run out of their allowance', 'find which step uses too much'],
+  'too-large': ['Work gets too large for one agent', 'split large tasks into smaller steps'],
+  waiting: ['A cancelled task blocks later work', 'flag blocked work when you cancel'],
+  mismatch: ['Work starts in the wrong project', 'check the project before starting'],
+  restart: ['A restart interrupts your work', 'resume interrupted steps safely'],
+  busy: ['Your Mac is too busy to retry work', 'wait for a quieter time to retry'],
+  'base-moved': ['New changes interrupt a running task', 'refresh the task copy earlier'],
+  'push-moved': ['Newer work interrupts the final update', 'refresh the project before sending changes'],
+  'agent-capacity': ['Tasks stall when the model is busy', 'retry when capacity returns'],
+  'agent-network': ['An agent loses its connection mid-task', 'resume work when the connection returns'],
+  network: ['A lost connection interrupts work', 'retry interrupted updates safely'],
+  'load-related': ['Checks need another try when your Mac is busy', 'schedule demanding checks at quieter times'],
+};
+
+export function stuckSuggestion(key: string, label: string, count: number) {
+  const [title, action] = suggestions[key] ?? [label, 'trace the shared cause and propose a fix'];
+  return { title, why: `This happened ${count} times in the last seven days. Adding this asks Foreman to ${action}.`, action: 'Add to backlog' };
+}

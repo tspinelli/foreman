@@ -15,6 +15,8 @@ type NoticeFields = {
   kind?: 'review' | 'nightly' | 'pre-release' | 'systemic' | 'lane' | 'feature-update' | 'update-check';
   level?: 'needs-you' | 'suggestion';
   plain?: { title: string; why: string; action: string };
+  sources?: { id: string; title: string }[];
+  weeklyCount?: number;
   group?: string;
   night?: string;
 };
@@ -66,7 +68,7 @@ export async function postNotice(store: ForemanStore, project: string, input: Ta
         if (repeat) {
           row.seen = (row.seen ?? (nightly && row.level === 'needs-you' ? 2 : 1)) + 1;
           row.last_seen = seen.toISOString();
-          if (nightly) Object.assign(row, fields, { input });
+          if (nightly || fields?.weeklyCount) Object.assign(row, fields, { input });
         }
         if (newerEvidence) {
           if (!nightly) Object.assign(row, fields, { input, level: row.level ?? fields?.level });
@@ -75,6 +77,10 @@ export async function postNotice(store: ForemanStore, project: string, input: Ta
         await atomicWrite(path, JSON.stringify(rows));
         store.changes.emit('change', { project, path });
         return;
+      }
+      if (row.dismissed && fields?.weeklyCount) {
+        const baseline = row.weeklyCount ?? Number(row.input.request.match(/(\d+) events in the last seven local days/)?.[1] ?? 5);
+        if (fields.weeklyCount < 2 * baseline) return;
       }
       if (newestEvent === undefined || newestEvent <= Date.parse(row.dismissed_at ?? row.at)) return;
     }

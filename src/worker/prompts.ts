@@ -127,7 +127,7 @@ ${boundaries}\n${agentBuildBoundary}${pageCheck}`;
   if (step === 'arbiter') return `FOREMAN_STEP: arbiter
 ${rulePrefix}
 
-Review read only. Judge each numbered open finding against the request, owner notes, approved plan, all review rounds and the current diff. Return strict JSON {"rulings":[{"finding":1,"kind":"must-fix|follow-up|foreman|wrong","fix":"smallest fix","title":"backlog title","request":"backlog request","reason":"why"}]}. Rule exactly once on each numbered finding. Give a reason for every ruling, a fix for must-fix, and a title and request for follow-up or Foreman/plan problems. Owner-only checks cannot block.
+Review read only. Judge each numbered open finding against the request, owner notes, approved plan, all review rounds and the current diff. Return strict JSON {"rulings":[{"finding":1,"kind":"must-fix|follow-up|foreman|wrong","fix":"smallest fix","title":"backlog title","request":"backlog request","reason":"why"}]}. Rule exactly once on each numbered finding. Give a reason for every ruling, a fix for must-fix, and a title and request for follow-up or Foreman/plan problems. For follow-up and foreman rulings, write the reason as a suggestion card in at most three short plain sentences. Say what goes wrong for the owner, when it happens and what the change would do. For rare or cosmetic cases end with "Rare, safe to dismiss." Owner-only checks cannot block.
 
 Request:
 ${task.request}

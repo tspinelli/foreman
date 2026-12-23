@@ -252,6 +252,8 @@ export async function applyRulings(host: ReviewHost, ctx: Context, project: Proj
       if (target && await isSelfRepo((await host.store.getProject(target)).repo)) {
         await postNotice(host.store, target, { title: ruling.title!, request: ruling.request! + '\n\nFrom ' + task.id + ': ' + ruling.text, links: [task.id], backlog: true }, review.id + ruling.id + task.id, undefined, undefined, {
           kind: 'review', level: 'suggestion', group: task.id,
+          plain: { title: ruling.title!, why: ruling.reason, action: 'Add to backlog' },
+          sources: [{ id: task.id, title: task.title }],
         });
       } else if (target) await findingTask(host, ctx, key, target, ruling, ruling.title!, ruling.request!);
     }

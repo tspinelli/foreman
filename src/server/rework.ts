@@ -2,7 +2,7 @@ import { postNotice } from '../core/task-notices.ts';
 import { reviewRounds, stalled } from '../core/review-rounds.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { makeAsk } from '../core/owner-asks.ts';
-import { stuckReason } from '../core/stuck-reasons.ts';
+import { stuckReason, stuckSuggestion } from '../core/stuck-reasons.ts';
 import { hiccups, operatorHiccup, retryKind, stopHiccup } from '../core/task-stop.ts';
 import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 
@@ -254,44 +254,47 @@ const hints: Record<string, string> = {
 
 export async function proposeStuckFixes(store: ForemanStore, self: string, now = new Date()) {
   const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6);
-  const [tasks, allProjects] = await Promise.all([store.listTasks(), store.listProjects()]);
+  const tasks = await store.listTasks();
+  const fixes = new Map<string, number>();
+  for (const task of tasks) {
+    if (task.project !== self || task.state !== 'done' || !task.landed_commit || task.undone || !task.title.startsWith('Systemic fix: ')) continue;
+    const events = await store.readEvents(task.id);
+    const done = events.findLast(e => e.type === 'done' || e.data.to === 'done');
+    const key = task.title.toLowerCase();
+    fixes.set(key, Math.max(fixes.get(key) ?? 0, Date.parse(done?.t ?? task.updated)));
+  }
   // A prepared merge awaiting owner review is expected. Keep it in Insights but
   // leave it out of the evidence used to draft fixes for recurring failures.
   const history = await Promise.all(tasks.map(async task => ({
     task,
-    events: (await store.readEvents(task.id)).filter(event =>
-      !(event.type === 'stuck' && event.text.includes(' Open Merge review below to choose what happens next') &&
-        stuckReason(event.text).key === 'merge-sensitive')),
+    events: (await store.readEvents(task.id)).filter(event => {
+      const label = event.type === 'stuck' ? stuckReason(event.text).label :
+        event.type === 'load-related-check' ? 'Check recovered on retry after machine pressure' : undefined;
+      if (label && Date.parse(event.t) <= (fixes.get('systemic fix: ' + label.toLowerCase()) ?? 0)) return false;
+      return !(event.type === 'stuck' && event.text.includes(' Open Merge review below to choose what happens next') &&
+        stuckReason(event.text).key === 'merge-sensitive');
+    }),
   })));
   const evidence = new Map<string, Evidence[]>();
   const newest = new Map<string, number>();
   const report = reworkReport(history, +start, +now, 7, new Map(), evidence, newest);
   const projects = new Map(tasks.map(task => [task.id, task.project]));
-  const projectNames = new Map(allProjects.map(project => [project.id, project.name]));
+  const titles = new Map(tasks.map(task => [task.id, task.title]));
   const coveredTitles = new Set(tasks.filter(t => t.project === self &&
-    (!['done', 'cancelled'].includes(t.state) || Date.parse(t.created) >= +start)).map(t => t.title.toLowerCase()));
+    t.state !== 'done' && (t.state !== 'cancelled' || Date.parse(t.created) >= +start)).map(t => t.title.toLowerCase()));
   for (const reason of report.reasons) {
     const rows = evidence.get(reason.key) ?? [];
     if (reason.count < 5 || reason.count <= (reason.previous ?? 0) || rows.length < 3) continue;
     const title = 'Systemic fix: ' + reason.label;
     if (coveredTitles.has(title.toLowerCase())) continue;
     const newestEvent = newest.get(reason.key)!;
-    if (tasks.some(t => t.project === self && t.state === 'done' && t.title.toLowerCase() === title.toLowerCase()
-      && Date.parse(t.updated) >= newestEvent)) continue;
     const linked = rows.sort((a,b) => b.total - a.total).slice(0, 10);
     const links = linked.map(r => `- [${r.id}](/t/${r.id}) (${projects.get(r.id)}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
     const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
-    const linkedProjects = [...new Set(linked.map(r => projects.get(r.id)!))].sort();
-    const names = linkedProjects.map(id => projectNames.get(id) ?? id).join(', ');
-    const scope = linkedProjects.length === 1 && linkedProjects[0] !== self
-      ? `All linked tasks are in another project, ${names}.`
-      : `Linked tasks are in ${names}.`;
     await postNotice(store, self, { title, request, backlog: true }, title, undefined, newestEvent, {
-      kind: 'systemic', level: 'suggestion', plain: {
-        title: `Foreman tasks keep hitting: ${reason.label}`,
-        why: `Foreman saw ${reason.count} events in the last seven days, up from ${reason.previous} in the previous seven. ${scope}`,
-        action: 'Add to backlog',
-      },
+      kind: 'systemic', level: 'suggestion', weeklyCount: reason.count,
+      sources: linked.map(({ id }) => ({ id, title: titles.get(id)! })),
+      plain: stuckSuggestion(reason.key, reason.label, reason.count),
     });
     coveredTitles.add(title.toLowerCase());
   }

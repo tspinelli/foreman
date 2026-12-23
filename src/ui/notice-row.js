@@ -43,10 +43,12 @@ function noticeRow(notice, asleep = false) {
   return `<li class="needs-row" data-key="open-notice-${esc(notice.id)}" data-snooze-notice="${esc(notice.id)}"><div>
     <strong${failed ? ' class="board-failed"' : ""}>${esc(title)}</strong><p class="hint">${esc(reason)}</p>
     ${isNightly(notice) ? `<p class="hint">${failed ? `Failed ${esc(notice.seen ?? 2)} nights in a row` : "First night it has failed. Foreman checks again tonight."}</p>` : ""}
-    <details class="adv"><summary>Technical detail</summary><div class="prose">${md(notice.input.request)}</div></details>
+    <div class="hint">Found ${esc(friendlyTime(notice.at))}</div>
+    <details class="adv"><summary>Technical detail</summary>${notice.sources?.map(source =>
+      `<div><a href="/t/${esc(source.id)}">${esc(source.title)}</a></div>`).join("") ?? ""}<div class="prose">${md(notice.input.request)}</div></details>
     <p class="hint" role="alert"></p></div>
-    <div class="snooze-meta"><span class="hint">Found ${esc(friendlyTime(notice.at))}</span>${controls}</div>
-    <div class="meta"><button type="button" class="primary" data-create-notice="${esc(notice.id)}">${esc(action)}</button>
+    <div class="snooze-meta">${controls}</div>
+    <div class="meta"><button type="button" ${action === "Add to backlog" ? "" : 'class="primary" '}data-create-notice="${esc(notice.id)}">${esc(action)}</button>
     <button type="button" class="quiet" data-dismiss-task-notice="${esc(notice.id)}">Dismiss</button></div></li>`;
 }
 
