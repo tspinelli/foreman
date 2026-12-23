@@ -42,8 +42,8 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
 
   async function runGate(gate: Gate) {
     const full = gate.key === 'tests' && fullSuite(project);
-    const recorded = task.gates?.some(g => g.key === gate.key);
-    if (full && !task.landing?.checks_pending && task.gates?.some(g => g.key === 'tests' && g.status === 'overridden')) return;
+    const recorded = task.gates?.find(g => g.key === gate.key);
+    if (full && !task.landing?.checks_pending && recorded?.status === 'overridden') return;
     if (!strict && !full && newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) return;
     const signal = ctx.controller.signal;
     if (full && !project.gates?.tests_full_at_landing && !task.landing?.checks_pending && await passedTree(host.store, project, await cleanTree(cwd, signal), false, task.id)) {
@@ -55,6 +55,10 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     }
     const scoped = origin === 'landing-check' && !strict && newFiles !== undefined && task.landing?.checks_pending;
     const tests = full ? await planTests(host.store, project, cwd, [...new Set([...files, ...(newFiles ?? [])])], signal, true, testBase ?? task.base!) : undefined;
+    if (tests?.full && results.some(check => check.gate === 'types' && check.exit)) {
+      if (recorded?.status === 'overridden' || recorded?.status === 'failed') await host.gateSave(ctx, gate.key, { status: 'pending', detail: 'The merged code still needs the full test suite.' });
+      return;
+    }
     let command = tests?.command ?? gateCommand(project, gate, scoped ? newFiles : files).command;
     if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); return; }
     commands.add(command.trim());
@@ -165,7 +169,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     const outcome = exit ? headline ? output : firstLine(output) : gate.key === 'types' && project.gates?.types_strict ? 'Type check passed.' : knownTests || `No new problems (${known} were already there before this change).`;
     const detail = (tests ? testDetails(tests, result.output).detail + ' ' : '') + (result.detail && result.detail + ' ') + outcome + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
     if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: detail });
-    if (recorded && (!tests || exit || task.gates?.find(g => g.key === gate.key)?.status === 'failed')) await host.gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
+    if (recorded && (!tests || exit || recorded.status === 'failed' || recorded.status === 'pending')) await host.gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
     await host.event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { ...event, status, ...(stopped && { outcome: 'environment' }) });
   }
 }

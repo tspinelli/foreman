@@ -582,6 +582,62 @@ for (const [name, file, conflict, expected, docs_folders, retryWithCodeChange, a
   }
 });
 
+test('scenario: a failed landing type check queues a fix without starting the suite', t => checkLandingTypes(t, true));
+test('scenario: a passed landing type check runs the full suite', t => checkLandingTypes(t, false));
+
+async function checkLandingTypes(t: TestContext, fails: boolean) {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'newer.js'), 'export const newer = true;\n');
+  f.git('add', 'newer.js'); f.git('commit', '-qm', 'Newer work'); f.git('push', '-q');
+  const types = fails ? "grep -q 'answer = 42' answer.js && { echo 'answer.js(1,1): error TS2322: Wrong type'; exit 1; }; exit 0" : 'exit 0';
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['echo project'], gates: {
+    types, tests: 'echo {files}', tests_full: 'echo full', tests_full_at_landing: true
+  } });
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const task = await f.state(fails ? 'stuck' : 'done', 15000);
+  const events = await f.store.readEvents(ready.id);
+  const started = events.filter(e => e.type === 'gate-started' && e.text.endsWith('at landing.'));
+  assert.deepEqual(started.map(e => e.data.gate), fails ? ['types', 'check-0'] : ['types', 'tests', 'check-0']);
+  if (fails) {
+    assert.match(task.worker?.landing_fix?.failure ?? '', /TS2322/);
+    assert.ok((await f.store.readRuns(ready.id)).some(run => run.fix_gate === 'types'));
+  } else assert.match(started[1].text, /full test suite/);
+}
+
+test('scenario: Accept anyway after a landing type failure cannot reuse a test override from before the merge', t => checkDeferredSuite(t, 'overridden'));
+test('scenario: Accept anyway after a landing type failure runs the suite despite an earlier test failure', t => checkDeferredSuite(t, 'failed'));
+
+async function checkDeferredSuite(t: TestContext, previous: 'overridden' | 'failed') {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git'), marker = join(f.root, 'suite-ran');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: {
+    types: "test ! -f newer.js || { echo 'command not found'; exit 127; }",
+    tests: 'echo {files}', tests_full: `test -f newer.js && touch "${marker}"`, tests_full_at_landing: true
+  } });
+  await f.start(); const ready = await f.state('ready');
+  await f.store.updateTask(ready.id, task => {
+    task.gates!.find(g => g.key === 'tests')!.status = previous;
+    return task;
+  });
+  await writeFile(join(f.repo, 'newer.js'), 'export const newer = true;\n');
+  f.git('add', 'newer.js'); f.git('commit', '-qm', 'Newer work'); f.git('push', '-q');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const stuck = await f.state('stuck');
+  assert.equal(stuck.gates?.find((g: Gate) => g.key === 'types')?.status, 'failed');
+  assert.equal(stuck.gates?.find((g: Gate) => g.key === 'tests')?.status, 'pending');
+  assert.equal(existsSync(marker), false);
+  assert.ok((await f.store.transition(ready.id, 'accept-anyway')).ok);
+  const done = await f.state('done');
+  assert.ok(existsSync(marker));
+  assert.equal(done.gates?.find((g: Gate) => g.key === 'tests')?.status, 'passed');
+}
+
 test('scenario: a Jest failure after a merge gets a landing fix and names the test if the fix fails', async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git');
