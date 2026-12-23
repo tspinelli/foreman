@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
 import { Telegram } from '../src/integrations/telegram.ts';
-import { chatAnswer, plain, proposalText, taskTitle } from '../src/integrations/telegram-presentation.ts';
+import { chatAnswer, noticeWithButtons, plain, proposalText, taskTitle } from '../src/integrations/telegram-presentation.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { ForemanError } from '../src/core/index.ts';
@@ -21,6 +21,7 @@ async function telegramFixture(t: test.TestContext, forum = false) {
   const live = { active: [] as string[], chats: [] as string[], improvements: 0, closed: false, paused: false };
   const jiraRequests: string[] = [];
   const calls: { method: string; body: any }[] = []; const updates: any[] = []; let nextId = 100; let nextThread = 77; let fail = false;
+  let rejectHTML = false;
   let limited: ((method: string, body: any) => boolean) | undefined;
   const remote = await fakeHTTP(t, (path, body, req, res) => {
     if (path.startsWith('/rest/api/')) {
@@ -30,6 +31,10 @@ async function telegramFixture(t: test.TestContext, forum = false) {
     const method = path.split('/').at(-1)!; calls.push({ method, body });
     if (fail) { res.statusCode = 401; return { ok: false }; }
     if (limited?.(method, body)) { res.statusCode = 429; return { ok: false, error_code: 429, description: 'Too Many Requests' }; }
+    if (rejectHTML && method === 'sendMessage' && body.parse_mode === 'HTML') {
+      res.statusCode = 400;
+      return { ok: false, error_code: 400, description: "Bad Request: can't parse entities" };
+    }
     if (method === 'getMe') return { ok: true, result: { id: 8, username: 'foreman_test_bot' } };
     if (method === 'getUpdates') return { ok: true, result: updates.splice(0) };
     if (method === 'getChat') return { ok: true, result: { id: 10, title: 'Team', is_forum: forum } };
@@ -61,7 +66,7 @@ async function telegramFixture(t: test.TestContext, forum = false) {
   await until(async () => (await readSecrets(store)).projects?.['ibird-react']?.telegram?.owner_id === 1);
   await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text.startsWith('<b>Paired.</b>')));
   const callback = (data: string, message_id: number, owner = 1) => updates.push({ update_id: updateId++, callback_query: { id: 'cb-' + updateId, from: { id: owner }, data, message: message('', { message_id }) } });
-  return { live, jiraRequests, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; }, setLimited: (check?: (method: string, body: any) => boolean) => { limited = check; } };
+  return { live, jiraRequests, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, rejectHTML: () => { rejectHTML = true; }, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; }, setLimited: (check?: (method: string, body: any) => boolean) => { limited = check; } };
 }
 
 async function assertOpenLink(f: Awaited<ReturnType<typeof telegramFixture>>, message: number, data: string, path: string) {
@@ -164,7 +169,7 @@ test('Telegram acknowledges a queued chat once in the same thread and sends the 
   await f.store.saveChat('project', 'ibird-react', { ...message, id: 'reply', role: 'agent', state: 'answered', text: answer, reply_to: message.id });
   await f.telegram.idle();
   assert.deepEqual(replies().map(c => c.body.text), [received, updateText(displayedReason), updateText(ready),
-    ['<b>iBird React: Chat reply. Reply if needed</b>', '', paragraph, '', '• <b>Run </b><code>node, &lt;files&gt;</code><b> now</b> at <a href="https://example.com/?a=1&amp;b=2">the board</a>.',
+    ['<b>iBird React: Chat reply. Reply if needed</b>', '', paragraph, '', '• <b>Run </b><code>node, &lt;files&gt;</code><b> now</b> at <a href="https://example.com/?[redacted]">the board</a>.',
       '• <b>Check the results</b>', '• Unsafe link', '', '<pre>    return  result; // old, new </pre>', 'Step, Result', 'Check, Passed, ready'].join('\n')]);
 });
 
@@ -178,6 +183,39 @@ test('Telegram chat shows 42180 min as 29 days in prose and preserves code and l
     'Waiting 29 days. <b>3 hours</b> left. <a href="https://example.com/42180%20min">12 min</a>',
     '<code>42180 min</code>', '<pre>180 minutes</pre>',
   ].join('\n'));
+});
+
+test('Telegram sends a line holding a credential as plain redacted text and keeps other formatting', () => {
+  const cases = [
+    ['**Auth token:** made-up-value', 'Auth token: [redacted]'],
+    ['**Admin password:** made-up-value', 'Admin password: [redacted]'],
+    ['**Bot token**: made-up-value', 'Bot token: [redacted]'],
+    ['`client secret`: made-up-value', 'client secret: [redacted]'],
+    ['**Ship it today**', '<b>Ship it today</b>'],
+  ];
+  const answer = chatAnswer('iBird React', cases.map(([line]) => line).join('\n'));
+  assert.equal(answer, ['<b>iBird React: Chat reply. Reply if needed</b>', '', ...cases.map(([, sent]) => sent)].join('\n'));
+});
+
+test('Telegram hides agent text while building the notice, before escaping, and keeps Foreman wording, links and buttons', () => {
+  // Foreman's own link carries a query that redact() would mask if it ran over the finished message.
+  const url = 'https://board.example.com/t/demo-1?token=made-up-link-value';
+  const task: any = { id: 'demo-1', title: 'Rotate the key', state: 'stuck', needs_you: true, needs_you_reason: 'The review failed.',
+    gates: [{ key: 'review', name: 'Adversarial review', why: '', status: 'failed', detail: '', rounds: 1 }] };
+  const staged: any = { current_stage: 'Verify', stage_time: { working_ms: 0, waiting_ms: 0 } };
+  // The caller hands over the raw finding. Masking after escaping would stop at the ";" in "&lt;" and leak the rest.
+  const findings = [{ file: 'config/auth', text: 'password: made<up&value in <config>.' }];
+  const { notice, replies, keyboard } = noticeWithButtons(task, 'iBird React', staged, url, 'r1', ['retry', 'open'], undefined, findings);
+  assert.equal(notice, [
+    '<b>Stuck in Verify. Check what stopped</b>',
+    `<a href="${url}">Rotate the key</a>\niBird React`,
+    'The review failed.',
+    'Open the task to see what failed.',
+    '<blockquote expandable><b>Findings</b>\n• config/auth: password: [redacted] in &lt;config&gt;.</blockquote>',
+    'demo-1',
+  ].join('\n\n'));
+  assert.deepEqual(replies, []);
+  assert.deepEqual(keyboard, [[{ text: 'Try again', callback_data: 'f:r1:retry' }], [{ text: 'Open the board', url }]]);
 });
 
 test('Telegram pairs once, ignores non-owner, sends needs-you once and applies board buttons', async t => {
@@ -568,10 +606,59 @@ test('Telegram retries rejected HTML once as plain text, preserving literal text
   assert.equal(calls[1].chat_id, calls[0].chat_id);
 });
 
+test('Telegram hides a fake key in plans and review findings in HTML and plain text', async t => {
+  const f = await telegramFixture(t);
+  f.rejectHTML();
+  const task = await f.store.createTask('ibird-react', { title: 'Check notices', request: 'Check notice delivery', lane: 'full' });
+  const fakeKey = 'sk-made-up-for-telegram';
+  const fakePassword = 'demo-value';
+  const fakeToken = 'demo-token';
+  const markdown = `**Password:** ${fakePassword}\n**\`token\`**: ${fakeToken}`;
+  const maskedLabels = 'Password: [redacted]\ntoken: [redacted]';
+  const checkDelivery = async (send: () => Promise<unknown>, text: string) => {
+    const before = f.calls.length;
+    await send();
+    await f.telegram.idle();
+    const bodies = f.calls.slice(before).filter(call => call.method === 'sendMessage').map(call => call.body);
+    assert.deepEqual(bodies.map(body => body.parse_mode), ['HTML', undefined]);
+    for (const body of bodies) {
+      assert.ok([fakeKey, fakePassword, fakeToken].every(value => !body.text.includes(value)));
+    }
+    assert.ok(bodies[0].text.includes(text.replace('<example>', '&lt;example&gt;')));
+    assert.ok(bodies[1].text.includes(text));
+  };
+
+  await f.store.transition(task.id, 'start-planning');
+  await f.store.updateTask(task.id, record => ({ ...record, plan: `## Summary\n\nRemove ${fakeKey} from <example>.\n${markdown}` }));
+  await checkDelivery(() => f.store.transition(task.id, 'plan-ready'), `Remove [redacted] from <example>.\n${maskedLabels}`);
+
+  await f.store.updateTask(task.id, record => ({ ...record, state: 'running' }));
+  await f.store.transition(task.id, 'check');
+  await f.store.updateTask(task.id, record => ({ ...record, gates: [
+    { key: 'review', name: 'Adversarial review', why: '', status: 'failed', detail: 'Review failed.', rounds: 1 },
+  ] }));
+  await f.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'gate-finished', text: 'Review failed.', data: {
+    gate: 'review', status: 'failed', findings: [{ file: 'config/auth', text: `password: ${fakePassword} in <example>.\n${markdown}` }],
+  } });
+  await checkDelivery(() => f.store.transition(task.id, 'stuck'), `config/auth: password: [redacted] in <example>. ${maskedLabels.replace('\n', ' ')}`);
+
+  const incoming = f.message('Explain the finding');
+  f.push(incoming);
+  const [message] = await until(async () => {
+    const messages = await f.store.readChat('project', task.project);
+    return messages.length && messages;
+  });
+  await until(async () => f.calls.some(call => call.method === 'sendMessage' &&
+    call.body.reply_parameters?.message_id === incoming.message_id && !call.body.parse_mode));
+  await checkDelivery(() => f.store.saveChat('project', task.project, {
+    ...message, id: 'redaction-reply', role: 'agent', state: 'answered', text: markdown, reply_to: message.id,
+  }), maskedLabels);
+});
+
 test('Telegram puts the portal recommendation first and applies that decision', async t => {
   const f = await telegramFixture(t);
   const task = await f.store.createTask('ibird-react', { title: 'Pick a fix', request: 'Fix it' });
-  const choices = [{ label: 'Patch it', effect: 'Change the broken part.', action: 'code' }, { label: 'Try the fallback', effect: 'Use the stable path.', action: 'report' }];
+  const choices = [{ label: 'Basic logging', effect: 'Change the broken part.', action: 'code' }, { label: 'Basic metrics', effect: 'Use the stable path.', action: 'report' }];
   const decision = { headline: 'The current approach is blocked', report: 'The old service is unavailable.\n\n| Name | N |\n| --- | --- |', choices };
   const running = await f.store.updateTask(task.id, task => ({ ...task, state: 'running', decision }));
   const ask = makeAsk('decide', running, '', { head: '', base: '', dirty: false });
@@ -583,13 +670,13 @@ test('Telegram puts the portal recommendation first and applies that decision', 
     await f.store.appendEvent(task.id, { t: at(2000), type: 'ready', text: 'Ready.', data: { from: 'checking', to: 'ready' } });
   }
   await f.store.transition(task.id, 'decide', undefined, undefined, { ask }); await f.telegram.idle();
-  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Recommended: Try the fallback'))!;
+  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Recommended: Choice 2. Basic [redacted]'))!;
   assert.equal(sent.body.text, [
-    '<b>Needs your decision</b>', 'Pick a fix\niBird React', 'The current approach is blocked', 'Recommended: Try the fallback',
-    '<blockquote expandable>The old service is unavailable.\n\nName, N\n\n<b>Choices</b>\n• Patch it: Change the broken part.\n• Try the fallback: Use the stable path.</blockquote>',
+    '<b>Needs your decision</b>', 'Pick a fix\niBird React', 'The current approach is blocked', 'Recommended: Choice 2. Basic [redacted]',
+    '<blockquote expandable>The old service is unavailable.\n\nName, N\n\n<b>Choices</b>\n• Choice 1. Basic [redacted]: Change the broken part.\n• Choice 2. Basic [redacted]: Use the stable path.</blockquote>',
     `Open on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}/t/${task.id}`, task.id,
   ].join('\n\n'));
-  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Try the fallback', 'Patch it', 'Open']);
+  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Choice 2. Basic [redacted]', 'Choice 1. Basic [redacted]', 'Open']);
   const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id && r.state === 'decision');
   f.callback(sent.body.reply_markup.inline_keyboard[0][0].callback_data, ref.message);
   await until(async () => (await f.store.getTask(task.id)).state === 'queued');

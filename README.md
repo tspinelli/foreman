@@ -147,6 +147,8 @@ Bot menu commands: `/status`, `/task`, `/new`, `/help`.
 
 The morning summary groups tasks by what you need to do, with the oldest wait first in each group. It lists current work, landed tasks and builds, then totals yesterday’s tokens and working time. Task titles link to their pages when the board has an HTTPS address. Use the buttons to act and expand the quoted details to read longer plans and findings.
 
+Foreman masks text that looks like a password, token or key in agent-written plans, findings, results, reports, chat replies and stop reasons before sending it to Telegram. A line that held one is sent as plain text, without its bold or code formatting.
+
 ## Settings and machine
 
 Start with **Settings** and **Project settings**. Global settings are stored in `foreman.json` in the data folder. Project settings are stored in the project's `project.md` record there.

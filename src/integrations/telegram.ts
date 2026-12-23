@@ -1,5 +1,5 @@
 import {
-  actionLabel, agesInText, backlogReceiptText, boardLinkLabel, cardText, chatAnswer, COMMANDS, expandable, fitHtml, heading, helpText, labels, messageBody,
+  actionLabel, agesInText, backlogReceiptText, boardLinkLabel, cardText, chatAnswer, chatReceiptText, chosenText, COMMANDS, expandable, fitHtml, heading, helpText, labels, messageBody,
   noticeWithButtons, openButton, openLine, pairingHint, plain, proposalText, releaseText, sections, taskTitle, taskURL, telegramLine,
 } from './telegram-presentation.ts';
 import { collect, inBacklog, parseRequest, render, scope, type Live } from './telegram-lists.ts';
@@ -285,9 +285,7 @@ export class Telegram {
           if (!latest || !['sent', 'waiting'].includes(latest.state)) return;
           const reason = reasonFor(latest.waiting_reason);
           if (followedUp && reason === ref.chatNoticeReason) return;
-          const line = sentAt && reason === 'Answering now.' ? 'Still working on your reply.' : agesInText(reason);
-          const title = sentAt ? 'Chat update. No reply needed yet' : 'Received. No reply needed yet';
-          await this.#send(connection, sections(heading(title), messageBody(telegramLine(line))), ref.thread, { reply_parameters: { message_id: ref.message } }, '');
+          await this.#send(connection, chatReceiptText(reason, Boolean(sentAt)), ref.thread, { reply_parameters: { message_id: ref.message } }, '');
           followedUp = Boolean(sentAt);
           reasonChanged = false;
           sentAt = Date.now();
@@ -348,7 +346,7 @@ export class Telegram {
   async #editChoice(connection: Connection, ref: MessageRoute, title: string, choice: string) {
     const project = (await this.store.getProject(ref.target ?? ref.project)).name;
     const url = await this.#routeURL(ref);
-    const body = sections(heading('Chosen: ' + telegramLine(choice) + '. No further reply needed'), taskTitle({ title }, url), messageBody(telegramLine(project, 80)));
+    const body = chosenText(title, choice, project, url);
     await this.#call(connection.token, 'editMessageText', { parse_mode: 'HTML', chat_id: ref.chat, message_id: ref.message, text: body, reply_markup: { inline_keyboard: [[openButton(ref.id, url)]] } });
   }
   async #topic(connection: Connection, project: string): Promise<number | undefined> {
@@ -428,10 +426,7 @@ export class Telegram {
     const failed = task.state === 'stuck' ? events.findLast(event => event.type === 'gate-finished' && event.data.status === 'failed'
       && task.gates?.some(gate => gate.status === 'failed' && gate.key === event.data.gate)) : undefined;
     const findings = Array.isArray(failed?.data.findings) ? failed.data.findings : [];
-    const review = findings.length ? ['## Findings', ...findings.filter(finding => typeof finding?.text === 'string').slice(0, 4).map(finding =>
-      '• ' + telegramLine([finding.file, finding.text].filter(Boolean).join(': '), 500)),
-    ...(findings.length > 4 ? [`and ${findings.length - 4} more on the board`] : [])].join('\n') : '';
-    const { notice, replies, keyboard } = noticeWithButtons(task, project.name, staged, url, id, keys, recommended, review);
+    const { notice, replies, keyboard } = noticeWithButtons(task, project.name, staged, url, id, keys, recommended, findings);
     const result = await this.#send(connection, notice, thread, { reply_markup: { inline_keyboard: keyboard } }, '');
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
     // The first message and its buttons already work; a failed follow-up must not resend the notice.

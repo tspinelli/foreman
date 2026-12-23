@@ -1,5 +1,6 @@
 import { ownerChecks } from '../core/owner-checks.ts';
 import type { Proposal } from '../core/proposals.ts';
+import { redact } from '../worker/launch-gate.ts';
 import type { ReleaseState } from '../worker/release.ts';
 import type { State, Task, TaskEvent } from '../core/index.ts';
 import type { taskStages } from '../server/task-stages.ts';
@@ -7,6 +8,16 @@ import type { taskStages } from '../server/task-stages.ts';
 export const labels: Record<string, string> = { start: 'Start now', 'to-backlog': 'To backlog', choose: 'Answered', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'approve-later': 'Approve to backlog', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', 'use-resolution': 'Approve this result and land', 'resolve-myself': "I'll resolve it myself", cancel: 'Cancel and clean up', open: 'Open' };
 export const messageTextLimit = 4000;
 export const pairingHint = "To connect this chat, send /pair and the six-digit code from the project's Telegram settings.";
+
+function redactAgentText(text: string) {
+  // Emphasis and code markers hide "token: value" from redact(), so check a copy of each line without them.
+  const lines = text.split('\n');
+  const bare = lines.map(line => line.replace(/__|[*`]/g, ''));
+  const hidden = redact(bare.join('\n')).split('\n');
+  // A quoted secret that spans lines changes the line count: send the whole plain copy.
+  if (hidden.length !== lines.length) return hidden.join('\n');
+  return lines.map((line, index) => hidden[index] === bare[index] ? line : hidden[index]).join('\n');
+}
 
 export function html(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -70,10 +81,32 @@ function link(text: string, url: string, chat = false) {
   const href = html(new URL(url).href).replace(/"/g, '&quot;');
   return '<a href="' + href + '">' + text + '</a>';
 }
-export const taskTitle = (task: Pick<Task, 'title'>, url: string) => link(messageBody(telegramLine(task.title, 120) || 'Untitled task'), url);
+export const taskTitle = (task: Pick<Task, 'title'>, url: string) => link(messageBody(telegramLine(redactAgentText(task.title), 120) || 'Untitled task'), url);
 export const taskURL = (origin: string, id: string) => origin + '/t/' + encodeURIComponent(id);
 export const taskItem = (task: Pick<Task, 'title'>, url: string, detail = '') =>
   bullet(taskTitle(task, url) + (detail ? ', ' + messageBody(detail) : ''));
+
+export function statusTaskItem(task: Task, url: string, project: string | undefined, waitMs: number, waiting: boolean) {
+  const context = project === undefined ? '' : telegramLine(project, 60) + '. ';
+  const age = telegramAge(waitMs);
+  if (waiting) {
+    const reason = telegramLine(agesInText(redactAgentText(task.needs_you_reason)), 100);
+    return taskItem(task, url, context + age + (reason ? '. ' + reason : '') + ` (${task.id})`);
+  }
+  const state = task.state === 'inbox' ? 'planning' : task.state === 'queued' ? 'running' : task.state;
+  return taskItem(task, url, context + state + ', ' + age);
+}
+
+export function lowRiskTaskItem(item: Pick<Task, 'title'> & { change: string; why: string; undone?: string }, url: string) {
+  const action = item.undone ? 'Undone by ' + item.undone + '.' : 'Undo on the task page.';
+  return taskItem(item, url, [telegramLine(redactAgentText(item.change), 100), telegramLine(redactAgentText(item.why), 240), action].join(' '));
+}
+
+export function workingTaskItem(task: Pick<Task, 'title'>, url: string, waitingReason: string | undefined, remainingMs: number) {
+  const estimate = waitingReason ? telegramLine(agesInText(redactAgentText(waitingReason)), 80)
+    : remainingMs > 0 ? `about ${telegramAge(Math.max(60000, remainingMs))} left` : 'No time estimate yet';
+  return taskItem(task, url, estimate);
+}
 
 /** Rows are supplied in priority order. A lower section only gets space after every earlier row fits. */
 export function fitSections(first: string, groups: [string, string[]][], footer = '') {
@@ -104,7 +137,7 @@ export function fitSections(first: string, groups: [string, string[]][], footer 
 
 function plainLines(md: string, keepHeadings = false) {
   return md.split(/\r?\n/).flatMap(line => {
-    const clean = (keepHeadings ? line : line.replace(/^\s*#{1,6}\s+/, '')).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, '');
+    const clean = (keepHeadings ? line : line.replace(/^\s*#{1,6}\s+/, '')).replace(/\[((?:\[redacted\]|[^\]])+)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, '');
     if (!clean.trimStart().startsWith('|')) return [clean.replace(/^\s*[-*]\s+/, '• ')];
     const cells = clean.split('|').map(cell => cell.trim()).filter(Boolean);
     return cells.every(cell => /^:?-+:?$/.test(cell)) ? [] : [cells.join(', ')];
@@ -181,6 +214,17 @@ const short = (text: string) => messageBody(cutAtSentence(agesInText(plainLines(
 const localLine = (url: string) => url.startsWith('https://') ? '' : openLine(url);
 const taskFooter = (task: Task, url: string) => sections(localLine(url), messageBody(task.id));
 
+export function chatReceiptText(reason: string, alreadySent: boolean) {
+  const line = alreadySent && reason === 'Answering now.' ? 'Still working on your reply.' : agesInText(redactAgentText(reason));
+  const title = alreadySent ? 'Chat update. No reply needed yet' : 'Received. No reply needed yet';
+  return sections(heading(title), messageBody(telegramLine(line)));
+}
+
+export function chosenText(title: string, choice: string, project: string, url: string) {
+  return sections(heading('Chosen: ' + telegramLine(redactAgentText(choice)) + '. No further reply needed'),
+    taskTitle({ title }, url), messageBody(telegramLine(project, 80)));
+}
+
 function taskHeading(task: Task, stage: string) {
   const state = telegramState(task, stage);
   if (['decision', 'questions'].includes(task.state)) return heading(state);
@@ -190,50 +234,62 @@ function taskHeading(task: Task, stage: string) {
   return heading(state + '. ' + (actions[task.state] ?? (task.needs_you ? 'Check the task' : 'No action needed')));
 }
 
-function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskStages>, url: string, recommended?: string, review = '') {
+function decisionLabels(choices: NonNullable<Task['decision']>['choices']) {
+  const safeLabels = choices.map(({ label }) => redactAgentText(label));
+  return safeLabels.some((label, index) => label !== choices[index].label)
+    ? safeLabels.map((label, index) => `Choice ${index + 1}. ${label}`) : safeLabels;
+}
+
+function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskStages>, url: string, recommended?: string, reviewFindings: { file?: string; text: string }[] = []) {
   const state = task.state === 'done' ? heading('Landed. No action needed') : taskHeading(task, staged.current_stage);
   const header = sections(state, taskTitle(task, url) + '\n' + messageBody(telegramLine(project, 80)));
   if (task.state === 'done') return noticeParts(header, '', localLine(url));
   const footer = taskFooter(task, url);
   if (task.state === 'ready') {
     const { working_ms, waiting_ms } = staged.stage_time;
-    const summary = plainLines(task.result.split(/^[ \t]*(?:How to check it:|Branch:)/m, 1)[0]);
-    const checks = plainLines(ownerChecks({ check_steps: task.check_steps, watch_for: task.watch_for }))
+    const summary = plainLines(redactAgentText(task.result.split(/^[ \t]*(?:How to check it:|Branch:)/m, 1)[0]));
+    const checks = plainLines(redactAgentText(ownerChecks({ check_steps: task.check_steps, watch_for: task.watch_for })))
       .replace(/^(How to check it|Also watch for):$/gm, '## $1');
     return noticeParts(sections(header, short(summary || 'Open Foreman to see the result.'),
       messageBody(`${telegramAge(working_ms)} working, ${telegramAge(waiting_ms)} waiting`)),
     [summary.length > 600 ? summary : '', checks].filter(Boolean).join('\n\n'), footer);
   }
   if (task.state === 'stuck' || task.state === 'decision') {
-    const reason = plainLines(task.decision?.headline || task.needs_you_reason);
-    const report = plainLines(task.decision?.report ?? '', true);
+    const reason = plainLines(redactAgentText(task.decision?.headline || task.needs_you_reason));
+    const report = plainLines(redactAgentText(task.decision?.report ?? ''), true);
+    const review = reviewFindings.length ? ['## Findings', ...reviewFindings.filter(finding => typeof finding?.text === 'string').slice(0, 4).map(finding =>
+      bullet(telegramLine([finding.file, finding.text].filter(Boolean).map(field => redactAgentText(String(field))).join(': '), 500))),
+    ...(reviewFindings.length > 4 ? [`and ${reviewFindings.length - 4} more on the board`] : [])].join('\n') : '';
     const next = task.decision?.gate ? 'Open the task to see the findings and move work to a follow-up.'
       : task.gates?.some(gate => gate.status === 'failed') ? 'Open the task to see what failed.' : '';
-    const choices = task.state === 'decision' ? (task.decision?.choices ?? []).map(({ label, effect }) => bullet(telegramLine(label + ': ' + effect, 240))) : [];
+    const options = task.state === 'decision' ? task.decision?.choices ?? [] : [];
+    const choices = decisionLabels(options).map((label, index) =>
+      bullet(telegramLine(label + ': ' + redactAgentText(options[index].effect), 240)));
     return noticeParts(sections(header, short(reason || 'Foreman paused this task.'), messageBody(next),
       recommended ? messageBody('Recommended: ' + telegramLine(recommended)) : ''),
     [reason.length > 600 ? reason : '', report, review, choices.length ? ['## Choices', ...choices].join('\n') : ''].filter(Boolean).join('\n\n'), footer);
   }
   if (task.state === 'questions') {
-    const questions = task.questions ?? [];
+    const questions = (task.questions ?? []).map(redactAgentText);
     return noticeParts(sections(header, [heading('Questions'), ...questions.slice(0, 4).map((question, i) => `${i + 1}. ${messageBody(telegramLine(question, 120))}`)].join('\n'),
       'Open the task in Foreman to answer them.'), questions.length > 4 || questions.some(q => q.length > 120) ? questions.join('\n\n') : '', footer);
   }
 
-  const [intro, ...parts] = task.plan.split(/^##[ \t]+(.+)$/m);
+  const redactedPlan = redactAgentText(task.plan);
+  const [intro, ...parts] = redactedPlan.split(/^##[ \t]+(.+)$/m);
   const section = (name: string) => {
     const index = parts.findLastIndex((part, i) => i % 2 === 0 && part.trim().toLowerCase() === name);
     return index < 0 ? '' : plainLines(parts[index + 1] ?? '');
   };
   const summary = section('summary') || section('context') || plainLines(intro) || section('outcome') || 'Open Foreman to review the plan.';
-  const plan = plainLines(task.plan, true);
-  const savedText = plan.replace(/\s+/g, ' ');
+  const plan = plainLines(redactedPlan, true);
+  const savedText = task.plan_findings?.length ? plainLines(task.plan, true).replace(/\s+/g, ' ') : '';
   const findings = task.plan_findings?.flatMap(({ problem, suggestion }) => {
     const saved = plainLines(`${problem} — Suggested fix: ${suggestion}`).replace(/\s+/g, ' ');
-    return savedText.includes(saved) ? [] : [bullet(`${problem}. Suggested fix: ${suggestion}`)];
+    return savedText.includes(saved) ? [] : [bullet(`${redactAgentText(problem)}. Suggested fix: ${redactAgentText(suggestion)}`)];
   }) ?? [];
   const detail = [findings.length && ['## Additional findings', ...findings].join('\n'), plan,
-    task.files?.length && !section('files expected to change') ? '## Files expected to change\n' + task.files.map(file => '• ' + file).join('\n') : '']
+    task.files?.length && !section('files expected to change') ? '## Files expected to change\n' + task.files.map(file => bullet(redactAgentText(file))).join('\n') : '']
     .filter(Boolean).join('\n\n');
   return noticeParts(sections(header, heading('Plan in brief') + '\n' + short(summary),
     findings.length || section('before you approve') ? 'Expand the details to read the findings before approving.' : ''), detail, footer, true);
@@ -245,7 +301,7 @@ export function actionLabel(task: Task, key: string): string {
   if (key === 'approve' && task.plan_stale) return 'Run as planned';
   if (key === 'retry' && task.plan_risk_pending) return 'Approve to continue';
   if (key === 'retry' && task.landing && task.needs_you_reason.startsWith('The push was rejected:')) return 'Push again';
-  return labels[key] ?? task.decision?.choices[Number(key.slice(7))]?.label ?? key;
+  return labels[key] ?? decisionLabels(task.decision?.choices ?? [])[Number(key.slice(7))] ?? key;
 }
 
 /** The commands Telegram shows when the owner types "/" (registered with each bot when its polling starts). */
@@ -265,14 +321,29 @@ export function releaseText(project: string, state: ReleaseState, tasks: Pick<Ta
 
 export function proposalText(project: string, proposal: Proposal, url: string) {
   const preview = (text: string) => {
-    const clean = telegramText(text);
+    const clean = telegramText(redactAgentText(text));
     return html(clean.length <= 1200 ? clean : clean.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…\nMore on the board.');
   };
-  const detail = sections(heading('File') + '\n' + messageBody(telegramLine(proposal.path, 250)),
+  const detail = sections(heading('File') + '\n' + messageBody(telegramLine(redactAgentText(proposal.path), 250)),
     heading('Before') + '\n' + preview(proposal.before ?? '(new file)'),
     heading('After') + '\n' + preview(proposal.after ?? '(remove or promote)'));
-  return sections(heading('Proposal needs your decision'), link(messageBody(telegramLine(proposal.title, 120)), url),
-    messageBody(telegramLine(project, 80)), short(proposal.why), expandable(detail));
+  return sections(heading('Proposal needs your decision'), link(messageBody(telegramLine(redactAgentText(proposal.title), 120)), url),
+    messageBody(telegramLine(project, 80)), short(redactAgentText(proposal.why)), expandable(detail));
+}
+
+const markdownLink = /\[((?:\[redacted\]|[^\]\n])+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
+const markdownInline = new RegExp(String.raw`(\x60+)(.+?)\1(?!\x60)|${markdownLink.source}|\*\*(.+?)\*\*|__(.+?)__`, 'g');
+
+function redactChatMarkdown(text: string) {
+  // Protect link delimiters while still masking credentials that span a link in the prose.
+  const links: string[] = [];
+  let marker = '\0';
+  while (text.includes(marker)) marker += '\0';
+  const prose = text.replace(markdownLink, (_match, label, url) => {
+    const index = links.push(`[${redactAgentText(label)}](${redact(url)})`);
+    return marker + index + marker;
+  });
+  return redactAgentText(prose).replace(new RegExp(marker + '(\\d+)' + marker, 'g'), (_, index) => links[Number(index) - 1]);
 }
 
 function inlineMarkdown(text: string, bold = false, href = ''): string {
@@ -281,7 +352,7 @@ function inlineMarkdown(text: string, bold = false, href = ''): string {
     return body.trim() ? link(bold ? '<b>' + body + '</b>' : body, href, true) : body;
   };
   let result = '', end = 0;
-  for (const match of text.matchAll(/(`+)(.+?)\1(?!`)|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*(.+?)\*\*|__(.+?)__/g)) {
+  for (const match of text.matchAll(markdownInline)) {
     const [, , code, label, url, stars, underscores] = match;
     result += prose(text.slice(end, match.index));
     result += code !== undefined ? '<code>' + html(telegramText(code, true)) + '</code>'
@@ -316,22 +387,23 @@ function chatMarkdown(text: string) {
 }
 
 export function chatAnswer(project: string, text: string, task?: Task, url = '') {
-  const body = chatMarkdown(text);
+  const redacted = redactChatMarkdown(text);
+  const body = chatMarkdown(redacted);
   const first = heading(telegramLine(project, 80) + ': Chat reply. Reply if needed');
   const subject = task ? taskTitle(task, url) : '';
   const footer = task ? messageBody(task.id) : '';
   if (plain(body).length <= 600) return sections(first, subject, body, footer);
-  const intro = plainLines(text).split(/\n\s*\n/, 1)[0];
+  const intro = plainLines(redacted).split(/\n\s*\n/, 1)[0];
   const header = sections(first, subject, short(intro), footer);
   return sections(first, subject, short(intro), expandable(fitHtml(body, messageTextLimit - plain(header).length - 4)), footer);
 }
 
 export function noticeWithButtons(task: Task, project: string, staged: ReturnType<typeof taskStages>, url: string,
-  id: string, keys: string[], recommended?: string, review?: string) {
+  id: string, keys: string[], recommended?: string, findings?: { file?: string; text: string }[]) {
   const first = recommended ? keys.includes(recommended) ? recommended : 'open' : keys[0];
   const open = openButton(id, url);
   const recommendationText = recommended ? `${actionLabel(task, recommended)}${first === 'open' ? `. Tap ${open.text} to use this choice.` : ''}` : undefined;
-  const [notice, ...replies] = taskNotice(task, project, staged, url, recommendationText, review);
+  const [notice, ...replies] = taskNotice(task, project, staged, url, recommendationText, findings);
   const keyboard = [first, ...keys.filter(key => key !== first)].map(key => [key === 'open' ? open : { text: telegramLine(actionLabel(task, key), 64), callback_data: `f:${id}:${key}` }]);
   return { notice, replies, keyboard };
 }
@@ -339,9 +411,9 @@ export function noticeWithButtons(task: Task, project: string, staged: ReturnTyp
 export function cardText(task: Task, project: string, backlog: boolean, stage: string, detail: string, activity: string | undefined, url: string) {
   const questions = (task.questions ?? []).slice(0, 4);
   return sections(backlog ? heading('In the backlog. Start when you’re ready') : taskHeading(task, stage),
-    taskTitle(task, url) + '\n' + messageBody(telegramLine(project, 80)), short(detail),
-    questions.length ? [heading('Questions'), ...questions.map(question => bullet(messageBody(telegramLine(question))))].join('\n') : '',
-    activity ? expandable(heading('Last activity') + '\n' + short(activity)) : '', taskFooter(task, url));
+    taskTitle(task, url) + '\n' + messageBody(telegramLine(project, 80)), short(redactAgentText(detail)),
+    questions.length ? [heading('Questions'), ...questions.map(question => bullet(messageBody(telegramLine(redactAgentText(question)))))].join('\n') : '',
+    activity ? expandable(heading('Last activity') + '\n' + short(redactAgentText(activity))) : '', taskFooter(task, url));
 }
 
 export function helpText(project?: string) {

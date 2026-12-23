@@ -1,7 +1,7 @@
 import type { Agent, ForemanStore, Project, Task } from '../core/index.ts';
 import type { Worker } from '../worker/index.ts';
 import { modelRule } from '../worker/config.ts';
-import { agesInText, fitSections, heading, ownerSections, sections, taskItem, taskURL, telegramAge, telegramLine, waitStarted } from './telegram-presentation.ts';
+import { fitSections, heading, ownerSections, sections, statusTaskItem, taskURL, telegramLine, waitStarted } from './telegram-presentation.ts';
 
 export type Live = ReturnType<Worker['live']>;
 export function parseRequest(input: string): { kind: 'status' | 'card'; arg: string } | undefined {
@@ -67,22 +67,13 @@ export function render(board: Board, projects: Project[], origin: string) {
   const title = projects.length === 1 ? telegramLine(projects[0].name, 80) + ': ' : '';
   const count = needs.length === 1 ? '1 task needs you' : needs.length ? `${needs.length} tasks need you` : 'Nothing needs you';
   const first = heading(title + 'Status. ' + count);
-  const row = (task: Task, detail: string, forReply = false) => {
-    const project = projects.find(p => p.id === task.project)?.name ?? '';
-    const context = projects.length > 1 ? telegramLine(project, 60) + '. ' : '';
-    const description = context + detail + (forReply ? ' (' + task.id + ')' : '');
-    return taskItem(task, taskURL(origin, task.id), description);
+  const row = (task: Task, waitMs: number, waiting: boolean) => {
+    const project = projects.length > 1 ? projects.find(p => p.id === task.project)?.name ?? '' : undefined;
+    return statusTaskItem(task, taskURL(origin, task.id), project, waitMs, waiting);
   };
   const now = Date.now();
-  const owner = ownerSections(needs, task => {
-    const age = telegramAge(now - (board.waiting.get(task.id) ?? Date.parse(task.updated)));
-    const reason = telegramLine(agesInText(task.needs_you_reason), 100);
-    return row(task, reason ? age + '. ' + reason : age, true);
-  });
-  const running = working.map(task => {
-    const state = task.state === 'inbox' ? 'planning' : task.state === 'queued' ? 'running' : task.state;
-    return row(task, state + ', ' + telegramAge(now - board.since.get(task.id)!));
-  });
+  const owner = ownerSections(needs, task => row(task, now - (board.waiting.get(task.id) ?? Date.parse(task.updated)), true));
+  const running = working.map(task => row(task, now - board.since.get(task.id)!, false));
   const off = board.off ? "Foreman’s worker is off on the Mac." : '';
   return fitSections(sections(first, off), [...owner, ['Working now', running]], working.length ? '' : 'No tasks are running.');
 }

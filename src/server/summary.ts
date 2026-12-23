@@ -12,7 +12,7 @@ import { textFile } from '../core/files.ts';
 import { boardOrigin, projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import type { Telegram } from '../integrations/telegram.ts';
-import { agesInText, bullet, fitSections, heading, messageBody, openLine, ownerSections, sections, taskItem, taskURL, telegramAge, telegramBuild, telegramLine, waitStarted } from '../integrations/telegram-presentation.ts';
+import { agesInText, bullet, fitSections, heading, lowRiskTaskItem, messageBody, openLine, ownerSections, sections, taskItem, taskURL, telegramAge, telegramBuild, telegramLine, waitStarted, workingTaskItem } from '../integrations/telegram-presentation.ts';
 import type { ReleaseState } from '../worker/release.ts';
 import { TaskStages } from './task-stages.ts';
 import { isSnoozed } from './snooze.ts';
@@ -134,11 +134,7 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
   const needs: { age: number; state: Task['state']; text: string }[] = [], motion: string[] = [];
   const landedYesterday: string[] = [], landedToday: string[] = [];
   const origin = boardOrigin(await store.readSettings());
-  const lowRisk = lowRiskDigest(tasks, now).yesterday.map(item => {
-    const change = telegramLine(item.change, 100);
-    const action = item.undone ? 'Undone by ' + item.undone + '.' : 'Undo on the task page.';
-    return taskItem(item, taskURL(origin, item.id), [change, telegramLine(item.why, 240), action].join(' '));
-  });
+  const lowRisk = lowRiskDigest(tasks, now).yesterday.map(item => lowRiskTaskItem(item, taskURL(origin, item.id)));
   for (const task of tasks) {
     const { history, events } = await stages.history(task);
     const completion = events.findLast(event => event.data.to === 'done' || event.type === 'done');
@@ -159,9 +155,7 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
       const check = stage.checks?.find(check => check.status === 'running');
       const left = check && 'remaining_ms' in check && typeof check.remaining_ms === 'number' ? check.remaining_ms
         : (stage.expected_ms ?? 0) - stage.working_ms;
-      const estimate = stage.waiting_reason ? telegramLine(agesInText(stage.waiting_reason), 80)
-        : left > 0 ? `about ${telegramAge(Math.max(60000, left))} left` : 'No time estimate yet';
-      motion.push(taskItem(task, url, estimate));
+      motion.push(workingTaskItem(task, url, stage.waiting_reason, left));
     }
     const time = await stages.workingTime(task, +yesterday, +today);
     working += time;
