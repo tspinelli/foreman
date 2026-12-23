@@ -62,9 +62,11 @@ function activeCpuControl(share, reading) {
     <p id="machine-share-hint" class="hint">Choose how much CPU Foreman can use while you're active. ${current}</p></div>`;
 }
 
-const series = ["Foreman’s jobs", "Foreman itself", "Everything else", "Allowed share", "Mac was busy", "Waited for files another task was changing", "Waited for a preceding task", "Shared resources were busy", "Waited for a release", "Task slots were full", "Other wait", "Too many finished tasks waiting to land", "Waited for another task's tests"];
-const colours = ["pc-teal", "pc-plum", "pc-blue", "ink", "bad-line", "pc-rose", "pc-moss", "pc-clay", "pc-ochre", "wait-line", "soft", "wait-ink", "button-line"];
-const colour = i => `var(--${colours[i]})`;
+const waitNames = ["The Mac was busy", "Another task was changing the same files", "Another task had to land first",
+  "Tests or a shared tool were in use", "A release was running", "All task slots were in use", "Other",
+  "Too many finished tasks waiting to land"];
+const waitColours = ["pc-plum", "pc-rose", "wait-sky", "wait-indigo", "pc-moss", "pc-blue", "soft", "wait-lilac"];
+const swatch = token => `<span aria-hidden="true" style="color:var(--${token})">■</span>`;
 
 const chartPoints = (history, range) => range && range[1] - range[0] < 120 * 60000
   ? history.points : history.overview ?? history.points;
@@ -75,11 +77,11 @@ function causes(point) {
   for (const reason of point.reasons ?? []) if (!entries.has(reason)) entries.set(reason, {});
   for (const { reason } of point.tasks ?? []) if (reason && !entries.has(reason)) entries.set(reason, {});
   for (const [reason, { ms = 0, category }] of entries) {
-    let label = series[4 + (category ?? 6)];
+    let label = waitNames[category === 8 ? 3 : category ?? 6];
     if (category == null || category === 6) {
       const cause = reason.startsWith("saving ") ? "reserved resources"
         : reason.replace(/^Waiting for /, "").replace(/\b[a-z][a-z0-9-]*-\d{4,}\b/gi, "another task").replace(/\.+$/, "");
-      if (cause) label += ": " + cause;
+      if (cause) label += " wait: " + cause;
     }
     const key = label.replace(/\d+(?:\.\d+)?/g, "#");
     if (!rows.has(key)) rows.set(key, { key, label, ms: 0, ids: new Set(), files: new Set(), loads: [] });
@@ -109,8 +111,7 @@ function readingSummary(p, titles) {
       text += ", load " + (low === high ? low : low + " to " + high);
     }
     if (files.size) {
-      if (ids.size) text = ids.size + (ids.size === 1 ? " task " : " tasks ") + text.toLowerCase();
-      text += ": " + esc([...files].join(", "));
+      text += ": " + esc([...files].join(", ")) + (ids.size > 1 ? ` (${ids.size} tasks)` : "");
     }
     return `<div>${text}${limit ?? ""}${ids.size ? " — " + [...ids].map(link).join(", ") : ""}</div>`;
   });
@@ -118,56 +119,69 @@ function readingSummary(p, titles) {
   return `<strong>${time(p.at)} to ${time(p.at + p.elapsed)}</strong>
     <div>Foreman ${cores(p.used + p.server)}, Everything else ${cores(p.other)}, Allowed share ${cores(p.allowed)}, Load average ${p.load == null ? "unavailable" : number(p.load)}</div>
     <div><strong>Running</strong> ${running.join(", ") || "Nothing was running"}</div>
-    ${rows.length ? "<strong>Why work waited</strong>" + rows.slice(0,3).join("") : ""}
+    ${rows.length ? "<strong>At this time</strong>" + rows.slice(0,3).join("") : ""}
     ${rows.length > 3 ? '<details class="adv"><summary>Show all</summary>' + rows.slice(3).join("") + "</details>" : ""}
     ${groups.length ? '<details class="adv"><summary>Process groups</summary>' + groups.join(", ") + "</details>" : ""}`;
 }
 
 export function chart(history, capacity, state = {}) {
   const points = chartPoints(history, state.range);
-  if (!points.length) return empty("Keep this page open until a reading is available.");
+  const heading = `<div class="sec-head"><h2>Last 24 hours</h2>${state.range ? '<button class="quiet" data-reset>Reset zoom</button>' : ""}</div>`;
+  if (!points.length) return heading + empty("Keep this page open until a reading is available.");
   const [from, end] = state.range ?? [history.from, history.now];
   const x = at => 720 * (at - from) / (end - from);
   const top = Math.max(1, capacity ?? 0, ...points.map(p => Math.max(p.used + p.server + (p.other ?? 0), p.allowed)));
   const y = n => 120 - 116 * n / top;
-  const paths = series.map(() => []);
-  const waits = new Map();
-  let waited = 0, lastStop;
+  const paths = [[], [], []];
+  const totals = new Map(), bands = [];
+  let lastStop;
   for (const p of points) {
     const start = Math.max(from, p.at), stop = Math.min(end, p.at + (p.elapsed ?? 0));
     if (stop <= start) continue;
     const left = x(start), right = x(stop);
     let sum = 0;
-    [p.used, p.server, p.other].forEach((n, i) => {
-      if (state.hidden?.has(i)) return;
+    [p.used + p.server, p.other].forEach((n, i) => {
       const base = y(sum);
       sum += n ?? 0;
       paths[i].push(`M${left} ${base}V${y(sum)}H${right}V${base}Z`);
     });
-    paths[3].push(`${lastStop === start ? "V" + y(p.allowed) : "M" + left + " " + y(p.allowed)}H${right}`);
+    paths[2].push(`${lastStop === start ? "V" + y(p.allowed) : "M" + left + " " + y(p.allowed)}H${right}`);
     lastStop = stop;
     const fraction = (stop - start) / p.elapsed;
-    waited += fraction * p.waited;
-    for (const { key, label, ms } of causes(p)) {
-      if (!waits.has(key)) waits.set(key, { label, ms: 0 });
-      waits.get(key).ms += fraction * ms;
-    }
-    if (p.waited) {
-      const dominant = p.waits.indexOf(Math.max(...p.waits));
-      paths[dominant + 4].push(`M${left} 126h${right-left}v8H${left}Z`);
-    }
+    const waits = [...(p.waits ?? [])];
+    // Tests and shared tools have separate scheduler categories.
+    waits[3] = (waits[3] ?? 0) + (waits[8] ?? 0);
+    waits.length = 8;
+    let dominant;
+    waits.forEach((ms, i) => {
+      if (!ms) return;
+      totals.set(i, (totals.get(i) ?? 0) + fraction * ms);
+      if (dominant == null || ms > waits[dominant]) dominant = i;
+    });
+    if (dominant != null) bands.push({ dominant, left, right });
   }
-  const drawing = paths.map((parts,i) => state.hidden?.has(i) ? "" : `<path d="${parts.join(" ")}" fill="${i === 3 ? "none" : colour(i)}" ${i === 3 ? 'stroke="var(--ink)" stroke-width="1" vector-effect="non-scaling-stroke"' : ""}/>`).join("");
-  return `<figure class="machine-chart"><figcaption class="hint">Zero to ${cores(top)}. Select a legend item to hide or show it. Hover, tap or use the arrow keys for bucket details. Drag to zoom. Views under two hours show one-minute buckets.</figcaption>
-    ${["Cores in use", "Why work waited"].map((heading, group) =>
-      `<div class="row-actions"><strong>${heading}</strong>${series.map((label,i) =>
-        (i < 4) !== (group === 0) ? "" : `<button class="quiet" style="max-width:100%;white-space:normal" data-series="${i}" aria-pressed="${!state.hidden?.has(i)}"><span style="color:${colour(i)}">■</span> ${label}</button>`).join("")}</div>`).join("")}
-    ${state.range ? '<button class="quiet" data-reset>Reset</button>' : ""}
+  const ranked = [...totals.keys()].filter(i => i !== 6).sort((a,b) => totals.get(b) - totals.get(a));
+  const shown = ranked.slice(0,4);
+  for (const i of ranked.slice(4)) totals.set(6, (totals.get(6) ?? 0) + totals.get(i));
+  if (totals.has(6)) shown.push(6);
+  const runs = [];
+  for (const { dominant, left, right } of bands) {
+    const cause = shown.includes(dominant) ? dominant : 6;
+    const previous = runs.at(-1);
+    if (previous?.cause === cause && previous.right === left) previous.right = right;
+    else runs.push({ cause, left, right });
+  }
+  const drawing = ["pc-teal", "chart-4"].map((token,i) => `<path d="${paths[i].join(" ")}" fill="var(--${token})"/>`).join("") +
+    `<path d="${paths[2].join(" ")}" fill="none" stroke="var(--ink)" stroke-width="1" vector-effect="non-scaling-stroke"/>` +
+    runs.map(({ cause, left, right }) => `<path d="M${left} 126H${right}v8H${left}Z" fill="var(--${waitColours[cause]})"/>`).join("");
+  return `<figure class="machine-chart"><figcaption>${heading}<p class="hint">Pick a time for details. Drag to zoom.</p></figcaption>
+    <div class="row-actions hint"><span>${swatch("pc-teal")} Foreman</span><span>${swatch("chart-4")} Everything else</span><span><span aria-hidden="true" style="color:var(--ink)">━</span> Allowed share</span></div>
+    <div class="machine-plot hint"><div><span>${number(top)}</span><span>0</span><span>Waiting</span></div>
     <svg tabindex="0" aria-label="CPU use and waits by time" viewBox="0 0 720 142" preserveAspectRatio="none">${drawing}<path data-guide fill="none" stroke="var(--ink)" vector-effect="non-scaling-stroke"/></svg>
-    <div class="machine-time hint">${[0,.25,.5,.75,1].map(f => `<span>${time(from + f*(end-from))}</span>`).join("")}</div>
-    <div class="hint" style="min-height:7lh" data-reading aria-live="polite" aria-atomic="true"></div>
-    <p>${waited ? `Work waited ${duration(waited)}: ${[...waits.values()].sort((a,b) => b.ms-a.ms).slice(0,3)
-      .map(({label, ms}) => `${duration(ms)} ${esc(label)}`).join(", ")}.` : "No waiting time was recorded in this range."}</p></figure>`;
+    <div class="machine-time hint">${[0,.25,.5,.75,1].map(f => `<span>${time(from + f*(end-from))}</span>`).join("")}</div></div>
+    <h3>Why work waited</h3>
+    ${list(shown, i => `${swatch(waitColours[i])}<span>${waitNames[i]}</span><strong>${duration(totals.get(i))}</strong>`, "No waiting time was recorded in this range.", "machine-waits")}
+    <div class="hint" style="min-height:7lh" data-reading aria-live="polite" aria-atomic="true"></div></figure>`;
 }
 
 export function bindChart(content, data, state) {
@@ -182,13 +196,10 @@ export function bindChart(content, data, state) {
     bindChart(content, data, state);
   };
   figure.onclick = event => {
-    const button = event.target.closest("button");
-    if (!button) return;
-    const i = Number(button.dataset.series);
-    if (button.hasAttribute("data-reset")) delete state.range;
-    else if (!state.hidden.delete(i)) state.hidden.add(i);
+    if (!event.target.closest("[data-reset]")) return;
+    delete state.range;
     redraw();
-    content.querySelector(`[data-series="${i}"]`)?.focus();
+    content.querySelector(".machine-chart svg").focus();
   };
   let selected;
   const inspect = at => {
@@ -328,12 +339,9 @@ export function renderMachine({ environment = [], now, reading, running = [],
         <span></span><div class="row-actions">${job.front ? `<span class="hint">At the front</span>` : `<button type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`,
       "No jobs are waiting for the scheduler.", "cols")}`)}
     ${needsLook ? card("Warnings and limits", warnings) : clear}
-    ${card("Last 24 hours", `${chart(history, reading?.logicalCores, chartState)}
+    <section class="card stack">${chart(history, reading?.logicalCores, chartState)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
-      <details class="adv"><summary>Time spent waiting by reason</summary>
-        <p class="hint">Times are sampled. Reasons that apply at the same time share that time.</p>
-        ${list(history.waiting, ([reason, ms]) => `<span>${esc(reason)}</span><strong>${duration(ms)}</strong>`, "No waiting time recorded in this window.")}
-      </details>`)}
+    </section>
     ${card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
       `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
       "Agent levels will appear when the scheduler loads them.", "cols"))}
@@ -364,7 +372,7 @@ export const machine = {
     const content = root.querySelector("#machine-body");
     const feedback = root.querySelector("#machine-feedback");
     let timer, busy = false, moved = false;
-    const chartState = { hidden: new Set() };
+    const chartState = {};
     let data, nextHistory = 0, panelsChanged = false;
     const refresh = async () => {
       if (document.hidden || !root.isConnected || busy || moved) return;

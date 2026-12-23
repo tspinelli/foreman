@@ -25,7 +25,7 @@ test('Machine renders Mac readings, jobs and history', () => {
   const now = Date.UTC(2026, 10, 27, 12);
   const usage = { jobs: 2, server: 0.2, other: 1, total: 3.2 };
   const job = { id: 'job', task: 'guide-0001', kind: 'code', project: 'guide', at: now - 90000, cores: 2, bytes: 1024 ** 3 };
-  const point = { at: now - 30000, used: 2, allowed: 5, server: 0.2, idle: false };
+  const point = { at: now - 30000, elapsed: 30000, waits: [0,0,0,0,0,30000], used: 2, allowed: 5, server: 0.2, idle: false };
   const html = renderMachine({
     now, reading_error: 'Foreman could not measure the Mac. Process list timed out.', cpu_percent: 10, load_one: 60, reading: { at: now, logicalCores: 10, totalMemoryBytes: 8 * 1024 ** 3, cores: usage, memory: usage, ownerActive: true, allowed: { cores: 5, memoryBytes: 4 * 1024 ** 3 } },
     alerts: [{ id: "machine-reading", title: "Machine readings unavailable", value: "No reading yet", firing: true }],
@@ -56,7 +56,7 @@ test('Machine renders Mac readings, jobs and history', () => {
   assert.match(waiting, /<div class="row-actions"><span class="hint">At the front<\/span><\/div>/);
   assert.match(waiting, /<div class="row-actions"><button [^>]*data-machine-front="next"[^>]*>Move to front<\/button><\/div>/);
   for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', 'CPU in use: 10%', 'One-minute load average: 60', 'Foreman itself', 'href="/t/guide-0001"', '1.5 of about 2 min', 'Move to front',
-    'data-series="3"', 'data-series="1"', 'data-reading', '40%', 'Task slots are full.',
+    'Allowed share', 'Everything else', 'data-reading', '40%', 'All task slots were in use',
     'Field Guide', 'Test files at once', '<p class="hint" role="status">The cache needs attention.</p>', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
 });
@@ -139,12 +139,18 @@ test('Machine chart bands and range summary distinguish scheduler wait messages'
   assert.deepEqual(history.points.map(p => p.waits.indexOf(60000)), [0, 1, 2, 3, 4]);
   const page = (range: number[]) => chart(history, 8, { range });
   const html = page([0, now]);
-  for (const token of ['bad-line', 'pc-rose', 'pc-moss', 'pc-clay', 'pc-ochre']) {
+  for (const token of ['pc-plum', 'pc-rose', 'wait-sky', 'wait-indigo', 'soft']) {
     assert.ok(html.includes(`Z" fill="var(--${token})"`));
   }
   assert.match(html, /H[\d.]+ V[\d.]+H/);
-  assert.match(html, /Work waited 5 min: 1 min Mac was busy, 1 min Waited for files another task was changing, 1 min Waited for a preceding task\./);
-  assert.match(page([90000, 120000]), /Work waited 30 sec: 30 sec Waited for files another task was changing/);
+  assert.doesNotMatch(html, /data-series|A release was running/);
+  assert.match(html, /The Mac was busy.*Another task was changing the same files.*Another task had to land first.*Tests or a shared tool were in use.*Other<\/span><strong>1 min/);
+  const zoom = page([90000, 120000]);
+  assert.match(zoom, /Another task was changing the same files<\/span><strong>30 sec/);
+  assert.equal(zoom.match(/<li>/g)?.length, 1);
+  const repeated = historySummary([samples[0], { ...samples[0], at: 60000 }], now);
+  const strip = chart(repeated, 8, { range: [0, 120000] });
+  assert.equal(strip.match(/fill="var\(--pc-plum\)"/g)?.length, 1);
 });
 
 function inspectWaits(tasks: { id: string, reason: string }[]) {
@@ -180,13 +186,13 @@ test('Machine groups reserved resources across jobs and labels other waits', () 
   assert.equal(html.match(/Other wait: reserved resources/g)?.length, 1);
   assert.doesNotMatch(html, /5ecdfe34|abcdef12/);
   const [visible, more] = html.split('<details class="adv"><summary>Show all</summary>');
-  assert.match(visible, /Task slots were full.*reserved resources.*Other wait: another landing on this branch/);
+  assert.match(visible, /All task slots were in use.*reserved resources.*Other wait: another landing on this branch/);
   assert.match(more, /Other wait: available resources/);
 });
 
 test('Machine groups shared file waits with linked task titles', () => {
   const html = inspectWaits(['a', 'b'].map(id => ({ id, reason: 'Waiting for c: both change README.md.' })));
-  assert.match(html, /2 tasks waited for files another task was changing: README.md/);
+  assert.match(html, /Another task was changing the same files: README.md \(2 tasks\)/);
   assert.equal(html.match(/README.md/g)?.length, 1);
   assert.ok(html.includes('href="/t/a">Edit guide</a>') && html.includes('href="/t/b">Fix links</a>'));
 });

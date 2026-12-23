@@ -42,6 +42,8 @@
   --measure: 72rem; --prose: 52rem;
   --pc-blue: light-dark(#5478ad, #6488bd); --pc-sage: light-dark(#497755, #6f9a7e); --pc-clay: light-dark(#a15a40, #b9775a); --pc-plum: light-dark(#8664a1, #9b7ab4);
   --pc-teal: light-dark(#357a7a, #4e9a9a); --pc-ochre: light-dark(#8c702a, #b8963e); --pc-rose: light-dark(#a35570, #bc758d); --pc-moss: light-dark(#687538, #7e8c4a);
+  --wait-sky: light-dark(#80afc6, #a0d1e5); --wait-indigo: light-dark(#41436c, #595985);
+  --wait-lilac: light-dark(#bb99c9, #d8b5e3);
 }
 /* Both dark modes use the same light-dark() pairs above. */
 @media (prefers-color-scheme: dark) {
@@ -1166,12 +1168,23 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .machine-rows li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); overflow-wrap: anywhere; }
 .machine-rows button { margin-inline-start: auto; }
 .machine-chart { margin: 0; }
-.machine-chart figcaption { max-width: var(--prose); }
+.machine-chart .sec-head { justify-content: space-between; }
+.machine-chart .sec-head + .hint, .machine-chart h3 + .machine-waits, .machine-chart h3 + .empty { margin-top: var(--s3); }
+.machine-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--s2); }
+.machine-plot > div:first-child { display: flex; flex-direction: column; text-align: right; }
+.machine-plot > div:first-child span + span { margin-top: auto; }
+.machine-plot > div:first-child span:last-child { margin-top: 0; }
+.machine-plot .machine-time { grid-column: 2; }
+.machine-chart h3, .machine-chart [data-reading] { margin-top: var(--s3); }
+.machine-chart .machine-waits { max-width: 28rem; padding: 0; font-size: var(--fs-2); }
+.machine-chart .machine-waits li { padding-block: var(--s1); border: 0; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--s2); }
+#machine [data-reading] .adv + .adv { margin-top: 0; }
+.machine-chart [data-reading] .adv > summary { padding-block: 0; min-height: var(--control-h-sm); align-content: center; }
+@media (max-width: 36rem) { .machine-time span:nth-child(even) { display: none; } }
 .machine-chart svg { display: block; width: 100%; overflow: visible; }
 .machine-chart svg { height: 9rem; touch-action: pan-y; cursor: crosshair; }
-.machine-chart .row-actions { justify-content: flex-start; }
+.machine-chart .row-actions { justify-content: flex-start; gap: var(--s2) var(--s4); }
 .machine-chart button { flex: none; min-height: 44px; }
-.machine-chart button[aria-pressed="false"] { text-decoration: line-through; }
 .machine-chart [data-reading] { overflow-wrap: anywhere; }
 .machine-time { display: flex; justify-content: space-between; }
 .machine-failed { color: var(--bad-ink); }
