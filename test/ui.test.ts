@@ -1282,7 +1282,7 @@ test('board and project render statuses, actions and backlog from task summaries
     pdot: () => '', compactStageRail: () => '', featureProgress() {},
   });
   const projectHtml = nodes.get('p-body')!.innerHTML + nodes.get('p-more')!.innerHTML;
-  assert.match(projectHtml, /0 tasks built and not yet landed/);
+  assert.doesNotMatch(projectHtml, /built and not yet landed/);
   for (const html of [nodes.get('home')!.innerHTML, projectHtml]) {
     assert.match(html, /Approve the plan/);
     assert.match(html, /Finished task/);
@@ -1782,7 +1782,7 @@ test('opened research reports remain reachable on the project page until finishe
   });
   let rendered = '';
   const task = { id: 'research-report', title: 'Research report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };
-  const page = { p: 'trial', data: { project: { name: 'Trial', checks: ['test'] }, tasks: [task] } };
+  const page = { p: 'trial', data: { project: { name: 'Trial', checks: ['test'], gates: { landing_limit: 4 } }, tasks: [task] } };
   paint.call(page);
   assert.match(rendered, /Needs you:<ul class="rows project-needs">research-report<\/ul>/);
   assert.match(afterList.innerHTML, /type="checkbox" value="research-report"[^>]*> Research report research-report/);

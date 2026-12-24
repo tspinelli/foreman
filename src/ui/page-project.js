@@ -349,7 +349,7 @@ export const project = {
       const thisWeek = finished.filter(t => t.kind !== "research" && t.state === "done" && Date.parse(t.updated) >= +weekStart);
       const older = finished.filter(t => (t.kind !== "research" || t.state === "cancelled") && !thisWeek.includes(t));
       const reports = by(t => t.kind === "research" && ["ready", "done"].includes(t.state));
-      const limit = project.gates?.landing_limit ?? 4;
+      const limit = project.gates?.landing_limit ?? 0;
       const onTheWay = tasks.filter(t => !t.backlog && !t.kind && t.feature_work !== "try" && ["checking", "ready", "landing"].includes(t.state)).length;
       const landingHint = limit ? `<p class="hint">${onTheWay} ${onTheWay === 1 ? "task" : "tasks"} built and not yet landed (limit ${limit}). At the limit, other tasks wait their turn.</p>` : "";
       const queueLine = t => {

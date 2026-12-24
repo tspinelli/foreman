@@ -1,4 +1,4 @@
-import { awaitingStart, startWaits } from './start-wait.ts';
+import { awaitingStart, startWaits, type StartBlocker } from './start-wait.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { textFile } from '../core/files.ts';
 import type { Change, Project, RunReceipt, Task, TaskEvent } from '../core/types.ts';
@@ -624,10 +624,12 @@ export class TaskStages {
       const queueAhead = this.#queueAhead(task, records, queued, live);
       const machineWait = pressureWait(jobs, task.id, now);
       const worker = awaitingStart(task) ? this.#workerWait(task.id) : undefined;
-      const startWait = awaitingStart(task) && (!live || worker) ? await waitFor(task, worker, machineWait) : undefined;
+      let start_blocker: StartBlocker | undefined;
+      const startWait = awaitingStart(task) && (!live || worker)
+        ? await waitFor(task, worker, machineWait, undefined, blocker => { start_blocker = blocker; }) : undefined;
       if (startWait || task.state === 'queued' && !live) {
         const { stages } = stageSummary(task, live, queueAhead, expected, machineWait, startWait);
-        return { ...base(task), stages: stages.map(stage => ({ ...stage, current: stage.state === 'in progress' || Boolean(startWait && stage.waiting_reason), is_testing: false })),
+        return { ...base(task), start_blocker, stages: stages.map(stage => ({ ...stage, current: stage.state === 'in progress' || Boolean(startWait && stage.waiting_reason), is_testing: false })),
           stage_since: task.updated, landed_at: undefined };
       }
       let project = projects.get(task.project);

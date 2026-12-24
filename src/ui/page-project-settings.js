@@ -32,7 +32,7 @@ function projectPanels(project, branches, path, lfs) {
         <p class="hint">After changing .gitattributes, open Settings, expand Remotes under Health check and choose Check remotes.</p></div></div>` : ""}
       ${fields.basics}`)),
     panel("checks", card(`${fields.tests}<div class="setting-row"><div><label for="pf-landing-limit">Tasks on their way to landing</label></div><div class="setting-control">
-      <select id="pf-landing-limit" class="short-field" aria-describedby="pf-landing-limit-hint">${Array.from({ length: 11 }, (_, n) => `<option value="${n}" ${n === (project.gates?.landing_limit ?? 4) ? "selected" : ""}>${n || "No limit"}</option>`).join("")}</select>
+      <select id="pf-landing-limit" class="short-field" aria-describedby="pf-landing-limit-hint">${Array.from({ length: 11 }, (_, n) => `<option value="${n}" ${n === (project.gates?.landing_limit ?? 0) ? "selected" : ""}>${n || "No limit"}</option>`).join("")}</select>
       <p class="hint" id="pf-landing-limit-hint">When this many tasks are in checks, ready for review or landing, approved tasks wait before they start building. Planning goes on.</p></div></div>
       <details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
       <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>

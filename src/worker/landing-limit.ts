@@ -20,7 +20,7 @@ const waitLine = (count: number, limit: number) => `${waitPrefix}${count} ${coun
 export const isLandingLimitWait = (reason?: string) => reason?.startsWith(waitPrefix) && (reason.endsWith(waitEnd) || reason.endsWith('on their way to landing'));
 
 async function projectWait(store: Pick<ForemanStore, 'getProject' | 'listTaskSummaries'>, project: string) {
-  const limit = (await store.getProject(project)).gates?.landing_limit ?? 4;
+  const limit = (await store.getProject(project)).gates?.landing_limit ?? 0;
   if (limit === 0) return;
   const tasks = await store.listTaskSummaries(project, ({ state, kind, backlog, feature_work }) => ({ state, kind, backlog, feature_work }), { unfinished: true });
   const count = onTheWayCount(tasks);

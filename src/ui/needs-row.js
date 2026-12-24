@@ -19,6 +19,14 @@ export function snoozeControls(asleep, hint) {
 export function needsRow(item, { advice, now = Date.now(), showProject = false, snooze = false, pdot, projectName }) {
   const merge = mergeReady(item), stuck = item.state === "stuck" && !merge;
   const href = esc(item.href || "/t/" + encodeURIComponent(item.id) + (merge ? "#merge-review" : ""));
+  const blocker = item.start_blocker;
+  if (blocker) {
+    const action = { ready: blocker.limit ? "accept or send back" : "accept", "plan-ready": "review the plan for", questions: "answer questions on",
+      stuck: "resolve the issue on", decision: "choose what happens next for" }[blocker.state];
+    const target = "/t/" + encodeURIComponent(blocker.id);
+    return `<li class="needs-row" data-key="${esc(item.id)}"><div><a class="t" href="${href}">${esc(item.title)}</a>
+      ${blocker.limit ? "is at the landing limit" : "is waiting"} — ${action} <a class="t" href="${target}">${esc(blocker.title)}</a>${blocker.state === "ready" && !blocker.limit ? " so it can land" : ""}.</div></li>`;
+  }
   const reason = displayStopReason(item.blocked || item.needs_you_reason || item.stages?.find(stage => stage.current)?.waiting_reason, advice);
   const [line, action] = item.href ? [item.blocked, "Open for review"]
     : merge ? ["Merge ready: review the merge", "Merge review"]
@@ -61,5 +69,5 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
 export function boardWaiting(o) {
   const items = [...new Map([...o.needs_you, ...(o.waiting || [])].map(t => [t.id, t])).values()];
   const ids = new Set(items.map(t => t.id));
-  return items.concat(o.running.filter(t => !ids.has(t.id) && (t.needs_you || t.stages?.some(stage => stage.current && stage.state === "waiting on you"))));
+  return items.concat(o.running.filter(t => !ids.has(t.id) && (t.start_blocker || t.needs_you || t.stages?.some(stage => stage.current && stage.state === "waiting on you"))));
 }
