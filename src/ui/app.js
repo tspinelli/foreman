@@ -1,4 +1,4 @@
-import { actionMessage, actionPending, captureApiActions } from "./api-action.js";
+import { activeRequests, actionMessage, actionPending, captureApiActions } from "./api-action.js";
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
@@ -40,8 +40,8 @@ function mountDiff(host, options) {
       host.innerHTML = `<p class="inline-error" role="alert">${esc(error.message)} Reload the page and open the changes again.</p>`;
     }
   };
-  void load();
-  return { reload: report => viewer ? viewer.reload(report) : (options.report = report, undefined) };
+  const ready = load().then(() => viewer?.ready);
+  return { ready, reload: report => viewer ? viewer.reload(report) : (options.report = report, undefined) };
 }
 
 const store = {
@@ -1744,8 +1744,31 @@ function setReplyAlerts(on) {
 let loadedUi = /^\/assets\/([a-f0-9]{12})\/app\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
 function uiStale() { return !!loadedUi && !!store.overview.ui_version && store.overview.ui_version !== loadedUi; }
 const staleHtml = () => '<div class="card notice meta-line" role="status"><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>';
+let reloadTimer;
+const editedFields = new WeakSet();
+function rememberEdit({ target }) {
+  if (target.matches("textarea, input, [contenteditable]")) editedFields.add(target);
+}
+function reloadWhenSafe() {
+  reloadTimer = null;
+  if (!uiStale()) return;
+  const edited = [...document.querySelectorAll("textarea, input, [contenteditable]")].some(field => {
+    if (field.matches("[type=checkbox],[type=radio],[type=range],[type=color],#jump:not([open]) input")) return false;
+    if (field.isContentEditable) return editedFields.has(field);
+    return field.value !== field.defaultValue || (field.value && editedFields.has(field));
+  });
+  const unsent = diffModule?.hasComments() || current.files?.length || current.readingFiles || openChats.some(chat => chat.hasDraft());
+  if (unsent || activeRequests || store.pending.size || store.drafts.size || store.answers.size || edited || document.querySelector("dialog[open], [role=dialog]:not([hidden])")) {
+    reloadTimer = setTimeout(reloadWhenSafe, 500);
+    return;
+  }
+  history.replaceState({ ...history.state, uiReturn: { tab: current.tab, y: scrollY } }, "");
+  location.reload();
+}
 function showStale() {
-  if (uiStale()) holdAnchor(showStaleNotice);
+  if (!uiStale()) return;
+  holdAnchor(showStaleNotice);
+  reloadTimer ??= setTimeout(reloadWhenSafe, 0);
 }
 function showStaleNotice() {
   for (const el of view.querySelectorAll("p.empty, .inline-error")) {
@@ -1755,6 +1778,7 @@ function showStaleNotice() {
 }
 addEventListener("unhandledrejection", showStale);
 addEventListener("error", showStale);
+document.addEventListener("input", rememberEdit, true);
 document.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 document.addEventListener("click", (e) => {
   const trigger = e.target.closest("[data-image-preview]");
@@ -1930,6 +1954,21 @@ async function start() {
   liveReady = true;
   if (liveTasks.size || liveOverview || liveReconnect) refreshSoon();
   await initialPage;
+  const saved = history.state?.uiReturn;
+  if (saved && current === startingPage) {
+    const { uiReturn, ...state } = history.state;
+    history.replaceState(state, "");
+    if (saved.tab && saved.tab !== current.tab) {
+      if (current === views.task) {
+        current.tab = saved.tab;
+        await current.refresh(true, true);
+        if (current === startingPage) current.paint(true);
+      } else if (current.selectTab) await current.selectTab(saved.tab);
+      else [...view.querySelectorAll("[data-queue-tab]")].find(b => b.dataset.queueTab === saved.tab)?.click();
+    }
+    if (current === startingPage && saved.tab === "changes") await current.diffView?.ready;
+    if (current === startingPage) scrollTo(0, saved.y);
+  }
 }
 const started = start();
 

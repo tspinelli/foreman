@@ -2564,6 +2564,82 @@ test('reopening Search or jump finds a task created since the last search', asyn
   assert.match(list.innerHTML, /demo-0002 Repair the fence/);
 });
 
+test('a stale tab reloads in place only after requests, dialogs and typed text are clear', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const helpers = source.slice(source.indexOf('function uiStale()'), source.indexOf('addEventListener("unhandledrejection", showStale)'));
+  let retry = () => {};
+  let reloads = 0, saved;
+  const fields = [{ value: '', defaultValue: '', matches: () => false }];
+  let dialog = false;
+  const context = {
+    store: { overview: { ui_version: 'next' }, drafts: new Map(), answers: new Map(), pending: new Map() },
+    view: { innerHTML: 'Try it', querySelectorAll: () => [] }, holdAnchor: (write: Function) => write(),
+    document: { querySelectorAll: () => fields, querySelector: () => dialog },
+    current: { tab: 'checks', files: [] as string[], readingFiles: 0 }, scrollY: 820, activeRequests: 1,
+    diffModule: { hasComments: () => false }, openChats: [] as { hasDraft: () => boolean }[],
+    history: { replaceState: (state: unknown) => { saved = state; } }, location: { reload: () => reloads++ },
+    setTimeout: (fn: () => void) => { retry = fn; return 1; },
+  };
+  runInNewContext('let loadedUi = "first";\n' + helpers + '\nshowStale()', context);
+  retry();
+  assert.equal(reloads, 0);
+  context.activeRequests = 0;
+  dialog = true;
+  retry();
+  assert.equal(reloads, 0);
+  dialog = false;
+  fields[0].value = 'draft';
+  retry();
+  assert.equal(reloads, 0);
+  assert.equal(fields[0].value, 'draft');
+  fields[0].value = '';
+  context.diffModule.hasComments = () => true;
+  retry();
+  assert.equal(reloads, 0);
+  context.diffModule.hasComments = () => false;
+  context.current.readingFiles++;
+  retry();
+  assert.equal(reloads, 0);
+  context.current.readingFiles--;
+  context.current.files.push('screenshot.png');
+  retry();
+  assert.equal(reloads, 0);
+  context.current.files.pop();
+  context.openChats.push({ hasDraft: () => true });
+  retry();
+  assert.equal(reloads, 0);
+  context.openChats.pop();
+  retry();
+  assert.equal(reloads, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), { uiReturn: { tab: 'checks', y: 820 } });
+  assert.match(await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8'), /#update-notice\s*\{[^}]*position: sticky/);
+  assert.match(await readFile(new URL('../src/ui/index.html', import.meta.url), 'utf8'), /Live updates are paused until you reload/);
+});
+
+test('restoring Changes waits for the diff before scrolling', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const restore = source.slice(source.indexOf('  const saved = history.state?.uiReturn;'), source.indexOf('\n}\nconst started = start();'));
+  const diff = Promise.withResolvers<void>();
+  const task = {
+    tab: 'overview', diffView: null as { ready: Promise<void> } | null,
+    async refresh() { this.paint(); },
+    paint(immediate = false) {
+      if (immediate && this.tab === 'changes') this.diffView = { ready: diff.promise };
+    },
+  };
+  const positions: number[] = [];
+  const restoring = runInNewContext('(async () => {' + restore + '})()', {
+    history: { state: { uiReturn: { tab: 'changes', y: 5400 } }, replaceState() {} },
+    views: { task }, current: task, startingPage: task, scrollTo: (_x: number, y: number) => positions.push(y),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(task.tab, 'changes');
+  assert.deepEqual(positions, []);
+  diff.resolve();
+  await restoring;
+  assert.deepEqual(positions, [5400]);
+});
+
 test('a stale UI shows a reload notice in place of loading or errors without clearing forms', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const helpers = source.slice(source.indexOf('function uiStale()'), source.indexOf('addEventListener("unhandledrejection", showStale)'));
@@ -2572,7 +2648,7 @@ test('a stale UI shows a reload notice in place of loading or errors without cle
   const emptyError = { ...error, textContent: '', outerHTML: '<p hidden></p>', hidden: true };
   const view = { innerHTML: '<form>Owner draft</form>', querySelectorAll: () => [loading, error, emptyError] };
   const store = { overview: { ui_version: 'first' } };
-  const { showStale, uiStale } = runInNewContext('let loadedUi = "first";\n' + helpers + '\n({ showStale, uiStale });', { store, view, holdAnchor: (write: Function) => write() });
+  const { showStale, uiStale } = runInNewContext('let loadedUi = "first";\n' + helpers + '\n({ showStale, uiStale });', { store, view, setTimeout: () => 1, holdAnchor: (write: Function) => write() });
   assert.equal(uiStale(), false);
   showStale();
   assert.equal(loading.outerHTML, '<p>Loading…</p>');

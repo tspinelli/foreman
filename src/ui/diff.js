@@ -11,6 +11,7 @@ export function commentsNote(taskId) {
   const list = [...(comments.get(taskId)?.values() || [])].filter((c) => c.text.trim());
   return list.length ? "Line comments:\n" + list.map((c) => `- ${c.file}:${c.line}: ${c.text.trim()}`).join("\n") : "";
 }
+export function hasComments() { return [...comments.values()].some(lines => lines.size); }
 export function clearComments(taskId) { comments.delete(taskId); }
 
 export function textLines(before, after) {
@@ -394,6 +395,5 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
   });
   host.addEventListener("change", (e) => { if (e.target.matches("[data-since]")) { state.since = e.target.checked; load(); } });
 
-  load();
-  return { reload(nextReport) { report = nextReport; return load(); } };
+  return { ready: load(), reload(nextReport) { report = nextReport; return load(); } };
 }

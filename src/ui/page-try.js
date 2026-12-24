@@ -254,8 +254,10 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
           <div class="row-actions"><button class="quiet" data-try-install data-try-one="${esc(d.id)}" aria-label="Install on ${esc(d.name)}" ${busy}>Install</button></div></li>`;
       }).join("")}</ul>`;
   function installStatus(d) {
-    return `<span class="state tone-${d.status === "failed" ? "bad" : d.status === "installed" ? "good" : "quiet"}">${esc(d.status)}</span>${d.message ? `<p class="hint">${esc(d.message)}</p>` : ""}`;
+    const building = run.running && run.step === "Building" && d.status === "waiting";
+    return `<span class="state tone-${d.status === "failed" ? "bad" : d.status === "installed" ? "good" : "quiet"}">${building ? "building" : esc(d.status)}</span>${d.message ? `<p class="hint">${esc(d.message)}</p>` : ""}`;
   }
+  const latest = run?.running && run.devices && run.output?.trim().split(/[\r\n]/).at(-1)?.trim();
   const missing = run?.devices?.filter(device => failed || !targets.some(d => d.id === device.id));
   return `<section id="try-devices" class="stack"><h3>Connected devices</h3>
     <div class="actions"><button class="quiet" data-try-recheck${checking ? " disabled" : ""}>Check again</button> <span class="hint" role="status">${checking ? "Checking…" : ""}</span></div>
@@ -266,6 +268,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
       ${run.running && estimate ? `This usually takes about ${duration(estimate.ms)}.` : ""}
       ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>.` : ""}
       ${run.running ? `You can install${again} when it finishes.` : ""}</p>` : ""}
+    ${latest ? `<p class="hint try-latest">${esc(latest)}</p>` : ""}
     <div class="actions"><button class="${retryClean ? "quiet" : installStyle}" data-keep="try-install" data-try-install${installDisabled}>${count && !launchCheck
       ? `Install on ${count} ${count === 1 ? "device" : "devices"}` : "Install on selected devices"}</button>
       ${canClean ? `<button class="${retryClean ? installStyle : "quiet"}" data-keep="try-install-clean" data-try-install="clean"${installDisabled}>Clean build and install</button>` : ""}</div>
@@ -373,7 +376,7 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     const clean = button.dataset.tryInstall === "clean";
     const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : android ? { android: emulator, phones } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     if (body.devices) local.install = {
-      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Installing…", commit: task.base, clean,
+      previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Installing…", clean,
       devices: body.devices.map(id => ({ id, name: local.targets?.find(d => d.id === id)?.name || id, status: "waiting" })),
     };
     const refresh = button.hasAttribute("data-try-refresh");

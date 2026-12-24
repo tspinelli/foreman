@@ -346,7 +346,6 @@ export class TryManager {
         if (command.includes('{port}')) command = command.replaceAll('{port}', String(verification?.port ?? await tryPort()));
         const log = join(dirname(await this.store.taskFile(id)), 'try.log');
         const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, android, devices, testCopy, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
-        ctx.value.commit = task.base;
         if (mode === 'full' && !own) {
           ctx.build = { project, tree: task.worktree! };
           ctx.value.clean = clean;

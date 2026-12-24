@@ -189,7 +189,8 @@ button.primary:enabled, .btn.board-primary { background: var(--accent); border-c
 button.primary:enabled:hover, .btn.board-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 :where(button, .btn).quiet:not(:disabled) { border-color: transparent; background: transparent; color: var(--accent); font-weight: 600; }
 :where(button, .btn).quiet:not(:disabled):hover { background: var(--accent-soft); }
-button[disabled] { background: var(--bg); color: var(--soft); cursor: progress; }
+button[disabled] { background: var(--bg); color: var(--soft); cursor: default; }
+button[aria-busy="true"] { cursor: progress; }
 button[hidden], .card[hidden] { display: none; }
 
 /* Forms */
@@ -408,7 +409,6 @@ button.quiet.context-delete { color: var(--bad-ink); }
 .context-switch[aria-checked="true"]::before {
   color: var(--accent); background: var(--accent-soft); text-align: end;
 }
-.context-switch[aria-disabled="true"] { cursor: progress; }
 @media (max-width: 36rem) {
   .context-row-action { grid-column: 1; grid-row: auto; justify-self: start; }
 }
@@ -923,7 +923,7 @@ ul.rows.two-col > li + li { border-top: 0; }
 .setup-value { margin: 0; padding: 0.6rem 0.75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); font: var(--fs-2)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .two > div { min-width: 0; }
 
-#update-notice { margin: var(--s3) var(--s5); }
+#update-notice { position: sticky; top: var(--rail-h, 3.3rem); z-index: 5; margin: var(--s3) var(--s5); }
 #update-notice[hidden] { display: none; }
 #test-copy-notice { margin: var(--s3) var(--s5); padding: var(--s3); border: 1px solid var(--button-line); border-radius: var(--r-sm); }
 
@@ -1087,6 +1087,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .try-checks label { max-width: var(--prose); overflow-wrap: anywhere; }
 .try-checks input { flex: none; width: var(--s5); height: var(--s5); }
 #try-it .rows ol li { display: list-item; padding: 0; border: 0; }
+.try-latest { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #try-it .state { white-space: normal; }
 
 /* Board */

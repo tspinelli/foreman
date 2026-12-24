@@ -106,7 +106,9 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     catch (e) { state.error = e.message; }
     state.sending = false; paint(); host.querySelector("textarea")?.focus();
   }
+  let readingFiles = 0;
   async function addFiles(files) {
+    readingFiles++;
     try {
       for (const file of files) {
         if (!/\.(png|jpe?g|gif|webp)$/i.test(file.name || 'pasted.png')) throw new Error('Choose PNG, JPEG, GIF or WebP images.');
@@ -117,6 +119,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
         state.files.push({ name: `chat-${Date.now().toString(36)}-${state.files.length}-${label.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120)}`, base64: preview.split(',')[1], preview, label });
       }
     } catch (e) { state.error = e.message; }
+    finally { readingFiles--; }
     paint();
   }
   const labels = { amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
@@ -241,5 +244,5 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
 
   addEventListener("scroll", checkJump, { passive: true });
   mounted.add(self); load();
-  return { reload: load, repaint: paint, setChanges: changes => { if (state.changes !== changes) { state.changes = changes; paint(); } }, unmount: () => { disposed = true; mounted.delete(self); clearTimeout(freshTimer); removeEventListener("scroll", checkJump); }, count: () => (state.messages || []).length };
+  return { hasDraft: () => Boolean(state.draft || state.files.length || readingFiles), reload: load, repaint: paint, setChanges: changes => { if (state.changes !== changes) { state.changes = changes; paint(); } }, unmount: () => { disposed = true; mounted.delete(self); clearTimeout(freshTimer); removeEventListener("scroll", checkJump); }, count: () => (state.messages || []).length };
 }

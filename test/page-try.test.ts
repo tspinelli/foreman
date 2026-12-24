@@ -254,6 +254,23 @@ test('building and failed targets keep progress and recovery beside the target',
   assert.match(missed, /tone-bad">Did not load[^]*?Build and try[^]*?role="alert">The app did not load/);
 });
 
+test('a device install hides the base commit and shows the actual build and latest output', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const task = { id: 'device-progress', state: 'ready', base: 'c29aab1e' };
+  const project = { try: [{ full: '{device}' }] };
+  const button = { dataset: { tryOne: 'phone' }, hasAttribute: (attr: string) => attr === 'data-try-install',
+    closest: () => ({ dataset: { tryTask: task.id } }) };
+  const trying = { running: true, step: 'Building', commit: 'c294cb48', output: 'Starting\nCompiling React-Core\n',
+    devices: [{ id: 'phone', name: 'Phone', status: 'waiting' }] };
+  const refreshed = Promise.withResolvers<void>();
+  handleTryClick({ target: { closest: () => button } }, { current: { data: { task }, paint() {} },
+    api: async () => ({ task: { trying } }), refreshAll: refreshed.resolve } as never);
+  const devices = () => tryHtml(task, project, helpers).split('id="try-devices"')[1].split('</section>')[0];
+  assert.doesNotMatch(devices(), /Building commit|c29aab1e/);
+  await refreshed.promise;
+  assert.match(devices(), />building<[^]*Building commit <code>c294cb48<[^]*>Compiling React-Core</);
+});
+
 test('the locked device row can install just that device and displays its progress', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const task = { id: 'device-row', state: 'ready' };

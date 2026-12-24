@@ -1,5 +1,6 @@
 // The API boundary gives actions with no local pending state a consistent fallback.
 let gesture;
+export let activeRequests = 0;
 const pending = new WeakMap();
 const feedback = new WeakMap();
 const controls = 'button, select, input, a[href], [role="button"]';
@@ -58,11 +59,13 @@ export async function runApiAction(request, {
   if (errorLine) errorLine.textContent = "";
   if (control) {
     pending.set(control, key);
+    if (control.tagName === "BUTTON") control.ariaBusy = "true";
     feedback.get(control)?.remove();
     if (ownsDisabled) control.disabled = true;
     if (ownsLabel) control.textContent = progress;
     else if (!managed && !existingLabel) actionMessage(control, progress);
   }
+  activeRequests++;
   try {
     const data = await request();
     feedback.get(control)?.remove();
@@ -75,6 +78,8 @@ export async function runApiAction(request, {
     else if (!managed) actionMessage(control, message, true);
     throw error;
   } finally {
+    activeRequests--;
+    if (control?.tagName === "BUTTON") control.ariaBusy = null;
     if (control) pending.delete(control);
     if (ownsDisabled) control.disabled = false;
     if (ownsLabel && control.textContent === progress) control.textContent = label;

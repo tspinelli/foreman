@@ -80,7 +80,7 @@ function projectNeedsRow(t, now) {
 }
 
 export const project = {
-    files: [],
+    files: [], readingFiles: 0,
     async load({ p }) {
       this.p = p; this.data = null; this.releaseData = null; this.releaseError = false; this.files = [];
       view.innerHTML = `
@@ -205,7 +205,14 @@ export const project = {
       const add = async (list) => {
         if (list.length) expand(true);
         for (const f of list) {
-          const dataUrl = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f); });
+          this.readingFiles++;
+          const dataUrl = await new Promise((ok) => {
+            const r = new FileReader();
+            r.onload = () => ok(String(r.result));
+            r.onerror = r.onabort = () => ok(null);
+            r.readAsDataURL(f);
+          }).finally(() => this.readingFiles--);
+          if (!dataUrl) continue;
           this.files.push({ name: f.name || `pasted-${this.files.length + 1}.png`, base64: dataUrl.split(",")[1] || "", preview: f.type.startsWith("image/") ? dataUrl : "" });
         }
         showFiles();
