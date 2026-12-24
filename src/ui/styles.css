@@ -1274,6 +1274,12 @@ ul.try-checks > li { display: block; padding-block: 0; }
   }
   :is(form, details, select) { min-width: 0; max-width: 100%; }
 }
+/* Reserve the message's wrapped height on narrow cards. */
+.base-try-note {
+  display: grid;
+  &::before, span { grid-area: 1 / 1; }
+  &::before { content: attr(data-space); visibility: hidden; }
+}
 .project-feature-history { grid-column: 1 / -1; }
 :is(#p-body, #p-more) > * + * { margin-top: var(--s3); }
 @media (max-width: 28rem) {

@@ -100,26 +100,35 @@ export function bindProjectFeatures(p, api, go, refresh) {
     });
 }
 
-export function baseTrySection(state, esc, primary = false) {
-  if (!state.targets.length) return `<div class="project-summary"><p class="empty">No targets are set up. <a href="/p/${esc(state.project)}/settings">Add a Try it command in Project settings</a>.</p></div>`;
-  const { branch, remote, copy } = state;
+function baseTryMessage({ branch, remote, copy }, esc) {
+  if (remote === undefined) return "Checking for newer commits…";
+  if (!remote) return "Remote could not be reached. Try again.";
+  if (!copy?.moved) return "&nbsp;";
   const branchName = esc(branch.charAt(0).toUpperCase() + branch.slice(1));
   const count = copy?.newer;
+  return `${branchName} has ${count == null ? "" : esc(count) + " "}newer commit${count === 1 ? "" : "s"} since this copy was made.`;
+}
+
+const baseTryChecks = new Map();
+
+export function baseTrySection(state, esc, primary = false) {
+  if (!state.targets.length) return `<div class="project-summary"><p class="empty">No targets are set up. <a href="/p/${esc(state.project)}/settings">Add a Try it command in Project settings</a>.</p></div>`;
+  const { branch, copy } = state;
+  const space = baseTryMessage({ branch, remote: !!copy, copy: { moved: true, newer: "000000" } }, esc);
   const button = `<button class="${primary ? "primary" : "quiet"}" type="button" data-base-try>${copy?.moved ? "Refresh the copy" : `Try ${esc(branch)} as it is now`}</button>`;
   return `<section class="card project-summary">
-    ${primary ? "<h2>Try the base branch</h2>" : copy?.moved ? "" : button}
+    ${primary ? "<h2>Try the base branch</h2>" : button}
     <p class="hint">Fetch the branch and open Try it in a separate copy.</p>
     ${copy ? `<p>${copy.running ? "The copy is running. " : ""}<a href="/t/${esc(copy.id)}#try-it">Open the Try it copy</a></p>` : ""}
-    ${copy?.moved ? `<div class="action-row"><p class="hint">${branchName} has ${count == null ? "" : esc(count) + " "}newer commit${count === 1 ? "" : "s"} since this copy was made.</p>${button}</div>` : ""}
-    ${remote ? "" : '<p class="hint">The remote branch could not be reached. Use the button to try fetching it again.</p>'}
+    <p class="hint base-try-note" data-space="${space}"><span data-base-message aria-live="polite">${baseTryMessage(state, esc)}</span></p>
     <p class="hint" role="status"></p>
-    ${primary && !copy?.moved ? button : ""}
+    ${primary ? button : ""}
   </section>`;
 }
 
-export async function bindBaseTry(host, p, api, go, esc, primary = false) {
+export async function bindBaseTry(host, p, api, go, esc, primary, patch) {
   try {
-    const state = await api(`/api/projects/${encodeURIComponent(p)}/base-try`);
+    const state = await api(`/api/projects/${encodeURIComponent(p)}/base-try?local=1`);
     if (!host.isConnected) return;
     host.innerHTML = baseTrySection({ ...state, project: p }, esc, primary);
     const button = host.querySelector("[data-base-try]"), status = host.querySelector('[role="status"]');
@@ -146,6 +155,25 @@ export async function bindBaseTry(host, p, api, go, esc, primary = false) {
         button.disabled = false;
       }
     };
+    const key = JSON.stringify([state.branch, state.copy?.id, state.copy?.commit]);
+    let check = baseTryChecks.get(p);
+    if (check?.key !== key || check.until <= Date.now()) {
+      check = { key, until: Infinity };
+      check.answer = api(`/api/projects/${encodeURIComponent(p)}/base-try`).catch(() => ({ remote: false })).then(answer => {
+        check.until = Date.now() + 60000;
+        return answer;
+      });
+      baseTryChecks.set(p, check);
+    }
+    void check.answer.then(answer => {
+      if (!host.isConnected || baseTryChecks.get(p) !== check) return;
+      const moved = answer.copy?.id === state.copy?.id && answer.copy?.commit === state.copy?.commit && answer.copy?.moved;
+      patch(host.querySelector("[data-base-message]"), baseTryMessage({ ...state, remote: !!answer.remote, copy: moved && answer.copy }, esc));
+      if (moved) {
+        button.style.minHeight = `${button.getBoundingClientRect().height}px`;
+        patch(button, "Refresh the copy");
+      }
+    });
   } catch (error) {
     host.innerHTML = `<p class="hint project-summary" role="status">${esc(error.message)} Reload the page to check the branch again.</p>`;
   }

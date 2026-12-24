@@ -94,7 +94,7 @@ export const project = {
       this.finishedBusy = false;
       this.finishedError = null;
       featuresModule.bindProjectFeatures(p, api, go, () => this.p === p && current === this && this.refresh());
-      void featuresModule.bindBaseTry(document.getElementById("p-base-try"), p, api, go, esc, true);
+      this.localTry = featuresModule.bindBaseTry(document.getElementById("p-base-try"), p, api, go, esc, true, patch);
       this.wireComposer();
       await this.refresh();
     },
@@ -266,11 +266,13 @@ export const project = {
       const request = this.projectRequest = api(`/api/projects/${encodeURIComponent(this.p)}?view=${partial ? "project-tasks" : "project"}&finished=${this.finishedLimit}`);
       try {
         const data = await request;
+        if (this.localTry) await this.localTry;
         if (this.projectRequest !== request) return;
         this.data = partial ? { ...this.data, ...data } : data;
         await rememberDependencies(this.data.tasks, this.data.tasks);
         this.error = this.finishedError = null;
       } catch (e) {
+        if (this.localTry) await this.localTry;
         if (this.projectRequest !== request) return;
         if (loadingMore) this.finishedError = e.message;
         else this.error = e.message;

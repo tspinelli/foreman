@@ -8,7 +8,7 @@ async function releasePage() {
   const helpers = await readFile(new URL('../src/ui/release-status.js', import.meta.url), 'utf8');
   const moves: string[] = [];
   const context: any = {
-    clearTimeout, pollWhenVisible() {}, URLSearchParams, projectName: String, trail: String, view: {}, location: { search: '', hash: '' },
+    clearTimeout, patch() {}, pollWhenVisible() {}, URLSearchParams, projectName: String, trail: String, view: {}, location: { search: '', hash: '' },
     featuresModule: { releaseFields() {}, bindBaseTry() {} }, mountAndroidRelease() {}, api: () => ({ waiting: [], feature_state: { running: true } }), go() {}, esc: String,
     document: { getElementById: (id: string) => ({
       focus: () => moves.push(id), scrollIntoView: ({ behavior }: { behavior: string }) => moves.push(behavior),

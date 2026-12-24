@@ -14,7 +14,7 @@ import { taskDecisions } from '../src/ui/decisions.js';
 import { taskRequirements } from '../src/ui/task-requirements.js';
 import { researchPage, wireTeamChoice } from '../src/ui/page-research.js';
 import { projectTeamField } from '../src/ui/team.js';
-import { baseCutButton, acceptMoveNote, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
+import { baseCutButton, acceptMoveNote, bindBaseTry, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import * as stopActionsModule from '../src/ui/stop-actions.js';
 const { retryNote, stopAdvice } = stopActionsModule;
 import { bindBacklog } from '../src/ui/backlog-rows.js';
@@ -1237,6 +1237,38 @@ test('a saved update has its own board strip and adds nothing to either decision
     assert.match(mac.textContent, /Foreman is running older code/);
     assert.match(nav.innerHTML, /aria-label="1 need you">1</);
   }
+});
+
+test('base Try card is usable on first local render while the remote is pending', async () => {
+  const local = { targets: ['Phone'], branch: 'main', copy: { id: 'demo-1', running: true } };
+  const remote = Promise.withResolvers<unknown>();
+  let checks = 0;
+  const api = (url: string) => {
+    if (url.endsWith('?local=1')) return Promise.resolve(local);
+    checks++;
+    return remote.promise;
+  };
+  const button: any = { style: {}, getBoundingClientRect: () => ({ height: 84 }) }, message: any = {};
+  const host = { isConnected: true, innerHTML: '', querySelector: (selector: string) =>
+    selector === '[data-base-try]' ? button : message };
+  const render = () => bindBaseTry(host, 'demo', api, () => {}, String, true,
+    (node: any, html: string) => { node.innerHTML = html; });
+  const pending = render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(host.innerHTML, /Try main as it is now/);
+  assert.match(host.innerHTML, /The copy is running/);
+  assert.match(host.innerHTML, /Checking for newer commits…/);
+  assert.equal(typeof button.onclick, 'function');
+  const first = host.innerHTML;
+  remote.resolve({ remote: true, copy: { ...local.copy, moved: true, newer: 1 } });
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.innerHTML, first);
+  assert.match(message.innerHTML, /1 newer commit/);
+  assert.equal(button.innerHTML, 'Refresh the copy');
+  assert.equal(button.style.minHeight, '84px');
+  await render();
+  assert.equal(checks, 1);
 });
 
 test('base Try card counts newer commits without hashes', () => {

@@ -669,7 +669,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       return send(res, await featureAction(store, project, branch, match[2] as 'finish' | 'abandon' | 'try'));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/base-try$/))) {
-      if (method === 'GET') return send(res, await baseTryState(store, await store.getProject(match[1])));
+      if (method === 'GET') return send(res, await baseTryState(store, await store.getProject(match[1]), url.searchParams.get('local') === '1'));
       if (method === 'POST') {
         const { step, commit } = await body(req);
         const result = await baseTry(store, await store.getProject(match[1]), step, commit);

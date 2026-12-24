@@ -381,7 +381,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     const fetchPage = globalThis.fetch;
     let releasePatch: ((data: any) => object) | undefined = data => ({ ...data, notes_file: 'notes.json' });
     subtest.mock.method(globalThis, 'fetch', (url: string, options?: RequestInit) => {
-      if (url === '/api/projects/ibird-react/base-try') return Promise.resolve(Response.json({ targets: ['iPhone'], branch: 'main' }));
+      if (url.startsWith('/api/projects/ibird-react/base-try')) return Promise.resolve(Response.json({ targets: ['iPhone'], branch: 'main' }));
       if (url === endpoint + '/checks') return Promise.resolve(Response.json({ checks: [] }));
       if (options?.method === 'POST' && [endpoint, endpoint + '/notes'].includes(url)) {
         const body = JSON.parse(String(options.body));

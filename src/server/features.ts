@@ -279,12 +279,14 @@ export async function refreshTryCopy(store: ForemanStore, project: Project, task
   return result;
 }
 
-export async function baseTryState(store: ForemanStore, project: Project) {
+export async function baseTryState(store: ForemanStore, project: Project, local = false) {
   const targets = project.try?.map(target => target.name) ?? [];
   if (await androidProject(join(project.repo, project.subdir))) targets.push(androidTarget);
   if (!targets.length) return { targets };
   const branch = await baseTryBranch(project, AbortSignal.timeout(5000));
-  const [{ commit, remote }, tasks] = await Promise.all([latestTryCommit(project, branch), store.listTasks(project.id)]);
+  const [{ commit, remote }, tasks] = await Promise.all([
+    local ? { commit: undefined, remote: undefined } : latestTryCommit(project, branch), store.listTasks(project.id),
+  ]);
   const copy = baseTryCopies(tasks, branch).sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id))[0];
   const moved = Boolean(copy && remote && copy.base !== commit);
   let newer: number | undefined;

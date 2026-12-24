@@ -27,7 +27,7 @@ export const release = {
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
     view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div>
       <div id="rel-lead" class="stack" hidden></div><div class="stack"><div id="rel" class="stack"><p class="empty">Loading…</p></div><div id="rel-android"></div><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div></div>`;
-    void featuresModule.bindBaseTry(document.getElementById("rel-base-try"), p, api, go, esc);
+    this.localTry = featuresModule.bindBaseTry(document.getElementById("rel-base-try"), p, api, go, esc, false, patch);
     this.paintAndroid = mountAndroidRelease(document.getElementById("rel-android"), this);
     await this.refresh();
     if (current === this && this.p === p) showStatus(runningStatus(this.data) || location.hash.slice(1).match(/^(?:(?:feature|android)-)?release-status$/)?.[0]);
@@ -72,6 +72,7 @@ export const release = {
     this.pendingRefresh = refresh;
     try {
       const data = await api(`/api/projects/${encodeURIComponent(p)}/release`);
+      if (this.localTry) await this.localTry;
       if (this.p !== p || this.pendingRefresh !== refresh || current !== this) return;
       const wasRunning = this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running || this.data?.android_state?.running;
       this.data = data;
@@ -88,7 +89,11 @@ export const release = {
         this.notes = this.edits.get(p)?.text ?? null;
         if (data.command && data.waiting.length && !data.state?.running) this.writeNotes(false);
       }
-    } catch (e) { if (this.p !== p || this.pendingRefresh !== refresh) return; this.error = e.message; }
+    } catch (e) {
+      if (this.localTry) await this.localTry;
+      if (this.p !== p || this.pendingRefresh !== refresh) return;
+      this.error = e.message;
+    }
     if (document.getElementById("release-storage")?.open) void this.loadStorage();
     const target = this.pendingStatus;
     this.pendingStatus = null;

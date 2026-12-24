@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { transition } from '../src/core/transitions.ts';
@@ -11,6 +11,23 @@ import { createFeature, featureAction } from '../src/server/features.ts';
 import { createServer } from '../src/server/app.ts';
 import { httpFetch, memoryAgent } from './http-fixture.ts';
 import { fixture, until } from './worker-fixture.ts';
+
+test('local base Try it answers without contacting origin', async t => {
+  const f = await fixture(t);
+  f.git('config', 'remote.origin.url', '.');
+  f.git('config', 'remote.origin.uploadpack', 'touch contacted && git-upload-pack');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', try: [{ name: 'Phone', full: 'true' }] });
+  const server = createServer(f.store), agent = memoryAgent(server), fetch = httpFetch(agent);
+  t.after(() => { agent.destroy(); server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:4319/api/projects/trial/base-try';
+  const marker = join(f.repo, 'contacted');
+  const local = await (await fetch(url + '?local=1')).json() as any;
+  assert.equal(local.branch, 'main');
+  assert.deepEqual(local.targets, ['Phone']);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  await fetch(url);
+  await readFile(marker);
+});
 
 test('base Try it prepares, reuses and refreshes a copy at the remote base tip', async t => {
   const f = await fixture(t);
