@@ -672,7 +672,7 @@ export class ForemanStore {
     if (input.from_branch !== undefined && !safeBranch(input.from_branch)) throw new ForemanError('Choose a valid local branch to copy.');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const links = this.#links(input.links ?? []);
-    const attachments = this.#attachments(input.attachments ?? []);
+    const attachments = this.#attachments(input.attachments ?? [], input.source === 'jira' ? 15 * 1024 * 1024 : undefined);
     const create = () => withLock(join(this.root, 'task-ids'), async () => {
       const p = await this.getProject(project); const settings = await this.readSettings();
       const also = [...new Set(input.also_read)].filter(id => id !== project);

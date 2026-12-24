@@ -53,6 +53,7 @@
 
 @media (pointer: coarse), (max-width: 40rem) {
   :root { --bar-h: 44px; --control-h: 44px; --control-h-sm: 44px; }
+  form.form { font-size: max(1rem, var(--fs-3)); }
   button, .btn, .swatches label { min-width: 44px; }
   #nav a, .wordmark, label.pick, .swatches label { min-height: 44px; }
 }
@@ -270,7 +271,8 @@ input.path, textarea.code { font: var(--fs-2)/1.5 var(--font-mono); }
   opacity: 0.55; cursor: default; text-decoration: none;
 }
 .rows .meta { font-size: var(--fs-2); color: var(--soft); font-variant-numeric: tabular-nums; }
-.rows .sub { grid-column: 1 / -1; margin-top: var(--s1); font-size: var(--fs-2); color: var(--soft); }
+.rows .sub, .rows [data-jira-edit] { grid-column: 1 / -1; margin-top: var(--s1); }
+.rows .sub { font-size: var(--fs-2); color: var(--soft); }
 .rows .sub code { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .release-preflight .rows { overflow-wrap: anywhere; }
 .rows .sub:empty { display: none; }
@@ -711,7 +713,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
     grid-column: 1 / -1; grid-row: 2;
   }
   .rows > li > .state, .rows > li > .meta { justify-self: start; white-space: normal; }
-  .rows .sub { margin: 0; }
+  .rows .sub, .rows [data-jira-edit] { margin: 0; }
   .field-row > button { flex: 1 1 auto; }
   .filters > div { flex: 1 1 8rem; min-width: 0; }
   .filters:has(.usage-choices) > div { flex-basis: 100%; }

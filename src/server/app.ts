@@ -47,7 +47,7 @@ import { commandsActive, agentRunsActive, cliAdmission } from '../worker/runner.
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
 import { conflictMarkers, resolveTarget, terminalFolderAllowed } from './folders.ts';
 import { git, resolveBase } from '../worker/git.ts';
-import { safeBranch, taskCreationInput } from '../core/validation.ts';
+import { required, safeBranch, string, taskCreationInput } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts, taskBuildSettings } from './builds.ts';
 import { buildSpeed, buildTimes } from '../worker/build-copy.ts';
@@ -651,7 +651,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       res.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.bytes.length, 'Cache-Control': 'private, max-age=300' }); res.end(image.bytes); return;
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/done$/)) && method === 'POST') return send(res, await jira.markDone(match[1], match[2], (await body(req)).build));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') {
+      const { title, request, note, auto_plan } = await body(req);
+      if (title !== undefined) required(title, 'a title');
+      if (request !== undefined) string(request, 'ticket text');
+      if (note !== undefined) string(note, 'note');
+      return send(res, { task: await jira.importTicket(match[1], match[2], auto_plan === true, false, { title, request, note }) }, 201);
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/features\/review$/)) && method === 'GET') {
       const project = await store.getProject(match[1]);
       return send(res, { review: await featureReview(store, project, url.searchParams.get('branch') ?? ''),

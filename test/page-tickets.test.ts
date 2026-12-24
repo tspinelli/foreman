@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { orderedBacklog, queueTabs, selectionBar } from '../src/ui/page-tickets.js';
+import { orderedBacklog, queueTabs, selectionBar, tickets } from '../src/ui/page-tickets.js';
 import { backlogHtml } from '../src/ui/backlog-rows.js';
 import { jiraDoneHint } from '../src/ui/view-helpers.js';
 
@@ -49,4 +49,81 @@ test('the work tabs and shared selection bar show counts, modes and destinations
   assert.match(rows, /draggable="true"/);
   assert.match(rows, /data-batch-pick="large"[^>]*checked/);
   assert.match(rows, /data-backlog-move="1"/, 'filtered rows retain their full backlog positions');
+});
+
+test('Work on this only reads the Jira ticket and opens an editable request', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
+    calls.push((options?.method || 'GET') + ' ' + url);
+    return Response.json({ title: 'Scrolling', request: 'Steps\n\n## Comments\n\nSam: Fix it' });
+  });
+  let click!: () => Promise<void>, html = '';
+  const rows = { querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-import]' ? [{ dataset: { import: 'HELP-57' } }] : [] };
+  const page: any = { ...tickets, p: 'demo', apiPath: '/api/projects/demo', tab: 'jira', query: '', picked: new Set(),
+    tickets: [{ key: 'HELP-57', title: 'Scrolling' }], data: { project: { jira: { project: 'HELP' } } },
+    importDrafts: {}, ticketData: { 'HELP-57': { title: 'Old', request: 'Old' } }, saveImports() {}, paint() { this.paintTickets(); },
+    ui: { view: { querySelector: () => rows }, jiraKeys: () => ['HELP'], bind: (_: unknown, type: string, fn: typeof click) => { click = fn; },
+      patch: (_: unknown, markup: string) => { html = markup; } } };
+  page.ui.current = page;
+  page.paintTickets();
+  await click();
+  assert.deepEqual(calls, ['GET /api/projects/demo/jira/tickets/HELP-57']);
+  assert.match(html, /value="Scrolling"[\s\S]*Sam: Fix it[\s\S]*Your note[\s\S]*Start work[\s\S]*Cancel/);
+});
+
+test('Jira draft survives repaint and refresh, guards reload and remains recoverable until Cancel', t => {
+  const key = 'HELP-57', cancel: any = {};
+  const form: any = { dataset: { jiraEdit: key }, querySelector: () => cancel };
+  const rows = { querySelector: () => null, querySelectorAll: (s: string) => s === '[data-jira-edit]' ? [form] : [] };
+  let html = '', saved = '';
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { setItem(_: string, value: string) { saved = value; } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'sessionStorage', original); else Reflect.deleteProperty(globalThis, 'sessionStorage'); });
+  const page: any = { ...tickets, tickets: [{ key }], query: '', picked: new Set(), backlog: [], data: { project: { jira: { project: 'HELP' } } },
+    importDrafts: { [key]: { title: 'Title', request: 'Text', note: '' } },
+    ui: { view: { querySelector: () => rows }, jiraKeys: () => ['HELP'], patch: (_: unknown, markup: string) => { html = markup; } } };
+  page.ui.current = page;
+  page.paintTickets();
+  form.oninput({ target: { name: 'note', value: 'My instructions' } });
+  const stale = { ...page, importDrafts: {} };
+  stale.saveImports();
+  page.importDrafts = JSON.parse(saved);
+  page.paintTickets();
+  assert.match(html, /My instructions/);
+  assert.doesNotMatch(html, /data-pick=/);
+  assert.ok(page.hasDraft());
+  page.tickets[0].task_id = 'demo-0001';
+  page.paintTickets();
+  assert.match(html, /My instructions[\s\S]*already has a task/);
+  page.tickets = [];
+  page.paintTickets();
+  assert.match(html, /My instructions[\s\S]*missing from the list/);
+  cancel.onclick();
+  assert.equal(page.hasDraft(), false);
+  assert.equal(saved, '{}');
+  assert.doesNotMatch(html, /data-jira-edit/);
+});
+
+test('Picking several Jira checkboxes starts the selection without opening an editor', async t => {
+  const keys = ['HELP-1', 'HELP-2'];
+  const picks: any[] = keys.map(pick => ({ dataset: { pick }, checked: true, hasAttribute: () => false }));
+  const rows = { querySelector: () => null, querySelectorAll: (s: string) => s === '[data-pick]' ? picks : [] };
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    calls.push([url, JSON.parse(String(options.body)).jira]);
+    return Response.json({ tasks: [{}, {}] });
+  });
+  const page: any = { ...tickets, apiPath: '/api/projects/demo', tickets: keys.map(key => ({ key })), query: '',
+    picked: new Set(), batchPicks: new Set(), data: { project: { jira: { project: 'HELP' } } },
+    importDrafts: {}, paintBar() {}, paint() { this.paintTickets(); }, refresh() {},
+    ui: { view: { querySelector: () => rows }, jiraKeys: () => ['HELP'], patch: (_: unknown, html: string) => assert.doesNotMatch(html, /data-jira-edit/) } };
+  page.ui.current = page;
+  page.paintTickets();
+  for (const pick of picks) pick.onchange();
+  await page.startSelection({ jira: [...page.picked] });
+  assert.deepEqual(calls, [['/api/projects/demo/start-selection', keys]]);
+  page.importDrafts[keys[0]] = { edited: true };
+  await page.startSelection({ jira: keys });
+  assert.equal(calls.length, 1);
+  assert.match(page.actionError, /cancel its draft/);
 });

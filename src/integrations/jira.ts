@@ -188,16 +188,27 @@ export class Jira {
     }
     return { key, status: cached.status, done_status: flow.done_status ?? '', url: credentials.site + '/browse/' + encodeURIComponent(key), ...await this.#doneFacts(credentials, project, task, key) };
   }
+  async #ticketText(credentials: Credentials, key: string) {
+    const path = '/rest/api/3/issue/' + encodeURIComponent(key);
+    const issue = await this.#request(credentials, path);
+    const comments: any[] = []; let start = 0;
+    while (true) {
+      const page = await this.#request(credentials, path + `/comment?expand=properties&maxResults=100&startAt=${start}`);
+      const items = page.comments ?? []; comments.push(...items); start += items.length;
+      if (!items.length || start >= (page.total ?? start)) break;
+    }
+    const visible = comments.filter(c => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
+    const request = [adfMarkdown(issue.fields.description), visible.length ? '## Comments\n\n' + visible.map(c => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`).join('\n\n') : ''].filter(Boolean).join('\n\n');
+    return { issue, visible, request };
+  }
   /** Read one ticket for viewing inside Foreman: description, customer-visible comments, image list. */
   async ticket(projectId: string, key: string) {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     const { credentials, project } = await this.#context(projectId);
     if (!flowFor(project, key)) throw new ForemanError('Choose a ticket from this project.');
-    const path = '/rest/api/3/issue/' + encodeURIComponent(key.toUpperCase());
-    const issue = await this.#request(credentials, path);
-    const page = await this.#request(credentials, path + '/comment?expand=properties&maxResults=50');
-    const visible = (page.comments ?? []).filter((c: any) => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
+    const { issue, visible, request } = await this.#ticketText(credentials, key.toUpperCase());
     return {
+      request,
       key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '',
       reporter: issue.fields.reporter?.displayName ?? '', created: issue.fields.created, url: `${credentials.site}/browse/${issue.key}`,
       body: adfMarkdown(issue.fields.description),
@@ -215,24 +226,22 @@ export class Jira {
     if (!type.startsWith('image/')) throw new ForemanError('That attachment is not an image.', 400);
     return { bytes: await limitedBytes(response, 15 * 1024 * 1024), type };
   }
-  async importTicket(projectId: string, key: string, autoPlan = false, backlog = false): Promise<Task> {
+  async importTicket(projectId: string, key: string, autoPlan = false, backlog = false, edits: { title?: string; request?: string; note?: string } = {}): Promise<Task> {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     key = key.toUpperCase();
     return withLock(`${this.store.root}/jira-import/${projectId}/${key}`, async () => {
       const { credentials, project } = await this.#context(projectId);
       if (!flowFor(project, key)) throw new ForemanError('Choose a ticket from this project.');
-      const existing = (await this.store.listTasks(projectId)).find(task => task.jira_key === key); if (existing) return existing;
-      const path = '/rest/api/3/issue/' + encodeURIComponent(key);
-      const issue = await this.#request(credentials, path);
-      const comments: any[] = []; let start = 0;
-      while (true) {
-        const page = await this.#request(credentials, path + `/comment?expand=properties&maxResults=100&startAt=${start}`);
-        const items = page.comments ?? []; comments.push(...items); start += items.length;
-        if (!items.length || start >= (page.total ?? start)) break;
+      const existing = (await this.store.listTasks(projectId)).find(task => task.jira_key === key);
+      if (existing) {
+        if (edits.title !== undefined || edits.request !== undefined || edits.note !== undefined) {
+          throw new ForemanError('This ticket already has a task. Your draft was not applied. Refresh Jira to see the task.', 409);
+        }
+        return existing;
       }
-      const visible = comments.filter(c => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
-      const request = [adfMarkdown(issue.fields.description), visible.length ? '## Comments\n\n' + visible.map(c => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`).join('\n\n') : ''].filter(Boolean).join('\n\n');
-      const task = await this.store.createTask(projectId, { title: issue.fields.summary, request, source: 'jira', jira_key: key, backlog }, autoPlan ? task => ({ ...task, auto_plan: true }) : undefined);
+      const { issue, request } = await this.#ticketText(credentials, key);
+      const attachments: { name: string; base64: string }[] = [];
+      let failed = 0;
       for (const image of (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10)) {
         try {
           if (image.size > 15 * 1024 * 1024) throw new Error();
@@ -241,9 +250,13 @@ export class Jira {
           const response = await this.#fetch(url.href, { headers: { Authorization: 'Basic ' + Buffer.from(`${credentials.email}:${credentials.token}`).toString('base64') }, signal: AbortSignal.timeout(30000) });
           const bytes = await limitedBytes(response, 15 * 1024 * 1024);
           const name = `${image.id}-${basename(image.filename).replace(/[^a-zA-Z0-9._-]/g, '_')}`.slice(0, 180);
-          await this.store.writeAttachment(task.id, { name, base64: bytes.toString('base64') }, 15 * 1024 * 1024);
-        } catch { await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-attachment', text: 'Could not import a Jira image; it was unavailable or larger than 15 MB.', data: {} }); }
+          attachments.push({ name, base64: bytes.toString('base64') });
+        } catch { failed++; }
       }
+      const task = await this.store.createTask(projectId, {
+        title: edits.title ?? issue.fields.summary, request: edits.request ?? request, attachments, source: 'jira', jira_key: key, backlog,
+      }, task => ({ ...task, owner_notes: edits.note ?? '', ...(autoPlan ? { auto_plan: true } : {}) }));
+      for (let i = 0; i < failed; i++) await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-attachment', text: 'Could not import a Jira image; it was unavailable or larger than 15 MB.', data: {} });
       return this.store.getTask(task.id);
     });
   }

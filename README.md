@@ -139,7 +139,7 @@ To upload to **Play internal testing**, enable Play App Signing, upload the firs
 
 ### Jira
 
-In **Project settings → Jira and Telegram**, connect your Jira Cloud site, email and API token, or reuse another project's connection. Choose the Jira project and set its start status, done status and final assignee as needed. Open **Backlog and Jira** to browse tickets and import one. Repeated imports reuse the existing task. Foreman imports explicitly public comments.
+In **Project settings → Jira and Telegram**, connect your Jira Cloud site, email and API token, or reuse another project's connection. Choose the Jira project and set its start status, done status and final assignee as needed. In **Backlog and Jira → From Jira**, choose **Work on this** to edit the title and ticket text and add an optional note before **Start work** creates the task. Your note takes priority over the ticket. Edits and notes stay in Foreman. Picking several tickets skips the editor. Repeated imports without edits reuse the existing task. If another tab starts the ticket, Foreman keeps your draft so you can copy your edits before cancelling. Foreman imports explicitly public comments.
 
 - On first start, Foreman attempts the configured start transition if Jira offers it.
 - On a successful base **Cut**, for each included, eligible linked task, Foreman moves the issue to the configured done status, sets the configured assignee, and adds the internal comment `Resolved in build <build>.` when it has a build number. It only applies the status and assignment you configured for that Jira project.

@@ -1757,7 +1757,7 @@ function reloadWhenSafe() {
     if (field.isContentEditable) return editedFields.has(field);
     return field.value !== field.defaultValue || (field.value && editedFields.has(field));
   });
-  const unsent = diffModule?.hasComments() || current.files?.length || current.readingFiles || openChats.some(chat => chat.hasDraft());
+  const unsent = current.hasDraft?.() || diffModule?.hasComments() || current.files?.length || current.readingFiles || openChats.some(chat => chat.hasDraft());
   if (unsent || activeRequests || store.pending.size || store.drafts.size || store.answers.size || edited || document.querySelector("dialog[open], [role=dialog]:not([hidden])")) {
     reloadTimer = setTimeout(reloadWhenSafe, 500);
     return;

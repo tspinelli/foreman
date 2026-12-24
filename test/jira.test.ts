@@ -375,3 +375,40 @@ test('task status returns the configured destination and caches the live Jira st
   }
   assert.equal(reads, 1);
 });
+
+test('Jira import saves edits and the owner note before planning and sends only the start move to Jira', async t => {
+  const writes: unknown[] = [];
+  let visibleAtDownload = -1;
+  let jira!: Jira;
+  const { store, json } = await fixture(t, store => {
+    jira = new Jira(store, { fetch: async (url, options) => {
+      if ((options?.method ?? 'GET') !== 'GET') writes.push([String(url), options?.body]);
+      if (String(url).endsWith('/transitions')) return Response.json({ transitions: [{ id: '11', to: { name: 'Working' } }] });
+      if (url.endsWith('/image')) {
+        visibleAtDownload = (await store.listTasks()).length;
+        return new Response('png');
+      }
+      return Response.json({ key: 'HELP-57', fields: { summary: 'Original', description: doc('Ticket'),
+        attachment: [{ id: '2', filename: 'screen.png', mimeType: 'image/png', content: 'https://jira.example/image' }] } });
+    } });
+    return { jira };
+  }, { inMemory: true });
+  jira.start();
+  await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP', start_status: 'Working' } });
+  await jira.connect('ibird-react', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-private' });
+  const path = '/api/projects/ibird-react/jira/tickets/HELP-57/import';
+  const edits = { title: 'Local title', request: 'Local text', note: 'Owner instruction' };
+  const { data, status } = await json(path, 'POST', edits);
+  assert.equal(status, 201);
+  const task = await store.getTask(data.task.id);
+  assert.deepEqual([task.state, task.title, task.request, task.owner_notes], ['inbox', edits.title, edits.request, edits.note]);
+  assert.equal(visibleAtDownload, 0);
+  assert.equal((await store.readAttachment(task.id, '2-screen.png')).toString(), 'png');
+  assert.equal((await json(path, 'POST', { ...edits, note: 'Other tab' })).status, 409);
+  assert.equal((await store.getTask(task.id)).owner_notes, edits.note);
+  assert.deepEqual(writes, []);
+  for (const action of ['start-planning', 'plan-ready', 'approve', 'start'] as const) await store.transition(task.id, action);
+  await jira.idle();
+  assert.deepEqual(writes, [['https://jira.example/rest/api/3/issue/HELP-57/transitions', JSON.stringify({ transition: { id: '11' } })]]);
+  for (const invalid of [{ title: ' ' }, { request: 1 }, { note: null }]) assert.equal((await json(path, 'POST', invalid)).status, 400);
+});

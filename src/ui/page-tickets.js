@@ -95,14 +95,37 @@ function ticketView(project, d) {
 }
 
 
+function importPanel(key, draft, busy, blocked, conflict = "") {
+  const disabled = busy ? "disabled" : "";
+  const id = `jira-${esc(key)}`;
+  return `<form class="form" data-jira-edit="${esc(key)}">
+    <p class="hint">Edits change what Foreman builds, not the ticket in Jira.</p>
+    <div><label for="${id}-title">Title</label>
+      <input id="${id}-title" name="title" required value="${esc(draft.title)}" ${disabled}></div>
+    <div><label for="${id}-request">Ticket text</label>
+      <textarea id="${id}-request" name="request" rows="12" ${disabled}>${esc(draft.request)}</textarea></div>
+    <div><label for="${id}-note">Your note</label>
+      <textarea id="${id}-note" name="note" rows="3" aria-describedby="${id}-hint" ${disabled}>${esc(draft.note)}</textarea>
+      <p id="${id}-hint">Anything Foreman should know or do differently. This wins over the ticket.</p></div>
+    ${conflict ? `<p class="hint" role="alert">${esc(conflict)} Copy your edits before choosing Cancel to discard this draft.</p>` : draft.error ? `<p class="hint" role="alert">${esc(draft.error)} Try Start work again.</p>` : ""}
+    <div class="actions"><button class="primary" type="submit" ${blocked || conflict ? "disabled" : ""}>${busy ? "Starting…" : "Start work"}</button>
+      <button class="quiet" type="button" data-cancel-import ${disabled}>Cancel</button></div>
+  </form>`;
+}
+
 export const tickets = {
+    hasDraft() { return Object.values(this.importDrafts || {}).some(draft => draft.edited); },
+    saveImports() {
+      if (this.ui.current !== this) return;
+      try { sessionStorage.setItem(this.importKey, JSON.stringify(this.importDrafts)); } catch {}
+    },
     async loadTickets(refresh) {
       this.loadingTickets = true;
       this.paint();
       try { this.tickets = (await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets${refresh ? "?refresh=1" : ""}`)).tickets; this.ticketError = null; }
       catch (e) { this.ticketError = e.message; }
       finally { this.loadingTickets = false; }
-      this.paint();
+      if (this.ui.current === this) this.paint();
     },
     paintTickets(immediate = false) {
       const el = this.ui.view.querySelector("#queue-rows"); if (!el || !this.data?.project?.jira?.project) return;
@@ -123,8 +146,9 @@ export const tickets = {
           } else waiting.push(k);
         }
         const row = k => {
+          const draft = this.importDrafts[k.key];
           const backlogItem = k.task_id && this.backlog.some(task => task.id === k.task_id) && !this.reserved.has(k.task_id);
-          const pick = backlogItem ? k.task_id : k.task_id ? "" : k.key;
+          const pick = draft || this.importing === k.key ? "" : backlogItem ? k.task_id : k.task_id ? "" : k.key;
           const picks = backlogItem ? this.batchPicks : this.picked;
           const hint = k.task_state === "done" && k.task_waiting !== undefined && jiraDoneHint({
             key: k.key, status: k.status, done_status: k.done_status,
@@ -138,17 +162,24 @@ export const tickets = {
             ${this.openTicket === k.key ? `<div class="tk-view">${ticketView(this.p, this.ticketData[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}
           </details>
         </div>
-        <div class="actions queue-row-actions">${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button class="quiet" data-import="${esc(k.key)}" ${this.importing === k.key || this.busy ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
+        <div class="actions queue-row-actions">${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : draft ? "" : `<button class="quiet" data-import="${esc(k.key)}" ${this.importing || this.busy ? "disabled" : ""}>${this.importing === k.key ? "Loading…" : "Work on this"}</button>`}
         <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a>
         ${hint?.update ? `<button type="button" class="quiet" data-jira-update="${esc(k.task_id)}" aria-label="Update Jira for ${esc(k.key)}" ${this.updatingJira ? "disabled" : ""}>${this.updatingJira === k.task_id ? "Updating Jira…" : "Update Jira"}</button>` : ""}</div>
         <div class="sub queue-meta hint"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.reporter || "Reporter unknown")}</span><span>${esc(jiraAge(k))}</span>
           <span>${esc(k.priority || "No priority")}</span><span>Size not estimated</span>
           <span>${esc(k.task_state === "done" ? "Finished in Foreman" : k.status)}</span></div>
         ${hint ? `<p class="sub hint">${esc(hint.text)}</p>` : ""}
+        ${draft ? importPanel(k.key, draft, this.importing === k.key, this.importing || this.busy, k.task_id ? "This ticket already has a task. Your draft was not applied." : "") : ""}
         </li>`;
         };
         body = (waiting.length ? `<ul class="rows jira-rows">${waiting.map(row).join("")}</ul>` : `<p class="empty">${this.query ? "No Jira tickets match. Try another search." : "Nothing waiting for development."}</p>`) +
-          [...finished].map(([status, tickets]) => `<details class="adv" data-tgroup="${esc(status)}" data-loading ${this.openGroups.has(status) || tickets.some((k) => k.key === this.openTicket) ? "open" : ""}><summary>${esc(status)} (${tickets.length})</summary><ul class="rows jira-rows">${tickets.map(row).join("")}</ul></details>`).join("");
+          [...finished].map(([status, tickets]) => `<details class="adv" data-tgroup="${esc(status)}" data-loading ${this.openGroups.has(status) || tickets.some((k) => k.key === this.openTicket || this.importDrafts[k.key]) ? "open" : ""}><summary>${esc(status)} (${tickets.length})</summary><ul class="rows jira-rows">${tickets.map(row).join("")}</ul></details>`).join("");
+      }
+      for (const [id, draft] of Object.entries(this.importDrafts)) {
+        if (this.ticketError || (this.tickets && !this.tickets.some(ticket => ticket.key === id))) {
+          body += `<section class="card" data-key="${esc(id)}"><h3>Draft for ${esc(id)}</h3>
+            ${importPanel(id, draft, this.importing === id, true, "This ticket is missing from the list. Refresh Jira to check again.")}</section>`;
+        }
       }
       const { bind, patch } = this.ui;
       patch(el, `<section class="stack"><div class="sec-head"><span class="hint">${esc(key)}</span><button type="button" class="quiet push-end" id="jira-refresh" ${this.loadingTickets ? "disabled" : ""}>Refresh Jira</button></div>
@@ -206,10 +237,59 @@ export const tickets = {
         catch (e) { this.marking = null; this.markError = e.message; if (this.ui.current === this && this.tab === "jira") this.paintTickets(); }
       }));
       el.querySelectorAll("[data-import]").forEach((b) => bind(b, "click", async () => {
-        this.importing = b.dataset.import; if (this.ui.current === this && this.tab === "jira") this.paintTickets();
-        try { const { task } = await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(b.dataset.import)}/import`, { method: "POST" }); this.importing = null; if (this.ui.current === this) this.ui.go(`/t/${task.id}`); }
-        catch (e) { this.importing = null; this.actionError = e.message + " Try Work on this again."; this.paint(); }
+        const key = b.dataset.import;
+        if (this.busy || this.importing || this.importDrafts[key]) return;
+        this.picked.delete(key);
+        this.actionError = "";
+        this.importing = key;
+        this.paintTickets(true);
+        try {
+          const ticket = await api(`${this.apiPath}/jira/tickets/${encodeURIComponent(key)}`);
+          if (this.ui.current !== this) return;
+          this.ticketData[key] = ticket;
+          const { title, request } = ticket;
+          this.importDrafts[key] = { title, request, note: "" };
+          this.saveImports();
+        } catch (e) { this.actionError = e.message + " Try Work on this again."; }
+        this.importing = null;
+        if (this.ui.current === this) this.paint();
       }));
+      el.querySelectorAll("[data-jira-edit]").forEach(form => {
+        const key = form.dataset.jiraEdit, draft = this.importDrafts[key];
+        if (!draft) return;
+        form.oninput = event => {
+          draft.edited = true;
+          draft[event.target.name] = event.target.value;
+          this.saveImports();
+        };
+        form.querySelector("[data-cancel-import]").onclick = () => {
+          delete this.importDrafts[key];
+          this.saveImports();
+          this.paintTickets(true);
+        };
+        form.onsubmit = async event => {
+          event.preventDefault();
+          if (this.importing || this.busy || this.ticketError || !this.tickets?.some(t => t.key === key && !t.task_id)) return;
+          const { title, request, note } = draft;
+          // Enter can leave Title focused, so the repaint may skip its disabled attribute.
+          for (const field of form.elements) field.disabled = true;
+          this.importing = key;
+          this.paintTickets(true);
+          try {
+            const { task } = await api(`${this.apiPath}/jira/tickets/${encodeURIComponent(key)}/import`, { method: "POST", action: { managed: true }, body: { title, request, note } });
+            if (this.ui.current !== this) return;
+            delete this.importDrafts[key];
+            this.saveImports();
+            if (this.ui.current === this) this.ui.go(`/t/${task.id}`);
+          } catch (e) {
+            draft.error = e.message;
+            if (e.status === 409 && this.ui.current === this) await this.loadTickets(true);
+          } finally {
+            this.importing = null;
+            if (this.ui.current === this) this.paint();
+          }
+        };
+      });
     },
     async load({ p }) {
       this.ui = await import("./app.js");
@@ -227,7 +307,10 @@ export const tickets = {
       this.openGroups = new Set();
       this.picked = new Set();
       this.batchPicks = new Set();
-      this.tab = "backlog";
+      this.importKey = `jira-import:${p}`;
+      this.importDrafts = {};
+      try { this.importDrafts = JSON.parse(sessionStorage.getItem(this.importKey) || "{}"); } catch {}
+      this.tab = Object.keys(this.importDrafts).length ? "jira" : "backlog";
       this.query = this.newFeature = "";
       this.mode = "ordered";
       this.destination = "base";
@@ -280,7 +363,7 @@ export const tickets = {
       this.reserved = new Set((this.data?.tasks || []).filter(t => t.kind === "batch" && !["done", "cancelled"].includes(t.state)).flatMap(t => t.batch.items));
       const available = new Set(this.backlog.filter(t => !this.reserved.has(t.id)).map(t => t.id));
       for (const id of this.batchPicks) if (!available.has(id)) this.batchPicks.delete(id);
-      for (const ticket of this.tickets || []) if (ticket.task_id) this.picked.delete(ticket.key);
+      for (const ticket of this.tickets || []) if (ticket.task_id || this.importDrafts[ticket.key]) this.picked.delete(ticket.key);
       patch(view.querySelector("#queue-tabs"), queueTabs(this.tab, this.backlog.length,
         this.data?.project.jira?.project && !this.ticketError ? this.tickets?.length : 0));
       view.querySelectorAll("[data-queue-tab]").forEach(button => button.onclick = () => {
@@ -363,6 +446,11 @@ export const tickets = {
     },
     async startSelection(body) {
       if (this.busy) return;
+      if (body.jira?.some(key => this.importDrafts[key] || this.importing === key)) {
+        this.actionError = "Start the edited ticket separately or cancel its draft before picking it.";
+        this.paintBar();
+        return;
+      }
       this.busy = true;
       this.actionError = this.notice = "";
       this.paint();
