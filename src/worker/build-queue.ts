@@ -25,12 +25,12 @@ export interface BuildOptions {
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
 }
-export type BuildRelease = (() => Promise<void>) & { token: string; ownerTryOverlap?: boolean };
+export type BuildRelease = (() => Promise<void>) & { token: string; ownerTryOverlap?: boolean; keepFolderOnly?: () => Promise<void> };
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string; rank?: SchedulerJob['rank'];
-  heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean;
+  heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean; serving?: boolean;
   checkId?: string; checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
 }
@@ -293,7 +293,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         recover(state, dead);
         state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
         const now = Date.now();
-        if (!state.holders.length && !state.pending.some(other => !other.parked && byArrival(other, job) < 0)) {
+        if (!state.holders.some(other => !other.serving) && !state.pending.some(other => !other.parked && byArrival(other, job) < 0)) {
           laneIdleSince ??= now;
         } else laneIdleSince = undefined;
         const adopted = job.build_pid && state.holders.find(other => other.build_pid === job.build_pid && dead.matches(other));
@@ -302,8 +302,8 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           adopted.owner_identity = job.owner_identity;
           adopted.started ??= Date.now();
           adopted.checkProject ??= job.checkProject;
-          adopted.heavy ??= job.heavy;
-          markOwnerTryOverlap(state);
+          if (!adopted.serving) adopted.heavy ??= job.heavy;
+          if (!adopted.serving) markOwnerTryOverlap(state);
           state.pending = state.pending.filter(other => other.token !== job.token);
           return { granted: adopted };
         }
@@ -457,12 +457,32 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   const ready = admission.then(release => {
     scheduled.watch(() => slotUsage(needs.store, release.token));
     observe('start', 'The scheduler started the job.');
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      scheduled.finish();
+      observe('finish', 'The job finished.');
+    };
     const done: BuildRelease = Object.assign(async () => {
       await release();
       done.ownerTryOverlap = release.ownerTryOverlap;
-      scheduled.finish();
-      observe('finish', 'The job finished.');
-    }, { token: release.token });
+      finish();
+    }, { token: release.token, keepFolderOnly: async () => {
+      const holder = active.get(release.token);
+      if (!holder || holder.releasing) return;
+      // Keep the PID and folder reservation until the serving command stops.
+      await update(base, state => {
+        const running = state.holders.find(other => other.token === release.token);
+        if (!running) return;
+        delete running.heavy;
+        running.serving = true;
+        running.label = 'the running test copy for ' + id;
+        holder.job = running;
+      });
+      finish();
+    } });
+    if (active.get(release.token)?.job.serving) finish();
     return done;
   }, error => { scheduled.finish(); observe('withdraw', 'The wait ended.'); throw error; });
   return { waiting, ready };
@@ -511,7 +531,11 @@ export function buildBlockerKind(opts: Pick<BuildOptions, 'kind' | 'project'>, h
 
 export function heavyLane() {
   const { holders, pending } = snapshot(root());
-  return { running: holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid))).map(label),
+  return { running: holders.filter(job => !job.serving && (live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid)))).map(label),
     waiting: pending.filter(job => !job.parked && live(job.owner)).sort(byArrival).map(label) };
 }
-export function buildSlotBusy() { const lane = heavyLane(); return Boolean(lane.running.length || lane.waiting.length); }
+export function buildSlotBusy() {
+  const { holders, pending } = snapshot(root());
+  return holders.some(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid)))
+    || pending.some(job => !job.parked && live(job.owner));
+}

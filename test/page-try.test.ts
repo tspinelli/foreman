@@ -36,6 +36,19 @@ test('the web Try it card shows startup, the wait reason and the test copy link'
   assert.match(failed, /href="\/p\/site\/settings\?section=release">Open Project settings to use this command/);
 });
 
+test('a full simulator run shows Running and counts elapsed time from opening', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-23T23:00:12Z') });
+  const opening = '2026-12-23T23:00:00.000Z';
+  const task = { id: 'birds-1', state: 'ready', trying: {
+    target: 'iPad', mode: 'full', running: true, step: 'Running', since: '2026-12-23T22:55:00.000Z', running_since: opening,
+  } };
+  const html = tryHtml(task, { try: [{ name: 'iPad' }] }, { esc: String, webLinks, folderPath: String, pending: false });
+  const row = html.split('<li data-key="target-iPad">')[1].split('</li>')[0];
+  assert.match(row, />Running<\/span>/);
+  assert.ok(row.includes(`data-elapsed="${opening}">0:12</span> elapsed`));
+  assert.doesNotMatch(row, /Building|5:12/);
+});
+
 test('a device run shows its step, elapsed time, device states and bounded live log', () => {
   const task = { id: 'devices-1', state: 'ready', trying: { running: true, step: 'Installing on Phone', commit: '123456789',
     since: new Date().toISOString(), devices: [{ name: 'Phone', status: 'installing' }, { name: 'Tablet', status: 'waiting' }],

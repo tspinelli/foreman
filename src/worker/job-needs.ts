@@ -116,6 +116,12 @@ export function runningProcesses(store: Job['store']) {
   return [...active.get(store)?.values() ?? []].map(({ usage, processGroup, ...job }) => ({ ...job, ...usage() }));
 }
 
+export function markSimulatorServing(store: Job['store'], pid: number | undefined, task: string) {
+  if (pid === undefined) return;
+  const job = active.get(store)?.get(pid);
+  if (job) Object.assign(job, { kind: 'try', task, label: 'Try it for ' + task });
+}
+
 export const jobScope = new AsyncLocalStorage<Job>();
 
 export function trackJob(child: ChildProcess, job = jobScope.getStore()) {

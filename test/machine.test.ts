@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './context-fixture.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, setHeavyLaneStallMs, slotUsage } from '../src/worker/build-queue.ts';
-import { processUsage, trackJob } from '../src/worker/job-needs.ts';
+import { processUsage, runningProcesses, trackJob } from '../src/worker/job-needs.ts';
 import { runCheck, shell } from '../src/worker/check-runner.ts';
 import { checkpointTestsTime } from '../src/worker/task-budget.ts';
+import { buildDirectory } from '../src/worker/preparation.ts';
+import { TryManager } from '../src/worker/try.ts';
 import type { Context } from '../src/worker/index.ts';
 import { MachineStillBusy, observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
@@ -123,6 +126,83 @@ test('a task check names the running test copy holding its build folder', async 
     await release();
     await (await check.ready)();
   }
+});
+
+test('a full simulator Try it frees the heavy slot at the first iOS bundle but holds the shared folder until Stop', { timeout: 20000 }, async t => {
+  const { store, root, git } = await fixture(t);
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: join(root, 'worktrees') } });
+  liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+  const manager = new TryManager(store);
+  t.after(() => manager.close());
+  const project = {
+    ...await store.getProject('trial'), xcode_cache: false,
+    try: [
+      { name: 'iPad', full: "/bin/sh -c 'echo compile failed; exit 1'" },
+      { name: 'iPad Simulator', full: `/bin/sh -c 'printf "iOS Bundled 42ms index.js (10 modules)\\n"; exec sleep 60'` },
+      { name: 'iPhone', full: `/bin/sh -c 'echo Opening the app on iPhone; printf "iOS Bundled 42ms index.js (10 modules)\\n"; exec sleep 60'` },
+    ],
+  };
+  await store.writeProject(project);
+  const task = await store.createTask(project.id, { title: 'Full simulator build', request: '' });
+  const tree = join(root, 'task');
+  const base = git('rev-parse', 'HEAD');
+  git('worktree', 'add', '--detach', tree, base);
+  await store.updateTask(task.id, current => ({ ...current, state: 'ready', worktree: tree, base }));
+
+  const signal = AbortSignal.timeout(15000);
+  const shadow = { store, project: project.id, kind: 'test' as const };
+  const landing = () => acquireBuildSlot('landing', signal, undefined, { shadow, landingTests: true, kind: 'landing-check' });
+  const currentRun = async () => (await store.getTask(task.id)).trying!;
+  const waitFor = async (predicate: (run: Awaited<ReturnType<typeof currentRun>>) => boolean) => {
+    let run = await currentRun();
+    while (!predicate(run)) { await delay(25, undefined, { signal }); run = await currentRun(); }
+    return run;
+  };
+
+  await t.test('a failed build releases its slot and a bundle without a simulator launch keeps it', async () => {
+    await manager.start(task.id, { target: 'iPad', mode: 'full' });
+    const failed = await waitFor(run => !run.running);
+    assert.equal(failed.exit, 1);
+    assert.match(failed.output, /compile failed/);
+    assert.equal(failed.running_since, undefined);
+    await (await landing())();
+
+    await manager.start(task.id, { target: 'iPad Simulator', mode: 'full' });
+    try {
+      const unopened = await waitFor(run => run.output.includes('iOS Bundled') || !run.running);
+      assert.equal(unopened.running, true);
+      assert.equal(unopened.step, 'Building');
+      assert.equal(unopened.running_since, undefined);
+      assert.ok(heavyLane().running.includes('a build for ' + task.id));
+    } finally {
+      await manager.stop(task.id);
+    }
+    await (await landing())();
+  });
+
+  await manager.start(task.id, { target: 'iPhone', mode: 'full' });
+  const serving = await waitFor(run => run.step === 'Running' || !run.running);
+  assert.equal(serving.step, 'Running', serving.output);
+  assert.ok(serving.running_since);
+  assert.ok(Date.parse(serving.running_since) > Date.parse(serving.since));
+  await (await landing())();
+  assert.equal((await currentRun()).running, true);
+  assert.equal(manager.alive, true);
+  assert.ok(!heavyLane().running.includes('a build for ' + task.id));
+  assert.ok(runningProcesses(store).some(job => job.kind === 'try' && job.task === task.id));
+
+  const blocked = Promise.withResolvers<string>();
+  const second = queueBuild('second-build', signal, undefined, {
+    shadow: { ...shadow, kind: 'build' }, resource: await buildDirectory(store, project), onWait: blocked.resolve,
+  });
+  const admission = second.ready.then(release => { t.after(release); return 'Started'; });
+  try {
+    assert.equal(await Promise.race([blocked.promise, admission]), `Waiting for the test copy for ${task.id} to stop.`);
+  } finally {
+    await manager.stop(task.id);
+  }
+  await (await second.ready)();
 });
 
 test('landing checks wait for Tests gates and each other across boards', async t => {

@@ -21,7 +21,7 @@ import { shareFiles } from '../core/shared.ts';
 import { workdir, git, featureHead, ensureWorktree } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
-import { jobScope, trackJob, tryJob } from './job-needs.ts';
+import { jobScope, markSimulatorServing, trackJob, tryJob } from './job-needs.ts';
 import { commandCleanup, recoverCleanup } from './process-cleanup.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
@@ -116,6 +116,7 @@ export class TryManager {
             shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, heavy: 'the device build for ' + task.id, resource: await buildDirectory(this.store, project),
           }).ready;
           await markBuildPid(value.pid!, value.identity, ctx.release);
+          if (value.running_since) await ctx.release.keepFolderOnly?.();
         } else ctx.untrack = await admitLight('try', 'Try it for ' + task.id, ctx.controller.signal, undefined, undefined, tryJob(this.store, task.project, value, true), true, true);
         this.#commands.set(task.id, ctx);
         if (ctx.value.verification === 'waiting') ctx.value.verification = 'failed';
@@ -559,6 +560,31 @@ export class TryManager {
       const progress = ctx.value.devices && deviceProgress(ctx.value.devices, step => { ctx.value.step = step; });
       const counter = (ctx.value.devices || android) && buildIssueCounter(Boolean(android));
       let phoneLine = '';
+      let opening: Promise<void> | undefined;
+      let simulatorOpening = false;
+      const watchSimulator = () => {
+        let pending = '';
+        return (chunk: string) => {
+          if (!simulatorBuild || android || opening || signal.aborted) return;
+          const lines = (pending + chunk).split(/[\r\n]/);
+          pending = lines.pop()!.slice(-8192);
+          // Metro can bundle before an app opens, so only accept a bundle after the simulator launch.
+          if (!lines.some(line => {
+            if (/^(?:› )?Opening .+ on (?:iPad|iPhone)\b/i.test(stripVTControlCharacters(line).trim())) simulatorOpening = true;
+            return bundleServed(line, simulatorOpening);
+          })) return;
+          const opened = new Date().toISOString();
+          opening = (async () => {
+            await ctx.release?.keepFolderOnly?.();
+            if (!ctx.value.running || signal.aborted) return;
+            markSimulatorServing(this.store, ctx.pid, ctx.id);
+            ctx.value.running_since = opened;
+            ctx.value.step = 'Running';
+            ctx.value.reason = 'The app is open in the simulator.';
+            await this.#save(ctx);
+          })().catch(error => { this.store.changes.emit('warning', String(error)); });
+        };
+      };
       const output = (chunk: string) => {
         if (android?.phones) {
           const lines = (phoneLine + chunk).split('\n');
@@ -586,7 +612,10 @@ export class TryManager {
         if (!ctx.timer && !ctx.stopping) ctx.timer = setTimeout(() => { ctx.timer = undefined; void this.#save(ctx).catch(() => {}); }, 1000);
       };
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-      child.stdout.on('data', output); child.stderr.on('data', output);
+      for (const stream of [child.stdout, child.stderr]) {
+        const watch = watchSimulator();
+        stream.on('data', chunk => { output(chunk); watch(chunk); });
+      }
       child.on('error', error => output(error.message));
       ctx.done = new Promise<void>(resolve => child.once('close', async code => {
         clearTimeout(ctx.timer); writer.end();
@@ -647,6 +676,7 @@ export class TryManager {
             await this.#event(ctx.id, `Try it installed the app on ${installedDevices.length} of ${ctx.value.devices.length} selected devices.`);
           } else if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(async () => {
+          await opening;
           await measured;
           await this.#finish(ctx);
         }).catch(() => {}).finally(resolve);

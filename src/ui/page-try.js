@@ -152,7 +152,7 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle,
   let [label, tone] = statusWords[info?.status] || ["Checking availability", "quiet"];
   if (failed) [label, tone] = [nativeMissing || active.verification === "failed" ? "Did not load" : "Failed", "bad"];
   else if (active?.confirmed_at) [label, tone] = ["Confirmed", "good"];
-  else if (active?.running) [label, tone] = [active.queued ? "Waiting to start" : address || active.mode === "fast" ? "Running" : "Building…", "quiet"];
+  else if (active?.running) [label, tone] = [active.queued ? "Waiting to start" : address || active.running_since || active.mode === "fast" ? "Running" : "Building…", "quiet"];
 
   const busy = run?.running && !active ? "disabled" : disabled;
   const button = (label, mode, preferred = false) => `<button class="${preferred && !busy ? startStyle() : "quiet"}" data-try-start="${esc(name)}" data-mode="${mode}" ${busy}>${label}</button>`;
@@ -170,7 +170,7 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle,
   let detail = info?.status === "ready" ? "Usually a few seconds." : speed?.last ? "Last full build took " + duration(speed.last.ms) + "." : "";
   if (speed?.next && speed.next.why !== "nothing built yet") detail += " Next full build: " + esc(speed.next.why) + ".";
   if (active?.running) detail = local.busy ? "" : address && !active.queued ? "Running at " + esc(address)
-    : [esc(active.step || active.reason || ""), elapsedSpan(active.since, esc)].filter(Boolean).join(" ");
+    : [esc(active.step || active.reason || ""), elapsedSpan(active.running_since || active.since, esc)].filter(Boolean).join(" ");
   else if (active && !local.busy) detail = esc(active.step || active.reason || (active.exit === 0 ? "Done" : "")) || detail;
   if (rowBusy) detail = esc(rowBusy);
   const reason = local.statusError || info?.reason;
