@@ -1114,7 +1114,7 @@ test('scenario: a full landing queue holds new builds while planning continues',
   const ready = [];
   for (const title of ['First ready task', 'Second ready task']) {
     const task = await store.createTask(project.id, { title, request: 'Fix answer.js', lane: 'full' });
-    ready.push(await store.updateTask(task.id, current => ({ ...current, state: 'ready', needs_you: true, needs_you_reason: 'Ready for review.' })));
+    ready.push(await store.updateTask(task.id, current => ({ ...current, created: new Date(ready.length).toISOString(), state: 'ready', needs_you: true, needs_you_reason: 'Ready for review.' })));
   }
   const fast = await store.createTask(project.id, { title: 'Quick change', request: 'Fix answer.js', lane: 'fast' });
   const plan = await store.createTask(project.id, { title: 'Plan a change', request: 'Fix answer.js', lane: 'full' });
@@ -1133,7 +1133,9 @@ test('scenario: a full landing queue holds new builds while planning continues',
     assert.ok(!liveScheduler(store).waitingTasks().includes(task.id));
     assert.equal(machineJobs(store).find(job => job.task === task.id && job.waiting)?.reason, line);
     assert.equal(board.running.find(row => row.id === task.id)?.stages.find(stage => stage.current)?.waiting_reason, named);
-    assert.equal((await stages.detail(current)).staged.stages.find(stage => stage.name === 'Build')?.waiting_reason, named);
+    const { staged } = await stages.detail(current);
+    assert.equal(staged.stages.find(stage => stage.name === 'Build')?.waiting_reason, line);
+    assert.deepEqual(staged.landing_wait_tasks, ready.map(({ id, title }) => ({ id, title })).reverse());
   }
 
   await store.updateTask(ready[0].id, current => ({ ...current, state: 'done', needs_you: false, needs_you_reason: '' }));

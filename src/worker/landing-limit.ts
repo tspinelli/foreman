@@ -2,10 +2,10 @@ import { isCodeTask } from '../core/decision.ts';
 import type { ForemanStore } from '../core/store.ts';
 import type { Task } from '../core/types.ts';
 
-type LandingTask = Pick<Task, 'state' | 'kind' | 'backlog'>;
+type LandingTask = Pick<Task, 'state' | 'kind' | 'backlog' | 'feature_work'>;
 
 export const onTheWay = (task: LandingTask) =>
-  !task.backlog && !task.kind && ['checking', 'ready', 'landing'].includes(task.state);
+  !task.backlog && !task.kind && task.feature_work?.action !== 'try' && ['checking', 'ready', 'landing'].includes(task.state);
 
 export const onTheWayCount = (tasks: readonly LandingTask[]) => tasks.filter(onTheWay).length;
 
@@ -22,7 +22,7 @@ export const isLandingLimitWait = (reason?: string) => reason?.startsWith(waitPr
 async function projectWait(store: Pick<ForemanStore, 'getProject' | 'listTaskSummaries'>, project: string) {
   const limit = (await store.getProject(project)).gates?.landing_limit ?? 4;
   if (limit === 0) return;
-  const tasks = await store.listTaskSummaries(project, ({ state, kind, backlog }) => ({ state, kind, backlog }), { unfinished: true });
+  const tasks = await store.listTaskSummaries(project, ({ state, kind, backlog, feature_work }) => ({ state, kind, backlog, feature_work }), { unfinished: true });
   const count = onTheWayCount(tasks);
   if (count >= limit) return waitLine(count, limit);
 }

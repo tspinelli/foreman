@@ -677,8 +677,10 @@ export class TaskStages {
     const jobs = machineJobs(this.#store);
     const machineWait = pressureWait(jobs, task.id, now);
     const worker = awaitingStart(task) ? this.#workerWait(task.id) : undefined;
-    const startWait = awaitingStart(task) && (!live || worker) ? await this.#waits(records, jobs)(task, worker, machineWait) : undefined;
+    let landing_wait_tasks: Pick<Task, 'id' | 'title'>[] | undefined;
+    const startWait = awaitingStart(task) && (!live || worker)
+      ? await this.#waits(records, jobs)(task, worker, machineWait, tasks => { landing_wait_tasks = tasks; }) : undefined;
     const landed_at = task.state === 'done' ? events.findLast(event => event.data?.action === 'landed')?.t : undefined;
-    return { staged: { ...taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait, startWait }), landed_at }, events, runs, landing_position };
+    return { staged: { ...taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait, startWait }), landed_at, landing_wait_tasks }, events, runs, landing_position };
   }
 }

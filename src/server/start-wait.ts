@@ -11,7 +11,8 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
   activity: (task: Readonly<Task>) => Promise<string | undefined>) {
   const byId = new Map(records.map(task => [task.id, task]));
   const named = (id: string) => byId.has(id) ? name(byId.get(id)!) : id;
-  return async (task: Readonly<Task>, worker: string | undefined, pressure?: string) => {
+  return async (task: Readonly<Task>, worker: string | undefined, pressure?: string,
+    showLandingTasks?: (tasks: Pick<Task, 'id' | 'title'>[]) => void) => {
     if (task.backlog) return 'In the backlog until you start it.';
     if (worker) return worker;
     if (task.worker?.environment) return task.worker.environment.message;
@@ -28,13 +29,14 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
     const reason = jobs.find(job => job.waiting && job.task === task.id)?.reason;
     if (isLandingLimitWait(reason)) {
       const candidates = records.filter(other => other.project === task.project && onTheWay(other)).sort((a, b) => a.updated.localeCompare(b.updated));
+      showLandingTasks?.(candidates.toSorted((a, b) => b.created.localeCompare(a.created)).map(({ id, title }) => ({ id, title })));
       const landing = candidates.find(other => other.state === 'landing' && jobs.some(job => job.task === other.id && !job.waiting))
         ?? candidates.find(other => other.state === 'landing');
       if (landing) {
         const step = await activity(landing);
         return 'Waiting for ' + name(landing) + ' to land' + (step ? ': ' + step.replace(/[.!]$/, '') : '') + '.';
       }
-      const ready = candidates.find(other => other.state === 'ready');
+      const ready = !showLandingTasks && candidates.find(other => other.state === 'ready');
       return ready ? reason!.replace('a task at Ready', () => name(ready) + ' at Ready') : reason;
     }
     if (pressure) return pressure;

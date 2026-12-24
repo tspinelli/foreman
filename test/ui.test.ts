@@ -338,6 +338,19 @@ test('task durations use minutes, hours and days', () => {
     ['0 min', '4 min', '59 min', '1 h', '3 h 20 min', '1 day', '3 days 17 h']);
 });
 
+test('a queued stage says Waiting and shows its landing links without a running bar', () => {
+  const html = stageRail({
+    id: 'trial-0001', state: 'queued', current_stage: 'Build',
+    stages: [{ name: 'Build', state: 'in progress', label: 'Waiting for a landing slot.',
+      waiting_reason: 'Waiting for a landing slot.', expected_ms: 120000 }],
+    landing_wait_tasks: [{ id: 'trial-0003', title: 'Newer task' }, { id: 'trial-0002', title: 'Older task' }],
+  }, 'Build', { esc, live: true, activity: undefined, labelFor: undefined, reason: undefined, runningActions: undefined });
+  assert.match(html, /data-stage-state="wait"/);
+  assert.match(html, /data-check-status="waiting">Waiting</);
+  assert.doesNotMatch(html, /data-tick|class="stage-bar|data-check-status="running"/);
+  assert.match(html, /href="\/t\/trial-0003">Newer task<\/a>[\s\S]*href="\/t\/trial-0002">Older task<\/a>/);
+});
+
 test('the running stage card shows one headline, a live line, one timing and quiet actions in order', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const backlogControls = runInNewContext(source.slice(source.indexOf('function backlogWaits'), source.indexOf('let knownTasks')) + '; backlogControls', { esc: String });
@@ -1224,6 +1237,8 @@ test('board and project render statuses, actions and backlog from task summaries
   const sleeping = taskSummary({ ...task, id: 'demo-0006', title: 'Snoozed plan', snooze });
   const expired = taskSummary({ ...task, id: 'demo-0007', title: 'Expired snooze', snooze: { ...snooze, until: new Date(0).toISOString() } });
   const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
+  const trial = taskSummary({ ...task, id: 'demo-0009', title: 'Try Develop', state: 'ready', needs_you: false,
+    feature_work: { action: 'try', branch: 'develop', tip: 'tip' } });
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
   const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', stop_advice: 'Press Try again with a note because the failed check needs a correction.', needs_you_reason: 'Tests failed.' });
   const low_risk = { today: [{ id: 'demo-0008', title: 'Trim journal read', change: 'Reads fewer fields.', why: 'All checks passed.' }] };
@@ -1254,11 +1269,11 @@ test('board and project render statuses, actions and backlog from task summaries
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
     'featuresModule = { showFeatures() {} };',
-    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired] } }).paint();',
+    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired, trial] } }).paint();',
   ].join('\n'), {
     stopAdvice,
     store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk, cli_updates }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    projectTabs, clearTimeout, snoozed, boardWaiting, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    projectTabs, clearTimeout, snoozed, boardWaiting, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, trial, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
@@ -1267,6 +1282,7 @@ test('board and project render statuses, actions and backlog from task summaries
     pdot: () => '', compactStageRail: () => '', featureProgress() {},
   });
   const projectHtml = nodes.get('p-body')!.innerHTML + nodes.get('p-more')!.innerHTML;
+  assert.match(projectHtml, /0 tasks built and not yet landed/);
   for (const html of [nodes.get('home')!.innerHTML, projectHtml]) {
     assert.match(html, /Approve the plan/);
     assert.match(html, /Finished task/);

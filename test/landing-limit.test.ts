@@ -28,6 +28,7 @@ test('the landing limit holds first builds by project until a slot opens', async
       return (project === 'trial' ? [
         ...onTheWay, task('report-ready', 'ready', { kind: 'research' }), task('batch-ready', 'ready', { kind: 'batch' }),
         task('backlogged', 'ready', { backlog: true }),
+        task('branch-test-copy', 'ready', { feature_work: { action: 'try', branch: 'develop', tip: 'tip' } }),
       ] : []).map(select);
     },
   };

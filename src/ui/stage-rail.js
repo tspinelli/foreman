@@ -54,7 +54,7 @@ const stageLabel = stage => landedShip(stage) ? "Done" : stage.waiting_reason ? 
   : stage.label.replace(/(^Done, took |, )(\d+) min( left)?$/, (_, prefix, minutes, suffix = "") =>
     prefix + duration(Number(minutes) * 60000) + suffix);
 const statusWords = {
-  passed: "Passed", running: "Running", next: "Next", failed: "Failed",
+  passed: "Passed", running: "Running", waiting: "Waiting", next: "Next", failed: "Failed",
   "not needed": "Not needed", "not set": "Not set", yours: "Yours",
 };
 const stageWords = {
@@ -194,7 +194,8 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   const mergeWait = stage => reviewingMerge && present(stage);
   const failed = stage => !mergeWait(stage) && (stage.state === "failed" || stuck && present(stage));
   const id = stage => subject.toLowerCase() + "-stage-" + stage.name.toLowerCase().replaceAll(" ", "-");
-  const running = live && stages.find(stage => subject === "Task" && present(stage) && stage.state === "in progress" && !failed(stage) && !stop);
+  const queued = stage => task.state === "queued" && present(stage) && stage.state === "in progress";
+  const running = live && stages.find(stage => subject === "Task" && present(stage) && stage.state === "in progress" && !queued(stage) && !failed(stage) && !stop);
   const showActions = live && running?.name === active && runningActions;
   const decisionTurn = compact && task.state === "decision";
   const slim = subject === "Task" && task.kind !== "batch";
@@ -202,7 +203,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   return `<section class="task-stages stack" aria-label="${esc(subject)} progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
     <div class="stage-track${slim ? " stage-steps" : ""}" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
-        const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
+        const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : queued(stage) ? statusWords.waiting : stageWords[stage.state];
         const line = mergeWait(stage) ? mergeReadyHeadline : decisionTurn && present(stage) ? ownerWait(stage)
           : present(stage) && stop ? `${status}. ${stop.reason}`
           : labelFor ? labelFor(stage, status) : compact && task.state === "plan-ready" && present(stage) ? "Waiting for your approval"
@@ -212,7 +213,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
             : line.startsWith(status + ". ") ? line.slice(status.length + 2) : line;
         }
         return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
-          data-stage-state="${failed(stage) ? "failed" : mergeWait(stage) || present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
+          data-stage-state="${failed(stage) ? "failed" : mergeWait(stage) || queued(stage) || present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
           aria-controls="${id(stage)}-panel"${present(stage) && stop ? " data-stage-stop" : ""}${present(stage) ? ' aria-current="step"' : ""}
           ${slim ? `aria-label="${esc(stage.name + ", " + line)}"${stage.state === "skipped" ? " data-skipped" : ""}` : ""}
           title="${esc(labelFor ? line : `${line.replace(/\.$/, "")}. ${/\bleft\b/.test(line) ? measured(stage) + "." : stageTime(stage)}`)}">
@@ -235,7 +236,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         const explanation = landing || (activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took "));
         const step = {
           key: "step", name: stage.name === "You" ? "Review the result" : stage.name,
-          status: mergeWait(stage) ? "yours" : failed(stage) ? "failed" : ({
+          status: mergeWait(stage) ? "yours" : failed(stage) ? "failed" : queued(stage) ? "waiting" : ({
             done: "passed", "in progress": "running", "waiting on you": "yours", skipped: "not needed", "not started": "next",
           })[stage.state],
           duration_ms: (stage.state === "waiting on you" ? stage.waiting_ms : stage.working_ms) || undefined,
@@ -250,6 +251,8 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           ${stage === running ? `<div class="stage-running stack">${runningHeader(task, stage, activity, live && selected, controls, esc)}` : `<h2${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
           ${showHolder && !activeStop && !landing ? `<p class="hint">${esc(holderLine)}</p>` : ""}
           ${!(decisionTurn && activeStop) && (landing || showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}${tryWaitLink(explanation)}</p>` : ""}
+          ${present(stage) && task.landing_wait_tasks?.length ? `<details class="adv" open><summary>Tasks still to land</summary><ul class="rows">${task.landing_wait_tasks.map(({ id, title }) =>
+            `<li><a href="/t/${encodeURIComponent(id)}">${esc(title)}</a></li>`).join("")}</ul></details>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
           ${!checks.length || stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
