@@ -74,6 +74,27 @@ test('later owner instructions can replace a contradiction without removing or r
   assert.deepEqual(checkRequirements(next.requirements!, answers).missing.map(item => item.id), [3]);
 });
 
+test('missing coverage does not block a project without a test command', () => {
+  const items = [{ text: 'Save locally', note: 0 }];
+  const answers = [{ id: 1, kind: 'behaviour', verdict: 'met', evidence: 'save.js:1' }];
+  assert.deepEqual(checkRequirements(items, answers, { project: { checks: ['npm run lint'] } }).blocking, []);
+  assert.match(checkRequirements(items, answers, { project: { checks: ['node --test'] } }).blocking[0], /covering test/);
+});
+
+test('ibird-0088 owner limits excuse missing coverage but never an unmet requirement', () => {
+  const project = { checks: [], gates: { tests: 'npm test' } };
+  const items = [{ text: 'Save locally', note: 0 }, { text: 'Sync later', note: 0 }];
+  const answers = [
+    { id: 1, kind: 'behaviour', verdict: 'not met', evidence: 'save.js:1', test: 'owner ruled out' },
+    { id: 2, kind: 'behaviour', verdict: 'met', evidence: 'sync.js:1' },
+  ];
+  assert.match(checklist({ requirements: items } as Task, true), /"test":"owner ruled out"/);
+  assert.deepEqual(checkRequirements(items, answers, { project }).blocking, [
+    'Requirement #1 (Save locally) is not met.',
+    'Requirement #2 (Sync later) needs a covering test. Add one and name it.',
+  ]);
+});
+
 test('a revised plan retires old criteria and preserves owner answers without importing review or attachment instructions', () => {
   const task = { plan: '## Done when\nShow arrows\nSave locally', owner_notes: [
     'Question: Which colour?\nAnswer: Blue. Keep it dark.',
@@ -247,7 +268,7 @@ test('foreman-0647 keeps the located Requirement #2 finding and suppresses only 
   const classified = classify([findings[0]], [], new Map(), true, waived);
   const task = { id: 'foreman-0647', project: 'foreman', requirements: items };
   await runInNewContext('(async () => {\n' + source.slice(start, source.indexOf('\n      record.classified = classified;', start)) + '\n})()', {
-    gate: 'review', task, reused: false, review: { requirements: answers }, host: { store: { listTasks: async () => [] } },
+    gate: 'review', task, project: { checks: ['npm test'] }, reused: false, review: { requirements: answers }, host: { store: { listTasks: async () => [] } },
     classified, reviewRequirements, verdictNotes: [], normalizeReview, classify, open: [], lines: new Map(), waived, scope: undefined,
   });
   assert.equal(classified.notes[0]?.id, findings[0].id);

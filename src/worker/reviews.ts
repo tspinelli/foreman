@@ -622,7 +622,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       }
       if (gate === 'review' && task.requirements?.length && !reused) {
         const checks = await reviewRequirements(task.requirements, review.requirements, {
-          task, tasks: await host.store.listTasks(task.project), findings: classified.blocking,
+          task, project, tasks: await host.store.listTasks(task.project), findings: classified.blocking,
         }, async (text, sameReviewer) => {
           if (!('session_id' in receipt) || (sameReviewer && !receipt.session_id)) return;
           ctx.reask = {
