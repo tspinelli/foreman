@@ -3,8 +3,10 @@ import { readdir, stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
-import type { TryTarget } from '../core/types.ts';
+import type { Project, Task, TryTarget } from '../core/types.ts';
 import { setupSource } from '../core/repositories.ts';
+import { git } from './git.ts';
+import { nativeChange } from './build-copy.ts';
 
 const exec = promisify(execFile);
 const simctl = async (...args: string[]) => (await exec('/usr/bin/xcrun', ['simctl', ...args], { timeout: 5000 })).stdout;
@@ -16,6 +18,35 @@ export function simulatorStatus(installed: 'development' | 'release' | 'missing'
   if (installed === 'development' && !native) return { status: 'ready', installed: label, reason: 'The installed development build can load this task.' };
   return { status: 'build', installed: label, reason: native || 'Build and install this task to try it.' };
 }
+
+const nativeHistory = new Map<string, Promise<string | undefined>>();
+
+export function simulatorNativeHistory(project: Project, task: Task, cwd: string, target: TryTarget,
+  app: { identity?: string; builtAt?: number }, signal: AbortSignal) {
+  const date = app.builtAt && new Date(app.builtAt);
+  const built = date && Number.isFinite(date.getTime()) ? ` The installed app was built on ${date.toLocaleString()}.` : '';
+  const unknown = 'Foreman could not check whether the installed app matches the native code in this task.' + built;
+  if (!built || !app.identity || !task.base) return Promise.resolve(unknown);
+  const key = JSON.stringify([project.repo, project.subdir, task.base, app.identity, target.native]);
+  const cached = nativeHistory.get(key);
+  if (cached) return cached;
+  const check = (async () => {
+    const before = await git(cwd, ['rev-list', '--first-parent', '-1', `--before=@${Math.floor(app.builtAt! / 1000)}`, task.base!], signal);
+    if (!before) return unknown;
+    if (before === task.base) return;
+    const paths = await git(cwd, ['diff', '--name-only', '--no-renames', '--relative', '-z', before, task.base!, '--', '.'], signal);
+    const native = await nativeChange(project, { ...task, base: before }, cwd, target.native, signal, paths.split('\0').filter(Boolean), task.base);
+    if (native) return `The project’s native code changed after this app was built (${native}).` + built;
+  })().catch(() => {
+    nativeHistory.delete(key);
+    return unknown;
+  });
+  if (nativeHistory.size >= 200) nativeHistory.delete(nativeHistory.keys().next().value!);
+  nativeHistory.set(key, check);
+  return check;
+}
+
+export const missingNativeModule = (output: string) => /Cannot find native module/i.test(stripVTControlCharacters(output));
 
 export async function resolveCommand(command: string, cwd: string) {
   command = command.trim().match(/^zsh -l(?:i)?c\s+(['"])(.*)\1$/)?.[2] ?? command.trim();
@@ -43,7 +74,12 @@ export async function expoCommand(fast: string, cwd: string) {
   return args + ' --dev-client';
 }
 
-export async function simulatorTarget(target: TryTarget, cwd: string, listDevices: typeof simctl | false = simctl) {
+type Device = { name: string; udid: string; dataPath: string; state: string; isAvailable?: boolean; isDeleted?: boolean };
+type SimulatorTarget =
+  | { installed: 'missing' | 'unknown'; device?: never; scheme?: never; bundle?: never; identity?: never; builtAt?: never }
+  | { installed: 'development' | 'release'; device: Device; scheme?: string; bundle: string; identity?: string; builtAt?: number };
+
+export async function simulatorTarget(target: TryTarget, cwd: string, listDevices: typeof simctl | false = simctl): Promise<SimulatorTarget | undefined> {
   const command = await resolveCommand(target.full, cwd);
   const explicit = command.match(/(?:--device\s+|run-ios-device\.sh\s+)["']([^"']+)["']/)?.[1]
     ?? (target.fast && (await resolveCommand(target.fast, cwd)).match(/(?:^|\s)["']((?:iPhone|iPad)[^"']*)["']/i)?.[1]);
@@ -68,7 +104,6 @@ export async function simulatorTarget(target: TryTarget, cwd: string, listDevice
     }
     if (!bundle) return { installed: 'unknown' as const };
     const devices = JSON.parse(await listDevices('list', 'devices', 'available', '-j')).devices;
-    type Device = { name: string; udid: string; dataPath: string; state: string; isAvailable?: boolean; isDeleted?: boolean };
     const available = Object.keys(devices).filter(key => key.includes('.iOS-')).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
       .flatMap(key => devices[key] as Device[]).filter(device => device.isAvailable !== false && !device.isDeleted);
     const candidates = available.filter(device => device.name.toLowerCase() === name.toLowerCase());
@@ -89,8 +124,16 @@ export async function simulatorTarget(target: TryTarget, cwd: string, listDevice
         const schemes: string[] = (info.CFBundleURLTypes ?? []).flatMap((type: { CFBundleURLSchemes?: string[] }) => type.CFBundleURLSchemes ?? []);
         const scheme = schemes.find(value => /^exp\+[\w.-]+$/.test(value))
           ?? (files.includes('EXDevLauncher.bundle') ? schemes.find(value => /^[a-z][\w+.-]*$/i.test(value)) : undefined);
-        const identity = await stat(app).then(info => `${app}:${info.ino}:${info.ctimeMs}`, () => undefined);
-        return { installed: embedded || !scheme ? 'release' as const : 'development' as const, scheme, device, bundle, identity };
+        const executable = info.CFBundleExecutable;
+        const appFile = (name: string) => files.includes(name) ? stat(join(app, name)).catch(() => undefined) : undefined;
+        const [binary, debug] = typeof executable === 'string' && /^[^/]+$/.test(executable)
+          ? await Promise.all([appFile(executable), appFile(executable + '.debug.dylib')]) : [];
+        // Xcode can update the debug library while leaving the executable stub alone.
+        const dates = [binary, debug].flatMap(file => file?.isFile() && file.mtimeMs <= Date.now() ? [file.mtimeMs] : []);
+        const builtAt = dates.length ? Math.max(...dates) : undefined;
+        const debugIdentity = debug ? `:${debug.ino}:${debug.ctimeMs}` : '';
+        const identity = await stat(app).then(info => `${app}:${info.ino}:${info.ctimeMs}:${binary?.ino}:${binary?.ctimeMs}${debugIdentity}`, () => undefined);
+        return { installed: embedded || !scheme ? 'release' as const : 'development' as const, scheme, device, bundle, identity, ...(builtAt === undefined ? {} : { builtAt }) };
       }
     }
     return { installed: 'missing' as const };
@@ -130,7 +173,9 @@ export async function confirmTaskBundle(target: { device: { udid: string; state:
   // Metro reports a completed iOS bundle request on this session's port.
   while (true) {
     session.throwIfAborted();
-    if (output().split(/[\r\n]/).slice(0, -1).some(line => bundleServed(line, true))) return new Date().toISOString();
+    const log = output();
+    if (missingNativeModule(log)) throw new Error('Cannot find native module');
+    if (log.split(/[\r\n]/).slice(0, -1).some(line => bundleServed(line, true))) return new Date().toISOString();
     await services.delay(250, undefined, { signal });
   }
 }

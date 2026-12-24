@@ -125,8 +125,8 @@ function trySteps(target, run) {
   return [
     ["Build", run.mode === "fast" ? "Not needed" : run.queued ? "Waiting" : run.running ? "Running" : run.exit === 0 ? "Finished" : run.exit ? "Failed" : "Stopped"],
     ["Install and launch", run.launch_requested_at ? "Launch requested" : run.running ? "Waiting" : "See build output"],
-    ["Load this task’s code", run.confirmed_at ? "Loaded" : run.verification === "failed" ? "Failed" : run.verification === "waiting" ? "Waiting" : "Check it yourself"],
-    ["Confirm the app loaded it", run.confirmed_at ? "Confirmed" : run.verification === "failed" ? "Failed" : run.verification === "waiting" ? "Waiting for the bundle request" : "Check it yourself"],
+    ["Load this task’s code", run.confirmed_at ? "Loaded" : ["failed", "native-missing"].includes(run.verification) ? "Failed" : run.verification === "waiting" ? "Waiting" : "Check it yourself"],
+    ["Confirm the app loaded it", run.confirmed_at ? "Confirmed" : ["failed", "native-missing"].includes(run.verification) ? "Failed" : run.verification === "waiting" ? "Waiting for the bundle request" : "Check it yourself"],
   ];
 }
 
@@ -141,12 +141,16 @@ function testCopyAddress(output = "") {
 
 function targetRow(target, info, run, project, local, disabled, esc, startStyle, projectId) {
   const { name } = target;
-  const active = !run?.android && !run?.devices && run?.target === name ? run : undefined;
+  const targetRun = !run?.android && !run?.devices && run?.target === name ? run : undefined;
+  const nativeMissing = targetRun?.verification === "native-missing" ||
+    targetRun?.mode === "fast" && !targetRun.testCopy && /Cannot find native module/i.test(targetRun.output || "");
+  const active = nativeMissing ? { ...targetRun, verification: "native-missing", confirmed_at: undefined }
+    : info?.needsNativeBuild && targetRun?.confirmed_at && !targetRun.running ? { ...targetRun, confirmed_at: undefined } : targetRun;
   const web = active?.testCopy ?? info?.testCopy;
   const address = web && testCopyAddress(active?.output);
-  const failed = active?.verification === "failed" || (Boolean(active?.exit) && active.step?.startsWith("Failed:"));
+  const failed = nativeMissing || active?.verification === "failed" || (Boolean(active?.exit) && active.step?.startsWith("Failed:"));
   let [label, tone] = statusWords[info?.status] || ["Checking availability", "quiet"];
-  if (failed) [label, tone] = [active.verification === "failed" ? "Did not load" : "Failed", "bad"];
+  if (failed) [label, tone] = [nativeMissing || active.verification === "failed" ? "Did not load" : "Failed", "bad"];
   else if (active?.confirmed_at) [label, tone] = ["Confirmed", "good"];
   else if (active?.running) [label, tone] = [active.queued ? "Waiting to start" : address || active.mode === "fast" ? "Running" : "Building…", "quiet"];
 
@@ -156,10 +160,10 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle,
   if (active?.running) {
     if (address && !active.queued) actions += `<a href="${esc(address)}" target="_blank" rel="noopener">Open</a>`;
     actions += `<button class="quiet" data-try-stop ${disabled}>Stop</button>`;
-    if (active.mode === "fast") actions += button(failed ? "Build and try" : "Do a full build instead", "full", failed);
+    if (active.mode === "fast") actions += button(nativeMissing ? "Full build" : failed ? "Build and try" : "Do a full build instead", "full", failed);
   } else if (!failed && ["ready", "test"].includes(info?.status)) {
     actions = button("Try it now", "", true) + (web && !target.fast ? "" : button("Full build", "full"));
-  } else if (failed || info || local.statusError || run?.running) actions = button("Build and try", "full", true);
+  } else if (failed || info || local.statusError || run?.running) actions = button(nativeMissing || info?.needsNativeBuild ? "Full build" : "Build and try", "full", true);
 
   const rowBusy = local.busyTarget === name && local.busy;
   const speed = project?.build_speed;
@@ -171,7 +175,8 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle,
   if (rowBusy) detail = esc(rowBusy);
   const reason = local.statusError || info?.reason;
   const noBuild = web && failed && active.no_build;
-  const details = `${active?.verification === "failed" ? '<p class="inline-error" role="alert">The app did not load this task’s code. Build and try to install a fresh copy.</p>' : ""}
+  const details = `${nativeMissing ? '<p class="inline-error" role="alert">The installed app is too old for this code. Choose Full build to install a fresh copy.</p>' : ""}
+    ${active?.verification === "failed" ? '<p class="inline-error" role="alert">The app did not load this task’s code. Build and try to install a fresh copy.</p>' : ""}
     ${noBuild ? `<p class="inline-error" role="alert">${esc(noBuild.message)}</p>
       <details class="adv"><summary>Suggested command</summary><code>${esc(noBuild.command)}</code>
       <p class="hint"><a href="/p/${encodeURIComponent(projectId)}/settings?section=release">Open Project settings to use this command</a></p></details>` : ""}

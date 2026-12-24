@@ -9,8 +9,10 @@ import childProcess from 'node:child_process';
 import { promisify } from 'node:util';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture } from './server-fixture.ts';
+import { newSimulatorRelease } from '../src/worker/launch-check.ts';
 import { confirmTaskBundle, simulatorStatus, simulatorTarget } from '../src/worker/try-simulator.ts';
 import { buildFailureLine, deviceProgress, deviceScript, TryDevices } from '../src/worker/try-devices.ts';
+import { tryHtml } from '../src/ui/page-try.js';
 import { buildErrorHtml } from '../src/ui/build-errors.js';
 import type { Task } from '../src/core/types.ts';
 import { ForemanStore } from '../src/core/index.ts';
@@ -583,6 +585,106 @@ test('simulator status distinguishes installed development, missing, changed nat
   assert.equal(simulatorStatus('release').status, 'blocked');
 });
 
+test('simulator readiness checks the installed build against the task base native history', async t => {
+  const { simulatorNativeHistory } = await import('../src/worker/try-simulator.ts');
+  const { nativeFingerprint } = await import('../src/worker/build-copy.ts');
+  const { root, repo, tree, project, git } = await repoFixture(t, false);
+  const target = { name: 'iPhone Duo', full: 'just sim-duo', fast: 'expo start' };
+  const signal = AbortSignal.timeout(5000);
+  const expo = { platforms: ['ios'], ios: { bundleIdentifier: 'test.app' } };
+  await writeFile(join(repo, 'app.json'), JSON.stringify({ expo }));
+  git('add', '--', 'app.json');
+  const commit = (date: string, message: string) => {
+    git('add', '--', 'pnpm-lock.yaml');
+    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', message],
+      { env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+    return git('rev-parse', 'HEAD');
+  };
+  await writeFile(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  const original = commit('2026-12-01T12:00:00Z', 'Original lockfile');
+  const olderBuild = await nativeFingerprint(project, target, repo, signal);
+  await writeFile(join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n# ExpoSecureStore\n');
+  const base = commit('2026-12-06T12:00:00Z', 'Add native module');
+  const task = { worktree: tree, base } as Task;
+  git('-C', tree, 'checkout', '--detach', base);
+  const old = { identity: 'old', builtAt: Date.parse('2026-12-03T12:00:00Z') };
+  const check = (app: { identity: string; builtAt?: number }, taskBase = base) =>
+    simulatorNativeHistory?.(project, { ...task, base: taskBase }, tree, target, app, signal) ?? Promise.resolve(undefined);
+  const history = check(old);
+  const stale = simulatorStatus('development', await history);
+  assert.equal(stale.status, 'build');
+  assert.equal(check(old), history);
+  assert.match(stale.reason, /native code changed.*pnpm-lock\.yaml/);
+  assert.ok(stale.reason.includes(new Date(old.builtAt).toLocaleString()));
+  assert.equal(simulatorStatus('development', await check(old, original)).status, 'ready');
+  assert.equal(simulatorStatus('development', await check({ identity: 'new', builtAt: Date.parse('2026-12-07T12:00:00Z') })).status, 'ready');
+  assert.match((await check({ identity: 'unknown' }))!, /could not check/);
+  assert.match((await check({ identity: 'too-old', builtAt: Date.parse('2026-11-30T12:00:00Z') }))!, /could not check/);
+
+  const app = join(root, 'Containers/Bundle/Application/install/Trial.app');
+  await mkdir(app, { recursive: true });
+  await writeFile(join(app, 'Info.plist'), `<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>test.app</string>
+    <key>CFBundleExecutable</key><string>Trial</string>
+    <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>exp+trial</string></array></dict></array>
+  </dict></plist>`);
+  const writeBinary = async (name: string, date: number) => {
+    await writeFile(join(app, name), 'test binary');
+    await utimes(join(app, name), new Date(date), new Date(date));
+  };
+  await writeBinary('Trial', old.builtAt);
+  const list = async () => JSON.stringify({ devices: { 'runtime.iOS-26': [{ name: target.name, dataPath: root }] } });
+  const lookup: typeof simulatorTarget = (entry, cwd) => simulatorTarget(entry, cwd, list);
+  const store = new ForemanStore(join(root, 'data'));
+  t.mock.method(store, 'getTask', async () => task);
+  t.mock.method(store, 'getProject', async () => ({ ...project, try: [target] }));
+  const manager = new TryManager(store, undefined, lookup);
+  t.after(() => manager.close());
+  const readiness = async () => {
+    const [row] = await manager.targets('readiness');
+    assert.ok(row && 'needsNativeBuild' in row);
+    return row;
+  };
+  const installed = await lookup(target, tree);
+  assert.ok(installed?.identity);
+  assert.equal(installed.builtAt, old.builtAt);
+  const projectData = join(store.root, 'projects', project.id);
+  await mkdir(projectData, { recursive: true });
+  const record = (build: typeof olderBuild) => writeFile(join(projectData, 'native-builds.json'), JSON.stringify({ [target.name]: build }));
+  assert.equal((await readiness()).status, 'build');
+  const currentBuild = await nativeFingerprint(project, target, tree, signal);
+  await record({ ...currentBuild, simulatorIdentity: installed.identity });
+  assert.equal((await readiness()).status, 'ready');
+
+  const rebuiltAt = Date.parse('2026-12-07T12:00:00Z');
+  await writeBinary('Trial.debug.dylib', rebuiltAt);
+  assert.equal((await lookup(target, tree))?.builtAt, rebuiltAt);
+  assert.equal((await readiness()).status, 'ready');
+  await record(olderBuild);
+  const legacy = await readiness();
+  assert.equal(legacy.status, 'build');
+  assert.match(legacy.reason, /Native inputs differ from the last build: pnpm-lock\.yaml/);
+  await writeFile(join(tree, 'app.json'), JSON.stringify({ expo: { ...expo, name: 'Task app' } }));
+  await record(await nativeFingerprint(project, target, tree, signal));
+  assert.match((await readiness()).reason, /This task changed native files \(app\.json\)/);
+});
+
+test('a quick simulator run reporting a missing native module is not Confirmed', () => {
+  const confirmed_at = '2026-12-23T12:00:00Z';
+  const task = { id: 'old-simulator-app', state: 'ready', trying: {
+    target: 'iPhone', mode: 'fast', running: true, verification: 'confirmed', confirmed_at,
+    output: "iOS Bundled 42ms index.js (3 modules)\nERROR Cannot find native module 'ExpoSecureStore'\n",
+  } };
+  const render = () => tryHtml(task, { try: [{ name: 'iPhone' }] }, { esc: String, webLinks: String, folderPath: String, pending: false });
+  assert.doesNotMatch(render(), /Confirmed|The app loaded this task/);
+  assert.match(render(), /The installed app is too old for this code/);
+  assert.match(render(), /class="primary"[^>]*data-mode="full"[^>]*>Full build/);
+  task.trying.verification = 'native-missing';
+  task.trying.output = 'Later Metro output';
+  assert.doesNotMatch(render(), /Confirmed/);
+  assert.match(render(), /The installed app is too old for this code/);
+});
+
 test('simulator selection uses exact device names in wrapped full and fast commands', async t => {
   const tree = await mkdtemp(join(tmpdir(), 'foreman-try-target-'));
   t.after(() => rm(tree, { recursive: true, force: true }));
@@ -595,6 +697,15 @@ test('simulator selection uses exact device names in wrapped full and fast comma
   assert.equal((await simulatorTarget({ name: 'iPhone', full: "zsh -lc 'just sim-phone'" }, tree, list))?.installed, 'missing');
   assert.equal((await simulatorTarget({ name: 'iPad', full: "zsh -lic 'just sim-ipad'",
     fast: 'zsh -lic \'./try-fast.sh "iPad Pro 11-inch (M5)"\'' }, tree, list))?.installed, 'missing');
+});
+
+test('an unknown simulator installation has no launch details or install evidence', async () => {
+  const unknown = await simulatorTarget({ name: 'iPhone', full: 'expo run:ios' }, '.', false);
+  assert.equal(unknown?.identity, undefined);
+  assert.equal(unknown?.device, undefined);
+  assert.equal(unknown?.scheme, undefined);
+  assert.equal(newSimulatorRelease(unknown, { installed: 'release', identity: 'another app' }), undefined);
+  assert.equal(unknown?.installed, 'unknown');
 });
 
 test('opening the simulator app does not confirm a task until Metro serves its iOS bundle', async () => {
@@ -613,6 +724,9 @@ test('opening the simulator app does not confirm a task until Metro serves its i
   assert.ok(opened);
   const confirmed = await confirmTaskBundle(target, session.signal, () => { output = 'iOS Bundled 42ms index.js (3 modules)\n'; }, () => output, services);
   assert.ok(Number.isFinite(Date.parse(confirmed)));
+  await assert.rejects(confirmTaskBundle(target, session.signal, () => {
+    output += "ERROR Cannot find native module 'ExpoSecureStore'\n";
+  }, () => output, services), /Cannot find native module/);
 });
 
 function physical(id: string, name: string, tunnel = 'connected', pairing = 'paired', reality = 'physical') {

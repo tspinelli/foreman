@@ -13,7 +13,7 @@ import { missing } from '../core/files.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import type { TryTarget } from '../core/types.ts';
 import { noBuildFailure } from '../core/web-try.ts';
-import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
+import { simulatorTarget, simulatorStatus, simulatorNativeHistory, missingNativeModule, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs, reserveSimulatorTry } from './try-simulator.ts';
 import { TryDevices, deviceScript, deviceProgress, finishDevices, buildFailureLine, deviceBuildFailure } from './try-devices.ts';
 import { tryPort } from '../core/repositories.ts';
 import { referenceFailure, startReferenceGuard } from './references.ts';
@@ -78,7 +78,11 @@ export class TryManager {
   #starting = 0;
   readonly store: ForemanStore;
   #devices: TryDevices;
-  constructor(store: ForemanStore, devices = new TryDevices()) { this.#devices = devices; this.store = store; registerCleanupStop(store, id => this.stop(id)); store.changes.on('before-transition', this.#action); }
+  #simulator: typeof simulatorTarget;
+  constructor(store: ForemanStore, devices = new TryDevices(), simulator = simulatorTarget) {
+    this.#devices = devices; this.#simulator = simulator; this.store = store;
+    registerCleanupStop(store, id => this.stop(id)); store.changes.on('before-transition', this.#action);
+  }
   /** Adopt a surviving command only after checking its persisted ownership. */
   async recover(): Promise<void> {
     for (const task of await this.store.listTasks()) {
@@ -184,23 +188,24 @@ export class TryManager {
   }
   async #targetStatus(project: Project, task: Task, cwd: string, target: TryTarget) {
     const signal = AbortSignal.timeout(30_000);
-    const simulator = await simulatorTarget(target, cwd);
+    const simulator = await this.#simulator(target, cwd);
     if (simulator?.installed === 'release' || simulator?.installed === 'missing') {
       return { ...simulatorStatus(simulator.installed), simulator, expo: undefined };
     }
+    const previous = task.base && target.fast ? (await nativeBuilds(this.store, project))[target.name] : undefined;
+    const matchingApp = Boolean(simulator?.identity && previous?.simulatorIdentity === simulator.identity);
+    const current = previous && (!simulator || !previous.simulatorIdentity || matchingApp)
+      ? await nativeFingerprint(project, target, task.worktree!, signal) : undefined;
+    const matchingBuild = Boolean(current && previous?.hash === current.hash);
+    const history = simulator?.installed === 'development' && target.fast && !(matchingApp && matchingBuild)
+      ? await simulatorNativeHistory(project, task, cwd, target, simulator, signal) : undefined;
+    if (history) return { ...simulatorStatus('development', history), simulator, expo: undefined, needsNativeBuild: true };
     let native: string | undefined;
-    let matchingBuild = false;
-    if (task.base && target.fast) {
+    if (previous && current && !matchingBuild) {
+      const paths = fingerprintDifferences(previous, current);
+      native = `Native inputs differ from the last build: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}.`;
+    } else if (task.base && target.fast && !(matchingBuild && (!simulator || matchingApp))) {
       native = await nativeChange(project, task, cwd, target.native, signal);
-      const previous = (await nativeBuilds(this.store, project))[target.name];
-      if (previous) {
-        const current = await nativeFingerprint(project, target, task.worktree!, signal);
-        matchingBuild = previous.hash === current.hash;
-        if (!matchingBuild) {
-          const paths = fingerprintDifferences(previous, current);
-          native = `Native inputs differ from the last build: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}.`;
-        } else if (!simulator || simulator.installed === 'development') native = undefined;
-      }
     }
     const reason = native && (!native.endsWith('.') ? `This task changed native files (${native}).` : native);
     if (!simulator) return {
@@ -225,7 +230,7 @@ export class TryManager {
       const result = cwd
         ? await this.#targetStatus(project, task, cwd, target).catch(() => simulatorStatus('unknown', 'Check the task copy or try a full build.'))
         : simulatorStatus('unknown', 'This task needs a working copy before you can try it.');
-      return { name: target.name, status: result.status, installed: result.installed, reason: result.reason, testCopy: 'testCopy' in result };
+      return { name: target.name, status: result.status, installed: result.installed, reason: result.reason, needsNativeBuild: 'needsNativeBuild' in result, testCopy: 'testCopy' in result };
     }));
     const android = cwd && await androidProject(cwd, project.android_command);
     const tools = android ? await androidTools() : undefined;
@@ -527,7 +532,8 @@ export class TryManager {
       signal.throwIfAborted();
       const references = await startReferenceGuard(project);
       const launchTree = !android && snapshot && needsLaunchInstall(task, ctx.value.target) ? snapshot.tree : undefined;
-      const previousInstall = launchTree && target ? await simulatorTarget(target, cwd) : undefined;
+      const recordSimulatorBuild = simulatorBuild && fingerprint && target?.fast;
+      const previousInstall = (launchTree || recordSimulatorBuild) && target ? await simulatorTarget(target, cwd) : undefined;
       signal.throwIfAborted();
       await preflight(cwd, cache.command, [], cache.env, undefined, { store: this.store, root: copy, log: line => this.store.changes.emit('warning', line) });
       const cleanup = await commandCleanup({ store: this.store, root: copy, log: async line => {
@@ -562,7 +568,11 @@ export class TryManager {
         progress?.(chunk);
         counter?.feed(chunk);
         if (counter) ctx.value.issues = counter.issues;
-        if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed') {
+        if (verification && ctx.value.verification !== 'native-missing' && missingNativeModule(ctx.buffer.slice(-128) + chunk)) {
+          ctx.value.verification = 'native-missing';
+          delete ctx.value.confirmed_at;
+        }
+        if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed' && ctx.value.verification !== 'native-missing') {
           bundleOutput = (bundleOutput + chunk).slice(-8192);
           if ((!verification.command || ctx.value.verification === 'failed') &&
             bundleOutput.split(/[\r\n]/).slice(0, -1).some(line => bundleServed(line, true))) {
@@ -620,11 +630,16 @@ export class TryManager {
           if (ctx.value.android && !ctx.stopping && ctx.value.exit === 0 && androidBuild?.kind === 'custom')
             ctx.value.android = { ...ctx.value.android, released: true };
           await this.#save(ctx);
+          const installedApp = target && !ctx.stopping && !failure && (launchTree || recordSimulatorBuild && ctx.value.exit === 0)
+            ? await simulatorTarget(target, cwd) : undefined;
           if (launchTree && !ctx.stopping && !failure) {
-            const installedApp = target && await simulatorTarget(target, cwd);
             if (installEvidence(ctx.value, newSimulatorRelease(previousInstall, installedApp))) await recordLaunchInstall(this.store, ctx.id, ctx.value.target, launchTree, signal,
               ctx.value.devices && installedDevices.map(d => d.name));
             else if (installedApp?.installed === 'unknown') await recordUnknownInstall(this.store, ctx.id, ctx.value.target, launchTree, signal);
+          }
+          if (fingerprint && installedApp?.installed === 'development' && installedApp.identity &&
+              (previousInstall?.installed === 'missing' || previousInstall?.identity && previousInstall.identity !== installedApp.identity)) {
+            fingerprint.simulatorIdentity = installedApp.identity;
           }
           if (ctx.value.exit === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, Boolean(ctx.value.clean), fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });

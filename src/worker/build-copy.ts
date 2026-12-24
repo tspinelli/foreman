@@ -16,15 +16,17 @@ export const nativeMatch = (file: string, pattern: string) => pattern.endsWith('
 const nativeLocks = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'Podfile.lock', 'Package.resolved'];
 export const buildGatePatterns = [...nativeDefaults, ...nativeLocks, '*.xcworkspace/', '*.xcodeproj/', '*.swift', '*.m', '*.mm', '*.h', '*.c', '*.cpp', '*.xib', '*.storyboard', '*.xcconfig', '*.plist', '*.xcassets/'];
 export const isNative = (file: string, patterns?: string[]) => (patterns ?? nativeDefaults).some(pattern => pattern.includes('*.') && pattern.endsWith('/') ? file.split('/').slice(0, -1).some(part => matchesGlob(part, pattern.slice(0, -1))) : nativeMatch(file, pattern));
-export async function nativeChange(project: Project, task: Task, cwd: string, patterns: string[] | undefined, signal: AbortSignal, gateFiles?: string[]) {
+export async function nativeChange(project: Project, task: Task, cwd: string, patterns: string[] | undefined, signal: AbortSignal, gateFiles?: string[], committed?: string) {
   const files = gateFiles ? [...gateFiles] : await changedFilesFrom(task, task.base!, project.subdir, signal);
-  files.push(...(await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean));
+  if (!committed) files.push(...(await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean));
   for (const file of files) {
-    if (file.startsWith('../') || !isNative(file, patterns)) continue;
+    if (file.startsWith('../') || !isNative(file, patterns) && !(committed && nativeLocks.includes(basename(file)))) continue;
     if (basename(file) === 'package.json' && !patterns) {
       try {
         const before = JSON.parse(await git(task.worktree!, ['show', `${task.base}:${join(project.subdir || '.', file)}`], signal));
-        const after = JSON.parse(await readFile(join(cwd, file), 'utf8'));
+        const after = JSON.parse(committed
+          ? await git(task.worktree!, ['show', `${committed}:${join(project.subdir || '.', file)}`], signal)
+          : await readFile(join(cwd, file), 'utf8'));
         if (dependencySections.every(key => JSON.stringify(before[key]) === JSON.stringify(after[key]))) continue;
       } catch { signal.throwIfAborted(); /* Added, deleted or invalid manifests require a build. */ }
     }
@@ -79,7 +81,7 @@ export async function verifyBuildTree(copy: string, source: { commit: string; tr
     throw new Error(`Foreman could not make its build copy match this task (${paths.trim()}). Nothing was built.`);
   }
 }
-export interface NativeFingerprint { hash: string; files: Record<string, string>; xcode: string; command: string }
+export interface NativeFingerprint { simulatorIdentity?: string; hash: string; files: Record<string, string>; xcode: string; command: string }
 export async function nativeFingerprint(project: Project, target: NonNullable<Project['try']>[number], tree: string, signal: AbortSignal): Promise<NativeFingerprint> {
   const root = await workdir(tree, project.subdir), files: Record<string, string> = {};
   const names = [...new Set((await git(root, ['ls-files', '-co', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean))].sort();

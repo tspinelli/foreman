@@ -296,7 +296,9 @@ export interface Task {
   trying?: { demo?: boolean; android?: import('../worker/try-android.ts').AndroidRun; step?: string; commit?: string; clean?: boolean; build_failure?: string; devices?: { id: string; name: string; status: 'waiting' | 'installing' | 'installed' | 'failed'; message?: string }[];
     no_build?: { message: string; command: string };
     issues?: { warnings: number; errors: number };
-    pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; testCopy?: boolean; verification?: 'waiting' | 'confirmed' | 'failed'; confirmed_at?: string; launch_requested_at?: string; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
+    pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; testCopy?: boolean;
+    verification?: 'waiting' | 'confirmed' | 'failed' | 'native-missing'; confirmed_at?: string;
+    launch_requested_at?: string; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;
   launch_check?: { target?: string; files: string[]; installed_at?: string; installed_on?: string[]; installed_tree?: string; confirmed_at?: string; unknown_tree?: string };
