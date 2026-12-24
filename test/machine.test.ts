@@ -12,6 +12,8 @@ import { processUsage, runningProcesses, trackJob } from '../src/worker/job-need
 import { runCheck, shell } from '../src/worker/check-runner.ts';
 import { checkpointTestsTime } from '../src/worker/task-budget.ts';
 import { buildDirectory } from '../src/worker/preparation.ts';
+import { machineJobs } from '../src/worker/machine-jobs.ts';
+import { repairBuild } from '../src/server/builds.ts';
 import { TryManager } from '../src/worker/try.ts';
 import type { Context } from '../src/worker/index.ts';
 import { MachineStillBusy, observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
@@ -126,6 +128,47 @@ test('a task check names the running test copy holding its build folder', async 
     await release();
     await (await check.ready)();
   }
+});
+
+test('a Build gate repair waits for an open Try it to release the shared build folder', async t => {
+  const { store, repo } = await fixture(t);
+  const project = await store.getProject('trial');
+  const task = await store.createTask(project.id, { title: 'Failed build', request: '' });
+  const tryTask = await store.createTask(project.id, { title: 'Open Try it', request: '' });
+  await store.updateTask(task.id, current => ({
+    ...current, worktree: repo, state: 'ready', needs_you_reason: "Foreman's check failed at Build: fixture",
+    gates: [{ key: 'build', name: 'Build', why: '', detail: 'fixture', status: 'failed', rounds: 1 }],
+  }));
+  const manager = new TryManager(store);
+  const resource = await buildDirectory(store, project);
+  let release: Awaited<ReturnType<typeof acquireBuildSlot>> | undefined;
+  let admitted = false;
+  let failure: unknown;
+  const stopBeforeSync = new Error('Reached the shared build copy');
+  const repair = repairBuild(store, manager, task.id, { action: 'dependencies' }, async () => {
+    if (release) {
+      admitted = true;
+      throw stopBeforeSync;
+    }
+    // Try it opens after the repair has checked for running work.
+    release = await acquireBuildSlot(tryTask.id, AbortSignal.timeout(5000), undefined, {
+      shadow: { store, project: project.id, kind: 'build' }, kind: 'try-owner', resource, heavy: 'the simulator build',
+    });
+    await release.keepFolderOnly!();
+  }).catch(error => { failure = error; });
+  const waiting = () => machineJobs(store).find(job => job.task === task.id)?.reason;
+  const expected = `Waiting for the test copy for ${tryTask.id} to stop.`;
+  try {
+    for (let i = 0; i < 200 && !admitted && !failure && waiting() !== expected; i++) await delay(25);
+    if (failure && failure !== stopBeforeSync) throw failure;
+    assert.equal(admitted, false, 'The repair reached the shared build copy while Try it still held it');
+    assert.equal(waiting(), expected);
+  } finally {
+    await release?.();
+    await repair;
+    await manager.close();
+  }
+  assert.equal(failure, stopBeforeSync);
 });
 
 test('a full simulator Try it frees the heavy slot at the first iOS bundle but holds the shared folder until Stop', { timeout: 20000 }, async t => {
