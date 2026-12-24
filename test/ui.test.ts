@@ -1101,21 +1101,50 @@ test('project settings show Jira tickets only when Jira is connected', async () 
     return elements.get(id)!;
   };
   let configured = false;
+  const disclosure = { open: false };
+  let botConnected = false;
+  let saveBot: (event: { target: object }) => Promise<void>;
+  const projects: { id: string; name: string }[] = [];
   const paint = runInNewContext(source.slice(start, end) + '; paintProjectConnections', {
     document: { getElementById },
-    api: async (path: string) => path.endsWith('/connections')
-      ? { jira: configured ? { configured, site: 'example.atlassian.net', email: 'jira@example.test' } : { configured }, telegram: { configured: false } }
-      : { projects: [] },
-    patch() {},
-    bind() {},
-    esc: String,
+    api: async (path: string) => {
+      if (path === '/api/projects/demo/telegram' && !botConnected) throw new Error('Connection failed');
+      if (path === '/api/projects/peer/connections') return { jira: { configured: true, site: 'https://peer.atlassian.net' }, telegram: { configured: true, bot_username: 'peer_bot' } };
+      if (!path.endsWith('/connections')) return { projects };
+      return { jira: configured ? { configured, site: 'example.atlassian.net', email: 'jira@example.test' } : { configured },
+        telegram: { configured: botConnected, bot_username: 'demo_bot', pairing_code: '123456' } };
+    },
+    patch(el: { innerHTML: string }, html: string) {
+      if (el === getElementById('pf-tg-connection') && disclosure.open) return;
+      el.innerHTML = html;
+    },
+    bind(el: object, type: string, handler: typeof saveBot) {
+      if (el === getElementById('tg-save')) saveBot = handler;
+    },
+    esc,
     projectName: String,
   });
   await paint('demo');
   assert.equal(getElementById('pf-jira-tickets').hidden, true);
+  const jira = getElementById('pf-jira-connection'), telegram = getElementById('pf-tg-connection');
+  assert.match(jira.innerHTML, /id="j-site"/);
+  assert.match(telegram.innerHTML, /id="tg-token"/);
+  assert.doesNotMatch(jira.innerHTML + telegram.innerHTML, /<details|Use this connection/);
+  projects.push({ id: 'peer', name: 'Field Guide' });
+  await paint('demo');
+  assert.match(jira.innerHTML, /<option value="peer">Field Guide \(peer\.atlassian\.net\)<\/option>.*Use this connection.*<details class="adv"><summary>Connect a different Jira site<\/summary>.*id="j-site".*id="j-email".*id="j-token".*<\/details>/s);
+  assert.match(telegram.innerHTML, /<option value="peer">Field Guide \(@peer_bot\)<\/option>.*Use this connection.*<details class="adv"><summary>Connect a different Telegram bot<\/summary>.*id="tg-token".*<\/details>/s);
   configured = true;
   await paint('demo');
   assert.equal(getElementById('pf-jira-tickets').hidden, false);
+  assert.doesNotMatch(jira.innerHTML, /Use this connection|id="j-site"/);
+  disclosure.open = true;
+  const button = { closest: () => ({ querySelector: () => disclosure }) };
+  await saveBot!({ target: button });
+  assert.equal(disclosure.open, true, 'failed saves leave the manual fields open');
+  botConnected = true;
+  await saveBot!({ target: button });
+  assert.match(telegram.innerHTML, /\/pair 123456.*Check pairing.*Disconnect Telegram/s);
 });
 
 test('page modules are imported by the shell and use exported helpers', async () => {

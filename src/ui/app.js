@@ -1447,34 +1447,44 @@ async function paintProjectConnections(p, layout) {
     document.getElementById(error).hidden = true;
     try {
       await api(base + path, { method: body === null ? "DELETE" : "PUT", action: { control: button, managed: true }, ...(body === null ? {} : { body }) });
+      // An open disclosure would defer replacing the form with the connected controls.
+      const disclosure = button.closest("#pf-jira-connection, #pf-tg-connection")?.querySelector("details[open]");
+      if (disclosure) disclosure.open = false;
       await paintProjectConnections(p, layout);
       if (after) await after();
     } catch (ex) { fail(error, ex); button.disabled = false; button.textContent = label; }
   };
-  const select = (id, label, list) => list.length ? `<div><label for="${id}">${label}</label><div class="field-row"><select id="${id}">${list.map((pr) => `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`).join("")}</select><button type="button" id="${id}-use">${label}</button></div></div>` : "";
-  const j = connections.jira, jiraPeers = others.filter((pr) => pr.connections.jira.configured);
+  const connectionForm = (id, label, peers, summary, fields) => peers.length ? `
+    <div><label for="${id}">${label}</label><div class="field-row">
+      <select id="${id}">${peers.map(([value, name]) => `<option value="${esc(value)}">${esc(name)}</option>`).join("")}</select>
+      <button type="button" id="${id}-use">Use this connection</button></div>
+      <p class="hint">Choose a project to reuse its connection without entering a token.</p></div>
+    <details class="adv"><summary>${summary}</summary><div class="form">${fields}</div></details>` : fields;
+  const j = connections.jira, jiraPeers = others.filter((pr) => pr.connections.jira.configured)
+    .map(({ id, name, connections }) => [id, `${name} (${connections.jira.site.replace(/^https?:\/\//, "")})`]);
   const tickets = document.getElementById("pf-jira-tickets");
   if (tickets) tickets.hidden = !j.configured;
-  draw(jiraEl, [j, jiraPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
-    ${j.configured ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions flush"><button type="button" id="j-off">Disconnect Jira</button></div>` : `
+  draw(jiraEl, [j, jiraPeers], `<div class="form">
+    ${j.configured ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions flush"><button type="button" id="j-off">Disconnect Jira</button></div>` :
+      connectionForm("j-same", "Use the same Jira connection as", jiraPeers, "Connect a different Jira site", `
       <div class="two"><div><label for="j-site">Site</label><input id="j-site" type="text" placeholder="yourname.atlassian.net" data-keep="j-site"></div><div><label for="j-email">Email</label><input id="j-email" type="text" data-keep="j-email"></div></div>
       <div><label for="j-token">API token</label><input id="j-token" type="password" autocomplete="off" data-keep="j-token"><p class="hint">Create one at id.atlassian.com under Security, API tokens. It is stored only in a private file on this Mac.</p></div>
-      <div class="actions flush"><button type="button" class="primary" id="j-save">Connect Jira</button></div>
-      ${select("j-same", "Use the same Jira connection as", jiraPeers)}`}
+      <div class="actions flush"><button type="button" class="primary" id="j-save">Connect Jira</button></div>`)}
     <p class="inline-error" id="j-err" role="alert" hidden></p></div>`, () => {
     const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base + "?view=settings")).project; await paintJiraOptions(p, pr.jira); layout?.(document.getElementById("pf-jira-opts")); };
     bind(document.getElementById("j-save"), "click", (e) => save(e.target, "/jira/connection", { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value }, "j-err", after));
     bind(document.getElementById("j-same-use"), "click", (e) => save(e.target, "/jira/connection", { same_as: document.getElementById("j-same").value }, "j-err", after));
     bind(document.getElementById("j-off"), "click", (e) => save(e.target, "/jira/connection", null, "j-err", after));
   });
-  const tg = connections.telegram, botPeers = others.filter((pr) => pr.connections.telegram.configured);
-  draw(tgEl, [tg, j.configured, botPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
+  const tg = connections.telegram, botPeers = others.filter((pr) => pr.connections.telegram.configured)
+    .map(({ id, name, connections }) => [id, connections.telegram.bot_username ? `${name} (@${connections.telegram.bot_username})` : name]);
+  draw(tgEl, [tg, j.configured, botPeers], `<div class="form">
     ${tg.configured ? tg.paired ? `<p>Connected as <strong>@${esc(tg.bot_username)}</strong> in ${esc(tg.chat_title)}.</p>` : `
       <p>In Telegram, send this to <strong>@${esc(tg.bot_username)}</strong> in the chat for this project:</p><div class="prose"><pre><code>/pair ${esc(tg.pairing_code)}</code></pre></div>
-      <div class="actions flush"><button type="button" id="tg-done">Check pairing</button></div>` : `
+      <div class="actions flush"><button type="button" id="tg-done">Check pairing</button></div>` :
+      connectionForm("tg-same", "Use the same bot as", botPeers, "Connect a different Telegram bot", `
       <div><label for="tg-token">Bot token</label><input id="tg-token" type="password" autocomplete="off" data-keep="tg-token"><p class="hint">Message @BotFather in Telegram and send /newbot to create a bot. For a topic per project, add it to a group with Topics turned on and make it an admin.</p></div>
-      <div class="actions flush"><button type="button" class="${j.configured ? "primary" : "quiet"}" id="tg-save">Connect this bot</button></div>
-      ${select("tg-same", "Use the same bot as", botPeers)}`}
+      <div class="actions flush"><button type="button" class="${j.configured ? "primary" : "quiet"}" id="tg-save">Connect this bot</button></div>`)}
     ${tg.shares_bot_with?.length ? `<p class="hint">Shares a bot with ${tg.shares_bot_with.map((id) => esc(projectName(id))).join(", ")}.</p>` : ""}
     ${tg.configured ? '<div class="actions flush"><button type="button" id="tg-off">Disconnect Telegram</button></div>' : ""}
     <p class="inline-error" id="tg-err" role="alert" hidden></p></div>`, () => {

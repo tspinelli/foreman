@@ -139,7 +139,7 @@ To upload to **Play internal testing**, enable Play App Signing, upload the firs
 
 ### Jira
 
-In **Project settings → Jira and Telegram**, connect your Jira Cloud site, email and API token, or reuse another project's connection. Choose the Jira project and set its start status, done status and final assignee as needed. In **Backlog and Jira → From Jira**, choose **Work on this** to edit the title and ticket text and add an optional note before **Start work** creates the task. Your note takes priority over the ticket. Edits and notes stay in Foreman. Picking several tickets skips the editor. Repeated imports without edits reuse the existing task. If another tab starts the ticket, Foreman keeps your draft so you can copy your edits before cancelling. Foreman imports explicitly public comments.
+In **Project settings → Jira and Telegram**, Foreman lists other connected projects and their Jira sites first. Select one and choose **Use this connection**, or open **Connect a different Jira site** to enter your Jira Cloud site, email and API token. If no project has Jira set up, the fields appear right away. Choose the Jira project and set its start status, done status and final assignee as needed. In **Backlog and Jira → From Jira**, choose **Work on this** to edit the title and ticket text and add an optional note before **Start work** creates the task. Your note takes priority over the ticket. Edits and notes stay in Foreman. Picking several tickets skips the editor. Repeated imports without edits reuse the existing task. If another tab starts the ticket, Foreman keeps your draft so you can copy your edits before cancelling. Foreman imports explicitly public comments.
 
 - On first start, Foreman attempts the configured start transition if Jira offers it.
 - On a successful base **Cut**, for each included, eligible linked task, Foreman moves the issue to the configured done status, sets the configured assignee, and adds the internal comment `Resolved in build <build>.` when it has a build number. It only applies the status and assignment you configured for that Jira project.
@@ -147,7 +147,7 @@ In **Project settings → Jira and Telegram**, connect your Jira Cloud site, ema
 
 ### Telegram
 
-1. Send `/newbot` to **@BotFather** to create a bot. In **Project settings → Jira and Telegram**, connect its token or choose **Use the same bot as** another project. Each project has its own connection.
+1. In **Project settings → Jira and Telegram**, select another project's bot and choose **Use this connection**. To create a bot, send `/newbot` to **@BotFather** and enter its token under **Connect a different Telegram bot**. If no project has a bot, the token field appears right away. Each project has its own connection.
 2. In the intended private chat or group, send `/pair <code>` using the six-digit code shown in Foreman. For a group with a topic per project, turn on **Topics** and give the bot administrator permission to manage topics and send messages.
 3. Wait for **Paired.** and choose **Check pairing** in Foreman. The sender and chat that claim the code own that connection. To change chats, disconnect the project and pair it again.
 
