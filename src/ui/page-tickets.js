@@ -310,7 +310,7 @@ export const tickets = {
       this.importKey = `jira-import:${p}`;
       this.importDrafts = {};
       try { this.importDrafts = JSON.parse(sessionStorage.getItem(this.importKey) || "{}"); } catch {}
-      this.tab = Object.keys(this.importDrafts).length ? "jira" : "backlog";
+      this.tab = "backlog";
       this.query = this.newFeature = "";
       this.mode = "ordered";
       this.destination = "base";
@@ -336,6 +336,15 @@ export const tickets = {
         const saved = data.tasks.filter(task => task.backlog);
         await this.ui.rememberDependencies(saved, data.tasks);
         if (this.request !== request || this.ui.current !== this) return;
+        if (!this.data && data.project.jira?.project) {
+          let savedTab;
+          try { savedTab = localStorage.getItem(`foreman-queue-tab:${this.p}`); } catch {}
+          if (savedTab === "jira" || Object.keys(this.importDrafts).length) {
+            const connections = await api(`${this.apiPath}/connections`).catch(() => null);
+            if (this.request !== request || this.ui.current !== this) return;
+            if (connections?.jira.configured) this.tab = "jira";
+          }
+        }
         this.taskLookup = new Map(data.tasks.map(task => [task.id, task]));
         for (const task of saved) for (const id of task.after || []) {
           if (!this.taskLookup.has(id) && this.ui.knownTasks.has(id)) this.taskLookup.set(id, this.ui.knownTasks.get(id));
@@ -368,6 +377,7 @@ export const tickets = {
         this.data?.project.jira?.project && !this.ticketError ? this.tickets?.length : 0));
       view.querySelectorAll("[data-queue-tab]").forEach(button => button.onclick = () => {
         this.tab = button.dataset.queueTab;
+        try { localStorage.setItem(`foreman-queue-tab:${this.p}`, this.tab); } catch {}
         this.query = "";
         this.backlogLimit = 20;
         view.querySelector("#queue-find").value = "";

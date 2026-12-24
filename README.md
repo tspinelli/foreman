@@ -41,7 +41,7 @@ Foreman creates a separate Git repository for its records on first run. The defa
 
 1. Open **Set up Foreman**. The checklist reports Node and Git status, agent sign-in, recommended settings, working-copy backup status, start at login and optional connections. You can reopen it from **Settings**.
 2. Choose **Add a project** and select a local Git checkout or a project subfolder in it. Review the detected settings and choose the base branch, setup and check commands as needed. Save the project.
-3. On the project page, enter a task title and describe the outcome and how to tell it works. Start it or choose **Save to backlog** to keep it for later. You can also open **Backlog and Jira** to import a ticket once Jira is connected.
+3. On the project page, enter a task title and describe the outcome and how to tell it works. Start it or choose **Save to backlog** to keep it for later. You can also open **Backlog and Jira** to import a ticket once Jira is connected. Your browser remembers the last tab for each project. An unsent draft opens **From Jira** when the project has a Jira connection and keys. Without a connection or keys, the page opens **Backlog**.
 
 ## From request to landed
 

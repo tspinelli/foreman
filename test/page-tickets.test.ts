@@ -51,6 +51,64 @@ test('the work tabs and shared selection bar show counts, modes and destinations
   assert.match(rows, /data-backlog-move="1"/, 'filtered rows retain their full backlog positions');
 });
 
+test('Backlog and Jira restores the chosen tab per project and loads Jira tickets on entry', async t => {
+  const values = new Map<string, string>();
+  let blocked = false, connected = true;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() {
+    if (blocked) throw new Error('Storage is blocked');
+    return { getItem: (key: string) => values.get(key), setItem: (key: string, value: string) => values.set(key, value) };
+  } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else Reflect.deleteProperty(globalThis, 'localStorage'); });
+
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    if (url.endsWith('/connections')) return Response.json({ jira: { configured: connected } });
+    if (url.endsWith('/jira/tickets')) return Response.json({ tickets: [{ key: 'HELP-1' }] });
+    return Response.json({ project: { name: 'Demo', jira: url.includes('/no-keys?') ? {} : { project: 'HELP' } }, tasks: [] });
+  });
+  async function open(p: string, importDrafts = {}) {
+    const buttons = ['backlog', 'jira'].map(queueTab => ({ dataset: { queueTab }, onclick() {} }));
+    const ui: any = {
+      view: { querySelector: () => ({}), querySelectorAll: () => buttons },
+      patch() {}, rememberDependencies: async () => {}, store: { overview: {} }, unreadFor: () => 0,
+    };
+    let loading: Promise<void> | undefined;
+    const page: any = { ...tickets, ui, p, apiPath: '/api/projects/' + p, tab: 'backlog', data: null, importDrafts,
+      picked: new Set(), batchPicks: new Set(), paintBar() {}, paintRows() {},
+      loadTickets() { loading = tickets.loadTickets.call(this); } };
+    ui.current = page;
+    await page.refresh();
+    await loading;
+    return { page, buttons };
+  }
+
+  const first = await open('demo');
+  assert.equal(first.page.tab, 'backlog');
+  first.buttons[1].onclick();
+  calls.length = 0;
+  const restored = await open('demo');
+  assert.equal(restored.page.tab, 'jira');
+  assert.ok(calls.includes('/api/projects/demo/jira/tickets'));
+  assert.deepEqual(restored.page.tickets, [{ key: 'HELP-1' }]);
+  assert.equal((await open('other')).page.tab, 'backlog');
+  connected = false;
+  assert.equal((await open('demo')).page.tab, 'backlog');
+  connected = true;
+  restored.buttons[0].onclick();
+  assert.equal((await open('demo')).page.tab, 'backlog');
+  assert.equal((await open('demo', { 'HELP-1': {} })).page.tab, 'jira');
+  const noKeys = await open('no-keys');
+  noKeys.buttons[1].onclick();
+  assert.equal((await open('no-keys')).page.tab, 'backlog');
+  blocked = true;
+  const unavailable = await open('demo');
+  assert.equal(unavailable.page.tab, 'backlog');
+  unavailable.buttons[1].onclick();
+  assert.equal(unavailable.page.tab, 'jira');
+});
+
 test('Work on this only reads the Jira ticket and opens an editable request', async t => {
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
