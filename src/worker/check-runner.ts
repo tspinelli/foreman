@@ -43,6 +43,17 @@ export const shareWithAndroidLaunch = (path: string) =>
   basename(path) === 'debug.keystore' || !/\.(?:keystore|jks|jceks|p12|pfx|pem|key)$/i.test(path);
 
 export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string) {
+  let resumeAfterRelease: string | undefined;
+  for (;;) {
+    const result = await shellAttempt(host, ctx, command, cwd, log, origin, clearBy, gateBuild, tests, isolate, testsGate, afterBuild, androidLaunch, retryNote, resumeAfterRelease);
+    if (!result.releaseInterrupted || !result.releaseToken) return result;
+    resumeAfterRelease = result.releaseToken;
+    command = result.command;
+    await host.store.activity(ctx.id, 'Paused for a release', true, 'machine');
+  }
+}
+
+async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string, resumeAfterRelease?: string) {
   let charged = 0;
   const parent = ctx.parallelParent ?? ctx;
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
@@ -61,18 +72,21 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
   // Playwright can write a missing baseline while reporting a failure. An ordinary retry must see the same inputs.
   const watchMissing = !native && /\b(?:playwright test|(?:npm|pnpm|yarn) run)\b/.test(command) && !command.includes('--update-snapshots');
-  const untrackedSnapshots = async () => (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ':(glob)**/*-snapshots/**/*'], signal)).split('\0').filter(Boolean);
+  const untrackedSnapshots = async () => (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ':(glob)**/*-snapshots/**/*'], ctx.controller.signal)).split('\0').filter(Boolean);
   let copyRoot: string | undefined, processPid: number | undefined, commit: string | undefined, buildTree: string | undefined;
   let release: BuildRelease | undefined;
   let cacheRelease: (() => void) | undefined, tracker: ReturnType<typeof cacheRetryTracker> | undefined;
   let clean = false, buildStarted = 0, attemptStarted = 0, commandEnded = 0;
+  let retryForRelease = false;
   let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
   const releaseAbort = new AbortController();
-  const proofTimeout = proof && tests?.baseProofMs === undefined ? AbortSignal.timeout(testsLimit(task)) : undefined;
+  const proofLimit = proof && tests?.baseProofMs === undefined ? testsLimit(task) : undefined;
+  let proofTimeout = proofLimit !== undefined && !resumeAfterRelease ? AbortSignal.timeout(proofLimit) : undefined;
   let baseTimeout: AbortSignal | undefined;
   let proofStarted: number | undefined;
-  const signal = proofTimeout ? AbortSignal.any([ctx.controller.signal, proofTimeout])
-    : deadline ? AbortSignal.any([ctx.controller.signal, deadline.signal]) : gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : androidLaunch ?? ctx.controller.signal;
+  const checkSignal = AbortSignal.any([ctx.controller.signal, releaseAbort.signal]);
+  let signal = proofTimeout ? AbortSignal.any([checkSignal, proofTimeout])
+    : deadline ? AbortSignal.any([checkSignal, deadline.signal]) : androidLaunch ?? checkSignal;
   const buildDir = await buildDirectory(host.store, project);
   if (log) await mkdir(dirname(log), { recursive: true });
   const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
@@ -83,14 +97,22 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   if (retryNote) output('\n' + retryNote + '\n');
   try {
     ctx.building ??= Date.now();
-    release = await acquireBuildSlot(ctx.id, proofTimeout || androidLaunch ? signal : ctx.controller.signal, undefined, {
-      shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+    release = await acquireBuildSlot(ctx.id, proofTimeout || androidLaunch ? signal : checkSignal, undefined, {
+      shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed() || retryForRelease, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+      pauseForRelease: origin === 'task-check' && !native && !afterBuild && !androidLaunch ? token => {
+        if (!commandEnded && !signal.aborted) releaseAbort.abort(token);
+      } : undefined,
+      resumeAfterRelease,
       project: native ? undefined : project.id,
       landingTests, testsGate, launchCheck: Boolean(afterBuild),
       heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
       tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
       onWait: (reason, holder, kind) => host.store.activity(ctx.id, (kind === 'queue' && !holder ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
     });
+    if (proofLimit !== undefined && resumeAfterRelease) {
+      proofTimeout = AbortSignal.timeout(proofLimit);
+      signal = AbortSignal.any([checkSignal, proofTimeout]);
+    }
     if (refreshTests) command = tests!.command;
     releaseTaskSlotWait(ctx);
     if (gateBuild) {
@@ -151,7 +173,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
       stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
         if (proof || androidLaunch) return () => {};
-        const stop = timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, budgetedTests, deadline, command)();
+        const stop = timeProcess(ctx, task, () => releaseAbort.signal.aborted || !budgetedTests && host.closed() && ctx.controller.signal.aborted, budgetedTests, deadline, command)();
         return () => {
           const before = parent[field];
           stop();
@@ -177,19 +199,23 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
     if (!gateBuild && !afterBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Math.max(0, (commandEnded || Date.now()) - buildStarted), clean);
   } catch (error) {
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
-    if (proof && error instanceof Interrupted) throw error;
-    if (proofTimeout?.aborted) throw new Error('The proof command timed out.');
-    deadline?.signal.throwIfAborted();
-    if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
-    if (error instanceof Environment) {
-      if (repeated(task, error)) throw new Error(error.issue.message);
-      parent[field] -= charged;
-      throw error;
+    if (error instanceof ReferenceError) { output(error.message + '\n'); throw error; }
+    if (releaseAbort.signal.aborted) {
+      retryForRelease = true;
+      result = { ...result, exit: 1, output: result?.output ?? '', busy: false };
+    } else {
+      if (proof && error instanceof Interrupted) throw error;
+      if (proofTimeout?.aborted) throw new Error('The proof command timed out.');
+      deadline?.signal.throwIfAborted();
+      if (error instanceof Environment) {
+        if (repeated(task, error)) throw new Error(error.issue.message);
+        parent[field] -= charged;
+        throw error;
+      }
+      if (error instanceof MachineStillBusy) throw error;
+      const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
+      result = { exit: 1, output: outputText, busy: false, incomplete: true, ...(afterBuild ? { setupFailure: outputText } : {}) };
     }
-    if (error instanceof MachineStillBusy) throw error;
-    const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
-    if (error instanceof ReferenceError) throw error;
-    result = { exit: 1, output: outputText, busy: false, incomplete: true, ...(afterBuild ? { setupFailure: outputText } : {}) };
   } finally {
     try {
       buildStarted = tracker?.retriedAt ?? buildStarted;
@@ -211,7 +237,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
         await host.save(ctx, task => {
           if (ctx.parallelParent) task.worker!.verify_processes = task.worker!.verify_processes?.filter(process => process.pid !== processPid);
           else delete task.worker!.process;
-          if (result) clearEnvironmentRetry(task);
+          if (result && !releaseAbort.signal.aborted) clearEnvironmentRetry(task);
           return task;
         }).catch(() => {});
       }
@@ -231,6 +257,9 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
       if (!beforeSnapshots.has(file) && missing.has(path) && await realpath(path) === path) await rm(path);
     }
   }
+  if (retryForRelease) return {
+    exit: 1, output: '', busy: false, releaseInterrupted: true as const, releaseToken: releaseAbort.signal.reason as string, command,
+  };
   // Callers normalize diagnostics against the task roots; keep subdirectory paths intact.
   return {
     ...result!, releaseInterrupted: false as const, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text,

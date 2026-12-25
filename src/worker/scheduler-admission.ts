@@ -88,7 +88,7 @@ export class SchedulerAdmission {
       this.#clearMachineHold();
     };
     return {
-      start,
+      id, start,
       isFront: () => this.isFront(id, entry.task),
       run: <T>(work: () => T) => this.#parent.run(entry, work),
       error: (error: unknown) => this.#reportError('The new scheduler could not read job costs', error),
@@ -106,6 +106,7 @@ export class SchedulerAdmission {
         if (result && !result.start) entry.reason = result.reason;
         return false;
       },
+      fitsWithout: (ids: ReadonlySet<string>) => this.#decisions(undefined, ids, id).some(result => result.id === id && result.start),
       reason: () => entry.reason,
       finish: () => {
         if (this.#jobs.get(id) !== entry) return;
@@ -120,17 +121,17 @@ export class SchedulerAdmission {
     };
   }
 
-  #decisions(stalledId?: string) {
+  #decisions(stalledId?: string, omitted?: ReadonlySet<string>, unblockedId?: string) {
     const budget = this.#budget;
     if (!budget) return [];
     const now = this.services.now();
     const jobs = [...this.#jobs.values()];
-    const running = jobs.filter(job => job.running).map(job => {
+    const running = jobs.filter(job => job.running && !omitted?.has(job.needs.id)).map(job => {
       if (job.children) return { ...job.needs, cores: 0, memory: 0 };
       if (job.charge && job.sampledAt !== undefined && now - job.sampledAt <= maxSampleGapMs) return { ...job.needs, ...job.charge };
       return job.needs;
     });
-    const waiting = jobs.filter(job => !job.running && !job.blocked).map(job => ({
+    const waiting = jobs.filter(job => !job.running && (!job.blocked || job.needs.id === unblockedId)).map(job => ({
       ...job.needs, front: this.#front === (job.task ?? job.needs.id),
       stalled: job.needs.id === stalledId,
     }));

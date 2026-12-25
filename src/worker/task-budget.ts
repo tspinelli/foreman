@@ -80,7 +80,7 @@ export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boole
     if (deadline) check();
     return () => {
       clearTimeout(timer);
-      if (tests || !discardCheck?.()) {
+      if (!discardCheck?.()) {
         const reason = !ctx.controller.signal.aborted && budgetReason(parent, task);
         if (tests) parent.testsSpent += elapsed(run);
         else parent.spent += elapsed(run);

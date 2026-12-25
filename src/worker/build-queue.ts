@@ -23,6 +23,8 @@ export interface BuildOptions {
   kind?: HeavyKind; label?: string; resource?: string; project?: string;
   heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean;
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
+  pauseForRelease?: (releaseToken: string) => void;
+  resumeAfterRelease?: string;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
 }
 export type BuildRelease = (() => Promise<void>) & { token: string; ownerTryOverlap?: boolean; keepFolderOnly?: () => Promise<void> };
@@ -40,7 +42,7 @@ interface Admission {
 }
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
-const active = new Map<string, { base: string; job: Job; releasing: boolean }>();
+const active = new Map<string, { base: string; job: Job; releasing: boolean; admissionId: string; pauseForRelease?: BuildOptions['pauseForRelease'] }>();
 const ownerStarts = new Set<{ id: string }>();
 const idleBudgetWait = 'Needs more of the Mac than is free; it starts anyway after 2 minutes if nothing else is building';
 let stallMs = 120_000;
@@ -195,8 +197,8 @@ export function queuedBuildsAhead(ids: Set<string>) {
   return counts;
 }
 
-function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRelease {
-  const holder = { base, job, releasing: false };
+function releaseHandle(base: string, job: Job, preserve: () => boolean, admissionId: string, pauseForRelease?: BuildOptions['pauseForRelease']): BuildRelease {
+  const holder = { base, job, releasing: false, admissionId, pauseForRelease };
   active.set(job.token, holder);
   async function release() {
     const { build_pid, build_identity } = holder.job;
@@ -322,8 +324,9 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         // Keep the shared folder and test-isolation protections across Foreman processes.
         const usesDeviceOrRelease = (other: Job) => kind(other) === 'release' || (kind(other) === 'try-owner' && other.heavy);
         const releaseBuild = kind(job) === 'release' && state.holders.find(other => kind(other) === 'release');
-        const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests)
-          || job.launchCheck && usesDeviceOrRelease(other) || other.launchCheck && usesDeviceOrRelease(job));
+        const sharesResource = (other: Job) => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests)
+          || job.launchCheck && usesDeviceOrRelease(other) || other.launchCheck && usesDeviceOrRelease(job);
+        const holder = state.holders.find(sharesResource);
         const tests = !job.build_pid && (state.holders.find(other =>
           job.landingTests && (other.landingTests || other.testsGate) || job.testsGate && other.landingTests)
           || job.testsGate && !job.landingTests && state.pending.find(other =>
@@ -347,10 +350,11 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const landing = !ownerTry && kind(job) !== 'release' && job.heavy
           && state.holders.find(other => other.landingTests);
         const tryHolder = !ownerTry && [heavy, holder].find(other => other && kind(other) === 'try-owner');
+        const pendingRelease = opts.resumeAfterRelease && state.pending.some(other => other.token === opts.resumeAfterRelease);
         const conflict = releaseBuild ? `Waiting for ${label(releaseBuild)} to finish`
           : tryHolder ? `Waiting for the test copy for ${tryHolder.id} to stop.`
           : heavy ? `Waiting for ${heavy.heavy} to finish.`
-          : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : undefined;
+          : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : pendingRelease ? 'Paused for a release' : undefined;
         const request = ownerStarting();
         scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : conflict ?? (holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined));
         // An earlier job may still be blocked in the scheduler until its next poll.
@@ -361,7 +365,33 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         // A check that was ahead before a restart keeps its turn until it returns or its recovery time ends.
         const parked = !request && !holder && !conflict && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
         if (parked) { scheduled.wait('Waiting its turn: ' + label(parked) + ' was queued before Foreman restarted.'); return {}; }
-        if (!job.build_pid && !scheduled.claim(laneIdleSince !== undefined && now - laneIdleSince >= stallMs)) return {};
+        if (!job.build_pid && !scheduled.claim(laneIdleSince !== undefined && now - laneIdleSince >= stallMs)) {
+          const interruptingRelease = opts.resumeAfterRelease && state.holders.find(other => other.token === opts.resumeAfterRelease);
+          const releaseAdmission = interruptingRelease && active.get(interruptingRelease.token);
+          if (interruptingRelease && releaseAdmission && !request && !conflict
+            && !state.holders.some(other => other !== interruptingRelease && sharesResource(other))
+            && scheduled.fitsWithout(new Set([releaseAdmission.admissionId]))) {
+            scheduled.wait('Paused for a release');
+          }
+          if (kind(job) === 'release' && !request && !conflict) {
+            const checks = state.holders.flatMap(other => {
+              const running = active.get(other.token);
+              return kind(other) === 'task-check' && running?.pauseForRelease && !running.releasing && other.build_pid ? [running] : [];
+            });
+            const omitted = new Set(checks.map(check => check.admissionId));
+            if (omitted.size && !state.holders.some(other => sharesResource(other) && !checks.some(check => check.job.token === other.token))
+              && scheduled.fitsWithout(omitted)) {
+              // Keep checks that can run alongside the release.
+              for (const check of checks) {
+                if (sharesResource(check.job)) continue;
+                omitted.delete(check.admissionId);
+                if (!scheduled.fitsWithout(omitted)) omitted.add(check.admissionId);
+              }
+              for (const check of checks) if (omitted.has(check.admissionId)) check.pauseForRelease?.(job.token);
+            }
+          }
+          return {};
+        }
         state.pending = state.pending.filter(other => other.token !== job.token);
         job.started = Date.now();
         markOwnerTryOverlap(state);
@@ -373,7 +403,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           startedChecks.set(job.checkId, { scope: job.checkScope, token: job.token, started: job.started!, project: job.checkProject });
         }
         scheduled.start();
-        return releaseHandle(base, step.granted, preserve);
+        return releaseHandle(base, step.granted, preserve, scheduled.id, opts.pauseForRelease);
       }
       if (step.paused) {
         if (opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);

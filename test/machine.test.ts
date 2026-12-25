@@ -2,7 +2,7 @@ import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './context-fixture.ts';
@@ -10,6 +10,7 @@ import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, setHeavyLaneStallMs, slotUsage } from '../src/worker/build-queue.ts';
 import { processUsage, runningProcesses, trackJob } from '../src/worker/job-needs.ts';
 import { runCheck, shell } from '../src/worker/check-runner.ts';
+import { ReferenceError } from '../src/worker/references.ts';
 import { checkpointTestsTime } from '../src/worker/task-budget.ts';
 import { buildDirectory } from '../src/worker/preparation.ts';
 import { machineJobs } from '../src/worker/machine-jobs.ts';
@@ -415,6 +416,80 @@ test('a leftover-server retry keeps both attempts and the retry note in the chec
   assert.equal(result.exit, 0, result.output);
   assert.equal(await readFile(log, 'utf8'), firstOutput + '\n' + note + '\nRetry output\n');
   assert.equal(result.output, 'Retry output\n');
+});
+
+test('a release starts within seconds and a parked task check starts over and passes', { timeout: 15000 }, async t => {
+  const { store, repo, root, git } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 8, memory: 16 }));
+  const task = await store.createTask('trial', { title: 'Check', request: 'Check' });
+  const controller = new AbortController();
+  const ctx: Context = { id: task.id, epoch: 'release-test', controller, spent: 0, testsSpent: 0, tokens: 0, lastSave: 0, promise: Promise.resolve() };
+  const host = { store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false };
+  const paused = Promise.withResolvers<void>();
+  t.mock.method(store, 'activity', async (_id: string, reason: string) => {
+    if (reason === 'Paused for a release') paused.resolve();
+  });
+  const command = `# playwright test
+    if [ ! -f attempts ]; then
+      mkdir example-snapshots
+      touch example-snapshots/missing.png
+      printf "Error: A snapshot doesn't exist at %s, writing actual.\\n" "$PWD/example-snapshots/missing.png"
+      echo first > attempts
+      exec sleep 30
+    fi
+    test ! -e example-snapshots/missing.png || exit 1
+    echo second >> attempts
+    echo passed`;
+  const check = runCheck(host, ctx, command,
+    await realpath(repo), join(root, 'check.log'), 'task-check', undefined, undefined, false, undefined, true);
+  void check.catch(() => {});
+  let release: Awaited<ReturnType<typeof acquireBuildSlot>> | undefined;
+  let guarded: Promise<unknown> | undefined, queued: Promise<void> | undefined;
+  const cut = () => acquireBuildSlot('release', AbortSignal.timeout(5000), undefined, {
+    kind: 'release', shadow: { store, project: null, kind: 'release', resource: 'machine' },
+  });
+  const waitForAttempt = async (expected: string, cwd = repo) => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+    while (await readFile(join(cwd, 'attempts'), 'utf8').catch(() => '') !== expected) await delay(25, undefined, { signal });
+  };
+  try {
+    await Promise.race([waitForAttempt('first\n'), check.then(result => assert.fail(result.output || 'The check finished before its first attempt.'))]);
+    release = await cut();
+    await Promise.race([paused.promise, check.then(() => assert.fail('The check finished before the release freed its slot.'))]);
+    assert.equal(ctx.testsSpent, 0);
+    assert.equal(await readFile(join(repo, 'attempts'), 'utf8'), 'first\n');
+    await release();
+    const result = await check;
+    assert.equal(result.exit, 0, result.output);
+    assert.equal(result.output.trim(), 'passed');
+    assert.equal(await readFile(join(repo, 'attempts'), 'utf8'), 'first\nsecond\n');
+
+    const copy = join(root, 'guarded-copy');
+    git('worktree', 'add', '--detach', copy);
+    await appendFile(join(repo, '.git', 'info', 'exclude'), '\n/reference.txt\n');
+    await writeFile(join(repo, 'reference.txt'), 'reference\n');
+    await store.writeProject({ ...await store.getProject('trial'), reference: ['reference.txt'] });
+    guarded = assert.rejects(runCheck(host, ctx, 'echo guarded > attempts; exec sleep 30',
+      await realpath(copy), join(root, 'guarded.log'), 'task-check', undefined, undefined, false, undefined, true),
+      error => error instanceof ReferenceError && /A command changed reference\.txt/.test(error.message));
+    void guarded.catch(() => {});
+    await Promise.race([waitForAttempt('guarded\n', copy), guarded.then(() => assert.fail('The reference check stopped before the release.'))]);
+    const next = queueBuild('next check', AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), undefined, {
+      kind: 'landing-check', landingTests: true, checkScope: store.root, shadow: { store, project: 'trial', kind: 'test' },
+    });
+    queued = next.ready.then(done => done());
+    void queued.catch(() => {});
+    await Promise.race([next.waiting, queued.then(() => assert.fail('The next check started before the running check stopped.'))]);
+    await writeFile(join(repo, 'reference.txt'), 'changed during the check\n');
+    release = await cut();
+    await guarded;
+    await release();
+    await queued;
+  } finally {
+    controller.abort();
+    await release?.();
+    await Promise.allSettled([check, guarded, queued]);
+  }
 });
 
 test('a held build slot reads usage from its marked process', async t => {
