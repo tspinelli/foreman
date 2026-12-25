@@ -353,6 +353,8 @@ export async function testConcurrency(store: ForemanStore, project: Project) {
 }
 export interface TestRun {
   proof?: import('./fix-proof.ts').Overlay;
+  baseProofMs?: number;
+  proofPassedWithChange?: string[];
   command: string; full: boolean; files: string[]; skipped: number; reason?: string;
   refreshIsolation?: () => Promise<TestRun | undefined>;
   native?: boolean; runnerSelected?: boolean; nativeTemplate?: string; folder?: string; node?: { template: string; alone: string[]; concurrency: number; retryFile?: (file: string) => string };

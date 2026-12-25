@@ -213,7 +213,7 @@ export async function observeCheck(run: () => Promise<{ exit: number; output: st
 }
 export class MachineStillBusy extends Error {}
 export type LoadRelated = { retried: true; passed: boolean } | { retried: false; reason: string };
-export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => ReturnType<typeof observeCheck>, signal: AbortSignal, onWait?: (reason: string) => unknown, retryWholeCheck = (_output: string) => true, changed?: () => Promise<boolean>) {
+export async function retryBusyCheck<Result extends Awaited<ReturnType<typeof observeCheck>>>(run: (retry: boolean, clearBy?: number) => Promise<Result>, signal: AbortSignal, onWait?: (reason: string) => unknown, retryWholeCheck = (_output: string) => true, changed?: () => Promise<boolean>) {
   const result = await run(false);
   let load_related: LoadRelated | undefined;
   if (result.exit && result.busy && retryWholeCheck(result.output)) {

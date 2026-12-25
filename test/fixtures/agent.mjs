@@ -497,7 +497,9 @@ if (prompt.startsWith('Probe background sleep')) {
         : failedProofReplay ? 'The regression tests did not pass with the change.\nreproduces the wrong value'
         : 'The new tests pass without the fix';
       if (step === 'fix' && !prompt.includes(proofFailure)) throw new Error('Missing proof instruction');
-      const regression = "test('reproduces the wrong value', () => assert.equal(" + (weak ? '42' : 'answer') + ', ' + expected + '));\n';
+      const regression = request.includes('hanging-proof') ?
+        "test('reproduces the wrong value', async () => { if (answer !== 42) await new Promise(() => setInterval(() => {}, 1000)); });\n"
+        : "test('reproduces the wrong value', () => assert.equal(" + (weak ? '42' : 'answer') + ', ' + expected + '));\n';
       const load = request.includes('proof-load-error') ? "if (answer !== 42) throw new Error('Old data could not open');\n" : '';
       if (request.includes('weak-proof')) {
         // The original case fails on the base and must never count as proof.

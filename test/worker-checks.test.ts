@@ -15,6 +15,7 @@ import { isolationFiles, learnedIsolation } from '../src/core/test-isolation.ts'
 import { useLearnedRules } from '../src/worker/learned-rules.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
 import { recordTestUpdates } from '../src/worker/test-updates.ts';
+import { runningChecks } from '../src/worker/build-queue.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
@@ -1012,6 +1013,18 @@ for (const weak of [false, true]) test('scenario: regression proof ' + (weak ? '
   const ready = await f.state('ready');
   assert.match(ready.result, /Proof: 1 new or changed test fails on the base and passes with the change/);
   assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, Number(weak));
+});
+
+test('scenario: a test that hangs on the base proves the fix and frees the check slot', async t => {
+  const f = await fixture(t, 'The wrong value is shown. proof-case hanging-proof', true);
+  await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' } }, 'trial');
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms === 60_000 ? 1_500 : ms));
+  await f.start();
+  const ready = await f.state('ready', 20_000);
+  assert.match(ready.check_steps[0], /^Proof: 1 new or changed test fails on the base and passes with the change\. 1 test did not finish on the base\.$/);
+  assert.equal(ready.gates.find((g: Gate) => g.key === 'tests').rounds, 0);
+  assert.equal(runningChecks(f.store.root).length, 0);
 });
 
 test('scenario: a bug fix with no changed test goes back to the agent for a reproducer', async t => {
