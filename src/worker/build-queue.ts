@@ -321,6 +321,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         // Keep the shared folder and test-isolation protections across Foreman processes.
         const usesDeviceOrRelease = (other: Job) => kind(other) === 'release' || (kind(other) === 'try-owner' && other.heavy);
+        const releaseBuild = kind(job) === 'release' && state.holders.find(other => kind(other) === 'release');
         const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests)
           || job.launchCheck && usesDeviceOrRelease(other) || other.launchCheck && usesDeviceOrRelease(job));
         const tests = !job.build_pid && (state.holders.find(other =>
@@ -346,7 +347,8 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const landing = !ownerTry && kind(job) !== 'release' && job.heavy
           && state.holders.find(other => other.landingTests);
         const tryHolder = !ownerTry && [heavy, holder].find(other => other && kind(other) === 'try-owner');
-        const conflict = tryHolder ? `Waiting for the test copy for ${tryHolder.id} to stop.`
+        const conflict = releaseBuild ? `Waiting for ${label(releaseBuild)} to finish`
+          : tryHolder ? `Waiting for the test copy for ${tryHolder.id} to stop.`
           : heavy ? `Waiting for ${heavy.heavy} to finish.`
           : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : undefined;
         const request = ownerStarting();
@@ -491,6 +493,27 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
 export function slotUsage(store: JobNeeds['store'], token: string) {
   const pid = active.get(token)?.job.build_pid;
   return pid === undefined ? undefined : processUsage(store, pid);
+}
+
+/** The release manager still owns the live upload. Slot cleanup must not stop it. */
+export async function finishReleaseBuild(slot: BuildRelease) {
+  const holder = active.get(slot.token);
+  if (!holder || holder.releasing || kind(holder.job) !== 'release') return;
+  delete holder.job.build_pid;
+  delete holder.job.build_identity;
+  await slot();
+}
+
+/** Only a dead board's matching release can be handed off by recovery. */
+export async function finishRecoveredBuild(pid: number, identity: string) {
+  const base = root();
+  const matches = (job: Job) => kind(job) === 'release' && job.build_pid === pid && job.build_identity === identity;
+  const holder = snapshot(base).holders.find(matches);
+  if (!holder || await alive(holder)) return;
+  await update(base, state => {
+    state.holders = state.holders.filter(job => !(matches(job) && job.token === holder.token &&
+      job.owner === holder.owner && job.owner_identity === holder.owner_identity));
+  });
 }
 
 /** Persist the held command's group before its start gate opens. */

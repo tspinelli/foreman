@@ -19,6 +19,7 @@ import { readMachineReading } from '../worker/machine-readings.ts';
 import { enableKeepAwake, setKeepAwakeSpawner, wantAwake } from '../worker/keep-awake.ts';
 import { powerSampleMs, powerTick } from '../worker/power-watch.ts';
 import { schedulerReadingRecovered } from '../worker/scheduler-admission.ts';
+import { ReleaseManager } from '../worker/release.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
 
@@ -47,13 +48,15 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     telegram = new Telegram(store, jira, { live: () => worker?.live() });
     trying = new TryManager(store);
     await trying.recover();
+    const releases = new ReleaseManager(store, jira);
+    await releases.recover();
     worker = new Worker(store);
     const exit = (reexec?: boolean, node?: string) => { setTimeout(() => { void stop().finally(() => {
       if (reexec) reexecNode(node);
       process.exit(0);
     }); }, 100); };
     selfUpdate = new SelfUpdate(store, { exit, reexec: typeof process.execve === 'function', launchd: async () => { try { return (await new LoginItem().inspect()).own; } catch { return false; } } });
-    const server = createServer(store, { jira, telegram, trying, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
+    const server = createServer(store, { jira, telegram, trying, releases, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let readingsTimer: ReturnType<typeof setInterval> | undefined;
     let stopping: Promise<void> | undefined;
     let dataOwner: ReturnType<typeof recordDataOwner> | undefined;

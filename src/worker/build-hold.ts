@@ -21,7 +21,13 @@ function waitsFor(repair: Task, id: string, tasks: Task[]) {
   return false;
 }
 
-export async function buildHold(store: ForemanStore, task: Task, tasks: Task[], earlier: Task[], active: ReadonlyMap<string, unknown>, wake: () => void) {
+export function releaseHold(task: Task, releasing?: () => unknown) {
+  if (task.state === 'landing' && releasing?.()) return 'Waiting for all releases and shared files to finish.';
+}
+
+export async function buildHold(store: ForemanStore, task: Task, tasks: Task[], earlier: Task[], active: ReadonlyMap<string, unknown>, wake: () => void, releasing?: () => unknown) {
+  const hold = releaseHold(task, releasing);
+  if (hold) return hold;
   const project = await store.getProject(task.project);
   const repair = landingFixFirst(task);
   const started = Date.parse(task.started_at ?? task.created);

@@ -117,7 +117,7 @@ The hourly Project map trial switches the map off once if it shows no benefit wi
 
 ## Releases
 
-An accepted Cut takes you to the live build status. Opening Release while a build runs takes you back to that status.
+Each project can run one release or make one shared file at a time. If another project is building, **Cut** queues your release and opens its live status. It starts automatically when the build finishes, without waiting for an iOS upload or Apple processing. Any queued project checks must pass before the release command runs. **Stop** affects only this project, even while it waits. Opening **Release** while a build runs takes you back to its live status.
 
 Configure the release command and any release checks in **Project settings**. Open **Release** to see landed tasks waiting for a build and the checks before you cut. For base-branch releases, finished tasks without a recorded landing commit stay out of the list, count and draft notes. Foreman can draft tester-facing notes from the listed tasks. Review and edit the notes before choosing **Cut**. When no base tasks are waiting, Release says there is nothing new to send and keeps Cut available as a secondary action.
 

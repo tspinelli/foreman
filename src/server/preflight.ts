@@ -4,7 +4,7 @@ import { withHeavy } from '../worker/machine.ts';
 import { homedir } from 'node:os';
 import { checkRemote, classifyGitError, errorDetail, freeGB } from './health.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
-import { buildSlotBusy } from '../worker/build-queue.ts';
+import { buildSlotBusy, type BuildRelease } from '../worker/build-queue.ts';
 import { checkJob } from '../worker/job-needs.ts';
 import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 import type { ReleaseManager } from '../worker/release.ts';
@@ -218,19 +218,26 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
       return { ...item, status: free < needed ? 'fail' : free < 2 * needed ? 'warn' : 'pass', detail: free.toFixed(1) + ' GB available. This release needs an estimated ' + needed.toFixed(1) + ' GB.', fix: free < 2 * needed ? 'Free space under Kept on this Mac, then check again.' : undefined };
     } catch { return { ...item, status: 'fail', detail: 'Foreman could not measure free space.', fix: 'Check the build folder location and its permissions.' }; }
   };
-  const extra = async (cmd: string, i: number): Promise<Check> => {
+  const commands = project.release_checks ?? [];
+  const extra = async (cmd: string, i: number, held?: BuildRelease, stop?: AbortSignal): Promise<Check | undefined> => {
     const item = { id: 'extra-' + i, title: 'Project check ' + (i + 1) };
+    const admission = new AbortController();
     try {
       let commandSignal: AbortSignal;
       const startup = new ServerFailureOutput(), stdout = startup.stream(), stderr = startup.stream();
-      const result = await withHeavy(store, cutting ? 'release' : 'task-check', 'release check for ' + project.name, new AbortController().signal, slot => {
-        commandSignal = AbortSignal.timeout(20000);
+      const run = (slot: BuildRelease) => {
+        const timeout = AbortSignal.timeout(20000);
+        commandSignal = stop ? AbortSignal.any([timeout, stop]) : timeout;
         return runProcess('/bin/sh', ['-c', cmd], {
           cwd, slot, signal: commandSignal, stdout, stderr, job: checkJob(store, project.id, cmd, { landing: cutting }),
           // Extra checks run in the owner's checkout. Only sweep their own group there.
           cleanup: { store, root: cwd, groupOnly: true, log: line => store.changes.emit('warning', line) },
           env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' },
         });
+      };
+      const result = held ? await run(held) : await withHeavy(store, cutting ? 'release' : 'task-check', 'release check for ' + project.name, admission.signal, run, async () => {
+        // A release may have started since the initial check. Let Cut show the wait and offer Stop.
+        if (releases.busy(id) || (await releases.otherBuild(id))?.building) admission.abort();
       });
       stdout('\n'); stderr('\n');
       if (result.exit && startup.failure) {
@@ -240,14 +247,35 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
       if (!commandSignal!.aborted && !result.exit) return { ...item, status: 'pass', detail: 'The command passed.' };
       return { ...item, status: 'fail', detail: commandSignal!.aborted ? 'The check exceeded 20 seconds.' : 'The command failed.', output: errorDetail(result.output.trim().split('\n').at(-1) || ''), fix: 'Review this extra check in Project settings and try again.' };
     } catch (error) {
+      if (admission.signal.aborted) return;
       noteEnvironment(store, 'Release check for ' + project.id, error);
       if (error instanceof Environment) return { ...item, status: 'fail', detail: error.message };
       return { ...item, status: 'fail', detail: 'The extra check could not run.', fix: 'Check the project folder and the command in Project settings.' }; }
   };
-  const [remoteLine, diskLine, command, extras, { state }] = await Promise.all([remote(), disk(), releaseCommand(project.release || '', cwd), Promise.all((project.release_checks ?? []).map(extra)), view]);
+  const projectChecks = async () => {
+    if (!commands.length) return [];
+    await releases.recover();
+    if (releases.busy(id) || (await releases.otherBuild(id))?.building) return [];
+    return Promise.all(commands.map((cmd, i) => extra(cmd, i)));
+  };
+  const [remoteLine, diskLine, command, extras, { state }] = await Promise.all([remote(), disk(), releaseCommand(project.release || '', cwd), projectChecks(), view]);
+  const deferred = commands.some((_, i) => !extras[i]) ? async (slot: BuildRelease, stop: AbortSignal) => {
+    for (const [i, cmd] of commands.entries()) {
+      if (extras[i]) continue;
+      stop.throwIfAborted();
+      const check = await extra(cmd, i, slot, stop);
+      stop.throwIfAborted();
+      if (check?.status !== 'pass') throw new Error([check?.title, check?.detail, check?.output, check?.fix].filter(Boolean).join(' '));
+    }
+  } : undefined;
   const pending = state?.ok && state.unpushed;
-  const busy = releases.alive, competing = trying.alive || buildSlotBusy();
+  const other = await releases.otherBuild(id);
+  const busy = releases.busy(id), competing = trying.alive || buildSlotBusy();
+  const detail = busy ? 'This project is already making a release or shared file.'
+    : other?.building ? `Cut queues your ${deferred ? 'project checks and ' : ''}release to start automatically when the ${other.name} build finishes.`
+    : other ? `The ${other.name} build is finished. You can cut this release without waiting for Apple.`
+    : competing ? 'Cut queues your release ahead of waiting checks. A running heavy job finishes first.' : 'No other build is running.';
   const checks: Check[] = [remoteLine, { id: 'previous', title: 'Previous version commit', status: pending ? 'fail' : 'pass', detail: pending ? 'The previous version commit still needs pushing.' : 'No previous version commit is waiting to be pushed.', fix: pending ? 'Press Push it now, then check again.' : undefined }, diskLine, command,
-    { id: 'building', title: 'Other builds', status: busy ? 'fail' : 'pass', detail: busy ? 'A release or shared file is being made.' : competing ? 'Cut queues your release ahead of waiting checks. A running heavy job finishes first.' : 'No other build is running.', fix: busy ? 'Wait for it to finish, then check again.' : undefined }, ...extras];
-  return { checked_at: new Date().toISOString(), checks };
+    { id: 'building', title: 'Other builds', status: busy ? 'fail' : 'pass', detail, fix: busy ? 'Wait for it to finish, then check again.' : undefined }, ...extras.filter(c => c !== undefined)];
+  return { checked_at: new Date().toISOString(), checks, deferred };
 }

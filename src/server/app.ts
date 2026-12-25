@@ -602,7 +602,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         if (failures.length || anyway !== true && result.checks.some(c => c.status === 'warn')) {
           return send(res, { ...result, error: failures.length ? failures.map(c => c.title + ': ' + c.detail).join(' ') : 'Review the warnings before choosing Cut anyway.' }, 409);
         }
-        return send(res, { state: await releases.start(project, notes, feature) });
+        return send(res, { state: await releases.start(project, notes, feature, false, result.deferred) });
       });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/push$/)) && method === 'POST') return send(res, { state: await releases.pushNow(match[1], (await body(req)).feature) });
@@ -642,7 +642,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, await storage(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') { await releases.deleteFile(match[1], String((await body(req)).file ?? '')); return send(res, await storage(match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') { await releases.removeCopy(match[1]); return send(res, await storage(match[1])); }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(match[1]); return send(res, {}); }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/status$/)) && method === 'GET') return send(res, await jira.status(match[1]));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build, true) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));

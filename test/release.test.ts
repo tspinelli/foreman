@@ -1,5 +1,6 @@
 import { waitingForBase } from '../src/core/features.ts';
 import { createFeature } from '../src/server/features.ts';
+import { releaseChecks } from '../src/server/preflight.ts';
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +9,10 @@ import { join, dirname, relative } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore, type Task } from '../src/core/index.ts';
+import { buildHold } from '../src/worker/build-hold.ts';
+import { heldCommand, stopCommand } from '../src/worker/command.ts';
+import { observedCommand } from '../src/worker/release-output.ts';
+import { processGroupAlive, subscriptionEnvironment } from '../src/worker/runner.ts';
 import { ReleaseManager, type ReleaseState } from '../src/worker/release.ts';
 import { noteLines, notesProblems } from '../src/ui/release-notes-file.js';
 import { appStoreRelease, releaseOutputStage, releaseProgress } from '../src/worker/release-stages.ts';
@@ -336,6 +341,185 @@ async function until(check: () => Promise<any>) {
   assert.fail('Command did not update');
 }
 
+async function twoProjects(t: test.TestContext) {
+  const f = await fixture(t);
+  const repo = join(f.root, 'second');
+  f.git(f.repo, 'clone', '-q', '-b', 'main', join(f.root, 'remote'), repo);
+  const project = await f.store.getProject('trial');
+  const waitFor = (file: string) => `while [ ! -f '${join(f.root, file)}' ]; do sleep 0.1; done`;
+  await f.store.writeProject({ ...project, name: 'iBird React',
+    release: `echo 'Step: build_app'; ${waitFor('upload')}; echo 'Step: upload_to_testflight'; ${waitFor('finish')}; cat "$FOREMAN_NOTES"; sleep 60 </dev/null >/dev/null 2>&1 &` });
+  await f.store.writeProject({ ...project, id: 'second', name: 'Second', repo,
+    release: `echo deploying; ${waitFor('finish')}; cat "$FOREMAN_NOTES"` });
+  return { ...f, allow: (file: string) => writeFile(join(f.root, file), '') };
+}
+
+async function twoReleases(t: test.TestContext) {
+  const f = await twoProjects(t);
+  const first = await f.releases.start('trial', 'First notes');
+  await until(async () => first.output_stage === 1 || !first.running);
+  assert.equal(first.output_stage, 1, first.result ?? 'The first release did not reach Build');
+  return { ...f, first };
+}
+
+test('another project passes preflight, queues during Build and completes alongside Upload', async t => {
+  const { store, releases, first, allow, wait } = await twoReleases(t);
+  const check = async (id: string) => (await releaseChecks(store, releases, id, { trying: { alive: false } })).checks.find(c => c.id === 'building')!;
+  assert.equal((await check('trial')).status, 'fail');
+  const other = await check('second');
+  assert.equal(other.status, 'pass');
+  assert.match(other.detail, /automatically.*iBird React/);
+  await store.saveProject({ release_checks: ['echo checked > checked'] }, 'second');
+  const { deferred } = await releaseChecks(store, releases, 'second', { trying: { alive: false }, cutting: true });
+  assert.ok(deferred);
+  const second = await releases.start('second', 'Second notes', undefined, false, deferred);
+  await until(async () => second.output === 'Waiting for the iBird React build to finish');
+  assert.equal(second.pid, undefined);
+  await allow('upload');
+  await until(async () => second.output.includes('deploying'));
+  assert.equal(first.output_stage, 2);
+  assert.equal(first.running, true);
+  assert.equal(await readFile(join((await store.getProject('second')).repo, 'checked'), 'utf8'), 'checked\n');
+  const used = first.disk_used;
+  assert.equal(typeof used, 'number');
+  assert.notEqual(first.pid, second.pid);
+  await assert.rejects(releases.start('trial'), /already/);
+  await assert.rejects(releases.make('second', 'zip'), /finish/);
+  await allow('finish');
+  await wait();
+  assert.equal(first.ok, true, first.result ?? 'First release failed');
+  assert.equal(first.disk_used, used);
+  assert.equal(processGroupAlive(first.pid!), false);
+  assert.equal(second.ok, true, second.result ?? 'Second release failed');
+  assert.match(first.output, /First notes/);
+  assert.equal(second.output, 'deploying\nSecond notes\n');
+});
+
+test('Stop cancels a queued cut with project checks and a failed check prevents deployment', async t => {
+  const { store, releases, first, allow } = await twoReleases(t);
+  await store.saveProject({ release_checks: ['echo check-failed; exit 1'] }, 'second');
+  const cut = async () => {
+    const { deferred } = await releaseChecks(store, releases, 'second', { trying: { alive: false }, cutting: true });
+    assert.ok(deferred);
+    const state = await releases.start('second', '', undefined, false, deferred);
+    await until(async () => state.output === 'Waiting for the iBird React build to finish');
+    return state;
+  };
+  const cancelled = await cut();
+  await releases.stop('second');
+  assert.equal(cancelled.running, false);
+  assert.match(cancelled.result!, /stopped/);
+  assert.equal(first.running, true);
+  const retry = await cut();
+  await allow('upload');
+  await until(async () => !retry.running);
+  assert.match(retry.result!, /check-failed/);
+  assert.equal(retry.command_started, undefined);
+  assert.equal(first.running, true);
+});
+
+for (const feature of [false, true]) test(`a ${feature ? 'feature' : 'base'} cut that ends before its command keeps the earlier retry state`, async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), release: `if [ "$FOREMAN_RESUME" != 1 ]; then ${bump}; exit 1; fi` };
+  await f.store.writeProject(project);
+  const branch = feature ? (await createFeature(f.store, project, 'Retry')).branch : undefined;
+  const land = async (title: string) => (await f.store.createTask('trial', { title, request: '' },
+    task => ({ ...task, state: 'done', landed_commit: f.git(f.repo, 'rev-parse', 'HEAD') }))).id;
+  const latest = async (releases = f.releases) => {
+    await until(async () => !releases.alive);
+    const view = await releases.view('trial');
+    return (feature ? view.feature_state : view.state)!;
+  };
+  const failCheck = async () => {
+    await f.releases.start('trial', '', branch, false, async () => { throw new Error('check-failed'); });
+    assert.equal((await latest()).result, 'check-failed');
+  };
+  await failCheck();
+  const first = await land('Landed after the failed check'), tasks = feature ? [] : [first];
+  await f.releases.start('trial', '', branch);
+  const failed = await latest();
+  assert.equal(failed.ok, false);
+  assert.deepEqual(failed.tasks, tasks);
+  const copy = feature ? join(dirname(f.copy), '_feature-release') : f.copy, version = f.git(copy, 'rev-parse', 'HEAD');
+  const later = await land('Landed after the version commit');
+
+  await failCheck();
+  await f.releases.start('trial', '', branch, false, (_, stop) => new Promise((_, reject) => {
+    if (stop.aborted) reject(stop.reason); else stop.addEventListener('abort', () => reject(stop.reason));
+  }));
+  await f.releases.stop('trial');
+  assert.match((await latest()).result!, /stopped/);
+
+  const restarted = new ReleaseManager(f.store, {} as Jira); t.after(() => restarted.close());
+  await restarted.start('trial', '', branch);
+  const state = await latest(restarted);
+  assert.equal(state.ok, true, state.result ?? 'Release failed');
+  assert.deepEqual(state.tasks, tasks);
+  assert.equal(state.commit, version);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/' + (branch ?? 'main')), version);
+  assert.equal((await f.store.getTask(first)).build, feature ? undefined : '2');
+  assert.equal((await f.store.getTask(later)).build, undefined);
+});
+
+test('a recovered Build frees its old slot at Upload after losing the original output reader', async t => {
+  const { store, repo, releases, allow } = await twoProjects(t);
+  const marker = await store.path('cache', 'release-stages', 'trial');
+  const child = heldCommand(observedCommand((await store.getProject('trial')).release!, marker), repo, subscriptionEnvironment());
+  const pid = child.pid!, identity = child.identity;
+  t.after(async () => { if (processGroupAlive(pid)) await stopCommand(pid); });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stdin.end('start\n');
+  await until(async () => output.includes('Step: build_app'));
+  child.stdout.destroy();
+  // The old board is gone, but its command and machine reservation survived.
+  await writeFile(await store.path('projects', 'trial', 'release.json'), JSON.stringify({
+    pid, identity, running: true, build: '2', since: new Date().toISOString(), output: '', tasks: [],
+  }));
+  await writeFile(join(process.env.FOREMAN_BUILD_LOCK_DIR!, 'state.json'), JSON.stringify({ pending: [], holders: [{
+    id: 'trial', token: 'old', label: 'the iBird React build', kind: 'release', owner: 2147483647, build_pid: pid, build_identity: identity,
+  }] }));
+  await releases.recover();
+  const second = await releases.start('second');
+  await until(async () => second.output === 'Waiting for the iBird React build to finish');
+  await allow('upload');
+  await until(async () => second.output.includes('deploying'));
+  assert.equal((await releases.view('trial')).state?.output_stage, 2);
+  assert.equal(processGroupAlive(pid), true);
+  await releases.stop('trial');
+  assert.equal(second.running, true);
+});
+
+test('Stop targets one project while both commands are live and after restart', async t => {
+  const { store, releases, first, allow } = await twoReleases(t);
+  await allow('upload');
+  const second = await releases.start('second');
+  await until(async () => second.output.includes('deploying'));
+  await releases.stop('second');
+  assert.match(second.result!, /stopped/);
+  assert.equal(releases.alive, true);
+  assert.equal(first.running, true);
+  const landing = { project: 'second', state: 'landing' } as Task;
+  const hold = () => buildHold(store, landing, [landing], [], new Map(), () => {}, () => releases.alive);
+  assert.match((await hold())!, /Waiting for all releases/);
+  const { checks } = await releaseChecks(store, releases, 'second', { trying: { alive: false } });
+  assert.match(checks.find(c => c.id === 'building' && c.status === 'pass')!.detail, /iBird React.*without waiting/);
+  const retry = await releases.start('second');
+  await until(async () => retry.output.includes('deploying'));
+  const recovered = new ReleaseManager(store, {} as Jira);
+  await recovered.recover();
+  assert.equal(recovered.runningBuild('trial')?.project, 'trial');
+  assert.equal(recovered.runningBuild('second')?.project, 'second');
+  await recovered.stop('trial');
+  assert.equal(recovered.alive, true);
+  assert.equal(retry.running, true);
+  await assert.rejects(recovered.start('second'), /already/);
+  await recovered.stop('second');
+  assert.equal(recovered.alive, false);
+  await until(async () => !releases.alive);
+  assert.equal(await hold(), undefined);
+});
+
 test('recovery keeps release and share commands owned, blocks duplicates and permits Stop', async t => {
   const f = await fixture(t);
   for (const make of [false, true]) {
@@ -354,7 +538,7 @@ test('recovery keeps release and share commands owned, blocks duplicates and per
     const { ownsCommand } = await import('../src/worker/command.ts');
     assert.equal(await ownsCommand(state.pid, 'a-different-start'), false);
     assert.equal((await readFile(runs, 'utf8')).trim(), 'run');
-    await recovered.stop(); assert.equal(recovered.alive, false);
+    await recovered.stop('trial'); assert.equal(recovered.alive, false);
     await until(async () => !f.releases.alive);
   }
 });
@@ -396,7 +580,7 @@ test('Stop kills a release ignoring TERM after ten seconds and cancels startup',
   const pid = await until(async () => Number(await readFile(pidFile, 'utf8').catch(() => '')));
   t.after(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} });
   const group = (await f.releases.view('trial')).state!.pid!;
-  const start = performance.now(); await f.releases.stop();
+  const start = performance.now(); await f.releases.stop('trial');
   const elapsed = performance.now() - start;
   assert.equal(processGroupAlive(group), false); assert.equal(f.releases.alive, false);
   assert.ok(elapsed >= 9900 && elapsed < 30000);
@@ -404,7 +588,7 @@ test('Stop kills a release ignoring TERM after ten seconds and cancels startup',
   await rm(pidFile);
   const starting = f.releases.start('trial');
   const cancelled = assert.rejects(starting, /stopped/);
-  await f.releases.stop(); await cancelled;
+  await f.releases.stop('trial'); await cancelled;
   assert.equal(f.releases.alive, false); await assert.rejects(readFile(pidFile), /ENOENT/);
 });
 

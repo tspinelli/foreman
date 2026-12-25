@@ -60,7 +60,7 @@ import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, C
 import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, ReadOnlyToolsUnavailable, type Pause } from './runner.ts';
 import { hasWrittenPlan } from '../core/transitions.ts';
 import { directOwnerFix, fixAgainStop, ownerRevisionNeedsPlan, pendingOwnerRevision, planAttempts, rootCauseFindings } from './fix-again.ts';
-import { buildHold } from './build-hold.ts';
+import { buildHold, releaseHold } from './build-hold.ts';
 import { buildStartBase, refreshNote, replanChanges } from './plan-freshness.ts';
 import { freshStart, landedDependencies, latestTaskBase, refreshDependencyBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
@@ -463,7 +463,7 @@ export class Worker {
           if (remaining.length) dependencyWaits.set(task.id, `Starts after ${remaining.join(', ')}.`);
           continue;
         }
-        const hold = await buildHold(this.store, task, tasks, candidates, this.#active, () => this.#pass.request());
+        const hold = await buildHold(this.store, task, tasks, candidates, this.#active, () => this.#pass.request(), this.releasing);
         if (hold) { this.#pass.keepPolling(); shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', hold); continue; }
         const pause = task.worker?.pause;
         if (pause?.retry && pause.until > Date.now()) {
@@ -798,6 +798,12 @@ export class Worker {
     if (parallel.length) {
       await this.store.updateTask(task.id, latest => ({ ...latest, overlap_ran: [...new Set([...(latest.overlap_ran ?? []), ...parallel])] }));
       await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
+    }
+    const hold = releaseHold(current, this.releasing);
+    if (hold) {
+      finishTaskStart(this.store, task.id);
+      taskShadow(this.store, current, 'wait', hold);
+      return;
     }
     const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, ...restoreTestsTime(current, this.#testsSession), tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx); taskShadow(this.store, current, 'start', 'The worker admitted the task.');

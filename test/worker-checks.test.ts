@@ -16,6 +16,7 @@ import { useLearnedRules } from '../src/worker/learned-rules.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
 import { recordTestUpdates } from '../src/worker/test-updates.ts';
 import { runningChecks } from '../src/worker/build-queue.ts';
+import { NightlySuite } from '../src/worker/suite-check.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
@@ -1018,6 +1019,8 @@ for (const weak of [false, true]) test('scenario: regression proof ' + (weak ? '
 test('scenario: a test that hangs on the base proves the fix and frees the check slot', async t => {
   const f = await fixture(t, 'The wrong value is shown. proof-case hanging-proof', true);
   await f.store.saveProject({ checks: [], gates: { tests: 'node --test {files}' } }, 'trial');
+  // Before 6 a.m. the nightly suite can take the freed slot as soon as the task reaches Ready.
+  t.mock.method(NightlySuite.prototype, 'pump', () => undefined);
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms === 60_000 ? 1_500 : ms));
   await f.start();
