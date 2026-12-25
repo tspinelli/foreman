@@ -83,7 +83,7 @@ The built-but-not-landed limit is off by default. When an approved task needs yo
 
 In **Project settings**, **Low-risk landing** can accept eligible work automatically after its gates pass. It starts off. Choose repository folders that hold no screens. Foreman limits automatic acceptance to small, verified changes and excludes sensitive, native, data and screen changes. Those tasks still go through landing checks.
 
-Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`. Inbox and queued tasks on the board and task page say what they are waiting for. When nothing blocks a start, the line says it starts within the next few seconds.
+Foreman records 13 task states: `inbox`, `planning`, `questions`, `plan-ready`, `queued`, `running`, `checking`, `ready`, `landing`, `stuck`, `decision`, `done`, `cancelled`. Inbox and queued tasks on the board and task page say what they are waiting for. Once all earlier tasks are done, a task held by an automatic feature branch update names that update. When nothing blocks a start, the line says it starts within the next few seconds.
 
 For independent improvements, tick one or more choices and press **Do the selected**. The first choice you tick stays in this task. Each additional choice becomes a linked task that starts after this one. Mutually exclusive options still have individual buttons.
 

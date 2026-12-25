@@ -1,4 +1,5 @@
 import type { ForemanStore, Task } from '../core/index.ts';
+import { dependencyState } from '../core/suggested-tasks.ts';
 import { waitingForFeatureUpdate } from '../worker/feature-updates.ts';
 import { isLandingLimitWait, onTheWay } from '../worker/landing-limit.ts';
 import type { machineJobs } from '../worker/machine-jobs.ts';
@@ -25,7 +26,8 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
     if (task.backlog) return 'In the backlog until you start it.';
     if (worker) return worker;
     if (task.worker?.environment) return task.worker.environment.message;
-    if (task.after?.length) {
+    const update = waitingForFeatureUpdate(task, records);
+    if (task.after?.length && (!update || task.after.some(id => dependencyState(byId.get(id)) !== 'done'))) {
       task.after.some(id => ownerHold(byId.get(id)));
       const dependencies = task.after.map(id => {
         const other = byId.get(id);
@@ -34,7 +36,6 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
       });
       return 'Starts after ' + dependencies.join(' and ') + '.';
     }
-    const update = waitingForFeatureUpdate(task, records);
     if (update) {
       ownerHold(update);
       return 'Waiting for ' + name(update) + ' to update the feature branch.';

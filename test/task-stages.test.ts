@@ -76,6 +76,19 @@ test('a queued task shows its memory hold and elapsed wait in its stages and on 
   assert.equal((await view.detail(row)).staged.stages[1].label, 'Starts within the next few seconds.');
 });
 
+test('a queued task names the feature update once all earlier tasks have landed', async () => {
+  const earlier: Task = { ...task, id: 'trial-0002', title: 'Step one', state: 'landing' };
+  const update: Task = { ...task, id: 'trial-0003', title: 'Sync', state: 'landing', feature_work: { action: 'sync', branch: 'drive' } };
+  const row: Task = { ...task, state: 'queued', feature: 'drive', after: [earlier.id] };
+  const store = { listTaskSummaries: async () => [row, earlier, update], getProject: async () => project,
+    readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
+  const view = new TaskStages(store, () => false);
+  const reason = async () => (await view.detail(row)).staged.stages[1].waiting_reason;
+  assert.equal(await reason(), 'Starts after Step one (trial-0002) lands.');
+  earlier.state = 'done';
+  assert.equal(await reason(), 'Waiting for Sync (trial-0003) to update the feature branch.');
+});
+
 test('Needs you links a Ready dependency of an approved task but skips running work', async () => {
   const other = { ...task, id: 'trial-0002', title: 'Update search', state: 'ready' as Task['state'] };
   const row = { ...task, state: 'queued' as const, after: [other.id] };
