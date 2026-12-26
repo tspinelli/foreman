@@ -44,7 +44,7 @@ test('accepted Cut targets the focusable status heading and refused Cut stays in
   context.api = () => { throw new Error('Check failed'); };
   await page.act(false, false);
   assert.equal(page.error, 'Check failed');
-  assert.deepEqual(moves, []);
+  assert.deepEqual(moves, ['paint']);
 });
 
 test('opening Release while a feature build runs lands on its status', async () => {

@@ -981,7 +981,7 @@ test('Project settings save the base and quick lane separately, and Undo only th
   assert.equal(status.textContent, 'Restored');
 });
 
-test('Context switches between four flat lists and updates the waiting count and prompt skills', async () => {
+test('Context switches between four flat lists and updates the waiting count and prompt skills', async t => {
   const source = await readFile(new URL('../src/ui/page-context.js', import.meta.url), 'utf8');
   const receives = ['Project rules', 'Shared rules', 'Notes index', 'Map index', 'Skills index'].map(label => ({
     label, path: label, bytes: label === "Project rules" ? 8193 : 40, lines: 1,
@@ -999,7 +999,9 @@ test('Context switches between four flat lists and updates the waiting count and
   };
   const status = { next_automatic: { due: true }, last_finished: '2026-11-25T12:00:00Z' };
   const proposal = { id: 'a1', title: 'Check downloads', why: 'Keep the last copy.', path: 'AGENTS.md', before: 'Before', after: 'After', status: 'open', kind: 'rules-file' };
+  Object.assign(proposal, { evidence_tasks: [{ id: 'trial-1', title: 'Downloads', count: 1, signals: ['review'] }] });
   let proposals = [proposal], html = '', focused = '';
+  let evidenceOpen = false, ownerAction = false;
   const renderedDiff: { options?: { after: string } } = {};
   const handlers = new Map<string, Function>();
   const body = {
@@ -1011,7 +1013,10 @@ test('Context switches between four flat lists and updates the waiting count and
     adoptedSuggestions, suggestionEvidence, suggestionForFile,
     contextNotes, ago, when, tokens, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
     document: { getElementById: (id: string) => id === 'context-body' ? body : id === 'proposal-diff-a1' ? details : id.startsWith('context-tab-') ? { focus: () => { focused = id; } } : null },
-    patch: (_: unknown, markup: string) => { html = markup; },
+    patch: (_: unknown, markup: string) => {
+      if (evidenceOpen && !ownerAction && !markup.includes('id="context-evidence-a1"')) return;
+      html = markup;
+    },
     mountDiff: (_: unknown, options: { after: string }) => { renderedDiff.options = options; },
     api: async (path: string, init?: { body: { enabled: boolean } }) => {
       if (path.endsWith('/context')) return data;
@@ -1023,6 +1028,15 @@ test('Context switches between four flat lists and updates the waiting count and
       data.skills[0].enabled = init!.body.enabled;
     },
   });
+  const shell = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const route = runInNewContext('({' + shell.slice(shell.indexOf('  context: {'), shell.indexOf('  search: lazyPage')) + '}).context');
+  context.module = { refresh: context.refresh };
+  context.refresh = route.refresh;
+  const paint = context.paint.bind(context);
+  context.paint = (action = false) => {
+    ownerAction = action;
+    try { paint(); } finally { ownerAction = false; }
+  };
   const active = (id: string) => {
     assert.equal([...html.matchAll(/role="tabpanel"[^>]*>/g)].filter(([tag]) => !tag.includes(' hidden')).length, 1);
     assert.match(html, new RegExp('id="context-panel-' + id + '"[^>]*tabindex="0">'));
@@ -1052,10 +1066,25 @@ test('Context switches between four flat lists and updates the waiting count and
   assert.deepEqual([renderedDiff.options], [undefined]);
   await handlers.get('toggle')!({ target: details });
   assert.equal(renderedDiff.options?.after, 'After');
-  await context.act('approve', 'a1', false, button);
-  assert.equal(details.open, false);
-  assert.match(active('waiting'), /Nothing is waiting for you/);
-  assert.match(html, /tabindex="0">Waiting for you \(0\)/);
+  await t.test('a background refresh holds the row while its evidence is open', async () => {
+    assert.match(active('waiting'), /id="context-evidence-a1"/);
+    evidenceOpen = true;
+    proposals = [];
+    await context.refresh();
+    assert.match(active('waiting'), /id="context-evidence-a1"/);
+    assert.match(html, /Waiting for you \(1\)/);
+    proposals = [proposal];
+    await context.refresh();
+  });
+  await t.test('approval removes the row with open evidence and confirms the change', async () => {
+    await context.act('approve', 'a1', false, button);
+    assert.equal(details.open, false);
+    assert.match(active('waiting'), /Nothing is waiting for you/);
+    assert.doesNotMatch(active('waiting'), /Check downloads|Approving…/);
+    assert.match(html, /tabindex="0">Waiting for you \(0\)/);
+    assert.match(html, /id="context-notice"[^>]*>Approved\./);
+    evidenceOpen = false;
+  });
 
   handlers.get('keydown')!({ target: tabTarget('waiting'), key: 'ArrowRight', preventDefault() {} });
   assert.equal(focused, 'context-tab-rules');
@@ -1365,6 +1394,31 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.doesNotMatch(awakeRows, /Snoozed plan/);
   assert.match(snoozedGroup, /^<summary>Snoozed: 1<\/summary>[\s\S]*Snoozed plan[\s\S]*data-snooze="wake"/);
   assert.match(nodes.get('p-more')!.innerHTML, /href="\/p\/demo\/tickets">Open Backlog and Jira/);
+});
+
+test('starting the last backlog item immediately removes the open batch planner', async () => {
+  const source = await readFile(new URL('../src/ui/page-tickets.js', import.meta.url), 'utf8');
+  const button = { dataset: { backlogStart: 'a' } };
+  const list = { querySelectorAll: () => [button] };
+  const body = { querySelector: (selector: string) => selector === '.backlog-rows' ? list : null };
+  const data = { project: {}, tasks: [{ id: 'a', backlog: true }] };
+  const refresh = runInNewContext('({' + source.slice(source.indexOf('    async refresh('), source.indexOf('    paint() {')) + '}).refresh',
+    { api: async () => data, projectTabs: () => '' });
+  let plannerOpen = true, start!: () => Promise<void>;
+  const page = {
+    p: 'demo', refresh, ui: { current: null as unknown, rememberDependencies() {}, view: body, patch() {} },
+    paint(ownerAction: boolean) { if (ownerAction && !data.tasks.some(task => task.backlog)) plannerOpen = false; },
+  };
+  page.ui.current = page;
+  bindBacklog(body, data.tasks, page, {
+    api: async (path: string, options: { body: { backlog: boolean } }) => {
+      assert.equal(path, '/api/tasks/a');
+      data.tasks[0].backlog = options.body.backlog;
+    },
+    bind: (node: unknown, type: string, handler: typeof start) => { if (node === button && type === 'click') start = handler; },
+  });
+  await start();
+  assert.equal(plannerOpen, false);
 });
 
 test('dropping a backlog handle sends the reordered task IDs, including hidden rows', async () => {

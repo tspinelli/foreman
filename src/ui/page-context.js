@@ -121,7 +121,7 @@ export const context = {
       document.getElementById("context-tab-" + id)?.focus();
       if (id === "spec") await this.loadSpec();
     },
-    async loadSpec() {
+    async loadSpec(ownerAction = false) {
       clearTimeout(this.specTimer);
       const token = this.pageToken, request = this.specRequest = {};
       try {
@@ -133,12 +133,12 @@ export const context = {
         if (current !== this || this.pageToken !== token || this.specRequest !== request) return;
         this.specError = true;
       }
-      this.paint();
+      this.paint(ownerAction);
       if (this.spec?.running && this.tab === "spec") this.specTimer = pollWhenVisible(() => {
         if (current === this && this.pageToken === token && this.tab === "spec") this.loadSpec();
       }, 3000);
     },
-    async refresh() {
+    async refresh(ownerAction = false) {
       clearTimeout(this.timer); const p = this.p, token = this.pageToken;
       try {
         const [data, status, proposals] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/context`), api(`/api/projects/${encodeURIComponent(p)}/improve`), api(`/api/projects/${encodeURIComponent(p)}/proposals`)]);
@@ -152,8 +152,8 @@ export const context = {
           if (!this.evaluationLoaded) { this.evaluation = evaluation; this.linkUrl ||= evaluation?.url || ""; this.selected = new Set(evaluation?.verdicts.filter(v => v.verdict === "useful" && v.installable !== false).map(v => v.id)); this.evaluationLoaded = true; }
         }
       } catch (e) { if (current !== this || this.pageToken !== token) return; this.fetchError = e.message; }
-      this.paint();
-      if (this.tab === "spec" && this.data?.standing_spec) await this.loadSpec();
+      this.paint(ownerAction);
+      if (this.tab === "spec" && this.data?.standing_spec) await this.loadSpec(ownerAction);
       if (current !== this || this.pageToken !== token) return;
       if (this.status?.running || this.proposals.some((p) => p.status === "applying")) this.timer = pollWhenVisible(() => { if (current === this && this.pageToken === token) this.refresh(); }, 3000);
     },
@@ -226,7 +226,7 @@ export const context = {
         }
       } catch (e) { this.error = e.message; }
       if (current !== this || this.pageToken !== token) return;
-      this.busy = null; await this.refresh();
+      this.busy = null; await this.refresh(true);
       if (hadFocus && current === this && this.pageToken === token && this.tab === tab && document.activeElement === document.body) {
         (button.isConnected && !button.disabled ? button : document.getElementById("context-tab-" + tab))?.focus();
       }
@@ -472,7 +472,7 @@ export const context = {
         this.evaluation = result; this.filePreviews = {}; this.evaluationLoaded = true; this.selected = new Set(result.verdicts.filter(v => v.verdict === "useful" && v.installable !== false).map(v => v.id));
       } catch (e) { if (this.pageToken === token) this.linkError = e.message; }
       if (this.pageToken !== token) return;
-      this.linkBusy = null; if (current === this) this.paint();
+      this.linkBusy = null; if (current === this) this.paint(true);
     },
     async linkPropose() {
       if (this.linkBusy) return;
@@ -494,6 +494,6 @@ export const context = {
       this.linkBusy = "add"; this.linkError = null; this.paint();
       try { await api(`/api/projects/${encodeURIComponent(this.p)}/context/skill-link`, { method: "POST", body: { url: this.linkSkill.url, commit: this.linkSkill.origin?.commit, sha256: this.linkSkill.files?.find(f => f.path === "SKILL.md")?.sha256 } }); this.linkSkill = null; this.linkUrl = ""; }
       catch (e) { this.linkError = e.message; }
-      this.linkBusy = null; await this.refresh();
+      this.linkBusy = null; await this.refresh(true);
     },
 };

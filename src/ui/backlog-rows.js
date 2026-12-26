@@ -27,8 +27,8 @@ export function bindBacklog(body, backlog, page, { api, bind }) {
   if (!list) return;
 
   const saveOrder = order => api(`/api/projects/${encodeURIComponent(page.p)}/backlog`, { method: "PUT", body: { order } });
-  const update = async action => {
-    try { await action(); await page.refresh(); }
+  const update = async (action, starting = false) => {
+    try { await action(); await page.refresh(starting); }
     catch (error) { page.actionError = error.message + " Refresh the page and try again."; page.paint(); }
   };
   list.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => bind(button, "click", () => {
@@ -38,7 +38,7 @@ export function bindBacklog(body, backlog, page, { api, bind }) {
       const order = backlog.map(t => t.id), i = Number(button.dataset.backlogMove), j = i + Number(button.dataset.direction);
       [order[i], order[j]] = [order[j], order[i]];
       return saveOrder(order);
-    });
+    }, !!button.dataset.backlogStart);
   }));
 
   const dragType = "application/x-foreman-backlog-task";

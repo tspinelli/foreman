@@ -93,7 +93,7 @@ export const project = {
       this.finishedLimit = 5;
       this.finishedBusy = false;
       this.finishedError = null;
-      featuresModule.bindProjectFeatures(p, api, go, () => this.p === p && current === this && this.refresh());
+      featuresModule.bindProjectFeatures(p, api, go, () => this.p === p && current === this && this.refresh(false, false, true));
       this.localTry = featuresModule.bindBaseTry(document.getElementById("p-base-try"), p, api, go, esc, true, patch);
       this.wireComposer();
       await this.refresh();
@@ -260,7 +260,7 @@ export const project = {
         btn.disabled = false; document.getElementById("c-backlog").disabled = false; updateKind();
       });
     },
-    async refresh(tasksOnly = false, loadingMore = false) {
+    async refresh(tasksOnly = false, loadingMore = false, ownerAction = false) {
       const partial = tasksOnly && this.data;
       const releaseRequest = partial ? null : (this.releaseRequest = {});
       const request = this.projectRequest = api(`/api/projects/${encodeURIComponent(this.p)}?view=${partial ? "project-tasks" : "project"}&finished=${this.finishedLimit}`);
@@ -282,7 +282,7 @@ export const project = {
         this.updateSecondOpinion();
         this.updatePictures();
       }
-      this.paint();
+      this.paint(ownerAction);
       if (!partial && this.data?.project.release && !this.error) void this.refreshRelease(releaseRequest);
     },
     async refreshRelease(releaseRequest) {

@@ -125,7 +125,7 @@ export const tickets = {
       try { this.tickets = (await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets${refresh ? "?refresh=1" : ""}`)).tickets; this.ticketError = null; }
       catch (e) { this.ticketError = e.message; }
       finally { this.loadingTickets = false; }
-      if (this.ui.current === this) this.paint();
+      if (this.ui.current === this) this.paint(refresh);
     },
     paintTickets(immediate = false) {
       const el = this.ui.view.querySelector("#queue-rows"); if (!el || !this.data?.project?.jira?.project) return;
@@ -328,7 +328,7 @@ export const tickets = {
       };
       await this.refresh();
     },
-    async refresh() {
+    async refresh(ownerAction = false) {
       const request = this.request = api(`/api/projects/${encodeURIComponent(this.p)}?view=project`);
       try {
         const data = await request;
@@ -361,7 +361,7 @@ export const tickets = {
         if (this.request !== request || this.ui.current !== this) return;
         this.error = error.message;
       }
-      this.paint();
+      this.paint(ownerAction);
       if (this.ui.current === this && this.data?.project.jira?.project && !this.loadingTickets) void this.loadTickets();
     },
 
@@ -477,7 +477,7 @@ export const tickets = {
         if (this.ui.current === this) await this.refresh();
       } finally {
         this.busy = false;
-        if (this.ui.current === this) this.paint();
+        if (this.ui.current === this) this.paint(true);
       }
     },
 };

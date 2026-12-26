@@ -1285,7 +1285,7 @@ const views = {
       }
       if (current === this) await this.module.load.call(this, params);
     },
-    async refresh() { if (this.module) await this.module.refresh.call(this); },
+    async refresh(ownerAction) { if (this.module) await this.module.refresh.call(this, ownerAction); },
     paint() { this.module?.paint.call(this); },
   },
   search: lazyPage(() => import("./page-search.js").then(({ search }) => ({

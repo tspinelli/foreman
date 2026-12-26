@@ -375,7 +375,7 @@ export const task = {
         });
         bind(root.querySelector("#approve-batch"), "click", async e => {
           e.target.disabled = true;
-          try { await api(`/api/tasks/${encodeURIComponent(t.id)}/batch-approve`, { method: "POST", body: { order: order.filter(id => !this.batchDrops.has(id)) } }); this.batchError = ""; await this.refresh(); }
+          try { await api(`/api/tasks/${encodeURIComponent(t.id)}/batch-approve`, { method: "POST", body: { order: order.filter(id => !this.batchDrops.has(id)) } }); this.batchError = ""; await this.refresh(false, false, true); }
           catch (error) { this.batchError = error.message; this.paint(); }
         });
         return;
