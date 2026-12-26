@@ -66,6 +66,27 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
   }
   const removals = findings.filter(f => ['Test removed', 'Test file renamed out of test paths', 'Fewer assertions'].includes(f.kind));
   const plan = task.plan.split('\n').filter(line => /\b(?:remove|delete|drop|retire)\b/i.test(line) && !/\b(?:not|never|don['’]t|keep)\b/i.test(line));
+  const planExcuse = 'The approved plan names this removal.';
+  const plannedScripts = new Set<string>();
+  for (const f of findings) {
+    if (f.script?.after !== undefined || !f.script?.name.includes(':')) continue;
+    const { name } = f.script;
+    if (plan.some(line => [...line.matchAll(/`([^`]+)`/g)].some(match => match[1] === name &&
+        !/\b(?:in|from|of)\s+$/i.test(line.slice(0, match.index))))) {
+      plannedScripts.add(`${f.file}\n${name}`);
+      f.excused = planExcuse;
+    }
+  }
+  for (const f of findings) {
+    if (!f.script?.after || /["'`;|()]/.test(f.script.before + f.script.after)) continue;
+    const before = f.script.before.split('&&').map(part => part.trim());
+    const after = f.script.after.split('&&').map(part => part.trim());
+    if (before.length > after.length && before.every(part => {
+      if (part === after[0]) return Boolean(after.shift());
+      const name = /^npm[ \t]+run[ \t]+([^\s"'`$\\*?[\]<>~!]+)$/.exec(part)?.[1];
+      return name !== undefined && plannedScripts.has(`${f.file}\n${name}`);
+    }) && !after.length) f.excused = planExcuse;
+  }
   const run = (args: string[]) => git(task.worktree!, args, signal);
   let fork = '', known: Set<string> | undefined;
   const named = (line: string, target: string, prefix = false) => new RegExp('(?<![\\w/.-])' + RegExp.escape(target) + (prefix ? '(?=\\w)' : '(?![\\w/-]|\\.\\w)')).test(line);
@@ -74,6 +95,12 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
     const remaining = removals.filter(f => f.file === file);
     const wholeFile = deleted.has(file) || remaining.some(f => f.kind === 'Test file renamed out of test paths');
     const planned = (sourceLine: string, name?: string) => plan.some(line => {
+      if (deleted.has(file) && line.includes('|')) {
+        const cells = line.split('|').map(cell => cell.trim());
+        const pathCell = (cell: string) => cell === file || cell === '`' + file + '`';
+        if ((!cells[0] || pathCell(cells[0])) && cells.some((cell, i) => pathCell(cell) &&
+          /^(?:delete|remove)(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]))?$/i.test(cells[i + 1] ?? ''))) return true;
+      }
       const action = line.slice(line.search(/\b(?:remove|delete|drop|retire)\b/i));
       // A path following "in" or "from" identifies the case's file, not a request to delete every case in it.
       const location = /\b(?:in|from)\s+[`'"]?([^\s`'"]+\.[\w]+)\b/.exec(action);
@@ -81,7 +108,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       const prefix = name && fixedPrefix(sourceLine, name);
       return Boolean(name && (named(action, name) || prefix && named(action, prefix, true))) || wholeFile && !location && named(action, file);
     });
-    for (const f of remaining) if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
+    for (const f of remaining) if (planned(f.line, f.test)) f.excused = planExcuse;
     const losses = remaining.filter(f => f.kind === 'Fewer assertions');
     if (!readable(file) || (!losses.length && remaining.every(f => f.excused))) continue;
     if (!known) {
@@ -98,7 +125,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
           const cases = [...oldTests].filter(([, body]) => body.split('\n').some(line => line.trim() === f.line));
           if (cases.length === 1) {
             f.test = cases[0][0];
-            if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
+            if (planned(f.line, f.test)) f.excused = planExcuse;
           }
         }
         const target = f.assertionTarget?.file ?? file;
@@ -137,7 +164,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
     fork ||= await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
     await attributeToRevert(task, project.subdir, fork, findings, readable, signal);
   }
-  return findings.map(({ removed, removedLines, assertionTarget, ...finding }) => {
+  return findings.map(({ removed, removedLines, assertionTarget, script, ...finding }) => {
     if (finding.assertionChange && !readable(finding.file)) delete finding.assertionChange;
     const waived = waivedRisk(finding, task.review_scope?.review?.waived);
     if (finding.assertionChange) finding.description = describeAssertionLoss(finding);

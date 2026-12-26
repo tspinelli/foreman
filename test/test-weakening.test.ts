@@ -314,6 +314,63 @@ test('a removal must match the plan or the deleted code used by that case', asyn
   assert.ok(risks.find(r => r.kind === 'Check command removed' && r.line.includes('sh scripts/check.sh'))?.blocking);
 });
 
+test('a planned table deletion and its script cleanup clear all four findings', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const file = 'src/features/sync/googleDriveSync.test.ts';
+  await mkdir(join(f.repo, 'src/features/sync'), { recursive: true });
+  await writeFile(join(f.repo, file), "assert.equal(typeof sync, 'function');\ntest('syncs files', () => assert.equal(sync(), 1));\n");
+  const writeScripts = (scripts: Record<string, string>) => writeFile(join(f.repo, 'package.json'), JSON.stringify({ scripts }, null, 2));
+  await writeScripts({ test: 'npm run test:unit && npm run test:google-drive-sync', 'test:google-drive-sync': `node --test ${file}`, 'test:unit': 'node --test' });
+  f.git('add', '.'); f.git('commit', '-qm', 'Add Google Drive checks');
+  f.git('switch', '-qc', 'task-copy');
+  await unlink(join(f.repo, file));
+  await writeScripts({ test: 'npm run test:unit', 'test:unit': 'node --test' });
+  const plan = '| `src/features/sync/googleDriveSync.test.ts` | Delete |\n' +
+    '| `package.json` | Remove the script line and its mention in `test` |\n' +
+    '4. Delete the `test:google-drive-sync` line and its mention in the test command.';
+  const risks = await testRisks({ ...f.task, worktree: f.repo, plan }, project, new AbortController().signal);
+  assert.deepEqual(risks.map(r => r.kind).sort(), ['Check script removed', 'Check script weakened', 'Fewer assertions', 'Test removed']);
+  assert.ok(risks.every(r => !r.blocking && r.excused === 'The approved plan names this removal.'));
+});
+
+test('test and script cleanup blocks when the plan or command does not match exactly', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const writeScripts = (scripts: Record<string, string>) => writeFile(join(f.repo, 'package.json'), JSON.stringify({ scripts }, null, 2));
+  const old = { 'test:old': 'node --test old.js', 'test:extra': 'node --test extra.js' };
+  const chain = 'node --test && npm run test:extra';
+  const legacy = { 'test:legacy': 'node --test; npm run test:old' };
+  await writeScripts({ test: `${chain} && npm run test:old`, ...old, ...legacy });
+  f.git('add', 'package.json'); f.git('commit', '-qm', 'Configure checks');
+  f.git('switch', '-qc', 'task-copy');
+  await unlink(join(f.repo, 'answer.test.js'));
+  const scan = (plan: string) => testRisks({ ...f.task, worktree: f.repo, plan }, project, new AbortController().signal);
+  const removeOld = 'Delete `test:old`';
+  await writeScripts({ test: chain, ...legacy });
+  for (const row of ['| sub/answer.test.js | Delete |', '| answer.test.js | Remove two old cases |', '| answer.test.js | Remove (keep for now) |']) {
+    assert.ok((await scan(`${row}\n${removeOld}`)).some(r => r.file === 'answer.test.js' && r.blocking), row);
+  }
+  const plan = '| answer.test.js | Remove (obsolete) |\n' + removeOld;
+  const risks = await scan(plan);
+  assert.ok(risks.every(r => r.file !== 'answer.test.js' || !r.blocking));
+  assert.ok((await scan('Delete `answer.test.js`')).every(r => r.file !== 'answer.test.js' || !r.blocking));
+  const removals = risks.filter(r => r.kind === 'Check script removed');
+  assert.equal(new Set(removals.map(r => r.key)).size, 2);
+  assert.deepEqual(removals.map(r => r.blocking), [false, true]);
+  for (const line of ['Delete test:old', 'Delete `test:old-extra`', 'Never delete `test:old`',
+    ...['in', 'from', 'of'].map(word => `Delete the mention ${word} \`test:old\``)]) {
+    assert.equal((await scan(line)).filter(r => r.kind === 'Check script removed' && r.blocking).length, 2, line);
+  }
+  for (const scripts of [{ test: 'node --test', ...legacy }, { test: `${chain} || true`, ...legacy },
+    { test: '', ...legacy }, { test: chain, ...old, ...legacy }, { test: chain, 'test:legacy': 'node --test' }]) {
+    await writeScripts(scripts);
+    assert.ok((await scan(plan)).some(r => r.kind === 'Check script weakened' && r.blocking), JSON.stringify(scripts));
+  }
+  await writeScripts({ ...old, ...legacy });
+  assert.ok((await scan('Delete `test`')).some(r => r.kind === 'Check script removed' && r.blocking));
+});
+
 test('the plan must name a case of the removed templated declaration by its literal prefix', async t => {
   const f = await fixture(t);
   const project = { ...await f.store.getProject('trial'), base: 'main' };

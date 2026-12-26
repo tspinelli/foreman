@@ -6,6 +6,7 @@ export type Finding = {
   removed?: string[]; removedLines?: number[]; excused?: string; blocking?: boolean; waived?: boolean;
   assertionChange?: { before: number; after: number; dropped: string[]; changedLines?: true; fileVersion?: string };
   assertionTarget?: { file: string; test: string };
+  script?: { name: string; before: string; after?: string };
   description?: string;
   coverageRestored?: string;
 };
@@ -86,7 +87,7 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
   };
   const runnerRows: Row[] = [];
   const deletedTests = new Set<string>(), renamedTests = new Map<string, string>();
-  const blocks = new Map<string, Row[]>(), scripts = new Map<string, (Row & { command: string })[]>();
+  const blocks = new Map<string, Row[]>(), scripts = new Map<string, (Row & { name: string; command: string })[]>();
   const declared: Row[] = [], markers: Row[] = [], testRows: Row[] = [];
   let oldFile = '', file = '', oldBlock = '', newBlock = '', hunk = 0, active = false, disabledIndent = -1;
   let newBlockFromHeader = false, oldLine = 0, newLine = 0;
@@ -152,7 +153,7 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
       if (!configured?.includes(name) && !/^(?:test|lint|check|typecheck|types)(?:[:_-][\w:-]+)?$/.test(name)) continue;
       const key = row.file + '\n' + name;
       if (!scripts.has(key)) scripts.set(key, []);
-      scripts.get(key)!.push({ ...row, command });
+      scripts.get(key)!.push({ ...row, name, command });
     }
     if (!testFile.test(row.file)) continue;
     if (name) declared.push(row);
@@ -258,9 +259,10 @@ export function weakenedTests(patch: string, scriptNames: string[] | Map<string,
   for (const rows of scripts.values()) {
     const before = rows.find(r => !r.added), after = rows.find(r => r.added);
     if (!before) continue;
-    if (!after) flag(before, 'Check script removed');
+    const detail = { script: { name: before.name, before: before.command, after: after?.command } };
+    if (!after) flag(before, 'Check script removed', detail);
     else if (after.command !== before.command && (after.command.split(/&&|;/).length < before.command.split(/&&|;/).length
-      || /^(?:true|exit\s+0|echo\b.*|:)?$/.test(after.command.trim()) || /\|\|\s*(?:true|exit\s+0)\s*$/.test(after.command))) flag(after, 'Check script weakened');
+      || /^(?:true|exit\s+0|echo\b.*|:)?$/.test(after.command.trim()) || /\|\|\s*(?:true|exit\s+0)\s*$/.test(after.command))) flag(after, 'Check script weakened', detail);
   }
   return [...findings.values()];
 }
