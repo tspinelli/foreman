@@ -355,4 +355,18 @@ test "$(/bin/cat '${mode}')" != sign-fails
   assert.equal(view.next_build, '9');
   assert.deepEqual(view.waiting.map(row => row.id), [task.id]);
   assert.equal(jiraCalls, 0);
+
+  await t.test('Android Cut stops before resetting an unpushed version commit', async () => {
+    const copy = await store.path('cache', 'android-release-copies', 'trial');
+    const file = join(copy, 'android/app/build.gradle');
+    await put(file, (await readFile(file, 'utf8')).replace('versionCode 5', 'versionCode 6'));
+    git('-C', copy, 'commit', '-qam', 'Android build 6');
+    const pending = git('-C', copy, 'rev-parse', 'HEAD');
+    const stopped = await run('success');
+    assert.equal(stopped.ok, false);
+    assert.match(stopped.result!, /Push the Android version commit/);
+    assert.equal(stopped.commit, pending);
+    assert.equal(git('-C', copy, 'rev-parse', 'HEAD'), pending);
+    await assert.rejects(cut(), /Push it first/);
+  });
 });

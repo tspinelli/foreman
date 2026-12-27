@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate, Task } from '../src/core/types.ts';
+import { shellQuote } from '../src/core/files.ts';
 import { normaliseReason, stuckReason } from '../src/core/stuck-reasons.ts';
 import { landingNetworkRecovered, networkErrorLine, taskStop, waitingForLandingNetwork } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
-import { problemLines } from '../src/worker/index.ts';
+import { Interrupted, landBatch } from '../src/worker/landing.ts';
+import { problemLines, type Context } from '../src/worker/index.ts';
 import { buildDetails } from '../src/server/builds.ts';
 import { reworkReport } from '../src/server/rework.ts';
 import { taskSummary } from '../src/server/task-summary.ts';
@@ -175,7 +177,7 @@ async function reviewFixture(f: Awaited<ReturnType<typeof fixture>>, ready: Task
   await f.store.updateTask(ready.id, task => ({ ...task, reviewed_change: { id, head } }));
 }
 
-async function secretsLanding(t: TestContext, request?: string, withRemote = true) {
+async function secretsLanding(t: TestContext, request?: string, withRemote = true, change: 'committed' | 'staged' = 'committed') {
   const previousCache = process.env.FOREMAN_CACHE, previousScanner = process.env.FOREMAN_GITLEAKS;
   const cache = await mkdtemp(join(tmpdir(), 'foreman-landing-cache-'));
   process.env.FOREMAN_CACHE = cache;
@@ -213,14 +215,29 @@ fi
   const base = f.git('rev-parse', 'main');
   await f.start();
   const ready = await f.state('ready');
-  await writeFile(join(ready.worktree, finding.file), '\n' + marker + '\n');
-  f.git('-C', ready.worktree, 'add', finding.file);
-  f.git('-C', ready.worktree, 'commit', '-qm', 'Add a scanner fixture');
-  await reviewFixture(f, ready);
+  if (change === 'committed') {
+    await writeFile(join(ready.worktree, finding.file), '\n' + marker + '\n');
+    f.git('-C', ready.worktree, 'add', finding.file);
+    f.git('-C', ready.worktree, 'commit', '-qm', 'Add a scanner fixture');
+    await reviewFixture(f, ready);
+  } else {
+    // Pass the initial review check, then stage a file after the scanner writes its report.
+    await writeFile(fake, `cd ${shellQuote(ready.worktree)} || exit 1
+printf '\\n%s\\n' '${marker}' > ${finding.file}
+git add ${finding.file}
+`, { flag: 'a' });
+  }
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   const stuck = await f.state('stuck');
   return { f, base, stuck, finding };
 }
+
+test('landing refuses staged changes outside the secrets scan', async t => {
+  const { f, base, stuck, finding } = await secretsLanding(t, undefined, true, 'staged');
+  assert.match(stuck.needs_you_reason, /staged changes outside the secrets scan/);
+  assert.equal(f.git('-C', stuck.worktree, 'diff', '--cached', '--name-only'), finding.file);
+  assert.equal(f.git('--git-dir', join(f.root, 'remote.git'), 'rev-parse', 'main'), base);
+});
 
 test('scenario: a secret found at landing stops the task, allow once lands it and send back queues coding', async t => {
   const { f, base, stuck, finding } = await secretsLanding(t);
@@ -338,7 +355,7 @@ test('scenario: landing tells you to restore a base-tracked withheld file the ta
   assert.doesNotMatch(stopped.needs_you_reason, /Remove it from the task's commits/);
 });
 
-for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure', 'extra commit'] as const) test(`scenario: landing batch ${mode}`, async t => {
+for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure', 'extra commit', 'push refused', 'copy changed after checks'] as const) test(`scenario: landing batch ${mode}`, async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git'), runs = join(f.root, 'check-runs');
   execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -361,6 +378,40 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure', 'e
     await f.store.updateTask(task.id, current => ({ ...current, state: 'ready', base, branch, worktree, reviewed_change: { id, head } }));
     if (mode === 'extra commit' && i === 2) f.git('-C', worktree, 'commit', '--allow-empty', '-qm', 'Unreviewed');
     assert.ok((await f.store.transition(task.id, 'accept')).ok);
+  }
+  if (mode === 'push refused' || mode === 'copy changed after checks') {
+    // Run one attempt at a time so the worker cannot retry before we inspect the receipts.
+    const task = () => f.store.getTask(f.task.id);
+    const ctx = { id: f.task.id, controller: new AbortController() } as Context;
+    const last = (await f.store.getTask(tasks[2].id)).worktree!;
+    const hook = join(remote, 'hooks', 'pre-receive');
+    if (mode === 'push refused') await writeFile(hook, '#!/bin/sh\ntouch refused\nexit 1\n', { mode: 0o755 });
+    const host: Parameters<typeof landBatch>[0] = {
+      store: f.store, active: new Map(), chats: new Map(), recovering: new Set(), task,
+      move: async (_, __, note) => assert.fail(note),
+      checks: async () => [{ gate: 'tests', command: 'true', exit: 0, output: '' }],
+      event: async id => {
+        if (mode === 'copy changed after checks' && id === tasks[2].id) await writeFile(join(last, 'late.txt'), 'Keep this');
+      },
+    };
+    const attempt = async () => landBatch(host, ctx, await f.store.getProject('trial'), await task());
+    await assert.rejects(attempt(), error => error instanceof Interrupted &&
+      error.message === (mode === 'push refused' ? 'Rechecking the landing batch.' : 'The accepted copy changed.'));
+    if (mode === 'push refused') {
+      assert.ok(existsSync(join(remote, 'refused')));
+      assert.deepEqual((await task()).landing?.batch?.members, tasks.map(item => item.id));
+      assert.equal(await attempt(), false);
+    } else assert.equal(await readFile(join(last, 'late.txt'), 'utf8'), 'Keep this');
+    assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), base);
+    for (const item of tasks) {
+      const current = await f.store.getTask(item.id);
+      assert.equal(current.state, 'landing');
+      assert.equal(current.landed_commit, undefined);
+      assert.equal(current.landing?.batch, undefined);
+      const verify_head = f.git('rev-parse', item.id);
+      assert.deepEqual(current.landing, mode === 'push refused' ? { checks_pending: true, isolate: true, verify_head } : { checks_pending: false, verify_head });
+    }
+    return;
   }
   await f.start();
   const finished = await until(async () => {

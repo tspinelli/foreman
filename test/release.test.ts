@@ -325,6 +325,20 @@ test('export paths cannot register or delete a file beside the release copy', as
   assert.equal(await readFile(outside, 'utf8'), 'keep this file');
 });
 
+test('making a shareable file preserves an unpushed version commit', async t => {
+  const f = await fixture(t);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), exports: [{ name: 'zip', command: ': > app.zip', file: 'app.zip' }] });
+  f.git(f.repo, 'worktree', 'add', '-qb', 'foreman/release-trial', f.copy, 'origin/main');
+  await writeFile(join(f.copy, 'app.pbxproj'), 'CURRENT_PROJECT_VERSION = 2;\n');
+  f.git(f.copy, 'commit', '-qam', 'Build 2');
+  const pending = f.git(f.copy, 'rev-parse', 'HEAD');
+  await f.releases.make('trial', 'zip'); await f.wait();
+  const made = (await f.releases.view('trial')).made!;
+  assert.equal(made.ok, true, made.result ?? 'Making the shareable file failed.');
+  assert.equal(f.git(f.copy, 'rev-parse', 'HEAD'), pending);
+  assert.equal(f.git(f.copy, 'rev-list', '--count', 'origin/main..HEAD'), '1');
+});
+
 test('an ordinary exported file can still be made and deleted', async t => {
   const f = await fixture(t);
   await f.store.writeProject({ ...await f.store.getProject('trial'), exports: [{ name: 'zip', command: ': > app.zip', file: 'app.zip' }] });

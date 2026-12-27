@@ -9,8 +9,30 @@ import { TryManager } from '../src/worker/try.ts';
 import { transition } from '../src/core/transitions.ts';
 import { taskDiff } from '../src/server/diff.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
+import { syncBuildCopy, verifyBuildCopy } from '../src/worker/build-copy.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
+
+test('build sync refuses an owner path, a symlink and an unrelated folder without cleaning them', async t => {
+  const f = await fixture(t), project = await f.store.getProject('trial');
+  const settings = await f.store.readSettings(), signal = new AbortController().signal;
+  const worktree = join(f.root, 'task'), target = join(f.root, 'detached');
+  f.git('worktree', 'add', '-q', '--detach', worktree);
+  f.git('worktree', 'add', '-q', '--detach', target);
+  for (const root of [f.repo, join(f.root, 'link'), join(f.root, 'other')]) {
+    const copy = join(root, project.id, '_build');
+    await mkdir(dirname(copy), { recursive: true });
+    if (root === f.repo) f.git('worktree', 'add', '-q', '--detach', copy);
+    else if (root === join(f.root, 'link')) await symlink(target, copy);
+    else await mkdir(copy);
+    await writeFile(join(copy, 'mine.txt'), 'Keep this');
+    await f.store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: root } });
+    await assert.rejects(verifyBuildCopy(project, copy, signal), /not its own detached copy/);
+    await assert.rejects(syncBuildCopy(f.store, project, { ...f.task, worktree }, signal),
+      root === f.repo ? /never inside your checkout/ : /not its own detached copy/);
+    assert.equal(await readFile(join(copy, 'mine.txt'), 'utf8'), 'Keep this');
+  }
+});
 
 test('scenario: ibird-0038 adopts the generated lock and checks the answered dependency decision', async t => {
   const f = await fixture(t, 'ibird-0038');
