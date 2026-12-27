@@ -1263,7 +1263,7 @@ test('scenario: a fix marked Land this first lands ahead of waiting quick and re
     await writeFile(join(worktree, task.id + '.txt'), title);
     f.git('-C', worktree, 'add', '.');
     f.git('-C', worktree, 'commit', '-qm', title);
-    await f.store.updateTask(task.id, current => ({ ...current, title, state: 'ready', base, branch, worktree, lane: index === 1 ? 'fast' : 'full' }));
+    await f.store.updateTask(task.id, current => ({ ...current, title, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') }, lane: index === 1 ? 'fast' : 'full' }));
     assert.ok((await f.store.transition(task.id, 'accept', undefined, undefined, { land_first: index === 2 })).ok);
     ids.push(task.id);
   }
@@ -1655,7 +1655,7 @@ for (const manager of ['yarn', 'pnpm']) {
     t.after(() => { process.env.PATH = path; });
     await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', gates: { sensitive: ['answer'] },
       prepare: { install_command: 'mkdir -p node_modules' } });
-    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') } }));
     assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
     await f.start();
     const stuck = await f.state('stuck');

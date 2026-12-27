@@ -143,7 +143,9 @@ async function saveSnapshot(host: Host, ctx: Context, task: Task, snapshot?: Sna
   const previous = await acceptedSnapshot(path, accepted).catch(error => {
     if (!docs?.length) throw error;
   });
-  const reviewed_change = snapshot && { id: snapshot.id, head: snapshot.head };
+  // If the diff cannot be represented, pin this commit without allowing acceptance to carry to another one.
+  const head = snapshot?.head ?? (task.worktree && await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal));
+  const reviewed_change = head ? { id: snapshot?.id ?? 'commit-' + head, head } : undefined;
   const since_accepted = accepted && accepted !== snapshot?.id ? previous && snapshot ? sinceAccepted(previous, snapshot) : [] : undefined;
   if (snapshot) await atomicWrite(path, JSON.stringify({ ...(previous && { [previous.id]: previous }), [snapshot.id]: snapshot }));
   await host.save(ctx, current => ({ ...current, reviewed_change, since_accepted, carry_acceptance: undefined }));
@@ -191,7 +193,8 @@ export async function carry(host: Host, ctx: Context, stop?: string) {
   if (stop) { await host.move(ctx, 'stuck', stop); return; }
   const { kept, snapshot } = await reviewChange(host, ctx);
   const task = await host.task(ctx);
-  if (kept && !task.low_risk) await host.save(ctx, task => ({ ...task, carry_acceptance: true }));
+  if (kept && snapshot && !task.low_risk) await host.save(ctx, task => ({ ...task,
+    reviewed_change: { id: snapshot.id, head: snapshot.head }, carry_acceptance: true }));
   else {
     const settings = await readSwitch(host.store, task.project).catch(() => undefined);
     const result = !settings ? { stop: 'Foreman could not read the low-risk settings.' } : settings.on
@@ -199,7 +202,7 @@ export async function carry(host: Host, ctx: Context, stop?: string) {
     if (result && 'stop' in result) await host.event(ctx.id, 'low-risk-stopped', 'Waiting for you: ' + result.stop);
     else if (result && snapshot) {
       const accepted_change = { id: snapshot.id, head: snapshot.head };
-      await host.save(ctx, task => ({ ...task, low_risk: result, accepted_change, carry_acceptance: true }));
+      await host.save(ctx, task => ({ ...task, low_risk: result, accepted_change, reviewed_change: accepted_change, carry_acceptance: true }));
     }
     if (task.low_risk && (!result || 'stop' in result)) await host.save(ctx, task => ({ ...task, carry_acceptance: undefined }));
   }

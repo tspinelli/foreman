@@ -43,6 +43,7 @@ interface LandingHost {
 
 export class Interrupted extends Error {}
 export const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
+const copyStatus = ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'];
 const landingNetworkLine = (error: unknown) => networkErrorLine(error instanceof Error ? error.message : String(error));
 export const landingQueuedAt = (task: Task) => task.landing_queued_at ?? task.updated;
 const landingPriority = (task: Task) => task.land_first ? 0 : task.lane === 'fast' ? 1 : 2;
@@ -110,7 +111,7 @@ export async function revertLandingProblem(store: ForemanStore, reverts: NonNull
 
 // A batch lands on the project base, so feature stories and feature work land one by one.
 const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.feature_work && !task.proposal_id && !task.merge_review &&
-  !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch && !task.landing?.docs_resolved && !task.landing?.resolved_files &&
+  task.landing?.verify_head !== null && !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch && !task.landing?.docs_resolved && !task.landing?.resolved_files &&
   !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running && !task.secrets?.sent_back &&
   Boolean(task.base && task.branch && task.worktree);
 
@@ -152,7 +153,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
   const setAside = async (task: Task, landing: NonNullable<Task['landing']>, type: string, text: string) => {
     await host.store.updateTask(task.id, current => {
       if (!sameAcceptance(current, task)) throw new Interrupted('The owner changed the task.');
-      return { ...current, landing_queued_at: landingQueuedAt(task), landing };
+      return { ...current, landing_queued_at: landingQueuedAt(task), landing: { ...landing, verify_head: task.landing?.verify_head } };
     });
     clearBatch([task.id]);
     await host.event(task.id, type, text);
@@ -189,7 +190,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
           pushed = true;
           await finishBatchLanding(host, project, task, base);
         } else {
-          await host.store.updateTask(task.id, current => ({ ...current, landing: { checks_pending: true, isolate: true } }));
+          await host.store.updateTask(task.id, current => ({ ...current, landing: { checks_pending: true, isolate: true, verify_head: task.landing?.batch?.source } }));
         }
       }
       return landed;
@@ -223,8 +224,9 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       if (!batchEligible(task) || host.recovering.has(task.id) || (task.id !== first.id && host.active.has(task.id)) || host.chats.has(`task:${task.id}`)) break;
       await ensureWorktree(project, task, signal, host.store);
       const from = (args: string[]) => git(task.worktree!, args, signal);
-      if (await from(['status', '--porcelain']) || await from(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) break;
+      if (await from(copyStatus) || await from(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) break;
       const source = await from(['rev-parse', 'HEAD']);
+      if (task.landing?.verify_head && source !== task.landing.verify_head) break;
       if ((await withheldInTree(project, task.worktree!, source, signal, fetched)).length) break;
       const scan = await scanLandingSecrets(host.store, task, source, signal, fetched).catch(() => undefined);
       signal.throwIfAborted();
@@ -318,7 +320,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
         const current = await host.store.getTask(member.task.id);
         if (!sameAcceptance(current, member.task) || current.landing?.batch?.tip !== tip ||
             await git(current.worktree!, ['rev-parse', 'HEAD'], signal) !== member.source ||
-            await git(current.worktree!, ['status', '--porcelain'], signal)) throw new Interrupted('The accepted copy changed.');
+            await git(current.worktree!, copyStatus, signal)) throw new Interrupted('The accepted copy changed.');
         await lockAndPush(index + 1);
       });
     };
@@ -574,8 +576,26 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       requiredGates(project, { ...task, lane: undefined }, []).find(gate => gate.key === check.gate)?.name ?? check.command;
     await stop(`${landingCheckStop} ${name} failed. ${(check.headline ?? firstLine(check.output || check.command)).replace(/[.!]+$/, '')}.${batchFailureContext(batch_with)}`);
   };
+  // Keep the check pending through fetch failures. Foreman's own commits can then survive a restart.
+  const beginUpdates = async () => {
+    if (task.landing?.verify_head) task = await host.save(ctx, current => ({ ...current, landing: { ...current.landing!, verify_head: undefined } }));
+  };
   try {
+    if (task.landing?.verify_head === null) {
+      await host.move(ctx, 'stuck', 'Foreman has no record of the reviewed commit. Choose Try again to send the task back through checks.');
+      return;
+    }
     await ensureWorktree(project, task, signal, host.store);
+    if (task.landing?.verify_head) {
+      const head = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
+      const changed = head !== task.landing.verify_head ? 'It is on a different commit.'
+        : await git(task.worktree!, copyStatus, signal) ? 'It has staged or uncommitted changes.' : '';
+      if (changed) {
+        const advice = finishing ? 'Commit or set aside any edits in the feature copy. ' : '';
+        await host.move(ctx, 'stuck', `The task copy changed after review. ${changed} ${advice}Choose Try again to send it back through checks.`);
+        return;
+      }
+    }
     await shareFiles(project, task.worktree!, oncePerRun(ctx, text => host.event(ctx.id, 'share', text)), false, host.store);
     if (!base) {
       try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
@@ -647,6 +667,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       }
       merge: {
         const fetched = await fetchTip();
+        await beginUpdates();
         if (finishing) {
           if (task.landed_commit && await run(['merge-base', task.landed_commit, fetched]) === task.landed_commit) break merge;
           if (await featureHead(project.repo, feature.branch, signal) !== feature.tip) {
@@ -747,11 +768,12 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           if (!kept) { await host.move(ctx, 'ready'); return; }
         } else if (docs?.length && task.base !== fetched) await refreshResolvedDocs(host, ctx, task);
         if (finishing) {
-          const tree = await run(['rev-parse', 'HEAD^{tree}']);
+          const [head, tree] = (await run(['rev-parse', 'HEAD', 'HEAD^{tree}'])).split('\n');
           if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');
           if (feature.reviewed_base !== fetched || feature.reviewed_tree !== tree || changes) {
             const draft = feature.suggestion_tried ? undefined : await suggestFeatureMessage(host.store, project, task, signal);
             await host.save(ctx, current => ({ ...current,
+              reviewed_change: { id: tree, head },
               feature_work: { ...feature, ...(draft && { suggested_message: draft.message, suggestion_tried: draft.tried }),
                 reviewed_base: fetched, reviewed_tree: tree, checks: featureChecks, checked_at: new Date().toISOString() },
               base: fetched, merged_base: undefined, landed_commit: undefined,
@@ -812,6 +834,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         const failed = checks.find(check => check.exit);
         if (failed) { await checkStopped(failed, task.base!); return; }
       }
+      await beginUpdates();
       if (!await secretsClear()) return;
       await host.event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
     }

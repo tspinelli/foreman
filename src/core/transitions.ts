@@ -125,8 +125,10 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   const carried = action === 'ready' && task.state === 'checking' && task.carry_acceptance && task.accepted_change && canCarryAcceptance(task);
   if (carried) state = 'landing';
+  const changedAfterReview = action === 'retry' && stuckReason(task.needs_you_reason).key === 'changed-after-review';
+  const recheckCopy = changedAfterReview && !task.feature_work;
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith(landingCheckStop) ? task.landing?.failed_check ?? task.worker?.landing_fix : undefined;
-  if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix && !retryPackageFact) state = 'landing';
+  if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !recheckCopy && !landingFix && !retryPackageFact) state = 'landing';
   const retryTests = ['retry', 'more-budget'].includes(action) && task.needs_you_reason.startsWith(testsBudgetStop);
   const resumeCheckMerge = task.check_merge && ['use-resolution', 'retry', 'more-budget'].includes(action);
   const resumeHiccupCheck = ['retry', 'more-budget'].includes(action) && state === 'queued' &&
@@ -197,7 +199,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'stop-here' || closeReport ? { result: report } : {}),
     ...(action === 'finish-unlanded' ? { result: report + `\n\nThe code was not landed: the changed files stay on branch \`${task.branch}\`.` } : {}),
     ...(action === 'nothing-to-land' ? { stopping: undefined, unlanded: undefined } : {}),
-    ...(checkBeforeStopping || action === 'land' ? {
+    ...(checkBeforeStopping || recheckCopy || action === 'land' ? {
       decision: undefined, gates: undefined, landing: undefined, stopping: checkBeforeStopping ? true : undefined,
       base: action === 'land' && task.landed_commit ? task.landed_commit : task.base,
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: {
@@ -221,19 +223,26 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(['retry', 'request-changes', 'cancel'].includes(action) ? { base_check_priority: undefined } : {}),
     ...(state === 'landing' ? { landing_queued_at: now } : {}),
     ...(action === 'accept' || carried || action === 'accept-anyway' ? {
-      landing: action !== 'accept-anyway' && task.worker?.landing_fix ? { checks_pending: true, isolate: true } : { checks_pending: false },
+      landing: {
+        verify_head: action === 'accept-anyway' ? undefined : task.reviewed_change?.head || null,
+        ...(action !== 'accept-anyway' && task.worker?.landing_fix ? { checks_pending: true, isolate: true } : { checks_pending: false }),
+      },
     } : {}),
     ...(action === 'ready' ? { carry_acceptance: undefined } : {}),
     ...(task.low_risk && action === 'landed' ? { low_risk: { ...task.low_risk, at: now } } : {}),
     ...(task.low_risk && action === 'ready' && !carried ? { low_risk: undefined, accepted_change: undefined } : {}),
     ...(action === 'accept' ? { accepted_change: task.reviewed_change, since_accepted: undefined, low_risk: undefined } : {}),
-    ...(closeReport || retryPackagePlan || (secretsStopped && action === 'retry') ||
+    ...(changedAfterReview && task.feature_work ? {
+      landing: { checks_pending: true },
+      feature_work: { ...task.feature_work, reviewed_base: undefined, reviewed_tree: undefined, checks: undefined, checked_at: undefined },
+    } : {}),
+    ...(closeReport || changedAfterReview || retryPackagePlan || (secretsStopped && action === 'retry') ||
       ['request-changes', 'replan', 'package-replan', 'plan-wrong', 'accept-anyway', 'stop-here', 'finish-unlanded', 'land'].includes(action) ? {
       reviewed_change: undefined, accepted_change: undefined, carry_acceptance: undefined, since_accepted: undefined, low_risk: undefined,
     } : {}),
     ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
-    ...(carried || ['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(!recheckCopy && (carried || ['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action)) ? { worker: undefined } : {}),
     ...(retryTests && task.worker ? { worker: { ...task.worker, epoch: randomUUID() } } : {}),
     ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? retryLandingCheck(landingFix) : {}),

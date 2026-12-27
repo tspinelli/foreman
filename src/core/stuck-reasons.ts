@@ -21,6 +21,7 @@ const reasons: [RegExp, string, string][] = [
   [/^Screenshot update stopped/i, 'snapshots', 'Screenshot update could not finish'],
   [/^Fix again plan has no root cause/i, 'root-cause', 'Fix again plan missing root cause'],
   [/^The agent finished without changing anything/i, 'no-change', 'Agent changed nothing'],
+  [/^(?:The task copy changed after review|Foreman has no record of the reviewed commit)\./, 'changed-after-review', 'Task copy changed after review'],
   [/^The push was rejected:/i, 'push', 'Push rejected'],
   [/^Secrets found before landing:/, 'secrets', 'Secrets found before landing'],
   [/^The secrets scan couldn't run|^The task copy has staged changes outside the secrets scan/, 'secrets-scan', 'Secrets scan could not finish'],

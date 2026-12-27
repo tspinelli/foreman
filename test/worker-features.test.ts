@@ -224,6 +224,25 @@ test('scenario: a feature merges newer base work, checks it and finishes as one 
   assert.match(reviewed.feature_work.suggested_message, /^Background Assets: answer fix/);
   assert.ok(reviewed.feature_work.suggestion_tried);
   assert.deepEqual(reviewed.feature_work.checks, [{ name: 'Project check 1', passed: true }]);
+  const afterAttempt = () => until(async () => {
+    const task = await f.store.getTask(review.id);
+    return task.state !== 'landing' && task;
+  });
+  for (const edit of ['empty commit', 'unstaged edit']) {
+    const file = join(reviewed.worktree, 'base.txt');
+    if (edit === 'empty commit') f.git('-C', reviewed.worktree, 'commit', '--allow-empty', '-qm', 'Unreviewed');
+    else await writeFile(file, 'Unreviewed edit.\n');
+    assert.ok((await f.store.transition(review.id, 'accept')).ok);
+    const stopped = await afterAttempt();
+    assert.equal(stopped.state, 'stuck');
+    assert.match(stopped.needs_you_reason, edit === 'empty commit' ? /different commit/ : /staged or uncommitted/);
+    assert.match(stopped.needs_you_reason, /Try again/);
+    if (edit === 'unstaged edit') await writeFile(file, 'New base work.\n');
+    assert.ok((await f.store.transition(review.id, 'retry')).ok);
+    const checked = await afterAttempt();
+    assert.equal(checked.state, 'ready', checked.needs_you_reason);
+    assert.equal(checked.reviewed_change.head, f.git('-C', reviewed.worktree, 'rev-parse', 'HEAD'));
+  }
   f.git('fetch', '-q', 'origin', 'main');
   assert.equal(f.git('rev-parse', 'origin/main'), base);
   const message = 'Finish Background Assets\n\n' + story.id + ' ' + story.title;

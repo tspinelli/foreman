@@ -319,6 +319,7 @@ export interface Task {
   base_check_priority?: string;
   build?: string; land_first?: boolean; landing_queued_at?: string;
   landing?: {
+    verify_head?: string | null; // null means the reviewed commit is missing, undefined means no verification is pending.
     review_head?: string; lock_merge_pending?: boolean; resolved_files?: string[]; docs_resolved?: string[]; docs_resolution_tree?: string; isolate?: boolean; conflict?: boolean;
     checks_pending: boolean;
     batch_with?: string[];

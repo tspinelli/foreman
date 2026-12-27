@@ -44,7 +44,7 @@ test('scenario: landing backs off twice on a network failure and reports recover
   f.git('-C', worktree, 'commit', '-qam', 'Fix answer');
   await writeFile(upload, "#!/bin/sh\necho 'fatal: Could not resolve host: github.com' >&2\nexit 1\n", { mode: 0o755 });
   f.git('config', 'remote.origin.uploadpack', upload);
-  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') } }));
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   await f.start();
   for (const [index, delay] of [30_000, 180_000].entries()) {
@@ -79,6 +79,41 @@ test('scenario: landing backs off twice on a network failure and reports recover
   const done = await f.state('done', 15_000);
   assert.equal(done.worker?.landing_network_retry, undefined);
   assert.ok((await f.store.readEvents(f.task.id)).some(event => event.type === 'done' && event.text === landingNetworkRecovered));
+});
+
+for (const edit of ['commit', 'staged change']) test(`scenario: landing stops a ${edit} added after review`, async t => {
+  const f = await fixture(t);
+  await f.start();
+  const ready = await f.state('ready');
+  await writeFile(join(ready.worktree, 'extra.txt'), 'Not reviewed.\n');
+  f.git('-C', ready.worktree, 'add', 'extra.txt');
+  if (edit === 'commit') f.git('-C', ready.worktree, 'commit', '-qm', 'Extra work');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const stopped = await f.state('stuck');
+  assert.match(stopped.needs_you_reason, edit === 'commit' ? /different commit/ : /staged or uncommitted/);
+  assert.match(stopped.needs_you_reason, /Try again/);
+  assert.ok((await f.store.transition(ready.id, 'retry')).ok);
+  const checked = await f.state('ready');
+  assert.equal(checked.accepted_change, undefined);
+  assert.notEqual(checked.reviewed_change.head, ready.reviewed_change.head);
+  assert.equal(f.git('-C', ready.worktree, 'show', 'HEAD:extra.txt'), 'Not reviewed.');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  await f.state('done');
+});
+
+test('scenario: accepting a Ready task without a reviewed commit requires fresh checks', async t => {
+  const f = await fixture(t);
+  await f.start();
+  const ready = await f.state('ready');
+  await f.store.updateTask(ready.id, task => ({ ...task, reviewed_change: undefined }));
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const stopped = await f.state('stuck');
+  assert.match(stopped.needs_you_reason, /no record of the reviewed commit.*Try again/);
+  assert.ok((await f.store.transition(ready.id, 'retry')).ok);
+  const checked = await f.state('ready');
+  assert.equal(checked.reviewed_change.head, ready.reviewed_change.head);
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  await f.state('done');
 });
 
 test('landing merges newer work, checks and pushes to a bare remote without changing the owner checkout', async t => {
@@ -134,6 +169,12 @@ test('scenario: landing waits on the Mac when Node is missing at push preflight'
   }
 });
 
+// These scenarios add fixture files to the reviewed change to exercise later landing checks.
+async function reviewFixture(f: Awaited<ReturnType<typeof fixture>>, ready: Task) {
+  const { id, head } = await ownChange(ready.worktree!, ready.base!, new AbortController().signal);
+  await f.store.updateTask(ready.id, task => ({ ...task, reviewed_change: { id, head } }));
+}
+
 async function secretsLanding(t: TestContext, request?: string, withRemote = true) {
   const previousCache = process.env.FOREMAN_CACHE, previousScanner = process.env.FOREMAN_GITLEAKS;
   const cache = await mkdtemp(join(tmpdir(), 'foreman-landing-cache-'));
@@ -175,6 +216,7 @@ fi
   await writeFile(join(ready.worktree, finding.file), '\n' + marker + '\n');
   f.git('-C', ready.worktree, 'add', finding.file);
   f.git('-C', ready.worktree, 'commit', '-qm', 'Add a scanner fixture');
+  await reviewFixture(f, ready);
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   const stuck = await f.state('stuck');
   return { f, base, stuck, finding };
@@ -238,6 +280,7 @@ test('scenario: a withheld shared file committed then untracked lands as one cle
   await writeFile(join(ready.worktree, file), 'Fixture only\n');
   git('add', '-f', file);
   git('commit', '-qm', 'Track the withheld fixture');
+  await reviewFixture(f, ready);
   assert.ok((await f.store.transition(ready.id, 'accept')).ok);
   const stopped = await until(async () => {
     const task = await f.store.getTask(ready.id);
@@ -266,7 +309,7 @@ test('scenario: landing preserves base files that are withheld from agents but n
   f.git('worktree', 'add', '-qb', branch, worktree, base);
   await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
   f.git('-C', worktree, 'commit', '-qam', 'Fix answer');
-  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') } }));
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   await f.start();
   const done = await f.state('done');
@@ -285,7 +328,7 @@ test('scenario: landing tells you to restore a base-tracked withheld file the ta
   f.git('worktree', 'add', '-qb', branch, worktree, base);
   await writeFile(join(worktree, file), 'Task fixture\n');
   f.git('-C', worktree, 'commit', '-qam', 'Edit the withheld fixture');
-  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') } }));
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   await f.start();
   const stopped = await f.state('stuck');
@@ -295,7 +338,7 @@ test('scenario: landing tells you to restore a base-tracked withheld file the ta
   assert.doesNotMatch(stopped.needs_you_reason, /Remove it from the task's commits/);
 });
 
-for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as const) test(`scenario: landing batch ${mode}`, async t => {
+for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure', 'extra commit'] as const) test(`scenario: landing batch ${mode}`, async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git'), runs = join(f.root, 'check-runs');
   execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -314,7 +357,9 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as
     const file = i === 1 && mode === 'fails' ? 'broken.txt' : i < 2 && mode === 'conflicts' ? 'answer.js' : `change-${i}.txt`;
     await writeFile(join(worktree, file), `Change ${i}\n`);
     f.git('-C', worktree, 'add', file); f.git('-C', worktree, 'commit', '-qm', task.title);
-    await f.store.updateTask(task.id, current => ({ ...current, state: 'ready', base, branch, worktree }));
+    const { id, head } = await ownChange(worktree, base, new AbortController().signal);
+    await f.store.updateTask(task.id, current => ({ ...current, state: 'ready', base, branch, worktree, reviewed_change: { id, head } }));
+    if (mode === 'extra commit' && i === 2) f.git('-C', worktree, 'commit', '--allow-empty', '-qm', 'Unreviewed');
     assert.ok((await f.store.transition(task.id, 'accept')).ok);
   }
   await f.start();
@@ -322,7 +367,11 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as
     const current = await Promise.all(tasks.map(task => f.store.getTask(task.id)));
     return current.every(task => task.state === 'done' || task.state === 'stuck') && current;
   });
-  const landed = mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
+  if (mode === 'extra commit') {
+    assert.equal(finished[2].state, 'stuck');
+    assert.match(finished[2].needs_you_reason, /different commit/);
+  }
+  const landed = mode === 'extra commit' ? tasks.slice(0, 2) : mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
   const commits = execFileSync('git', ['--git-dir', remote, 'log', '--reverse', '--format=%B', `${base}..main`], { encoding: 'utf8' });
   assert.deepEqual([...commits.matchAll(/^Foreman task (.+)$/gm)].map(match => match[1]), landed.map(task => task.id));
   // Each red check runs on the candidate, on the baseline, and once more to confirm.
@@ -832,7 +881,7 @@ for (const review of [false, true]) test(review
     install_command: 'mkdir -p node_modules',
     pod_command: `grep -q BackgroundTask Podfile.lock && mkdir -p Pods && cp '${f.root}/merged-pod-lock' Podfile.lock && cp Podfile.lock Pods/Manifest.lock`,
   } });
-  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') } }));
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   await f.start();
   if (review) {
@@ -881,7 +930,7 @@ test('scenario: landing names the conflicted lockfile source and directs the own
   await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', prepare: {
     generated_from: { [lock]: [source] },
   } });
-  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree, reviewed_change: { id: 'fixture', head: f.git('-C', worktree, 'rev-parse', 'HEAD') } }));
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   await f.start();
   const stopped = await f.state('stuck');
@@ -1030,6 +1079,7 @@ test('a sensitive merge retries failed landing checks with the diagnostics and a
   await writeFile(join(ready.worktree, 'taskEvents.ts'), 'export const taskEvent = "close";\n');
   f.git('-C', ready.worktree, 'add', 'taskEvents.ts');
   f.git('-C', ready.worktree, 'commit', '-qm', 'Add task event');
+  await reviewFixture(f, ready);
   await writeFile(join(f.repo, 'analyticsEvents.ts'), 'export const event = "open";\n');
   await writeFile(join(f.repo, 'check-types.js'), `import { readFileSync } from 'node:fs';
 if (readFileSync('answer.js', 'utf8').includes('duplicate event')) {
