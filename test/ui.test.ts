@@ -2472,6 +2472,53 @@ async function loadChatInSandbox(globals: Record<string, unknown>) {
   return runInNewContext(script + '\nObject.assign(mountChat, { chatEvent })', { ...globals, fitText, imagePreview, suggestionList });
 }
 
+for (const state of ['ready', 'running', 'stuck'] as const) test(`task chat addition on ${state} saves once and explains the next step`, async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const { id } = await store.createTask('ibird-react', { title: 'Chat', request: 'Original' });
+  await store.updateTask(id, task => ({ ...task, state: state === 'stuck' ? 'running' : state }));
+  if (state === 'stuck') assert.ok((await store.transition(id, 'stuck', 'The check failed.')).ok);
+  const text = 'Check images too.';
+  const message = await store.saveChat('task', id, { id: 'reply', t: new Date().toISOString(), role: 'agent', state: 'answered', text, suggestions: [{ type: 'amend', text }] });
+  const mount = await loadChatInSandbox({ addEventListener() {}, innerHeight: 800, scrollY: 0, document: { body: { scrollHeight: 800 } } });
+  let click!: Function;
+  const host = { innerHTML: '', querySelector: () => null, addEventListener(name: string, fn: Function) { if (name === 'click') click = fn; } };
+  let posts = 0;
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) + '; actionsFor', { planRiskActions, retryNote });
+  const stopped = await store.getTask(id);
+  const chat = mount(host, { scope: 'task', id, canStart: () => state === 'ready',
+    stuckContext: () => ({ task: stopped, actions: actionsFor(stopped) }),
+    async api(path: string, options: any) {
+      if (!options) return { messages: [message] };
+      posts++;
+      const response = await json(path, options.method, options.body);
+      if (response.status !== 200) throw new Error(response.data.error);
+      return response.data;
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const start = String(state === 'ready');
+  assert.equal(host.innerHTML.split(state === 'ready' ? 'Add and start work' : 'Add to this task').length, 3);
+  const suggestion = state !== 'running';
+  const dataset = suggestion ? { apply: 'reply', index: '0', start } : { message: 'reply', work: 'amend', start };
+  const event = { target: { closest: (selector: string) => selector === (suggestion ? '[data-apply]' : '[data-work]') ? { dataset } : null } };
+  await Promise.all([click(event), click(event)]);
+  assert.equal(posts, 1);
+  assert.match(host.innerHTML, { ready: /Changes queued/, running: /at its next step/, stuck: /Press Try again with a note/ }[state]);
+  if (state === 'stuck') {
+    stopped.needs_you_reason = testsBudgetStop;
+    chat.repaint();
+    assert.match(host.innerHTML, /Press Give tests 45 more minutes to continue\. The agent will read it the next time it works on this task/);
+    assert.doesNotMatch(host.innerHTML, /Press Try again/);
+  }
+  assert.doesNotMatch(host.innerHTML, /data-work="amend"|data-apply=/);
+  const task = await store.getTask(id);
+  assert.equal(task.state, state === 'ready' ? 'queued' : state);
+  assert.equal(task.request, state === 'ready' ? 'Original' : 'Original\n\nAdded from chat:\n' + text);
+  const changes = (await store.readEvents(id)).filter(e => e.data.action === 'request-changes');
+  assert.deepEqual(changes.map(e => e.data.note), state === 'ready' ? [text] : []);
+});
+
 test('project chat with only a preparation failure offers its fix without conversation conversion', async () => {
   const host = { innerHTML: '', querySelector: () => null, addEventListener() {} };
   const mount = await loadChatInSandbox({ addEventListener() {} });

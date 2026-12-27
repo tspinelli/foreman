@@ -551,9 +551,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       return send(res, await suggestedTasks(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3] as 'research' | 'review' | 'chat' | 'options', match[4], method === 'POST' ? await body(req) : undefined));
     }
     if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/chat\/suggestions\/([^/]+)\/(\d+)$/)) && method === 'POST') {
-      const input = await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4]), typeof input.project === 'string' ? input.project : undefined, intake));
+      const input = await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4]), typeof input.project === 'string' ? input.project : undefined, intake, input.start === true));
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/amend$/)) && method === 'POST') return send(res, { task: await store.amendTask(match[1], (await body(req)).text) });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/amend$/)) && method === 'POST') {
+      const input = await body(req);
+      if (typeof input.message === 'string') return send(res, await applyChatSuggestion(store, 'task', match[1], input.message, null, undefined, intake, input.start === true));
+      return send(res, { task: await store.amendTask(match[1], input.text) });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/chat\/attachments\/([^/]+)$/)) && method === 'GET') {
       const bytes = await store.readChatAttachment('project', match[1], match[2]);
       res.writeHead(200, { 'Content-Type': contentType(match[2]), 'Content-Length': bytes.length, 'Cache-Control': 'no-cache', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(match[2])}` });

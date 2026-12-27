@@ -16,7 +16,7 @@ export function chatEvent(data) { for (const m of mounted) if (m.scope === data.
 
 export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.current() && m.host.isConnected && !m.host.closest?.("details:not([open]), details[hidden]")); }
 
-export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen, onConvert, patch = (el, html) => { el.innerHTML = html; } }) {
+export function mountChat(host, { scope, id, project, api, title, hint, md, canStart = () => false, stuckContext, onAmend, onSuggest, onChange, onSeen, onConvert, patch = (el, html) => { el.innerHTML = html; } }) {
   const base = scope === "task" ? `/api/tasks/${encodeURIComponent(id)}/chat` : `/api/projects/${encodeURIComponent(id)}/chat`;
   // Another page may leave a message ready to send here (for example a failed release's output).
   let handed = ""; try { const k = "foreman-chat-draft-" + scope + "-" + id; handed = sessionStorage.getItem(k) || ""; sessionStorage.removeItem(k); } catch {}
@@ -122,8 +122,38 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     finally { readingFiles--; }
     paint();
   }
-  const labels = { amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
+  function stuckAddition() {
+    const context = stuckContext?.();
+    if (!context) return "Added to this task.";
+    const { task, actions } = context;
+    const note = actions.find(a => a.key === "retry-note");
+    if (note && !task.landing && !task.check_merge && !task.merge_review && !task.feature_work && !task.kind) {
+      return `Added. Press ${note.label} and ask the coder to use the added text.`;
+    }
+    const next = actions.find(a => a.key === "retry") || actions.find(a => a.primary && a.key !== "cancel");
+    if (!next) return "Added. Press New task from this to request the work separately.";
+    return `Added. Press ${next.label} to continue. The agent will read it the next time it works on this task.`;
+  }
+  function amendButton(item, attributes) {
+    if (item.amended || item.done) {
+      const line = {
+        requested: "Changes queued. Follow progress above.",
+        running: "Added. The agent will read it at its next step.",
+        planning: "Added. The agent will read it at its next step.",
+        checking: "Added. The agent will read it next time it works on this task.",
+        'plan-ready': "Added. The agent will read it when work starts after approval.",
+        stuck: item.amended === "stuck" && stuckAddition(),
+        decision: "Added. Choose an option above or press Answer in my own words.",
+        questions: "Added. Answer the questions above to continue.",
+      }[item.amended] || (["queued", "inbox"].includes(item.amended) ? "Added. The agent will read it when work starts." : "Added to this task.");
+      return `<p class="hint" role="status">${esc(line)}</p>`;
+    }
+    const start = canStart();
+    return `<button type="button" class="quiet" ${attributes} ${state.applying ? 'disabled' : ''} data-start="${start}">${start ? "Add and start work" : "Add to this task"}</button>`;
+  }
+  const labels = { 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
   function suggestionCard(s, message, index) {
+    if (s.type === "amend") return `<div class="card"><p>${esc(s.text)}</p>${amendButton(s, `data-apply="${esc(message.id)}" data-index="${index}"`)}</div>`;
     const summary = s.title || s.text || s.name || JSON.stringify(s.changes);
     return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `<button type="button" class="quiet" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
   }
@@ -179,7 +209,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
           ${m.role !== "you" && (scope !== "project" || (m.state !== "failed" && !/^\s*Could not answer\b/i.test(m.text))) ? `<div class="actions compact msg-acts">
             <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button>
             <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>
-            ${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>` : ""}
+            ${scope === 'task' ? amendButton(m, `data-message="${esc(m.id)}" data-work="amend"`) : ''}</div>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}`}
           ${m.role === "you" && m.state === "failed" ? `<p class="inline-error">Foreman could not answer this message. ${scope === "project" ? "See the reply for details." : "Try sending it again."}</p>` : ""}</li>`).join("")}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         ${jump ? `<button type="button" class="chat-jump">New reply</button>` : ""}
@@ -225,15 +255,24 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     const remove = e.target.closest('[data-remove]');
     if (remove) { state.files.splice(Number(remove.dataset.remove), 1); paint(); return; }
     const apply = e.target.closest('[data-apply]'), work = e.target.closest('[data-work]');
-    if ((!apply && !work) || state.switching || state.earlier) return;
+    if ((!apply && !work) || state.applying || state.switching || state.earlier) return;
     state.error = null;
     try {
-      if (apply) {
-        state.applying = apply.dataset.apply; paint();
-        const result = await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: 'POST', body: apply.dataset.project ? { project: apply.dataset.project } : {} }); receive(result.message);
+      if (apply || work.dataset.work === "amend") {
+        const control = apply || work;
+        const start = control.dataset.start === "true";
+        state.applying = apply ? apply.dataset.apply : work.dataset.message;
+        const body = apply ? (apply.dataset.project ? { project: apply.dataset.project } : {}) : { message: work.dataset.message };
+        if (start) body.start = true;
+        paint();
+        const action = { control, busy: start ? "Sending…" : "Applying…" };
+        const result = apply
+          ? await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: "POST", body, action })
+          : await api(`/api/tasks/${encodeURIComponent(id)}/amend`, { method: "POST", body, action });
+        receive(result.message);
+        if (control.dataset.start !== undefined && !disposed) onAmend?.();
       } else {
         const message = state.messages.find(m => m.id === work.dataset.message);
-        if (work.dataset.work === 'amend') { await api(`/api/tasks/${encodeURIComponent(id)}/amend`, { method: 'POST', body: { text: message.text } }); work.textContent = 'Added'; work.disabled = true; return; }
         const p = project || id;
         sessionStorage.setItem('foreman-new-task-draft-' + p, JSON.stringify({ title: message.text.split('\n')[0].slice(0, 100), request: message.text, kind: work.dataset.work }));
         location.href = `/p/${encodeURIComponent(p)}`;

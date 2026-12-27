@@ -1,5 +1,5 @@
 import { checkInstructions, ownerTurn } from "./action-area.js";
-import { readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsFor, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
 import { taskRequirements } from "./task-requirements.js";
 import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
@@ -389,6 +389,9 @@ export const task = {
           if (conversation.hidden || !conversation.open || this.chatView) return;
           const now = () => this.data.task.state;
           this.chatView = openChat(conversation.querySelector("#chat-host"), { scope: "task", id: t.id, project: t.project, api, md,
+            canStart: () => now() === "ready" && !this.data.task.kind && !this.data.task.feature_work,
+            stuckContext: () => now() === "stuck" && { task: this.data.task, actions: actionsFor(this.data.task) },
+            onAmend: () => this.refresh(),
             title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
             hint: () => (LIVE.has(now()) ? "It gets your message at its next step and keeps working." : ["inbox", "queued"].includes(now()) ? "Your message is saved as a note for when work starts." : "Ask about this plan or result. Nothing changes until you use a button above."),
             onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });

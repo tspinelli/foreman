@@ -376,8 +376,9 @@ export type ChatSuggestion = (
   | { type: 'amend' | 'rule'; text: string }
   | { type: 'project-setting' | 'setting'; changes: Record<string, unknown> }
   | { type: 'skill' | 'agent'; name: string; content: string }
-) & { done?: string };
+) & { done?: string; amended?: State | 'requested' };
 export interface ChatMessage {
+  amended?: State | 'requested';
   id: string; t: string; role: 'you' | 'agent'; text: string;
   state: 'sent' | 'waiting' | 'answered' | 'failed'; run?: number;
   repair_ignored_output?: string[];

@@ -1304,7 +1304,8 @@ export class ForemanStore {
     required(text, 'text to add');
     if (text.length > 30000) throw new ForemanError('Keep the addition under 30000 characters.');
     const task = await this.updateTask(id, task => {
-      if (['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended.', 409);
+      if (task.state === 'landing') throw new ForemanError('This task is landing. Press New task from this for more work.', 409);
+      if (['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task has ended.', 409);
       task.request += '\n\nAdded from chat:\n' + text.trim();
       delete task.package_fact;
       delete task.package_plan_done;

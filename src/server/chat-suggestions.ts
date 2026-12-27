@@ -32,10 +32,12 @@ export function chatSuggestions(input: unknown, scope: 'task' | 'project'): Chat
   });
 }
 
-export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | 'project', id: string, messageId: string, index: number, destination?: string, intake = inferIntake) {
+export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | 'project', id: string, messageId: string, index: number | null, destination?: string, intake = inferIntake, start = false) {
   return withLock(await store.chatPath(scope, id, 'chat-suggestions'), async () => {
     const message = (await store.readChat(scope, id)).find(m => m.id === messageId && m.role === 'agent');
-    const suggestion = message?.suggestions?.[index];
+    const suggestion: ChatSuggestion | undefined = index === null
+      ? message && { type: 'amend', text: message.text, done: message.amended }
+      : message?.suggestions?.[index];
     if (!message || !suggestion) throw new ForemanError('That suggestion could not be found.', 404);
     if (suggestion.done) throw new ForemanError('This suggestion was already applied.', 409);
     const s = chatSuggestions([suggestion], scope)[0];
@@ -47,7 +49,7 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
       if (target !== projectId && target !== s.project) throw new ForemanError('Choose the suggested project or the current project.', 400);
       await store.getProject(target);
       const after: string[] = [];
-      if ('after' in suggestion && !s.alternative) {
+      if (index !== null && 'after' in suggestion && !s.alternative) {
         for (const n of earlierPositions(suggestion.after, index)) {
           const earlier = message.suggestions![n];
           if (!earlier.done) {
@@ -63,7 +65,20 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
       if (scope === 'task') await store.updateTask(id, t => ({ ...t, suggestion_links: [...(t.suggestion_links ?? []), done] }));
       if (s.title.length > 70) void retitleLater(store, task, intake(store, target, s.request));
     } else if (s.type === 'amend') {
-      task = await store.amendTask(id, s.text); done = task.id;
+      if (start) {
+        const result = await store.transition(id, 'request-changes', s.text.trim());
+        if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
+        task = result.task;
+      } else task = await store.amendTask(id, s.text);
+      done = task.id;
+      const receipt = start ? 'requested' : task.state;
+      if (index === null || message.text.trim() === s.text.trim()) message.amended = receipt;
+      for (const item of message.suggestions ?? []) {
+        if (item.type === 'amend' && item.text.trim() === s.text.trim()) {
+          item.done = done;
+          item.amended = receipt;
+        }
+      }
     } else if (s.type === 'setting') await updatePublicSettings(store, s.changes);
     else if (s.type === 'project-setting') {
       const allowed = ['gates', 'base', 'model_rules', 'model_rules_small', 'research_web', 'research_budget', 'checks_one_at_a_time'];
