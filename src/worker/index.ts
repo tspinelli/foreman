@@ -4,7 +4,7 @@ import { captureCodeSpec, planSpec, specInstructions, specResult, stageSpecs } f
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
-import { checkLane, recordWeakening, verify, unrunNote } from './verify.ts';
+import { checkLane, recordWeakening, retireWaitingReviewExplanations, verify, unrunNote } from './verify.ts';
 import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
 import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
@@ -1186,6 +1186,7 @@ export class Worker {
         } else try {
           changeSource = 'code';
           if (task.decision) throw decisionStop(task.decision, true);
+          task = await retireWaitingReviewExplanations(this.#verifyHost(), ctx, task);
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
@@ -1789,7 +1790,10 @@ export class Worker {
       task = await this.#save(ctx, current => captureCodeSpec(current, value.spec, ctx.specSnapshot));
     if (needsQuickRequirements(task) || (Array.isArray(value.requirement_edits) && value.requirement_edits.length))
       task = await this.#save(ctx, t => refineRequirements(t, value.requirement_edits, value.requirements));
-    if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) result.summary = task.worker?.result?.summary ?? result.summary;
+    if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) {
+      result.fix_explanation = result.summary.replace(/^The requested work is already in the task copy\./i, '').trim();
+      result.summary = task.worker?.result?.summary ?? result.summary;
+    }
     return { ...result, check_steps: ownerCheckSteps([...(task.check_steps?.filter(text => /^(?:On your screen|Needs a device check|Proof):/.test(text)) ?? []), ...result.check_steps]), watch_for: ownerWatchFor(result.watch_for) };
   }
   #verifyHost() {

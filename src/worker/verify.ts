@@ -53,6 +53,19 @@ function recordProofStep(task: Task, proof?: string) {
   return task;
 }
 
+function retireReviewExplanations(task: Task): Task {
+  for (const key of ['review', 'security'] as const) {
+    if (task.review_explanations?.[key]) task.review_explanations[key] = null;
+  }
+  return task;
+}
+
+export async function retireWaitingReviewExplanations(host: Pick<VerifyHost, 'save'>, ctx: Context, task: Task): Promise<Task> {
+  return task.review_explanations?.review || task.review_explanations?.security
+    ? host.save(ctx, retireReviewExplanations)
+    : task;
+}
+
 export async function fixGate(host: VerifyHost, ctx: Context, project: Project, cwd: string): Promise<void> {
     let task = await host.task(ctx);
     let pending = task.worker!.pending_fix!;
@@ -105,7 +118,21 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
     const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
     const parallel = true;
-    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !(await reviewState()).corrected;
+    const key = pending.gate!;
+    const reviewGate = key === 'review' || key === 'security' ? key : undefined;
+    const unchangedReview = !changed && pending.kind === 'review' && !(await reviewState()).corrected;
+    const explanation = (result.fix_explanation ?? result.summary ?? '').trim();
+    let decision = unchangedReview ? choicesFromNote(explanation) : undefined;
+    if (unchangedReview && !decision) {
+      const latest = reviewRounds(await host.store.readEvents(ctx.id), key).at(-1);
+      if (latest?.findings.length && latest.findings.every(f => /^W-[0-9a-f]{6} /.test(f.text))) {
+        const gate = task.gates!.find(g => g.key === key)!;
+        const headline = gate.name + ' still blocks on ' + latest.findings.length + ' test-scan findings only you can waive';
+        decision = { gate: gate.key, headline, report: formatFindings(latest.findings), choices: reviewDecisionChoices(latest) };
+      }
+    }
+    const retry = unchangedReview && reviewGate && explanation && !decision && task.review_explanations?.[reviewGate] === undefined;
+    const stop = unchangedReview && !retry && (decision || phase !== 'scoped' && phase !== 'final');
     const launch = changed ? await launchGates(project, task, files) : undefined;
     await host.save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
@@ -115,7 +142,9 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
         task.worker!.layout_fix = true;
         result.screenshot_path ??= task.worker!.result?.screenshot_path;
       }
-      gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
+      gate.rounds++; gate.status = stop ? 'failed' : 'pending';
+      if (retry && reviewGate) (task.review_explanations ??= {})[reviewGate] = explanation;
+      if (changed) retireReviewExplanations(task);
       if (launch) {
         for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';
         // A fix may introduce sensitive files; additions to policy must also be enforced.
@@ -130,27 +159,24 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
       delete task.worker!.pending_fix;
       return task;
     });
-    if (unchangedReview) {
-      const gate = task.gates!.find(g => g.key === pending.gate)!;
-      const summary = result.summary ?? '';
-      let decision = choicesFromNote(summary);
-      if (!decision) {
-        const latest = reviewRounds(await host.store.readEvents(ctx.id), gate.key).at(-1);
-        if (latest?.findings.length && latest.findings.every(f => /^W-[0-9a-f]{6} /.test(f.text))) {
-          const headline = gate.name + ' still blocks on ' + latest.findings.length + ' test-scan findings only you can waive';
-          decision = { gate: gate.key, headline, report: formatFindings(latest.findings), choices: reviewDecisionChoices(latest) };
-        }
-      }
+    if (stop) {
       if (decision) {
         await host.save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
         await host.move(ctx, 'decide');
-      } else {
-        const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-        await host.save(ctx, task => ({ ...task, agent_note: summary.trim(), result: `${summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
-        await host.move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
+        throw new Interrupted('The review fix changed nothing.');
       }
-      throw new Interrupted('The review fix changed nothing.');
+      await stopUnchangedReview(host, ctx, project, task.gates!.find(g => g.key === key)!, result, explanation);
     }
+}
+
+async function stopUnchangedReview(host: VerifyHost, ctx: Context, project: Project, gate: Gate, result: CodeResult, explanation: string, rereviewed = false): Promise<never> {
+    const task = await host.task(ctx);
+    const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
+    await host.save(ctx, task => ({ ...task, agent_note: explanation, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
+    const finding = gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail);
+    const reason = rereviewed ? 'Foreman stopped after the reviewer considered the explanation' : 'Foreman stopped before another review';
+    await host.move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so ${reason}: ${finding}. ${explanation ? "The agent's explanation is shown below. " : ''}Reply with what it needs, then Try again.`);
+    throw new Interrupted('The review fix changed nothing.');
 }
 async function recordChangeSize(host: VerifyHost, ctx: Context, project: Project, task: Task, stats?: DiffStats, reason?: string) {
     const { signal } = ctx.controller;
@@ -208,6 +234,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
       task = await recordWeakening(host, ctx, project, task, source);
       const pendingChat = (await host.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (pendingChat) {
+        task = await retireWaitingReviewExplanations(host, ctx, task);
         const result = await host.codingResult(ctx, project, 'code', cwd);
         await host.prepareTaskCopy(ctx, project, task);
         const files = await changedFiles(task, project, ctx.controller.signal);
@@ -310,7 +337,8 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         if (failure && reviewed) await host.save(ctx, current => ({ ...current, review_risk_blocked: true }));
         // Command gates finish before steering; discard their stale outcome, including failures.
         if ((await host.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
-        if (reviewed?.result === 'plan-problem') {
+        const explanation = reviewed && task.review_explanations?.[gate.key as ReviewGate];
+        if (reviewed?.result === 'plan-problem' && !explanation) {
           const problem = { reason: reviewed.findings[0].text, corrected_plan: reviewed.notes[0] };
           const repeated = Boolean(task.plan_problem);
           await host.save(ctx, t => ({ ...t, plan_problem: problem, plan: repeated ? problem.corrected_plan : t.plan }));
@@ -328,12 +356,19 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
             Object.assign(current.gates!.find(item => item.key === gate.key)!, update);
             return recordProofStep(current, proofLine);
           });
+          else if (explanation) await host.save(ctx, current => {
+            Object.assign(current.gates!.find(item => item.key === gate.key)!, update);
+            current.review_explanations![gate.key as ReviewGate] = null;
+            return current;
+          });
           else await host.gateSave(ctx, gate.key, update);
         }
         await host.event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
         // A paused sibling sorts after the failure that starts a repair.
         if (failure || result === results.at(-1)) lifetimes.dispose();
+        if (explanation && failure && phase !== 'scoped' && phase !== 'final')
+          await stopUnchangedReview(host, ctx, project, { ...gate, detail }, task.worker!.result!, explanation, true);
         const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
         if (failure && reviewed && task.review_risk?.level === 'low') {
           const latest = reviewRounds(await host.store.readEvents(ctx.id), gate.key).at(-1);

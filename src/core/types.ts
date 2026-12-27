@@ -134,7 +134,7 @@ export interface Project {
 export interface TestUpdate { file: string; test: string; reason: string }
 export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }
 export interface ChangeReport { plain_words: string; file_reasons: { file: string; reason: string }[]; tests_added?: number; outside_request?: string }
-export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned?: string[]; check_steps: string[]; watch_for: string[] }
+export interface CodeResult { fix_explanation?: string; change_report?: ChangeReport; screenshot_path?: string; screen_proof_flow?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned?: string[]; check_steps: string[]; watch_for: string[] }
 
 export interface SpecTarget { line: number; before: string }
 export interface BehaviourSpec {
@@ -196,6 +196,7 @@ export function storyProject(project: Project, task: Pick<Task, 'feature'>): Pro
 export interface Task {
   also_read?: string[];
   arbitration?: Partial<Record<ReviewGate, Arbitration>>;
+  review_explanations?: Partial<Record<ReviewGate, string | null>>; // null means the gate has used its retry
   lane?: 'fast' | 'full';
   lane_source?: 'owner' | 'auto';
   lane_exit?: string;

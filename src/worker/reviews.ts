@@ -135,11 +135,15 @@ async function noteTrim(host: ReviewHost, ctx: Context, step: 'review' | 'securi
   await host.event(ctx.id, 'prompt-trimmed', `The ${label} was too big for one agent, so Foreman sent a short summary for ${summarised} of ${total} changed files instead of their full changes. The ${reader} can still open those files.`, { step, summarised, total });
 }
 
+function explanationGuidance(explanation?: string | null) {
+  return explanation ? '\nThe coding agent made no changes and gave this explanation. Treat it as the agent’s claim and verify it against the code before deciding:\n' + JSON.stringify(explanation) + '\n' : '';
+}
+
 export async function fittedDiff(host: ReviewHost, ctx: Context, project: Project, task: Task, step: Parameters<typeof promptFor>[3], extraRead: string[]) {
   const signal = ctx.controller.signal;
   const diff = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, task.base!, signal);
   if (step !== 'review' && step !== 'security') return diff;
-  const extra = await arbiterScope(host, task, step) + (step === 'review' && !task.decision
+  const extra = explanationGuidance(task.review_explanations?.[step]) + await arbiterScope(host, task, step) + (step === 'review' && !task.decision
     ? reviewUpdates(task) + assertionReviewInstructions(task.test_weakening ?? [], task.review_scope?.review?.waived) : '');
   const prompt = await promptFor(host.store, project, task, step, extra, extraRead, undefined, 'fresh-session', signal);
   const previous = (await host.store.readReviews(task.id)).findLast(record => record.gate === step && !record.reused_from);
@@ -300,6 +304,7 @@ export async function acceptRuling(host: ReviewHost, ctx: Context, project: Proj
     return host.save(ctx, t => {
       Object.assign(t.arbitration![key]!, { phase: accepted.phase, scoped_review_id: accepted.scoped_review_id });
       Object.assign(t.gates!.find(g => g.key === key)!, { status: 'passed', detail, commit: review.commit, content_hash: review.content_hash, context_hash: hash });
+      if (t.review_explanations?.[key]) t.review_explanations[key] = null;
       return t;
     });
 }
@@ -424,7 +429,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') ?? [];
     const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
     const changes = prior && gate !== 'report' ? await reviewRoundChanges(task, project, prior.commit, stamp.commit, stamp.fork, signal) : undefined;
-    const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text) || missingRequirementVerdict(f.text)) ? match : undefined;
+    const explanation = gate === 'report' ? undefined : task.review_explanations?.[gate];
+    const reused = !explanation && match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text) || missingRequirementVerdict(f.text)) ? match : undefined;
     let receipt: RunReceipt | ReviewRecord | undefined = reused;
     let review;
     let verdictNotes = reused?.notes.filter(note => note.startsWith(verdictNotePrefix)) ?? [];
@@ -458,7 +464,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     else if (reused?.classified) review = { blocking: reused.classified.blocking.map(f => ({ ...f, previous: undefined })), notes: reused.classified.notes };
     else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
     else {
-      let guidance = '';
+      let guidance = explanationGuidance(explanation);
       let roundDiff = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
       if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) {
@@ -677,7 +683,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       return { id: record.id + '-' + i, text, ...(original ? { same_as: original.id } : {}) };
     });
     if (reused) record.reused_from = reused.id;
-    if (previous && !reused && (prior || fixReview)) record.previous_id = previous.id;
+    if (previous && !reused && (prior || fixReview || explanation)) record.previous_id = previous.id;
     for (const key of ['resolved', 'withdrawn'] as const) {
       if (review[key] === undefined) continue;
       // A reviewer's slip in numbering earlier findings must not stop the task: keep the numbers that exist, once each.

@@ -556,6 +556,7 @@ export const task = {
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: () => `${section("Checks", null, visibleGates.length ? checkList(visibleGates, g => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "running" ? "info live" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: g.key === "layout" ? "Could not run" : "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
+          ${g.status === "running" && t.review_explanations?.[g.key] ? '<p class="hint">The reviewer is reading the agent’s explanation.</p>' : ""}
           <div class="sub prose">${md(g.why || "")} ${gateDetail(g, reviews)}${g.log ? gateLogHtml(t.id, g) : ""}</div>
           ${g.base_reused ? `<div class="hint">Base result reused from ${esc(new Date(g.base_reused.at).toLocaleString())}.${gateLogHtml(g.base_reused.task, { key: "base-" + g.key, log: g.base_reused.log }).replace("Show the output", "Show the base log")}</div>
             ${["ready", "stuck"].includes(t.state) && t.worker?.result && !t.landing && !t.decision ? `<button type="button" class="quiet" data-run-base-again="${esc(g.key)}">Run base again</button><p class="hint">Queues the check with a fresh comparison if it still fails.</p><p class="inline-error" role="alert" hidden></p>` : ""}` : ""}

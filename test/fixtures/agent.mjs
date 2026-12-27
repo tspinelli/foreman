@@ -350,7 +350,10 @@ if (prompt.startsWith('Probe background sleep')) {
     setInterval(() => {}, 1000);
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-    if (request.includes('blocker-plus-loss-note') || request.includes('blocker-plus-kept-note')) {
+    if (request.includes('accept-fixer-explanation') && step === (request.includes('sensitive-order') ? 'security' : 'review')) {
+      const reconsidered = prompt.includes('The existing answer already handles this edge case.');
+      done({ blocking: reconsidered ? [] : ['Please finish the requested edge case.'], notes: [], ...(reconsidered ? { resolved: [1] } : {}) });
+    } else if (request.includes('blocker-plus-loss-note') || request.includes('blocker-plus-kept-note')) {
       const text = request.includes('blocker-plus-loss-note') ? 'The saved note is permanently lost.' : 'The draft copy is permanently lost.';
       done({ blocking: blocking ? [{ file: 'answer.js:1', text: 'Please finish the requested edge case.' }] : [], notes: request.includes('blocker-plus-kept-note') || blocking ? [text] : [] });
     } else if (blocking && request.includes('data-loss-note')) {
@@ -478,7 +481,10 @@ if (prompt.startsWith('Probe background sleep')) {
   } else if (step === 'fix' && request.includes('malformed-fix-decision')) {
     done({ decision: { headline: 'Please waive the skip.', report: '', choices: [{ label: 'Waive the skip', effect: 'Keep the skip.' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {
-    done({ summary: 'Stopped: the change needs approval for @scope/pkg 1.2.3.', how_to_test: 'node --test', learned: [] });
+    const summary = request.includes('empty-explanation') ? 'The requested work is already in the task copy.'
+      : request.includes('accept-fixer-explanation') ? 'The requested work is already in the task copy. The existing answer already handles this edge case.'
+      : 'Stopped: the change needs approval for @scope/pkg 1.2.3.';
+    done({ summary, how_to_test: 'node --test', learned: [] });
   } else if (request.includes('proof-docs')) {
     writeFileSync('README.md', 'The answer is 42.\n');
     done({ summary: 'Updated the guide.', how_to_test: 'Read the guide.' });

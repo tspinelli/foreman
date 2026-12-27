@@ -27,6 +27,7 @@ export const codeResult = (value: any, requireSteps = true): CodeResult => {
     ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}),
     ...(screen_proof_flow ? { screen_proof_flow } : {}),
     ...(updates?.length ? { test_updates: updates } : {}),
+    ...(value.fix_explanation === '' ? { fix_explanation: '' } : {}),
     summary: value.summary, how_to_test: value.how_to_test, check_steps: value.check_steps, watch_for: value.watch_for,
   };
 };
@@ -35,10 +36,11 @@ export function agentResult(value: any, text: string, task: Task): any {
   if (task.state === 'checking' && value?.decision !== undefined && !wellFormedDecision(value.decision)) {
     const previous = task.worker?.result;
     const checks = hasCheckSteps(value) ? value : previous;
+    const supplied = typeof value.summary === 'string' && value.summary.trim();
     return {
       ...value,
-      summary: typeof value.summary === 'string' && value.summary.trim()
-        ? value.summary : 'The fix attempt returned a decision Foreman could not use.',
+      ...(!supplied ? { fix_explanation: '' } : {}),
+      summary: supplied ? value.summary : 'The fix attempt returned a decision Foreman could not use.',
       how_to_test: typeof value.how_to_test === 'string' ? value.how_to_test : previous?.how_to_test ?? '',
       check_steps: checks?.check_steps?.length ? checks.check_steps : ['Open the task and check the review findings.'],
       watch_for: checks?.watch_for ?? [],

@@ -24,13 +24,58 @@ test('a repeated stuck retry keeps the coding rule without a reported model cata
   assert.ok((await f.store.readEvents(f.task.id)).some(e => e.type === 'escalation-limit'));
 });
 
+for (const gate of ['review', 'security']) test(`scenario: ${gate} can pass after reading an unchanged fix explanation`, async t => {
+  const request = 'review-needed unchanged-fix accept-fixer-explanation' + (gate === 'security' ? ' sensitive-order' : '');
+  const f = await fixture(t, request, gate === 'security');
+  await f.start();
+  await f.state('ready');
+  const [failed, passed] = (await f.store.readReviews(f.task.id)).filter(record => record.gate === gate);
+  assert.equal(failed.result, 'failed');
+  assert.equal(passed.result, 'passed');
+  assert.equal(passed.commit, failed.commit);
+  assert.equal(passed.previous_id, failed.id);
+  assert.equal(passed.reused_from, undefined);
+  const runs = (await f.store.readRuns(f.task.id)).filter(run => run.step === gate);
+  assert.equal(runs.length, 2);
+  const prompt = (await f.store.readRunFiles(f.task.id, runs[1].run)).prompt;
+  assert.match(prompt, /verify it against the code/);
+});
+
+test('scenario: a code-changing review fix retires a waiting security explanation', async t => {
+  const f = await fixture(t, 'review-needed blocking-review sensitive-order', true);
+  const updateTask = f.store.updateTask.bind(f.store);
+  const explanation = 'The existing answer already handles this edge case.';
+  t.mock.method(f.store, 'updateTask', (
+    id: Parameters<typeof updateTask>[0], update: Parameters<typeof updateTask>[1],
+    ...options: [Parameters<typeof updateTask>[2]?, Parameters<typeof updateTask>[3]?]
+  ) => updateTask(id, async task => {
+    const current = await update(task);
+    if (current.worker?.pending_fix?.gate === 'review' && current.review_explanations?.security === undefined)
+      current.review_explanations = { ...current.review_explanations, security: explanation };
+    return current;
+  }, ...options));
+  await f.start();
+  const ready = await f.state('ready');
+  assert.match(await readFile(join(ready.worktree!, 'answer.js'), 'utf8'), /Reviewed edge case/);
+  const security = (await f.store.readRuns(ready.id)).find(run => run.step === 'security');
+  assert.ok(security);
+  const { prompt } = await f.store.readRunFiles(ready.id, security.run);
+  assert.ok(!prompt.includes(explanation));
+  assert.equal(ready.review_explanations?.security, null);
+});
+
 test('a review fix that changes nothing stops with the fixer explanation', async t => {
   const f = await fixture(t, 'review-needed blocking-review unchanged-fix');
   await f.start();
   const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /fix attempt changed nothing/);
   assert.equal(stuck.agent_note, 'Stopped: the change needs approval for @scope/pkg 1.2.3.');
-  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code']);
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'review']);
+  assert.match(stuck.needs_you_reason, /the reviewer considered the explanation/);
+  const [first, second] = await f.store.readReviews(stuck.id);
+  assert.equal(second.commit, first.commit);
+  assert.equal(second.result, 'failed');
+  assert.equal(second.reused_from, undefined);
   assert.equal(stuckReason(stuck.needs_you_reason).key, 'fix-no-change');
   const review = stuck.gates!.find((g: Gate) => g.key === 'review')!;
   assert.equal(review.status, 'failed');
@@ -41,10 +86,21 @@ test('a review fix that changes nothing stops with the fixer explanation', async
   assert.equal(accepted.task.gates!.find(g => g.key === review.key)!.status, 'overridden');
 });
 
-test('retry reuses an unchanged failure until the owner marks the finding wrong', async t => {
-  const f = await fixture(t, 'review-needed blocking-review unchanged-fix');
+test('scenario: an invalid fix decision without an explanation stops before another review', async t => {
+  const f = await fixture(t, 'review-needed blocking-review malformed-fix-decision');
   await f.start();
   const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /fix attempt changed nothing/);
+  assert.equal((await f.store.readRuns(stuck.id)).filter(run => run.step === 'review').length, 1);
+});
+
+test('retry reuses an unchanged failure until the owner marks the finding wrong', async t => {
+  const f = await fixture(t, 'review-needed blocking-review unchanged-fix empty-explanation');
+  await f.start();
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /fix attempt changed nothing/);
+  assert.equal(stuck.agent_note, '');
+  assert.equal((await f.store.readRuns(stuck.id)).filter(r => r.step === 'review').length, 1);
   const [original] = await f.store.readReviews(stuck.id);
   const gate = stuck.gates.find((g: Gate) => g.key === 'review');
   assert.equal(gate.commit, original.commit);

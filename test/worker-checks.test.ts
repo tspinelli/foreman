@@ -54,6 +54,7 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
     const choices: NonNullable<Task['decision']>['choices'] = task.decision.choices;
     assert.ok(choices.some(choice => choice.label.startsWith('Waive this finding: ' + key) && choice.waive?.length));
     const review = (await f.store.readReviews(task.id)).at(-1)!;
+    if (scenario.includes('unchanged-fix')) assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'review').length, 1);
     assert.equal(review.gate, 'review');
     assert.equal(review.result, 'failed');
     assert.ok(review.findings.some(f => f.text.startsWith(key + ' Test skipped or restricted:')));
