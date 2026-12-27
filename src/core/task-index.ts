@@ -121,11 +121,19 @@ export class TaskIndex {
       if (files.creating(dir)) { this.#mark(dir, mask); return; }
       const previous = this.#byDir.get(dir);
       if (mask & record) {
+        const wasCurrent = previous && this.#rows.get(previous.id) === previous;
         const task = await files.read(dir);
-        if (!task) { this.#remove(dir); dirty.delete(dir); return; }
+        // Drop stale state immediately, then retry in case an editor was replacing the file.
+        if (!task) { this.#remove(dir); this.#mark(dir, record); dirty.delete(dir); return; }
         const next = row(dir, task, files.recordStamp?.(task));
+        // A retry can finish after a new folder with the same ID took its place.
+        const duplicates = this.#duplicates.get(next.id);
+        if (previous && wasCurrent && duplicates?.delete(previous)) {
+          duplicates.add(next);
+          this.#byDir.set(dir, next);
+        }
         // A broad watcher event can reread every task without changing any records.
-        if (!isDeepStrictEqual(previous, next)) this.#setRow(next, previous);
+        else if (!isDeepStrictEqual(previous, next)) this.#setRow(next, previous);
       }
       const current = this.#byDir.get(dir);
       if (current && (mask & chat || !previous || previous.id !== current.id)) {

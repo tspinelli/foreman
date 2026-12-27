@@ -81,6 +81,12 @@ export async function featureAction(store: ForemanStore, project: Project, branc
     const feature = features.find(item => item.branch === branch);
     if (feature?.state !== 'open' && !(action === 'abandon' && feature?.state === 'abandoned')) throw new ForemanError('Choose an open feature.', 409);
     const tasks = await store.listTasks(project.id);
+    const checkFinish = () => {
+      if (action !== 'finish') return;
+      const folder = store.unreadableTaskFolder(project.id);
+      if (folder) throw new ForemanError(`Foreman cannot check all tasks in this project. Repair or restore task.md in ${folder} before finishing the feature.`, 409);
+    };
+    checkFinish();
     if (featureFinish(tasks, branch)) throw new ForemanError('Open the feature review to continue or cancel finishing.', 409);
     const stories = tasks.filter(task => task.feature === branch);
     const sync = tasks.find(task => task.feature_work?.action === 'sync' && task.feature_work.branch === branch && ['landing', 'stuck'].includes(task.state));
@@ -124,7 +130,7 @@ export async function featureAction(store: ForemanStore, project: Project, branc
     }, task => ({ ...task, state: action === 'finish' ? 'landing' : 'ready',
       base: tip, branch: 'foreman/' + task.id, worktree: join(root, project.id, task.id),
       feature_work: { branch, action, tip },
-      ...(action === 'finish' ? { landing: { checks_pending: true } } : {}) }));
+      ...(action === 'finish' ? { landing: { checks_pending: true } } : {}) }), checkFinish);
     if (action === 'try') await ensureWorktree(project, task, signal, store);
     return { task };
   });

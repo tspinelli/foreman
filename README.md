@@ -37,6 +37,8 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317). Foreman listens on loopback
 
 Foreman creates a separate Git repository for its records on first run. The default data folder is `./data` relative to where you start it. Set `FOREMAN_DATA` to use a different folder. Task records, project settings and notes live there. Connection credentials live in a private, Git-ignored file in that folder. The primary Mac board uses `~/Library/Caches/Foreman` for rebuildable files. Set `FOREMAN_CACHE` to select another cache folder. If the selected cache already holds files, Foreman uses it and leaves any old `data/cache` in place.
 
+If Foreman cannot read a `task.md` file, the board names its project and task folder. Foreman leaves the file alone and continues with other tasks. Tasks that depend on it wait while you repair the file or restore it from a backup. Finish also waits until Foreman can check every task in that project.
+
 ### Add your first project
 
 1. Open **Set up Foreman**. The checklist reports Node and Git status, agent sign-in, recommended settings, working-copy backup status, start at login and optional connections. You can reopen it from **Settings**.

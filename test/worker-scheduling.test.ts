@@ -102,6 +102,20 @@ test('startup inventory cleans cancelled tasks and preserves active task folders
   assert.ok(f.git('branch', '--list', `foreman/${active.id}`));
 });
 
+test('scenario: a damaged dependency keeps its task waiting while other work starts', async t => {
+  const f = await fixture(t);
+  const first = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  await f.store.editTask(f.task.id, { after: [first.id] });
+  const other = await f.store.createTask('trial', { title: 'Independent', request: 'Fix answer.js' });
+  await writeFile(await f.store.taskFile(first.id), 'damaged');
+  await f.start();
+  await until(async () => (await f.store.readRuns(other.id)).length > 0);
+  const waiting = await f.store.getTask(f.task.id);
+  assert.equal(waiting.state, 'inbox');
+  assert.deepEqual(waiting.after, [first.id]);
+  assert.deepEqual(await f.store.readRuns(waiting.id), []);
+});
+
 test('scenario: planning waits for landing and a cancelled dependency needs the owner', async t => {
   const f = await fixture(t);
   const a = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });

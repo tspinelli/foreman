@@ -73,12 +73,18 @@ export function usagePeriod(filters: { from?: string; to?: string }) {
 }
 
 const watchedTrees = ['projects', 'features'];
+class UnreadableTask extends Error {}
+function skipUnreadable(error: unknown) {
+  if (!(error instanceof UnreadableTask)) throw error;
+  return undefined;
+}
+
 // Attachments and the created event expose a folder before its first task.md exists.
 const creatingTasks = new Set<string>();
 const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
   'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
-type SchedulerRead = { scheduler: true; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string>; startupFinished?: ReadonlySet<string> };
+type SchedulerRead = { scheduler: true; unreadable?: Set<string>; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string>; startupFinished?: ReadonlySet<string> };
 const usageRun = (task: string, run: number) => task + ':' + run;
 const usageChanged = new Error('Usage changed during recovery.');
 async function usageVersion(path: string) {
@@ -104,6 +110,7 @@ export class ForemanStore {
   #watchedPaths = new WatchedPaths();
   #projectDirectories = new WatchedReads<string[]>();
   #taskDirectories = new WatchedReads<{ paths: Set<string>; byId: Map<string, string> }>();
+  #unreadable = new Map<string, string>();
   #taskRecords = new WatchedReads<Task>();
   #taskRecordStamps = new WeakMap<Task, string>();
   #taskIndex = new TaskIndex();
@@ -576,16 +583,12 @@ export class ForemanStore {
       projects: () => this.#projectIds(),
       directories: async project => (await this.#taskDirs(project)).paths,
       creating: dir => creatingTasks.has(dir),
-      read: dir => this.#readTaskRecord(dir).catch(async error => {
-        if (!(error instanceof ForemanError && error.code === 'NOT_FOUND')) throw error;
-        // An editor can remove task.md briefly while replacing it. Only a missing folder retires the row.
-        if (await lstat(dir).catch(cause => { if (!missing(cause)) throw cause; })) throw error;
-        return undefined;
-      }),
+      read: dir => this.#readTaskRecord(dir).catch(skipUnreadable),
       pending: startup ? undefined : async dir => (await this.#taskPendingChats(dir)).length > 0,
       recordStamp: task => this.#taskRecordStamps.get(task),
       stamp: this.#watcher ? undefined : async (dir, file) => {
-        const info = await lstat(await this.path(relative(this.root, dir), file)).catch(error => { if (!missing(error)) throw error; });
+        // lstat only the final entry. The record reader rejects a symlink without following it.
+        const info = await lstat(join(await this.path(relative(this.root, dir)), file)).catch(error => { if (!missing(error)) throw error; });
         return info ? `${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}` : 'missing';
       },
     }));
@@ -600,6 +603,10 @@ export class ForemanStore {
     const index = await this.#refreshTaskIndex();
     return (project: string, branch: string) => index.hasFinish(project, branch);
   }
+  unreadableTaskFolder(project: string) {
+    const parent = join(this.root, 'projects', project, 'tasks');
+    for (const dir of this.#unreadable.keys()) if (dirname(dir) === parent) return relative(this.root, dir);
+  }
   async listTasks(project?: string, selection?: SchedulerRead): Promise<Task[]> {
     if (selection) {
       const index = await this.#refreshTaskIndex();
@@ -610,6 +617,10 @@ export class ForemanStore {
       const rows = index.schedulerRows(selection.include ?? [], selection.finished, selection.startupFinished)
         .filter(row => !project || row.project === project);
       const tasks = await this.#readTasksIn(rows.map(row => row.dir), this.#readTask);
+      if (selection.unreadable) {
+        selection.unreadable.clear();
+        for (const id of this.#unreadable.values()) selection.unreadable.add(id);
+      }
       // A write between selection and loading can introduce a reference we didn't select.
       const selected = new Map(rows.map(row => [row.id, row]));
       for (const task of tasks) {
@@ -643,18 +654,31 @@ export class ForemanStore {
         if (error instanceof ForemanError && error.code === 'NOT_FOUND') this.#taskDirectories.delete(dirname(dir));
         throw error;
       }
+    }).catch(error => {
+      const message = `Foreman could not read ${relative(this.root, dir)}/task.md.`;
+      if (!this.#unreadable.has(dir)) this.changes.emit('warning', message);
+      this.#unreadable.set(dir, basename(dir).split('-').slice(0, 2).join('-'));
+      throw new UnreadableTask(message, { cause: error });
     });
+    this.#unreadable.delete(dir);
     this.observeTaskRead?.(task.id);
     return task;
   };
   async #listTaskRecords(projects: Project[], read: (dir: string) => Promise<Task>): Promise<Task[]> {
     const groups = await Promise.all(projects.map(project => this.#taskDirs(project.id)));
+    for (const dir of this.#unreadable.keys()) {
+      const project = projects.findIndex(p => p.id === basename(dirname(dirname(dir))));
+      if (project >= 0 && !groups[project].paths.has(dir)) this.#unreadable.delete(dir);
+    }
     return this.#readTasksIn(groups.flatMap(group => [...group.paths]), read);
   }
   async #readTasksIn(paths: string[], read: (dir: string) => Promise<Task>) {
     const dirs = paths.filter(dir => !creatingTasks.has(dir)), tasks: Task[] = [];
     // Bound concurrent opens when a large data folder is still cold.
-    for (let i = 0; i < dirs.length; i += 32) tasks.push(...await Promise.all(dirs.slice(i, i + 32).map(read)));
+    for (let i = 0; i < dirs.length; i += 32) {
+      const group = await Promise.all(dirs.slice(i, i + 32).map(dir => read(dir).catch(skipUnreadable)));
+      for (const task of group) if (task) tasks.push(task);
+    }
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
   }
   async #saveTask(path: string, task: Task, previous?: Task): Promise<void> {
@@ -700,7 +724,8 @@ export class ForemanStore {
       const short = p.task_prefix || project.split('-')[0];
       const all = await this.listTasks();
       beforeCreate?.(all);
-      const counter = Math.max(0, ...all.filter(task => task.project === project || task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
+      const reserved = [...this.#unreadable].map(([dir, id]) => ({ id, project: basename(dirname(dirname(dir))) }));
+      const counter = Math.max(0, ...[...all, ...reserved].filter(task => task.project === project || task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();
       let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
@@ -1564,7 +1589,10 @@ export class ForemanStore {
     const settings = await this.readSettings();
     const order = settings.project_order ?? [], place = (id: string) => { const at = order.indexOf(id); return at < 0 ? order.length : at; };
     const projects = [...listed].sort((x, y) => place(x.id) - place(y.id) || x.name.localeCompare(y.name));
-    return { folders: (settings.folders ?? []).map(folder => ({ ...folder, projects: folder.projects.filter(id => listed.some(project => project.id === id)) })), proposals: (await Promise.all(projects.map(async p => (await listProposals(this, p.id)).map(proposal => ({ ...proposal, project: p.id }))))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: rows(tasks.filter(task => task.needs_you)), running: rows(tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state))), recent: rows(tasks.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20)),
+    const unreadable = [...this.#unreadable.keys()].map(dir => relative(this.root, dir));
+    const task_warning = unreadable.length ? `Foreman could not read task.md in ${unreadable.join(', ')}. Repair the file or restore it from a backup. Tasks that depend on it will wait.` : undefined;
+    return { task_warning,
+      folders: (settings.folders ?? []).map(folder => ({ ...folder, projects: folder.projects.filter(id => listed.some(project => project.id === id)) })), proposals: (await Promise.all(projects.map(async p => (await listProposals(this, p.id)).map(proposal => ({ ...proposal, project: p.id }))))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: rows(tasks.filter(task => task.needs_you)), running: rows(tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state))), recent: rows(tasks.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20)),
       projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, color: PROJECT_COLORS.includes(project.color ?? '') ? project.color! : auto.get(project.id)!, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

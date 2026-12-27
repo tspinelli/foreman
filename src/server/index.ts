@@ -42,7 +42,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     const owner = await otherDataOwner(data, port);
     if (owner) { console.error(`Another Foreman (process ${owner.pid}, port ${owner.port}) is already using the data folder ${data}. This copy did not open it.`); process.exit(1); }
     const primary = port === 4317 && data === fileURLToPath(new URL('../../data', import.meta.url));
-    store = await ForemanStore.open(data, { discoverCodingDefault: true, cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
+    store = await ForemanStore.open(data, { watch: false, discoverCodingDefault: true, cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
+    store.changes.on('warning', message => console.warn(message));
+    store.startWatching();
     captureDecisions(store);
     jira = new Jira(store);
     telegram = new Telegram(store, jira, { live: () => worker?.live() });

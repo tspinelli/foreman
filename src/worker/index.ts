@@ -271,7 +271,7 @@ export class Worker {
       const pending = new Set<string>();
       const group = this.#paused ? [] : this.#restart.finished.group();
       for (const id of group) this.#finishedWork.add(id);
-      const selection = { scheduler: true as const, include: this.#active.keys(), finished: this.#finishedWork, pending,
+      const selection = { scheduler: true as const, unreadable: new Set<string>(), include: this.#active.keys(), finished: this.#finishedWork, pending,
         startupFinished: this.#restart.finished.size ? this.#restart.finished : undefined };
       let [tasks, settings] = await Promise.all([this.store.listTasks(undefined, selection), this.store.readSettings()]);
       const pumpChat = async () => {
@@ -436,9 +436,9 @@ export class Worker {
         if (waitingForLandingNetwork(task)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the network before trying to land again.'); continue; }
         if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || landingQueue.nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', batchWait(task) ?? 'Waiting for another landing on this branch.'); continue; }
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
-          const dependencies = task.after.map(id => tasks.find(other => other.id === id));
+          const dependencies = task.after.map(id => selection.unreadable.has(id) ? undefined : tasks.find(other => other.id === id));
           const states = dependencies.map(dependencyState);
-          const cancelled = task.after.filter((_, i) => !states[i] || states[i] === 'cancelled');
+          const cancelled = task.after.filter((id, i) => states[i] === 'cancelled' || !states[i] && !selection.unreadable.has(id));
           if (cancelled.length) {
             await this.#ask(task, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: task.state, after: task.after }, { remove_after: cancelled });
             continue;

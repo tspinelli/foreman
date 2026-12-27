@@ -98,6 +98,7 @@ export const home = {
       const folderDisabled = this.projectSave ? "disabled" : "";
       const orderError = this.orderError ? `<p class="inline-error" role="alert">${esc(this.orderError)} Try changing the projects or folders again.</p>` : "";
       patch(host, `
+        ${o.task_warning ? `<div class="card notice tone-wait" role="status">${esc(o.task_warning)}</div>` : ""}
         ${o.environment?.length ? `<div class="card notice" role="status"><a href="/machine">Waiting on the Mac: ${esc([...new Set(o.environment.map(row => row.message))].join(" "))} Open Machine for fixes.</a></div>` : ""}
         ${upgradeNotices(o.cli_updates)}
         ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), front: this }, now)}

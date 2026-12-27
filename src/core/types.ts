@@ -392,6 +392,7 @@ export type ActivityLine = { text: string; wait_kind?: WaitKind };
 
 export interface Change { countersOnly?: boolean; chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: ActivityLine & { id: string } }
 export interface Overview {
+  task_warning?: string;
   folders?: { name: string; projects: string[] }[];
   needs_you: Task[]; running: Task[]; recent: Task[];
   proposals?: { id: string; project: string; title: string; kind: string }[];

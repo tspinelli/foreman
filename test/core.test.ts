@@ -403,6 +403,33 @@ test('approved plans can wait in the backlog through a rename until released', a
   }
 });
 
+test('one damaged task leaves good tasks on the board with one repair notice', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-damaged-'));
+  const store = await ForemanStore.open(root, { watch: false });
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const project = 'ibird-react';
+  await addSampleProject(store, root);
+  const good = await store.createTask(project, { title: 'Good', request: '' });
+  const input = { title: 'Broken', request: '' };
+  const broken = await store.createTask(project, input);
+  const file = await store.taskFile(broken.id);
+  const original = await readFile(file, 'utf8');
+  await writeFile(file, 'damaged');
+  const warnings: string[] = [];
+  store.changes.on('warning', message => warnings.push(message));
+  assert.deepEqual((await store.listTasks()).map(task => task.id), [good.id]);
+  const board = await store.overview(task => task);
+  assert.equal(board.projects[0].total, 1);
+  assert.ok(board.task_warning);
+  assert.ok(board.task_warning.includes(relative(store.root, dirname(file))));
+  assert.match(board.task_warning, /restore it from a backup/);
+  assert.equal(warnings.length, 1);
+  assert.notEqual((await store.createTask(project, input)).id, broken.id);
+  assert.equal(await readFile(file, 'utf8'), 'damaged');
+  await writeFile(file, original);
+  assert.equal((await store.overview()).task_warning, undefined);
+});
+
 test('scheduler index refreshes task and chat lists after edits, folder changes, restart and polling', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-task-index-'));
   const store = new ForemanStore(root);
@@ -491,7 +518,7 @@ test('scheduler index refreshes task and chat lists after edits, folder changes,
   const dependency = await readFile(path, 'utf8');
   await fs.unlink(path);
   changed(path);
-  await assert.rejects(pass(), { code: 'NOT_FOUND' });
+  assert.deepEqual((await pass()).map(task => task.id), ['ibird-9999']);
   await writeFile(path, dependency);
   assert.ok((await pass()).some(task => task.id === first.id));
   await writeFile(addedFile, queued);

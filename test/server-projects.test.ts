@@ -1,13 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SelfUpdate } from '../src/server/self-update.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { fixture } from './server-fixture.ts';
+
+test('Finish refuses a damaged story or finish task and names its folder', async t => {
+  const { store, json } = await fixture(t, () => ({}), { inMemory: true });
+  const project = 'ibird-react', branch = 'feature/search', start = 'a'.repeat(40);
+  await writeFile(await store.path('features', project + '.json'), JSON.stringify([{ name: 'Search', branch, start, state: 'open' }]));
+  await store.createTask(project, { title: 'Accepted', request: '', feature: branch },
+    task => ({ ...task, state: 'done', landed_commit: start }));
+  const story = await store.createTask(project, { title: 'Pending', request: '', feature: branch });
+  const check = async (id: string) => {
+    const file = await store.taskFile(id), original = await readFile(file, 'utf8');
+    await writeFile(file, 'damaged');
+    const result = await json('/api/projects/ibird-react/features/finish', 'POST', { branch });
+    assert.equal(result.status, 409);
+    assert.ok(result.data.error.includes(relative(store.root, dirname(file))));
+    await writeFile(file, original);
+  };
+  await check(story.id);
+  await store.transition(story.id, 'cancel');
+  const finish = await store.createTask(project, { title: 'Finish search', request: '' },
+    task => ({ ...task, state: 'landing', feature_work: { branch, action: 'finish', tip: start } }));
+  await check(finish.id);
+});
 
 test('Context reuses a snapshot until the project changes', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
