@@ -70,23 +70,29 @@ test('justfile and Cargo markers produce explained checks without running recipe
 });
 
 test('one read-only setup draft filters unsafe advice and saves no settings', async t => {
-  const { repo, git } = await repoFixture(t), { json, store, dir } = await fixture(t);
+  const { repo, git } = await repoFixture(t), { json, store, dir } = await fixture(t, undefined, { inMemory: true });
   const answer = { setup: 'npm ci', checks: [{ command: 'npm test', why: 'Short tests.' }, { command: 'npm run deploy', why: 'Bad advice.' }], gates: { tests: 'npm test' }, try: [], release: { command: 'bundle exec fastlane beta', why: 'Release lane.' }, base: 'main', share: [{ path: '../outside', why: 'Invalid.' }], sensitive: ['auth'], rules: ['Keep tests short.'], questions: ['Which device?'], notes: 'About a minute.' };
   const fake = join(dir, 'setup-agent.mjs');
-  await writeFile(fake, `let p=''; for await (const c of process.stdin) p+=c; if (!p.includes('READ ONLY') || !p.includes('STRICT JSON') || !process.argv.some(a => a.includes('read-only'))) process.exit(2); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(JSON.stringify(answer))}}})); console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:12,output_tokens:8}}));`);
+  await writeFile(fake, `
+    const prefix = 'mcp_servers.research_files.args=';
+    const withheld = JSON.parse(process.argv.find(arg => arg.startsWith(prefix)).slice(prefix.length))[1];
+    let p=''; for await (const c of process.stdin) p+=c; if (!p.includes('READ ONLY') || !p.includes('STRICT JSON') || !process.argv.some(a => a.includes('read-only'))) process.exit(2); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({...${JSON.stringify(answer)}, sensitive:JSON.parse(withheld)})}})); console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:12,output_tokens:8}}));`);
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: { executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
   const before = await store.listProjects(), status = git('status', '--porcelain');
   const r = await json('/api/projects/setup-draft', 'POST', { folder: repo });
   assert.equal(r.status, 200);
+  assert.deepEqual(r.data.sensitive, []);
   assert.deepEqual(r.data.checks, [{ command: 'npm test', why: 'Short tests.' }]);
   assert.deepEqual(r.data.share, []); assert.equal(r.data.release.command, answer.release.command);
   assert.match(r.data.notes, /deploy/i); assert.match(r.data.notes, /share/i);
   assert.deepEqual(await store.listProjects(), before); assert.equal(git('status', '--porcelain'), status);
   assert.ok((await store.readUsage({})).some(u => u.task === `setup:${repo.split('/').at(-1)}`));
-  const created = await json('/api/projects', 'POST', { name: 'Trial', repo, base: 'main' });
+  const created = await json('/api/projects', 'POST', { name: 'Trial', repo, base: 'main', share_agents: { 'private.txt': false } });
   const p = created.data.project;
-  assert.equal((await json(`/api/projects/${p.id}/setup-draft`, 'POST', {})).status, 200);
+  const redraft = await json(`/api/projects/${p.id}/setup-draft`, 'POST', {});
+  assert.equal(redraft.status, 200);
+  assert.deepEqual(redraft.data.sensitive, ['private.txt']);
   assert.deepEqual(await store.getProject(p.id), p);
 });
 
