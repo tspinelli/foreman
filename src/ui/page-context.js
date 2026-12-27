@@ -1,6 +1,6 @@
 import { actionMessage } from "./api-action.js";
 import { confirmAction } from "./confirm-dialog.js";
-import { view, patch, tnum, projectName, trail, current, mountDiff, pollWhenVisible } from "./app.js";
+import { view, patch, tnum, projectName, trail, projectNav, current, mountDiff, pollWhenVisible } from "./app.js";
 import { ago } from "./number-format.js";
 import { api, esc, tokens, when } from "./view-helpers.js";
 import { contextNotes } from "./context-notes.js";
@@ -69,7 +69,7 @@ export const context = {
       this.editor = null; this.expanded = new Set(); this.evaluation = null; this.selected = new Set(); this.evaluationLoaded = false; this.linkUrl = ""; this.linkSkill = null; this.linkError = null; this.linkBusy = null;
       this.pageToken = {}; this.tab = "waiting"; this.spec = null; this.specFilter = ""; this.specError = false;
       document.title = "Context — " + projectName(p);
-      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Context</h1></div><div id="context-body" class="stack"><p class="empty" role="status">Loading project context…</p></div>`;
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Context</h1>${projectNav(p, "context")}</div><div id="context-body" class="stack"><p class="empty" role="status">Loading project context…</p></div>`;
       const body = document.getElementById("context-body");
       body.addEventListener("click", (e) => {
         const tab = e.target.closest("[data-context-tab]");
@@ -483,7 +483,7 @@ export const context = {
         this.notice = `${result.proposals.length} changes are waiting for your approval.`;
         this.selected.clear();
       } catch (e) { this.linkError = e.message; }
-      this.linkBusy = null; await this.refresh();
+      this.linkBusy = null; await this.refresh(true);
     },
     async linkFetch() {
       this.linkBusy = "fetch"; this.linkError = null; this.linkSkill = null; this.paint();

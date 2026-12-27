@@ -1,4 +1,4 @@
-import { view, store, patch, bind, trail, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
+import { view, store, patch, bind, trail, projectNav, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
 import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
@@ -70,7 +70,7 @@ function projectPanels(project, branches, path, lfs) {
 export const projectSettings = {
     async load({ p }) {
       this.p = p; document.title = "Project settings — Foreman";
-      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1>${projectNav(p, "settings")}</div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
       const root = document.getElementById("pe");
       const url = `/api/projects/${encodeURIComponent(p)}`;
       const [data, branchInfo, health] = await Promise.all([

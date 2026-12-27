@@ -624,6 +624,7 @@ details.more[open] { padding: 0; display: block; }
 
 /* Page sections */
 .tabs, .context-tabs, .project-tabs, .settings-nav { display: flex; flex-wrap: nowrap; gap: var(--s1); min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-bottom: 1px solid var(--line); }
+@media (max-width: 48rem) { .project-tabs, .settings-nav { flex-wrap: wrap; } }
 .tabs button, .project-tabs a, .settings-nav button.quiet, .settings-nav > a { display: inline-flex; align-items: center; gap: var(--s1); flex: none; white-space: nowrap; min-height: var(--control-h); padding: var(--s1) var(--s3); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink); font-weight: 400; }
 :is(.tabs, .project-tabs, .settings-nav) > :is(button, a):is([aria-current="page"], [aria-selected="true"], [aria-pressed="true"]) { border-bottom-color: var(--accent); font-weight: 600; }
 :is(.tabs, .project-tabs, .settings-nav) > :focus-visible { outline-offset: -3px; }
@@ -716,7 +717,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
   .rows .sub, .rows [data-jira-edit] { margin: 0; }
   .field-row > button { flex: 1 1 auto; }
   .filters > div { flex: 1 1 8rem; min-width: 0; }
-  .filters:has(.usage-choices) > div { flex-basis: 100%; }
+  .filters:has(.usage-choices, #note-find) > div { flex-basis: 100%; }
   .filters select { width: 100%; min-width: 0; }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .summary .rows.two-col { grid-template-columns: minmax(0, 1fr); }
@@ -964,6 +965,7 @@ html { overflow-anchor: none; }
 .stage-button::before { content: ""; height: var(--r-sm); border-radius: var(--r-sm); background: var(--stage-bar); margin-bottom: var(--s1); }
 :is(.stage-button, .stage-receipt)[data-stage-state="done"] { --stage-bar: var(--done); }
 :is(.stage-button, .stage-receipt)[data-stage-state="progress"] { --stage-bar: var(--running); }
+:is(.stage-button, .stage-receipt)[data-stage-state="wait"] { --stage-bar: var(--wait-line); }
 :is(.stage-button, .stage-receipt)[data-stage-state="failed"] { --stage-bar: var(--bad-line); }
 .stage-button[aria-pressed="true"] { border-color: var(--ink); }
 .stage-button[aria-pressed="true"] strong { text-decoration: underline; text-underline-offset: var(--s1); }

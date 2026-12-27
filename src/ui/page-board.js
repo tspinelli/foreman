@@ -173,7 +173,7 @@ export const home = {
           const page = await api(`/api/recent-tasks?after=${encodeURIComponent(after)}`, { method: "GET", action: { control: more, managed: true } });
           this.recentExtra = { tasks: [...tasks, ...page.tasks], more: page.more };
         } catch (error) { this.recentError = error.message; }
-        finally { this.recentBusy = false; this.paint(); }
+        finally { this.recentBusy = false; this.paint(true); }
       };
       document.querySelectorAll("[data-dismiss-task-notice]").forEach(b => bind(b, "click", async () => {
         try {
@@ -190,7 +190,7 @@ export const home = {
       }));
       host.querySelectorAll("[data-upgrade-test]").forEach(button => bind(button, "click", () => testUpgrade(button)));
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
-        try { await api("/api/models/seen", { method: "POST", action: { control: b, busy: "Dismissing…" } }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
+        try { await api("/api/models/seen", { method: "POST", action: { control: b, busy: "Dismissing…" } }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(true); }
         catch {}
       }));
       const nameFolder = (trigger, oldName) => {

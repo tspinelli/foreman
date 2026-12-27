@@ -5,6 +5,7 @@ import { activeRequests, actionMessage, actionPending, captureApiActions } from 
 import { confirmAction } from "./confirm-dialog.js";
 import { readAutomaticPlanApproval, readTryFields } from "./project-fields.js";
 import { installMotion, quiet } from "./motion.js";
+import { projectTabs } from "./project-tabs.js";
 import { installJump } from "./jump.js";
 import { decisionRows, toggleDecision, selectedAnswers } from "./decision-options.js";
 import { mergeReady } from "./stage-rail.js";
@@ -1250,6 +1251,9 @@ function waitingRow(item, onProject) {
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join("")}</nav>`;
+function projectNav(p, current) {
+  return `<nav class="project-tabs" aria-label="Project pages">${projectTabs({ base: "/p/" + encodeURIComponent(p), p, current, esc })}</nav>`;
+}
 function lazyPage(importPage) {
   return {
     async load(params) {
@@ -1983,7 +1987,7 @@ async function start() {
 const started = start();
 
 export {
-  boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
+  boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, projectNav, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
   alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles,
   loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
   chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render,

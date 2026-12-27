@@ -306,7 +306,7 @@ export const task = {
         if (category) category.onchange = async () => {
           try {
             await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { category: category.value }, action: { control: category, busy: "Saving task kind…", error: root.querySelector("#category-status") } });
-            await this.refresh();
+            await this.refresh(false, false, true);
           } catch { category.value = this.data.category_info.category; }
         };
       };
@@ -514,7 +514,7 @@ export const task = {
         const target = root.querySelector("#launch-target")?.value;
         try {
           await api(`/api/tasks/${encodeURIComponent(t.id)}/try/launch-check`, { method: "POST", body: target ? { target } : { confirm: true } });
-          if (current === this && this.id === t.id) await this.refresh();
+          if (current === this && this.id === t.id) await this.refresh(false, false, true);
         } catch (error) {
           const hint = root.querySelector("#launch-check-error");
           if (hint) { hint.textContent = error.message; hint.hidden = false; }
@@ -537,7 +537,7 @@ export const task = {
         waitButton.disabled = true;
         try {
           await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { after: t.after_hint } });
-          await this.refresh();
+          await this.refresh(false, false, true);
         } catch (error) { document.getElementById("wait-error").textContent = error.message; waitButton.disabled = false; }
       };
       updatePinHeight();
@@ -593,7 +593,7 @@ export const task = {
           button.disabled = true;
           try {
             await api(`/api/tasks/${encodeURIComponent(t.id)}/run-base-again`, { method: "POST", body: { gate: button.dataset.runBaseAgain } });
-            await this.refresh();
+            await this.refresh(false, false, true);
           } catch (error) {
             const feedback = button.parentElement.querySelector(".inline-error");
             feedback.textContent = error.message;
@@ -601,13 +601,13 @@ export const task = {
           } finally { button.disabled = false; }
         };
       });
-      bindVerdicts(t, () => this.id === t.id && this.refresh());
+      bindVerdicts(t, () => this.id === t.id && this.refresh(false, false, true));
       document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {
         button.onclick = async () => {
           button.disabled = true;
           try {
             await api(`/api/tasks/${encodeURIComponent(t.id)}/reviews/${encodeURIComponent(button.dataset.review)}/findings/${encodeURIComponent(button.dataset.wrongFinding)}/wrong`, { method: "POST", body: {} });
-            if (this.id === t.id) await this.refresh();
+            if (this.id === t.id) await this.refresh(false, false, true);
           } catch (error) {
             button.disabled = false;
             button.nextElementSibling.textContent = error.message;

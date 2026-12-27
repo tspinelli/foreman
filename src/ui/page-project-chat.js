@@ -1,10 +1,10 @@
-import { projectName, view, pc, pdot, openChat, refreshOnReconnect, go, mountDiff } from "./app.js";
-import { esc, api, md } from "./view-helpers.js";
+import { projectName, view, trail, projectNav, openChat, refreshOnReconnect, go, mountDiff } from "./app.js";
+import { api, md } from "./view-helpers.js";
 
 export const projectChat = {
   async load({ p }) {
     document.title = "Chat — " + projectName(p);
-    view.innerHTML = `<div class="page-head"><p class="crumb"><a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a></p><h1>Chat</h1></div>
+    view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Chat</h1>${projectNav(p, "chat")}</div>
       <div id="pc-chat"></div><div id="pc-diff"></div>`;
     const base = `/api/projects/${encodeURIComponent(p)}/chat`;
     const host = document.getElementById("pc-diff");

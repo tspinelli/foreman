@@ -1012,7 +1012,7 @@ test('Context switches between four flat lists and updates the waiting count and
   const details = { open: true, dataset: { proposalChange: proposal.id }, querySelector: () => ({ hasChildNodes: () => false }) };
   const context = runInNewContext(source.slice(source.indexOf('const tabs')).replace('export const context', 'const context') + '\ncurrent = context; context;', {
     adoptedSuggestions, suggestionEvidence, suggestionForFile,
-    contextNotes, ago, when, tokens, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
+    contextNotes, ago, when, tokens, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '', projectNav: () => '',
     document: { getElementById: (id: string) => id === 'context-body' ? body : id === 'proposal-diff-a1' ? details : id.startsWith('context-tab-') ? { focus: () => { focused = id; } } : null },
     patch: (_: unknown, markup: string) => {
       if (evidenceOpen && !ownerAction && !markup.includes('id="context-evidence-a1"')) return;
@@ -1518,6 +1518,45 @@ test('board notices prefer stored copy, placement and grouping over legacy templ
   assert.match(suggestions, /2 small follow-ups from the review of trial-1/);
   assert.match(suggestions, /Review finding two<\/strong><p class="hint">A reviewer suggested this follow-up/);
   assert.match(suggestions, /<strong>Pre-release tests failed<\/strong>/);
+});
+
+test('finished tasks and owner actions repaint immediately inside open sections', async () => {
+  const [board, task, context] = await Promise.all(['board', 'task', 'context'].map(name =>
+    readFile(new URL(`../src/ui/page-${name}.js`, import.meta.url), 'utf8')));
+  const more = { onclick: async () => {} };
+  const paints: boolean[] = [];
+  const handler = board.slice(board.indexOf('if (more) more.onclick'), board.indexOf('document.querySelectorAll("[data-dismiss-task-notice]")'));
+  runInNewContext(handler, { more, o: { recent: [{ id: 'last' }] }, api: async () => ({ tasks: [{ id: 'older' }] }),
+    paint: (owner: boolean) => paints.push(owner) });
+  await more.onclick();
+  assert.deepEqual(paints, [true]);
+  assert.match(board.split('/api/models/seen')[1].split('catch')[0], /this\.paint\(true\)/);
+  for (const action of ['category.onchange', '/try/launch-check', 'waitButton.onclick', '/run-base-again', 'bindVerdicts(t,', '/wrong`']) {
+    assert.match(task.split(action)[1].split('this.refresh(')[1], /^false, false, true\)/, action);
+  }
+  assert.match(context.split('async linkPropose()')[1].split('async linkFetch()')[0], /await this\.refresh\(true\)/);
+});
+
+test('every project page draws the shared tabs with its own page selected', async () => {
+  const app = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const base = '/p/demo';
+  const tasks = [{ backlog: true }];
+  const scope = { p: 'demo', base, tasks, data: { tasks }, projectTabs, esc: String,
+    store: { overview: { proposals: [{ project: 'demo' }] } }, unreadFor: () => 2 };
+  const projectNav = runInNewContext(app.slice(app.indexOf('function projectNav('), app.indexOf('function lazyPage(')) + 'projectNav', scope);
+  for (const page of ['project', 'tickets', 'project-chat', 'notes', 'context', 'graph', 'project-settings']) {
+    const source = await readFile(new URL(`../src/ui/page-${page}.js`, import.meta.url), 'utf8');
+    const call = source.match(/projectTabs\(\{[^}]+\}\)|projectNav\(p, "\w+"\)/)?.[0];
+    assert.ok(call, page);
+    const html = runInNewContext(call, { ...scope, projectNav });
+    const url = page === 'project' ? base : base + '/' + page.replace('project-', '');
+    assert.ok(html.includes('href="/p/demo"'), page);
+    assert.ok(html.includes(`href="${url}" aria-current="page"`), page);
+    assert.equal(html.match(/<a href=/g).length, 8, page);
+    if (page === 'project' || page === 'tickets') {
+      assert.match(html, /Backlog and Jira \(1\).*Chat \(2\).*Context \(1\)/, page);
+    } else assert.doesNotMatch(html, /\(\d+\)/, page);
+  }
 });
 
 test('dismissing a board notice repaints at once', async () => {
