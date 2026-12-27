@@ -10,6 +10,7 @@ import { transition } from '../src/core/transitions.ts';
 import { taskDiff } from '../src/server/diff.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { syncBuildCopy, verifyBuildCopy } from '../src/worker/build-copy.ts';
+import { checkSandbox } from '../src/worker/check-sandbox.ts';
 import { cacheRetryMarker } from '../src/worker/xcode-cache.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 
@@ -252,8 +253,8 @@ test('configured full-build checks share the build slot and receive the stable f
 });
 
 test('Build gate simulator builds use the Try it compilation cache and retry', async t => {
-  for (const mode of ['simulator', 'retry', 'device']) await t.test(mode, async t => {
-    const f = await fixture(t, 'build-gate-native', true);
+  for (const mode of ['simulator', 'retry', 'device', 'data-cache']) await t.test(mode, async t => {
+    const f = await fixture(t, 'build-gate-native', true, '', undefined, { separateCache: mode !== 'data-cache' });
     await mkdir(join(f.repo, 'ios'));
     await writeFile(join(f.repo, 'ios', 'Foo.m'), 'original\n');
     const calls = join(f.root, 'xcconfig-calls');
@@ -274,8 +275,11 @@ test('Build gate simulator builds use the Try it compilation cache and retry', a
     const configs = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const config = await f.store.path('cache', 'xcode-cas', 'trial', 'foreman.xcconfig');
     const original = process.env.XCODE_XCCONFIG_FILE || '';
-    assert.deepEqual(configs, mode === 'retry' ? [config, original] : [mode === 'simulator' ? config : original]);
-    const retries = (await f.store.readEvents(task.id)).filter(event => event.text.startsWith(cacheRetryMarker));
+    const protectedCache = mode === 'data-cache' && Boolean(await checkSandbox(f.store.root, 49152));
+    assert.deepEqual(configs, mode === 'retry' ? [config, original] : [mode === 'device' || protectedCache ? original : config]);
+    const events = await f.store.readEvents(task.id);
+    assert.equal(events.some(event => event.text.includes('inside the protected data folder')), protectedCache);
+    const retries = events.filter(event => event.text.startsWith(cacheRetryMarker));
     assert.equal(retries.length, Number(mode === 'retry'));
     if (mode === 'retry') {
       assert.match(retries[0].text, /cleared this project's compilation cache/);

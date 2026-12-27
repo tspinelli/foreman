@@ -122,8 +122,9 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
 }
 export const validCoresShare = (value: unknown): value is number => typeof value === 'number' && value >= 0.3 && value <= 0.9;
 export const testFileConcurrency = (value: any) => Number.isInteger(value) && value >= 1 && value <= 16;
-const gateKeys = ['picture_update', 'types', 'types_strict', 'lint', 'tests', 'tests_full', 'tests_full_at_landing', 'test_files_at_once', 'landing_limit', 'tests_always', 'tests_alone', 'sensitive'];
+const gateKeys = ['sandbox', 'picture_update', 'types', 'types_strict', 'lint', 'tests', 'tests_full', 'tests_full_at_landing', 'test_files_at_once', 'landing_limit', 'tests_always', 'tests_alone', 'sensitive'];
 export const gatePolicy = (value: any) => object(value) && Object.keys(value).every(key => gateKeys.includes(key))
+  && (value.sandbox === undefined || typeof value.sandbox === 'boolean')
   && (value.types_strict === undefined || typeof value.types_strict === 'boolean')
   && (value.tests_full_at_landing === undefined || typeof value.tests_full_at_landing === 'boolean')
   && (value.test_files_at_once === undefined || testFileConcurrency(value.test_files_at_once))

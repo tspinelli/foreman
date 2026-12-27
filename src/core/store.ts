@@ -466,6 +466,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const candidate: any = id ? await this.getProject(id) : { standing_spec: true, subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const previousTargets = candidate.try ?? [];
+      const previousCheckSandbox = candidate.gates?.sandbox;
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'rule_budget_kb', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
         'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
@@ -479,6 +480,9 @@ export class ForemanStore {
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Enter gate commands as text and test files as project-relative paths.');
+      if (candidate.gates && candidate.gates.sandbox === undefined && previousCheckSandbox !== undefined) {
+        candidate.gates = { ...candidate.gates, sandbox: previousCheckSandbox };
+      }
       if (candidate.share_agents !== undefined && !validFileAccess(candidate.share_agents)) throw new ForemanError('Choose an access setting for each project file.');
       // Only a refusal, or a grant for a secret-looking file, changes what agents may read. Storing every file made project.md megabytes long.
       if (candidate.share_agents) candidate.share_agents = Object.fromEntries(Object.entries(candidate.share_agents as Record<string, boolean>).filter(([path, allow]) => !allow || looksSecret(path)));

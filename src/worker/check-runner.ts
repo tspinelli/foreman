@@ -19,8 +19,9 @@ import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
 import { subscriptionEnvironment, processIdentity } from './runner.ts';
 import { rerunEnvironment, confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
+import { checkSandbox } from './check-sandbox.ts';
 import { baselineCommand, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
-import { baseEnvironment, cannotRun, problemLines, retryLegacyCheck } from './checks.ts';
+import { baseEnvironment, cannotRun, checkLogOutput, problemLines, retryLegacyCheck, sandboxOptOutWarning } from './checks.ts';
 import { commandDir, gateCommand, gateScope } from './config.ts';
 import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
@@ -154,9 +155,13 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
         delete env.XCODE_XCCONFIG_FILE;
       }
     }
-    const cache = native && useBuildCopy
-      ? await xcodeCacheRun(host.store, project, script, env, project.xcode_cache !== false && await simulatorCommand(command, project, cwd), cwd)
-      : { command: script, env };
+    // Release launch checks use this runner but are outside configured check protection.
+    const sandbox = afterBuild ? undefined : await checkSandbox(host.store.root, Number(process.env.FOREMAN_PORT ?? 4317), project.gates?.sandbox);
+    const simulatorCache = native && useBuildCopy && project.xcode_cache !== false && await simulatorCommand(command, project, cwd);
+    const cache = !simulatorCache ? { command: script, env }
+      : sandbox && inFolder(sandbox.root, host.store.cacheRoot)
+        ? { command: script, env, reason: 'Skipped the Xcode compilation cache because it is inside the protected data folder.' }
+        : await xcodeCacheRun(host.store, project, script, env, true, cwd);
     cacheRelease = cache.release;
     if (cacheRelease) tracker = cacheRetryTracker(host.store, project.id, text => host.event(ctx.id, 'xcode-cache', text));
     if (cache.reason) await host.event(ctx.id, 'xcode-cache', cache.reason);
@@ -167,9 +172,10 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
       .then(path => path.trim(), () => cwd));
     if (proof) proofStarted = Date.now();
     if (tests?.baseProofMs !== undefined) baseTimeout = AbortSignal.timeout(tests.baseProofMs);
+    if (!afterBuild && process.platform === 'darwin' && project.gates?.sandbox === false) output(sandboxOptOutWarning);
     result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, cache.command, {
       cleanup: { store: host.store, root: copy, log: line => host.event(ctx.id, 'process-cleanup', line) },
-      cwd, signal: baseTimeout ? AbortSignal.any([signal, baseTimeout]) : signal,
+      sandbox, cwd, signal: baseTimeout ? AbortSignal.any([signal, baseTimeout]) : signal,
       slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
       stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
         if (proof || androidLaunch) return () => {};
@@ -244,7 +250,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
     }
   }
   await host.task(ctx);
-  const text = log ? (await readFile(log)).subarray(offset).toString('utf8') : result!.output;
+  const text = log ? checkLogOutput((await readFile(log)).subarray(offset).toString('utf8')) : result!.output;
   if (result!.exit && isolate && node && release?.ownerTryOverlap) {
     await host.event(ctx.id, 'tests-alone-try-overlap', 'A device build from Try it was running during a failed test re-run.');
     // A failed re-run with competing work cannot be dismissed as a baseline match.
@@ -374,6 +380,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       }));
       return baseCheckKey([project.id, project.repo, commit.trim(), command, dir, preparationKey, ...(proof ? [proof.blobs, proof.names] : []),
         gate.key === 'tests', shared, process.version, process.platform, process.arch,
+        process.platform === 'darwin' && project.gates?.sandbox !== false ? ['check-sandbox', host.store.root, Number(process.env.FOREMAN_PORT ?? 4317)] : false,
         process.env.PATH, process.env.LANG, process.env.LC_ALL, process.env.TZ, process.env.PLAYWRIGHT_BROWSERS_PATH,
         project.gates?.test_files_at_once ?? (await host.store.readSettings()).test_files_at_once]);
     })().catch(() => undefined) : undefined;

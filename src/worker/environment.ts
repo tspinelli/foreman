@@ -10,6 +10,7 @@ import { checkEnvironment, serverFailure } from './busy-port.ts';
 import { type CleanupOptions, portListeners } from './process-cleanup.ts';
 import { Paused } from './verify-jobs.ts';
 import { type Executable, runProcess, subscriptionEnvironment } from './runner.ts';
+import type { CheckSandbox } from './check-sandbox.ts';
 
 type Issue = Omit<NonNullable<NonNullable<Task['worker']>['environment']>, 'until'>;
 export class Environment extends Paused {
@@ -143,7 +144,7 @@ const usesPlaywright = (folder: string) => readFile(join(folder, 'package.json')
   .then(pkg => ['dependencies', 'devDependencies', 'optionalDependencies'].some(key => pkg?.[key]?.['@playwright/test'] || pkg?.[key]?.playwright), () => false);
 const configFlag = (text: string) => /(?:^|\s)(?:--config|-c)[= ](["']?)([\w./-]+)\1(?=\s|$|[;&|])/.exec(text)?.[2];
 
-export async function requirements(cwd: string, command: string, env: NodeJS.ProcessEnv, timedOut = false, cleanup?: CleanupOptions) {
+export async function requirements(cwd: string, command: string, env: NodeJS.ProcessEnv, timedOut = false, cleanup?: CleanupOptions, sandbox?: CheckSandbox) {
   const lead = /^cd +([\w./-]+) +&& /.exec(command);
   if (lead) { cwd = await workdir(cwd, lead[1]).catch(() => cwd); command = command.slice(lead[0].length); }
   const original = command;
@@ -189,7 +190,7 @@ export async function requirements(cwd: string, command: string, env: NodeJS.Pro
       const dir = search ? dirname(path) : folder;
       if (!await usesPlaywright(path ? dirname(resolve(dir, path)) : dir) && !await usesPlaywright(cwd)) continue;
       const result = await runProcess(process.execPath, ['-e', inspectBrowsers, timedOut ? 'ports' : 'check', search ? basename(path) : path, ...names],
-        { cwd: dir, env, signal: AbortSignal.timeout(4000), cleanup }).catch(() => undefined);
+        { cwd: dir, env, signal: AbortSignal.timeout(4000), cleanup, sandbox }).catch(() => undefined);
       // A broken config belongs to the check. Only block on verified missing executables.
       const report = result?.exit === 0 && result.output.split('\n').find(line => line.startsWith('FOREMAN_CHECK '));
       if (!report) continue;
@@ -203,7 +204,7 @@ export async function requirements(cwd: string, command: string, env: NodeJS.Pro
   for (const port of new Set(ports)) if (port > 0 && port <= 65535 && (await portListeners(port)).length) throw busy(port);
 }
 
-export async function preflight(cwd: string, command?: string, tools: (Tool | undefined)[] = [], env = subscriptionEnvironment(), provider?: { store: ForemanStore; agent: Agent; refresh?: boolean; executable?: Executable }, cleanup?: CleanupOptions) {
+export async function preflight(cwd: string, command?: string, tools: (Tool | undefined)[] = [], env = subscriptionEnvironment(), provider?: { store: ForemanStore; agent: Agent; refresh?: boolean; executable?: Executable }, cleanup?: CleanupOptions, sandbox?: CheckSandbox) {
   if (!await stat(cwd).then(s => s.isDirectory(), () => false)) throw folderMissing(cwd);
   if (!await access(process.execPath, 1).then(() => true, () => false)) throw node();
   await cached('node', async () => {
@@ -221,7 +222,7 @@ export async function preflight(cwd: string, command?: string, tools: (Tool | un
     }
   }
   await Promise.all(tools.map(server => server && cached(JSON.stringify([cwd, server]), () => handshake(cwd, server))));
-  if (command) await cached(JSON.stringify([cwd, command, env.PLAYWRIGHT_BROWSERS_PATH, !cleanup]), () => requirements(cwd, command, env, false, cleanup));
+  if (command) await cached(JSON.stringify([cwd, command, env.PLAYWRIGHT_BROWSERS_PATH, !cleanup, sandbox]), () => requirements(cwd, command, env, false, cleanup, sandbox));
 }
 
 // A checking task rebuilds a deleted copy. A copy that cannot be rebuilt waits on the Mac instead of going to stuck.

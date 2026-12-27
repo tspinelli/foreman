@@ -120,8 +120,15 @@ export function retryLegacyCheck(command: string, output: string) {
   const pattern = names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   return command.replace(/--test\b/, '--test --test-name-pattern=' + "'" + pattern.replaceAll("'", "'\\''") + "'");
 }
+export const sandboxOptOutWarning = 'Warning: macOS check protection is off for this project (gates.sandbox is false).\n';
+
+export function checkLogOutput(log: string): string {
+  return log.split(/(?<=\n)/).filter(line => line !== sandboxOptOutWarning).join('');
+}
+
 export function cannotRun(output: string): boolean {
   const clean = stripVTControlCharacters(output);
+  if (/^Foreman could not start macOS check protection[.:]/m.test(clean)) return true;
   // Test output can contain diagnostics logged by the tests themselves.
   if (/^[ \t]*(?:(?:Test Suites|Tests):|(?:PASS|FAIL)[ \t]+[^\r\n]+\.[cm]?[jt]sx?(?=\s|$)|[✕✓][ \t]+|# tests [1-9]\d*\b|(?:not )?ok \d+\b)/m.test(clean)) return false;
   if (/^The Mac was still busy after 10 minutes \([^\n]+\)\. The tests did not start\.\s*$/.test(clean)) return true;

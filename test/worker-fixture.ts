@@ -15,7 +15,7 @@ export async function until(check: () => Promise<any>, timeout = 120000): Promis
   while (Date.now() < end) { const value = await check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
   throw new Error('Timed out waiting for worker outcome');
 }
-export async function fixture(t: any, request = 'Fix answer.js', queued = false, setup = '', from_branch?: string) {
+export async function fixture(t: any, request = 'Fix answer.js', queued = false, setup = '', from_branch?: string, options: { separateCache?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'foreman-worker-'));
   const previousLock = process.env.FOREMAN_BUILD_LOCK_DIR;
   process.env.FOREMAN_BUILD_LOCK_DIR = join(root, 'build-lock');
@@ -29,7 +29,7 @@ export async function fixture(t: any, request = 'Fix answer.js', queued = false,
   await writeFile(join(repo, 'answer.js'), `export const answer = ${request.includes('fix-round') ? 42 : 0};\n`);
   await writeFile(join(repo, 'answer.test.js'), "import { answer } from './answer.js'; import assert from 'node:assert/strict'; import test from 'node:test'; test('answer', () => assert.equal(answer, 42));\n");
   git('add', '.'); git('commit', '-qm', 'Base fixture');
-  const store = await ForemanStore.open(join(root, 'data'), { watch: false });
+  const store = await ForemanStore.open(join(root, 'data'), { watch: false, cache: options.separateCache ? join(root, 'cache') : undefined });
   await store.writeProject({ id: 'trial', name: 'Trial', fast_lane: { off: true }, repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.', plan_critic: false });
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, projects: ['trial'], model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });

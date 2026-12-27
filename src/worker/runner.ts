@@ -1,5 +1,6 @@
 import { Environment, preflight, environmentFailure, requirements, signature, verifyToolFailure } from './environment.ts';
 import { playwrightTimeout } from './busy-port.ts';
+import { sandboxCommand, type CheckSandbox } from './check-sandbox.ts';
 import { nodeExecutable, NodeRuntimeRemoved, removedNodeHelper } from '../core/node-runtime.ts';
 import { sandboxReport } from '../core/decision.ts';
 import type { ForemanStore } from '../core/index.ts';
@@ -219,7 +220,7 @@ export const commandsActive = () => activeCommands > 0;
 
 /** One process group per command, so cancellation and budgets terminate spawned tools as well. */
 export async function runProcess(command: string, args: string[], options: {
-  cwd: string; signal: AbortSignal; job?: Job; background?: boolean; slot?: BuildRelease; sweepGroup?: boolean; cleanup?: CleanupOptions; input?: string; env?: NodeJS.ProcessEnv;
+  cwd: string; signal: AbortSignal; job?: Job; background?: boolean; slot?: BuildRelease; sweepGroup?: boolean; cleanup?: CleanupOptions; input?: string; env?: NodeJS.ProcessEnv; sandbox?: CheckSandbox;
   stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
   onSpawn?: (pid: number) => Promise<void>;
   onRunning?: () => () => void;
@@ -228,7 +229,7 @@ export async function runProcess(command: string, args: string[], options: {
   if (options.signal.aborted) throw options.signal.reason;
   const script = command === '/bin/sh' && args[0] === '-c' && args[1];
   if (script) {
-    await preflight(options.cwd, script, [], options.env, undefined, options.cleanup);
+    await preflight(options.cwd, script, [], options.env, undefined, options.cleanup, options.sandbox);
     options.signal.throwIfAborted();
   }
   let cleanupOutput = '';
@@ -240,9 +241,11 @@ export async function runProcess(command: string, args: string[], options: {
   } });
   const git = command === 'git' ? trackLight('git', 'Git in ' + basename(options.cwd)) : undefined;
   const marker = cleanup?.marker ?? (options.slot ? randomUUID() : undefined);
-  const invocation = marker
-    ? commandPriority('/bin/sh', ['-c', 'read -r foreman_start || exit 1; "$@"; code=$?; exit "$code"', 'foreman-cmd-' + marker, command, ...args], options.background)
-    : commandPriority(command, args, options.background);
+  const launch = marker
+    ? { command: '/bin/sh', args: ['-c', 'read -r foreman_start || exit 1; "$@"; code=$?; exit "$code"', 'foreman-cmd-' + marker, command, ...args] }
+    : { command, args };
+  const protectedCommand = options.sandbox ? sandboxCommand(options.sandbox, launch.command, launch.args) : launch;
+  const invocation = commandPriority(protectedCommand.command, protectedCommand.args, options.background);
   const input = marker ? 'start\n' + (options.input ?? '') : options.input;
   activeCommands++;
   return new Promise<{ exit: number; output: string; incomplete?: boolean }>((resolve, reject) => {
@@ -311,7 +314,9 @@ export async function runProcess(command: string, args: string[], options: {
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', capture(options.stdout));
     child.stderr.on('data', capture(options.stderr));
-    child.on('error', error => { spawnError = error; });
+    child.on('error', error => {
+      spawnError = options.sandbox ? new Error('Foreman could not start macOS check protection. ' + error.message, { cause: error }) : error;
+    });
     child.stdin.on('error', () => {}); if (!options.onSpawn && !marker) child.stdin.end(input);
     child.on('close', code => {
       closed = true; finishRunning?.();
@@ -324,10 +329,13 @@ export async function runProcess(command: string, args: string[], options: {
         else if (options.sweepGroup) await killed;
         await measured;
         if (spawnError) return reject(spawnError);
+        if (options.sandbox && code !== 0 && /^sandbox-exec:/m.test(output)) {
+          return reject(new Error('Foreman could not start macOS check protection. ' + output.trim()));
+        }
         if (script && code !== 0 && !options.signal.aborted) {
           const failure = await environmentFailure(output, supplied, options.cwd, issue);
           if (failure) return reject(failure);
-          if (timedOut || playwrightTimeout.test(output)) await requirements(options.cwd, script, env, true, options.cleanup);
+          if (timedOut || playwrightTimeout.test(output)) await requirements(options.cwd, script, env, true, options.cleanup, options.sandbox);
         }
         resolve({ exit: options.cleanup && options.signal.aborted ? 1 : code ?? 1, output: output + cleanupOutput, ...(timedOut || code === null || options.signal.aborted ? { incomplete: true } : {}) });
       }).catch(reject);

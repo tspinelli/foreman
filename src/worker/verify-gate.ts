@@ -10,7 +10,7 @@ import { nativeFingerprint, nativeBuilds, nativeChange, buildGatePatterns } from
 import { buildProblems } from './build-errors.ts';
 import { gateCommand } from './config.ts';
 import { planTests, failedTestFiles, cleanTree, passedTree, parallelFiles, testDetails, type TestRun } from './related-tests.ts';
-import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
+import { cannotRun, checkLogOutput, failureHeadline, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
 import { confirmationLimit, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { formatFindings } from '../core/review-rounds.ts';
 import { independenceText } from './reviews.ts';
@@ -150,7 +150,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       ? await readFile(join(runsDir, saved.retried ? saved.log.replace('.log', '-rerun.log') : saved.log), 'utf8').catch(() => undefined) : undefined;
     if (saved && previous) {
       log = saved.log;
-      output = { exit: 1, output: previous, busy: saved.busy, detail: 'Resumed from the saved test run.',
+      output = { exit: 1, output: checkLogOutput(previous), busy: saved.busy, detail: 'Resumed from the saved test run.',
         load_related: saved.retried ? { retried: true, passed: false } : undefined };
       await fail();
     } else {
@@ -159,7 +159,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       output = await host.runCheck(ctx, command, cwd, logPath, 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined, gate.key === 'tests')
         .catch(async error => {
           if (!(error instanceof TestsTimeout) || !error.started) throw error;
-          const text = await readFile(logPath, 'utf8').catch(() => '');
+          const text = checkLogOutput(await readFile(logPath, 'utf8').catch(() => ''));
           if (!namedFailures(text, [cwd]).length || serverFailure(text)) throw error;
           await fail();
           partial = true;

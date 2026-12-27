@@ -52,7 +52,7 @@ export interface Settings {
   folders?: { name: string; projects: string[] }[]; // board folders, in the owner's order
   worker?: WorkerSettings;
 }
-export interface GatePolicy { picture_update?: string; types?: string; types_strict?: boolean; lint?: string; tests?: string; tests_full?: string; tests_full_at_landing?: boolean; test_files_at_once?: number; landing_limit?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
+export interface GatePolicy { sandbox?: boolean; picture_update?: string; types?: string; types_strict?: boolean; lint?: string; tests?: string; tests_full?: string; tests_full_at_landing?: boolean; test_files_at_once?: number; landing_limit?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
 export interface Gate {
   base_reused?: import('./base-check-cache.ts').BaseCheckLog;
   run_base_again?: boolean;
