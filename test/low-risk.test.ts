@@ -61,7 +61,8 @@ test('low-risk settings start off and only offer the first two folder levels', a
   const f = await fixture(t);
   assert.deepEqual(await readSwitch(f.store, f.project.id), { on: false, folders: [] });
   async function request(method: string, value?: unknown) {
-    const req = Object.assign(Readable.from(value ? [Buffer.from(JSON.stringify(value))] : []), { method, headers: {} });
+    const headers = value ? { 'content-type': 'application/json' } : {};
+    const req = Object.assign(Readable.from(value ? [Buffer.from(JSON.stringify(value))] : []), { method, headers });
     let payload;
     const res = { writeHead() {}, end(json: string) { payload = JSON.parse(json); } };
     assert.ok(await lowRiskRoutes(f.store, req as IncomingMessage, res as unknown as ServerResponse, '/api/projects/trial/low-risk', new URLSearchParams()));

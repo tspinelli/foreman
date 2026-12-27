@@ -30,6 +30,23 @@ test('remote settings accept only HTTPS origins and can be cleared', async t => 
   assert.deepEqual([cleared.data.board_address, cleared.data.other_address], ['', '']);
 });
 
+test('board writes require JSON and a matching host and port when Origin is present', async t => {
+  const { base, fetch, json, server } = await fixture(t, () => ({ workerEnabled: false }), { inMemory: true });
+  server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
+  const put = (headers: Record<string, string>) => fetch(base + '/api/settings', { method: 'PUT', headers, body: '{}' });
+  const type = { 'Content-Type': 'application/json' };
+  assert.equal((await put({ ...type, Origin: 'http://127.0.0.1:14318' })).status, 403);
+  assert.equal((await put({ Origin: base })).status, 415);
+  assert.equal((await put({ ...type, Origin: base })).status, 200);
+  assert.equal((await put(type)).status, 200);
+
+  const phone = 'https://mac.example.ts.net:8443';
+  assert.equal((await json('/api/settings', 'PUT', { board_address: 'https://board.example.com', other_address: phone })).status, 200);
+  const proxy = { ...type, Host: new URL(phone).host, 'Tailscale-User-Login': 'owner@example.com' };
+  assert.equal((await put({ ...proxy, Origin: 'https://board.example.com' })).status, 403);
+  assert.equal((await put({ ...proxy, Origin: phone })).status, 200);
+});
+
 test('Tailscale access checks the socket, login, Host and Origin while preserving local access', async t => {
   const { base, fetch, json, server, port, store } = await fixture(t, () => ({ workerEnabled: false }));
   let peer = '127.0.0.1';

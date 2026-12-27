@@ -328,7 +328,7 @@ test('sign-in writes a fixed command file and opens Terminal only from this Mac'
   const f = await fixture(t, undefined, { inMemory: true, sample: false });
   const cache = await f.store.path('cache', 'setup');
   for (const agent of ['claude', 'codex']) {
-    const post = await f.fetch(f.base + '/api/setup/sign-in', { method: 'POST', headers: { Origin: f.base }, body: JSON.stringify({ agent }) });
+    const post = await f.fetch(f.base + '/api/setup/sign-in', { method: 'POST', headers: { Origin: f.base, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent }) });
     assert.equal(post.status, 403);
     const path = join(cache, 'sign-in-' + agent + '.command');
     await assert.rejects(stat(path), { code: 'ENOENT' });

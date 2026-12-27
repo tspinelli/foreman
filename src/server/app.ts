@@ -95,7 +95,7 @@ import type { ForemanStore, Action, Task, Change } from '../core/index.ts';
 import { taskNote } from '../core/topic-notes.ts';
 import { changeRetiredNote, noteSettings, noteUsage, retirementDate, retiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
-import { send, body, staticFile, contentType } from './http.ts';
+import { send, body, requireJson, staticFile, contentType } from './http.ts';
 import { ProxyListener, remoteGuard } from './remote-access.ts';
 import type { ProxyOptions } from './remote-access.ts';
 import { LiveStream } from './stream.ts';
@@ -293,6 +293,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   });
   async function route(req: IncomingMessage, res: ServerResponse) {
     await guard(req);
+    // Some actions ignore the body, so check its type before dispatch.
+    if (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding']) requireJson(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     let url: URL; let path: string;
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); path = decodeURIComponent(url.pathname); }

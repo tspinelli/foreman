@@ -127,7 +127,7 @@ test('a verified Node rewrites the login item and reloads it; other paths are re
   // The HTTP fixture can use an in-memory socket with no peer address.
   f.server.prependListener('connection', socket => Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' }));
   const change = (path: string, headers: Record<string, string> = {}) => f.fetch(f.base + '/api/settings/login-item', {
-    method: 'POST', headers: { Origin: f.base, ...headers }, body: JSON.stringify({ enabled: true, node: path }),
+    method: 'POST', headers: { Origin: f.base, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ enabled: true, node: path }),
   });
   assert.equal((await change(node, { 'X-Forwarded-For': '192.0.2.1' })).status, 403);
   assert.equal((await change('/unverified/node')).status, 400);
@@ -182,7 +182,7 @@ test('setup repairs a stale login item after a manual restart on supported Node'
   assert.doesNotMatch(html, /data-setup-action="restart"/);
 
   const response = await f.fetch(f.base + '/api/settings/login-item', {
-    method: 'POST', headers: { Origin: f.base }, body: JSON.stringify({ setup: true, enabled: true, node: status.restart.target }),
+    method: 'POST', headers: { Origin: f.base, 'Content-Type': 'application/json' }, body: JSON.stringify({ setup: true, enabled: true, node: status.restart.target }),
   });
   assert.equal(response.status, 200);
   const repaired = (await f.json('/api/setup')).data;

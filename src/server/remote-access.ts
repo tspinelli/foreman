@@ -9,7 +9,7 @@ import { atomicWrite, json, missing, textFile, withLock } from '../core/files.ts
 import { readProxySecret } from '../core/settings.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { ForemanError } from '../core/types.ts';
-import { guardHost } from './http.ts';
+import { guardHost, matchesOrigin } from './http.ts';
 
 const localHost = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/i;
 const localOrigin = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/i;
@@ -195,7 +195,7 @@ export function remoteGuard(store: ForemanStore) {
       const user = req.headers['x-forwarded-user'];
       if (!allowed.proxyLogin || typeof user !== 'string' || user.toLowerCase() !== allowed.proxyLogin) forbidden();
       const host = req.headers.host?.toLowerCase() ?? '';
-      if (!allowed.board_address || !allowed.addresses.some(address => address.host === host)) forbidden();
+      if (!matchesOrigin(req) || !allowed.board_address || !allowed.addresses.some(address => address.host === host)) forbidden();
       if (writes.has(req.method ?? '') && !allowed.addresses.some(address => address.origin === req.headers.origin)) forbidden();
       record(user, 'traefik');
       return;
@@ -209,7 +209,7 @@ export function remoteGuard(store: ForemanStore) {
     const allowed = await config().catch(forbidden);
     if (allowed.login && allowed.login !== login.toLowerCase()) forbidden();
     const host = req.headers.host?.toLowerCase() ?? '';
-    if (!localHost.test(host) && !allowed.addresses.some(address => address.host === host)) forbidden();
+    if (!matchesOrigin(req) || (!localHost.test(host) && !allowed.addresses.some(address => address.host === host))) forbidden();
 
     const origin = req.headers.origin;
     if (!allowed.addresses.some(address => address.origin === origin) &&
