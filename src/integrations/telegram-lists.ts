@@ -75,5 +75,5 @@ export function render(board: Board, projects: Project[], origin: string) {
   const owner = ownerSections(needs, task => row(task, now - (board.waiting.get(task.id) ?? Date.parse(task.updated)), true));
   const running = working.map(task => row(task, now - board.since.get(task.id)!, false));
   const off = board.off ? "Foreman’s worker is off on the Mac." : '';
-  return fitSections(sections(first, off), [...owner, ['Working now', running]], working.length ? '' : 'No tasks are running.');
+  return fitSections(sections(first, off), [...owner, ['In motion', running]], working.length ? '' : 'No tasks are running.');
 }

@@ -465,7 +465,7 @@ export const task = {
         testUpdates.length && `${testUpdates.length} test${testUpdates.length === 1 ? "" : "s"}`,
       ].filter(Boolean).join(" and ");
       const updateHint = tab === "overview" && counts && tabList.some(([k]) => k === "changes")
-        ? `<p class="hint">This change updated ${counts}. <button type="button" class="quiet" data-tab="changes">Review in Changes</button>${t.state === "ready" ? " before Accept." : ""}</p>` : "";
+        ? `<p class="hint">This change updated ${counts}. <button type="button" class="quiet" data-tab="changes">Review in Changes</button>${t.state === "ready" ? " before choosing Accept and land." : ""}</p>` : "";
       const behind = this.data.base_behind;
       const baseHint = tab === "overview" && behind
         ? `<p class="hint">Checked against ${esc(behind.name)} as of <time datetime="${esc(behind.at)}">${esc(clock(behind.at))}</time>. ${behind.landings} ${behind.landings === 1 ? "landing" : "landings"} since. Foreman checks the merge when you accept.</p>` : "";
@@ -575,7 +575,7 @@ export const task = {
                 ${f.waived ? "<br>You waived this finding." : f.coverageRestored || f.excused ? "<br>" + esc(f.coverageRestored || f.excused) : ""}</span></li>`).join("")}</ul>` : "";
           }).join("")}</details></section>` : ""}
           ${screenshots.length ? `<section class="card"><details class="adv" id="snapshot-updates" open><summary>Foreman updated ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}</summary>
-            <p class="hint">Compare each pair before Accept. Screenshots the plan didn’t mention appear first.</p>
+            <p class="hint">Compare each pair before choosing Accept and land. Screenshots the plan didn’t mention appear first.</p>
             <ul class="rows">${[...screenshots].sort((a, b) => Number(a.expected) - Number(b.expected)).map(shot => {
               return `<li><div class="sub"><strong class="t">${esc(shot.key)}, ${esc(shot.test)}</strong>${shot.expected ? "" : " <strong>(unexpected change)</strong>"}<br><code>${esc(shot.path)}</code></div>
                 <div class="snapshot-pair sub">${[["Before", shot.before], [shot.current === undefined ? "After" : "After later edits", shot.current === undefined ? shot.after : shot.current]].map(([label, file]) =>

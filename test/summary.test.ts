@@ -140,7 +140,7 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
     ['<b>Approve a plan (2)</b>', row(plans[2], '29 days'), row(plans[3], '1 hour')].join('\n'),
     '<b>Check a result (1)</b>\n' + row(plans[4], '8 hours'),
     '<b>Stuck (1)</b>\n' + row({ ...stuck, title: 'Broken &lt;build&gt; &amp; co' }, '1 day'),
-    ['<b>Working now (2)</b>', row(active, 'No time estimate yet'), row(estimating, 'about 12 min left')].join('\n'),
+    ['<b>In motion (2)</b>', row(active, 'No time estimate yet'), row(estimating, 'about 12 min left')].join('\n'),
     '<b>Landed yesterday (1)</b>\n' + row(task),
     '<b>Builds that went out (2)</b>\nâ€¢ Build 239 is out\nâ€¢ Build 240 is out',
     '<b>Landed without waiting for you (1)</b>\n' + row(task, `Updated the photo viewer Updated the photo viewer Updated the photo viewer Updated the photo viewerâ€¦ ${why} Undone by ${undoTask}.`),
@@ -151,12 +151,12 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
   });
   const busy = fitSections('<b>Morning summary</b>', [
     ['Approve a plan', Array.from({ length: 36 }, (_, i) => bullet(`Plan ${i} ${'bird '.repeat(23)}`))],
-    ['Working now', [bullet('Working on the viewer')]],
+    ['In motion', [bullet('Working on the viewer')]],
     ['Landed yesterday', [bullet('Landed a fix')]],
   ], 'Yesterday: 1 task, 500 tokens, 7 min of work');
   assert.ok(plain(busy).length <= 4000);
   assert.match(busy, /and \d+ more$/);
-  assert.doesNotMatch(busy, /Working now|Landed yesterday/);
+  assert.doesNotMatch(busy, /In motion|Landed yesterday/);
 });
 
 test('morning summaries send once per local day and paired project across restarts, skipping empty projects', async t => {

@@ -36,7 +36,7 @@ export function recordedStopAdvice(t: Task, fixed?: string) {
   if (/update background assets/i.test(t.title)) return press('Cancel and clean up', 'this task cannot be retried');
   if (t.plan_risk_pending) return press('Approve to continue', 'the change touches higher-risk work than the plan covered');
   if (reason.startsWith('Secrets found before landing:') && t.secrets?.found?.length)
-    return press(t.feature_work ? 'Scan again' : 'Send back to remove it', t.feature_work ? 'the branch needs another scan after you remove the flagged values' : 'the scan found a flagged value');
+    return press(t.feature_work ? 'Scan again' : 'Ask for changes', t.feature_work ? 'the branch needs another scan after you remove the flagged values' : 'the scan found a flagged value');
   if (t.proposal_id && reason.includes('changed since this proposal')) {
     const advice = press('Apply the proposals that still fit and refresh the others', 'the proposed changes are out of date');
     return reason.includes('set aside your changes') ? advice.replace('Press', 'Set aside your changes in the task copy, then press') : advice;
@@ -50,9 +50,9 @@ export function recordedStopAdvice(t: Task, fixed?: string) {
   if (t.merge_review?.approved && !interrupted) return press("I'll resolve it myself", 'the approved merge still needs a resolution');
   if (t.merge_review && !interrupted) {
     const checks = t.merge_review.checks;
-    if (checks?.passed && !checks.failed?.length) return press('Approve this result and land', checks.passed.length
+    if (checks?.passed && !checks.failed?.length) return press(t.check_merge ? 'Accept' : 'Accept and land', checks.passed.length
       ? 'the merge passed its checks and is ready for your review before landing' : 'the merge is prepared and ready for review');
-    return press('Ask for a different merge', 'the merge needs your instructions');
+    return press('Ask for changes', 'the merge needs your instructions');
   }
   if (reason.startsWith("Couldn't merge:") && reason.includes('. Press Cancel task,'))
     return press('Cancel and clean up', 'the change needs to be filed again on the latest base');

@@ -36,7 +36,7 @@ test('the landing limit holds first builds by project until a slot opens', async
   assert.equal((await landingLimitHolds(store, candidates)).size, 0);
   reads.length = 0;
   limit = 4;
-  const line = 'Waiting: 4 tasks are built and not yet landed, and the limit is 4. Accept or send back a task at Ready to free a slot.';
+  const line = 'Waiting: 4 tasks are built and not yet landed, and the limit is 4. On a Ready task, choose Accept and land or Ask for changes to free a slot.';
   assert.deepEqual(await landingLimitHolds(store, candidates), new Map([[build.id, line], [fast.id, line]]));
   assert.deepEqual(reads.sort(), ['other', 'trial']);
   onTheWay.pop();
@@ -46,5 +46,5 @@ test('the landing limit holds first builds by project until a slot opens', async
   assert.equal((await landingLimitHolds(store, candidates)).size, 0);
   limit = 1;
   onTheWay.splice(1);
-  assert.equal((await landingLimitHolds(store, candidates)).get(build.id), 'Waiting: 1 task is built and not yet landed, and the limit is 1. Accept or send back a task at Ready to free a slot.');
+  assert.equal((await landingLimitHolds(store, candidates)).get(build.id), 'Waiting: 1 task is built and not yet landed, and the limit is 1. On a Ready task, choose Accept and land or Ask for changes to free a slot.');
 });

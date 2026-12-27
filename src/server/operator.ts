@@ -84,8 +84,10 @@ export class StuckOperator {
       }
       let action = '', button = '', details: Awaited<ReturnType<typeof buildDetails>> | undefined;
       if (task.merge_review?.checks?.passed && !task.merge_review.checks.failed?.length) button = 'Merge review';
-      else if (task.merge_review && ['merge', 'merge-sensitive'].includes(key)) button = 'Approve this result and land';
-      else if (key === 'prepare') {
+      else if (task.merge_review && ['merge', 'merge-sensitive'].includes(key)) {
+        action = 'Approve this result and land';
+        button = task.check_merge ? 'Accept' : 'Accept and land';
+      } else if (key === 'prepare') {
         details = await buildDetails(this.store, id);
         const check = details.source === 'check';
         if (details.source === 'preparation' || check) {

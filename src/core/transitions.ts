@@ -37,7 +37,7 @@ const eventTypes: Record<Action, string> = {
   'use-resolution': 'landing', 'resolve-myself': 'manual-resolution', landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 export const actions = Object.keys(eventTypes) as Action[];
-export const readyReason = 'Finished. Review the result and accept it or send it back.';
+export const readyReason = 'Finished. Review the result, then choose Accept and land or Ask for changes.';
 export const acceptanceKept = "Kept your acceptance: this task's own change is the same as when you accepted it. Only newer work from main moved around it, and the checks passed. Landing without asking again.";
 export const canCarryAcceptance = (task: Task) => !task.kind && !task.feature_work && !task.secrets?.found?.length &&
   !task.test_weakening?.some(f => f.blocking && !f.waived) && (task.gates ?? []).every(g => ['passed', 'skipped'].includes(g.status));
@@ -140,7 +140,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
   const reason = resolvedFiles?.length
-    ? `The latest base also changed ${resolvedFiles.join(', ')}, which this task changed too. Both changes were merged and the checks passed. Review the merged ${resolvedFiles.length === 1 ? 'file' : 'files'} and accept again to land it.`
+    ? `The latest base also changed ${resolvedFiles.join(', ')}, which this task changed too. Both changes were merged and the checks passed. Review the merged ${resolvedFiles.length === 1 ? 'file' : 'files'} and choose Accept and land again.`
     : state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.feature_work?.action === 'finish' ? featureReviewDefault : task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
   const reviewGate = action === 'choose' ? task.decision?.gate : undefined;
   const reviewDecision = reviewGate === 'review' || reviewGate === 'security';
@@ -167,7 +167,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const resumeArbitration = action === 'choose' && Object.values(task.arbitration ?? {}).some(entry => entry.phase === 'decision') && arbitrationChoice(choice) >= 0;
   const retryPackagePlan = retryPackageFact && state === 'planning';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
-    ...(resolvedFiles?.length ? { landing: undefined, result: [`An agent merged newer work into ${resolvedFiles.join(', ')}. Review the change in Changes, then Accept.`, task.result].filter(Boolean).join('\n\n') } : {}),
+    ...(resolvedFiles?.length ? { landing: undefined, result: [`An agent merged newer work into ${resolvedFiles.join(', ')}. Review the change in Changes, then choose Accept and land.`, task.result].filter(Boolean).join('\n\n') } : {}),
     ...(action === 'package-replan' ? { package_fact: note!.trim(), lane: 'full', lane_source: task.lane === 'fast' ? 'auto' : task.lane_source ?? 'auto', package_plan_done: undefined,
       worker: undefined, gates: undefined, landing: undefined, decision: undefined, plan_auto_approved: undefined } : {}),
     ...(retryPackagePlan ? { landing: undefined } : {}),

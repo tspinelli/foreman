@@ -38,7 +38,7 @@ export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureSto
   };
   return {
     title: "Ready for you to check", why: "The work is ready for your review.",
-    todo: task.feature_work ? "Check the result, then accept it when you are ready." : "Check the result, then accept it or request changes.",
+    todo: task.feature_work ? "Check the result, then choose Accept and land when you are ready." : "Check the result, then choose Accept and land or Ask for changes.",
   };
 }
 

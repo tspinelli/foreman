@@ -70,14 +70,14 @@ test('decision chat stores a read-only reply without changing state or files', a
   const run = (await f.store.readRuns(ready.id)).at(-1)!;
   assert.equal(run.step, 'chat');
   const { prompt } = await f.store.readRunFiles(ready.id, run.run);
-  for (const label of ['Accept (owner only)', 'Request changes', 'Cancel and clean up']) assert.ok(prompt.includes(`\n- ${label}\n`));
+  for (const label of ['Accept and land (owner only)', 'Ask for changes', 'Cancel and clean up']) assert.ok(prompt.includes(`\n- ${label}\n`));
   assert.doesNotMatch(prompt, /^- Try again/m);
   assert.ok(prompt.includes(await f.store.taskFile(ready.id)));
   assert.ok(prompt.includes(join(ready.worktree!, '.foreman-chat', 'changes.diff')));
   assert.ok(!(await readdir(ready.worktree!)).includes('.foreman-chat'));
   const sent = await f.store.sendChat('task', ready.id, 'Please change the answer.');
   assert.equal(sent.suggest_action, 'request-changes');
-  await until(async () => (await f.store.readChat('task', ready.id)).some(m => /Request changes/.test(m.text)));
+  await until(async () => (await f.store.readChat('task', ready.id)).some(m => /Ask for changes/.test(m.text)));
   assert.equal((await f.store.getTask(ready.id)).state, 'ready');
 });
 

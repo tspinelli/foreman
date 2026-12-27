@@ -587,7 +587,7 @@ export class Worker {
     else if (task?.worktree) await linkReferences(project, root, this.store);
     const cwd = await workdir(root, project.subdir);
     const history = (await this.store.chatConversation(scope, id)).messages.filter(m => m.state === 'answered' || m.id === message.id).map(m => `${m.role}: ${m.text}`).join('\n\n');
-    const actionLabel = message.suggest_action === 'change-plan' ? 'Change the plan' : message.suggest_action === 'request-changes' ? 'Request changes' : 'Try again';
+    const actionLabel = message.suggest_action === 'change-plan' ? 'Ask for changes' : message.suggest_action === 'request-changes' ? 'Ask for changes' : 'Try again';
     const buttons = task ? await taskButtons(this.store, task, project) : [];
     const suggestAction = message.suggest_action && buttons.some(button => button.label === actionLabel && !button.ownerOnly) ? message.suggest_action : undefined;
     const instruction = task || readCurrent ? `Discuss READ ONLY. Answer only. Do not change files, plans or task state. ${suggestAction ? `This is an instruction to change work. Reply that the owner should use the "${actionLabel}" button with this message as its note.` : ''}` : 'Project conversation: answer questions and make SMALL edits when asked. Return STRICT JSON: {"reply":"plain answer","title":"task title from this conversation","request":"what the owner asked for and how to tell it is right, in plain terms; never mention commits, branches or worktrees"}. Do not run git commit; Foreman commits for you.';

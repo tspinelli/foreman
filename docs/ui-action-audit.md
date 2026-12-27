@@ -61,22 +61,22 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | app.js | Research this | Follow up | Researching… | Live research stage |
 | app.js | Close this research | Finish research | Finishing… | Completed report |
 | app.js | Close feature Try it | Close trial | Closing… | Closed task |
-| app.js | Accept | Accept work | Accepting… | Landing or completion |
-| app.js | Accept, merge and push | Accept with build | Accepting… | Landing and Jira status |
-| app.js | Send it back | Submit changes and files | Sending… | Work resumes |
+| app.js | Accept and land | Accept work | Accepting… | Landing or completion |
+| app.js | Accept and land | Accept with build | Accepting… | Landing and Jira status |
+| app.js | Ask for changes | Submit changes and files | Sending… | Work resumes |
 | app.js | Try again | Retry task | Starting again… | Next stage |
 | app.js | Push again | Retry push | Pushing… | Landing status |
 | app.js | Run checks again | Retry checks | Starting again… | Live checks |
 | app.js | Try again with this note | Retry with guidance | Starting again… | Updated stage |
-| app.js | Request a different merge | Revise resolution | Starting again… | Merge resumes |
-| app.js | Approve this result and land | Accept resolution | Applying… | Landing |
+| app.js | Ask for changes | Revise resolution | Starting again… | Merge resumes |
+| app.js | Accept and land | Accept resolution | Applying… | Landing |
 | app.js | Approve anyway (fails its checks) | Accept resolution | Applying… | Landing |
 | app.js | I'll resolve it myself | Record manual choice | Saving… | Instructions |
 | app.js | Give it more time | Extend budget | Continuing… | Work resumes |
 | app.js | Give tests 45 more minutes | Extend tests | Continuing… | Checks resume |
 | app.js | Accept anyway | Accept override | Accepting… | Landing or completion |
-| app.js | Accept the earlier work | Accept result | Accepting… | Updated task |
-| app.js | Accept as done | Finish task | Accepting… | Done |
+| app.js | Accept and land | Accept result | Accepting… | Updated task |
+| app.js | Accept | Finish task | Accepting… | Done |
 | app.js | Hand off to project | Transfer work | Handing off… | Updated board |
 | app.js | Land it now | Queue code | Queuing… | Live checks |
 | app.js | Create a fix task | Reopen problem | Creating… | Fix task |
@@ -122,14 +122,14 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | app.js | And assign it to | Set assignee | Saving… | Saved setting |
 | page-plan-approval.js | Approve and start | Approve plan | Approving… | Queued work |
 | page-plan-approval.js | Approve, start later | Defer plan | Saving… | Approved backlog |
-| page-plan-approval.js | Send changes | Revise plan | Sending… | Planning resumes |
+| page-plan-approval.js | Ask for changes | Revise plan | Sending… | Planning resumes |
 | page-plan-approval.js | Update the plan | Refresh plan | Sending… | Planning resumes |
 | page-plan-approval.js | Run as planned | Approve plan | Approving… | Queued work |
 | page-plan-approval.js | Cancel this task | Cancel plan | Cancelling… | Cancelled |
 | page-plan-approval.js | Approve to continue | Allow flagged plan | Approving… | Work resumes |
 | page-plan-approval.js | Stop and send changes | Interrupt work | Stopping… | Plan request |
 | page-plan-approval.js | Create follow-up task | Save omitted item | Working… | Task link |
-| stop-actions.js | Send back to remove it | Request cleanup | Sending back… | Work resumes |
+| stop-actions.js | Ask for changes | Request cleanup | Sending back… | Work resumes |
 | stop-actions.js | Scan again | Retry scan | Scanning… | Check result |
 | stop-actions.js | Not a secret, allow this once | Record exception | Allowing… | Landing status |
 | stop-actions.js | Apply the proposals that still fit and refresh the others | Recheck proposals | Checking approved changes… | Updated proposals |
@@ -174,7 +174,7 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | page-try.js | Refresh the copy | Update copy | Refreshing the copy… | Current copy |
 | page-try.js | Run it | Run command | Starting Try it… | Output |
 | page-try.js | Accept and land | Accept tested work | Accepting… | Landing |
-| page-try.js | Send back with this note | Request changes | Sending… | Work resumes |
+| page-try.js | Ask for changes | Submit note | Sending… | Work resumes |
 | page-project.js | Add task | Create task | Adding… | Updated project |
 | page-project.js | Start research | Create research | Adding… | Research task |
 | page-project.js | Save to backlog | Save deferred work | Adding… | Updated backlog |
@@ -211,7 +211,7 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | page-feature-finish.js | Update and check feature | Update and review | Starting the review… | Review task |
 | page-feature-finish.js | Try the whole feature | Create trial | Preparing Try it… | Try it opens |
 | page-feature-finish.js | Update and check again | Requeue checks | Queuing checks… | Refreshed review |
-| page-feature-finish.js | Land on base | Accept feature | Starting to land… through repaints | Live landing or inline failure |
+| page-feature-finish.js | Accept and land | Accept feature | Starting to land… through repaints | Live landing or inline failure |
 | page-feature-finish.js | Cancel review | Remove review copy | Cancelling the review… or wait explanation | Refreshed task or active request continues |
 | page-feature-finish.js | View combined changes | Fetch diff | Loading changes… | Combined diff |
 | page-release.js | Check again | Check readiness | Checking release readiness… | Check results |

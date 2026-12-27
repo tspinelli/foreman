@@ -222,7 +222,7 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
     const c = mine().get(key); let html = "";
     if (c || state.editing === key) {
       html += `<tr class="cm"><td colspan="4">${state.editing === key
-        ? `<textarea rows="2" data-cm-text="${esc(key)}" placeholder="What should change on this line?">${esc(c?.text || "")}</textarea><div class="actions compact"><button class="primary" type="button" data-cm-save="${esc(key)}">Save comment</button><button class="quiet" type="button" data-cm-remove="${esc(key)}">${c ? "Remove" : "Never mind"}</button></div>`
+        ? `<textarea rows="2" data-cm-text="${esc(key)}" placeholder="What should change on this line?">${esc(c?.text || "")}</textarea><div class="actions compact"><button class="primary" type="button" data-cm-save="${esc(key)}">Save comment</button><button class="quiet" type="button" data-cm-remove="${esc(key)}">${c ? "Remove" : "Cancel"}</button></div>`
         : `<button type="button" class="cm-chip" data-comment="${esc(key)}" data-file="${fi}" data-line="${line}">${esc(c.text)}</button>`}</td></tr>`;
     }
     return html;
@@ -293,7 +293,7 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
         <span class="dv-cnav" data-cnav hidden><button type="button" class="quiet" data-cstep="-1">Previous conflict</button><button type="button" class="quiet" data-cstep="1">Next conflict</button><span class="dv-pos" data-cpos aria-live="polite"></span></span>
         ${!visibleChanges ? '<span class="hint">No changes in the open files.</span>' : ""}
         ${supplied || (taskChanges && !showAll) ? "" : `<button type="button" class="quiet" data-all="${state.closed.size ? "open" : "close"}">${state.closed.size ? "Expand all files" : "Collapse all files"}</button>`}
-        ${nc ? `<span class="dv-count">${nc} line comment${nc === 1 ? "" : "s"}, sent when you send the task back</span>` : ""}</div>`;
+        ${nc ? `<span class="dv-count">${nc} line comment${nc === 1 ? "" : "s"}, sent when you choose Ask for changes</span>` : ""}</div>`;
     const filePanels = () => files.map((f, i) => `<div class="dv-file" ${supplied ? "" : `id="dv-${i}"`}><div class="dv-head"><button type="button" class="dv-toggle" data-toggle="${i}" aria-expanded="${!state.closed.has(i)}">${state.closed.has(i) ? "▸" : "▾"} <code>${esc(f.name)}</code></button><span class="dv-stat">${f.note ? `<span class="soft">${esc(f.note)}</span> ` : ""}${stats(f)}</span></div>
       ${fileBody(f, i)}</div>`).join("");
     if (taskChanges) {

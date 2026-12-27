@@ -520,8 +520,8 @@ function actionsFor(t) {
   if (t.feature_work?.action === "try") return t.state === "ready" ? [{ key: "cancel", action: "cancel", label: "Close feature Try it", busy: "Closing…", quiet: true }] : [];
   if (t.feature_work && t.state === "done") return [];
   if (t.state === "ready") return [
-    { key: "accept", action: "accept", label: "Accept", busy: "Accepting…", primary: true, ...buildBox(t) },
-    ...(!t.feature_work ? [{ key: "request-changes", action: "request-changes", label: "Request changes", busy: "Sending…", note: "What should be different?", send: "Send it back" }] : []),
+    { key: "accept", action: "accept", label: "Accept and land", busy: "Accepting…", primary: true, ...buildBox(t) },
+    ...(!t.feature_work ? [{ key: "request-changes", action: "request-changes", label: "Ask for changes", busy: "Sending…", note: "What should be different?", send: "Ask for changes" }] : []),
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
@@ -537,8 +537,8 @@ function actionsFor(t) {
     if (t.merge_review) {
       const failed = Boolean(t.merge_review.checks?.failed?.length);
       list[0].primary = false;
-      list[1] = { ...list[1], primary: failed, label: "Ask for a different merge", note: "What should the merge do differently?", send: "Request a different merge" };
-      list.unshift({ key: "use-resolution", action: "use-resolution", label: failed ? "Approve anyway (fails its checks)" : "Approve this result and land", busy: "Applying…", primary: !failed },
+      list[1] = { ...list[1], primary: failed, label: "Ask for changes", note: "What should the merge do differently?", send: "Ask for changes" };
+      list.unshift({ key: "use-resolution", action: "use-resolution", label: failed ? "Approve anyway (fails its checks)" : t.check_merge ? "Accept" : "Accept and land", busy: "Applying…", primary: !failed },
         { key: "resolve-myself", action: "resolve-myself", label: "I'll resolve it myself", busy: "Saving…" });
     }
     if (!push && /budget|time|token/i.test(reason)) list.unshift({ key: "more-budget", action: "more-budget", label: testsBudget ? "Give tests 45 more minutes" : "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
@@ -547,7 +547,7 @@ function actionsFor(t) {
       (g.key === "launch" ? g.rounds >= 1 && reason.startsWith(`${g.name} still fails after one fix attempt:`) : g.rounds === 2 && reason.startsWith(`${g.name} still fails after two fix attempts:`)) ||
       reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || (g.detail || "").startsWith("The check itself couldn't run:") && reason === g.detail ||
       (t.landing || t.worker?.landing_fix?.gate === g.key) && reason.startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
-    if (!t.kind && reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
+    if (!t.kind && reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept and land" : "Accept", busy: "Accepting…", ...buildBox(t) });
     if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return testsBudget ? list.filter(action => action.action !== "retry") : list;
@@ -808,7 +808,7 @@ document.addEventListener("toggle", (e) => {
   gateLogs.set(k, "Loading…");
   api(`/api/tasks/${encodeURIComponent(d.dataset.task)}/log?file=${encodeURIComponent(d.dataset.gateLog)}`).then((r) => gateLogs.set(k, r.text || "The check printed nothing.")).catch((ex) => gateLogs.set(k, ex.message)).finally(() => current.paint());
 }, true);
-const buildBox = (t) => (!t.feature && t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
+const buildBox = (t) => (!t.feature && t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept and land", optional: true, field: "build", oneLine: true } : {});
 
 function questionsHtml(t, includeCancel = true) {
   const { key, busy } = store.pending.get(t.id) || {}, answers = store.answers.get(t.id) || [];
@@ -882,8 +882,8 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${areaNotes || !stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(key === open.key ? busy : open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
-        <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
+        <button class="${areaNotes || !stop || open === recommended ? (quietAction(open) ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${disabled(open) ? "disabled" : ""}${noteAttrs(open)}>${esc(key === open.key ? busy : open.key === "accept" ? open.label : open.send)}</button>${moveHint(open)}${accepts(open) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
+        <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel</button>
       </div>`;
   } else {
     const choices = rows || t.decision?.multi ? list.filter(a => /^choose-\d+$/.test(a.key)) : [];
@@ -1535,7 +1535,7 @@ async function paintJiraFlow(p, jira) {
     const st = o.statuses.map((x) => ({ value: x.name, name: x.name })), people = o.assignees.map((x) => ({ value: x.accountId, name: x.name }));
     el.innerHTML = `<div class="two">${sel("pf-jstart-" + K, "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
       ${sel("pf-jdone-" + K, "When you accept, move the ticket to", "Applied after the merge and push succeed, or when the release is cut if this project has a release command.", st, jira.done_status, "Leave it alone")}</div>
-      ${sel("pf-jdone-who-" + K, "And assign it to", "Foreman also adds one internal note with the build number you give at Accept. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
+      ${sel("pf-jdone-who-" + K, "And assign it to", "Foreman also adds one internal note with the build number you give when you choose Accept and land. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
   } catch (e) { el.innerHTML = `<p class="hint">Ticket workflow choices appear here once Jira is connected. ${esc(e.message)}</p>`; }
 }
 function readProjectFields(prepare) {

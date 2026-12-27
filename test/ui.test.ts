@@ -46,7 +46,7 @@ test('destructive actions use the named modal and return focus after either choi
   for (const file of await readdir(ui)) {
     if (/\.(js|html)$/.test(file)) assert.doesNotMatch(await readFile(new URL(file, ui), 'utf8'), /\bconfirm\s*\(/, file);
   }
-  for (const choice of ['Escape', 'Not now', 'Delete note']) {
+  for (const choice of ['Escape', 'Cancel', 'Delete note']) {
     const trigger = { isConnected: true, focus() { document.activeElement = trigger; } };
     const button = () => ({ onclick() {}, focus() { document.activeElement = this; }, textContent: '' });
     const buttons = [button(), button()];
@@ -66,13 +66,13 @@ test('destructive actions use the named modal and return focus after either choi
     assert.equal(attrs.get('aria-label'), 'Delete note');
     assert.ok(dialog.innerHTML.includes('id="' + attrs.get('aria-describedby') + '"'));
     assert.equal(paragraph.textContent, message);
-    assert.match(dialog.innerHTML, /class="quiet" autofocus>Not now<.*class="quiet danger"/);
+    assert.match(dialog.innerHTML, /class="quiet" autofocus>Cancel<.*class="quiet danger"/);
     assert.equal(buttons[1].textContent, 'Delete note');
     assert.equal(document.activeElement, buttons[0]);
     dialog.onkeydown({ key: 'Tab', preventDefault() {} });
     assert.equal(document.activeElement, buttons[1]);
     if (choice === 'Escape') dialog.oncancel({ preventDefault() {} });
-    else buttons[choice === 'Not now' ? 0 : 1].onclick();
+    else buttons[choice === 'Cancel' ? 0 : 1].onclick();
     assert.equal(await result, choice === 'Delete note');
     assert.ok(dialog.removed);
     assert.equal(document.activeElement, trigger);
@@ -568,8 +568,8 @@ test("the owner's turn shows one action area under the stepper", async () => {
   const ready = render('ready');
   assert.equal(ready.match(/class="card stack action-area"/g)?.length, 1);
   assert.match(ready, /data-stage-rail[\s\S]*?<\/section>\s*<section class="card stack action-area" data-turn>[\s\S]*?Ready for you to check/);
-  assert.match(ready, /class="primary" data-act="accept"[\s\S]*?Request changes[\s\S]*?<summary>More<\/summary>[\s\S]*?data-act="cancel"[\s\S]*?<\/section>\s*<section><h2>How to test it yourself/);
-  assert.match(ready, /<p class="hint">Check the result, then accept it or request changes\.<\/p>\s*<div class="action-bar">[\s\S]*?<\/details>\s*<\/div>[\s\S]*?<div class="stage-side">/);
+  assert.match(ready, /class="primary" data-act="accept"[\s\S]*?Ask for changes[\s\S]*?<summary>More<\/summary>[\s\S]*?data-act="cancel"[\s\S]*?<\/section>\s*<section><h2>How to test it yourself/);
+  assert.match(ready, /<p class="hint">Check the result, then choose Accept and land or Ask for changes\.<\/p>\s*<div class="action-bar">[\s\S]*?<\/details>\s*<\/div>[\s\S]*?<div class="stage-side">/);
   const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
   assert.match(css, /, #nav \.count,[^{]+\{[^}]*background: var\(--wait\)/);
   assert.match(css, /\.action-area\[data-turn\]:not\(:has\([^)]*\.decision-options\)\) \.action-bar \{\s*position: fixed/);
@@ -643,14 +643,14 @@ test('a refused feature move keeps its destination, offers the exact fix and lea
     currentTarget: { elements: { namedItem: () => ({ selectedOptions: [{ value: 'feature/offline', label: 'Offline reading' }] }) } },
   });
   assert.match(taskFeatureControls(data, String, move), /disabled>Moving…<\/button>/);
-  assert.match(actions(task, { stagePart: 'main', move }), /data-act="accept"[^>]*disabled[^>]*>Accept<\/button>.*Wait for the move to finish/);
+  assert.match(actions(task, { stagePart: 'main', move }), /data-act="accept"[^>]*disabled[^>]*>Accept and land<\/button>.*Wait for the move to finish/);
   await submit;
   const refused = taskFeatureControls(data, String, move);
   assert.match(refused, /id="task-feature" open/);
   assert.match(refused, /value="feature\/offline" selected>Offline reading<\/option>\s*<\/select>\s*<p class="hint"[^>]*>trial-0003 has already started\.<\/p>/);
   assert.equal((refused.match(/id="task-feature-fix"/g) || []).length, 1);
   assert.match(refused, /Stop trial-0003 waiting on trial-0002<\/button>/);
-  assert.match(actions(task, { stagePart: 'main', move }), /<button class="primary" data-act="accept" data-task="trial-0001"\s+aria-describedby="[^"]+">Accept<\/button>.*Accept will land this task on the project base/);
+  assert.match(actions(task, { stagePart: 'main', move }), /<button class="primary" data-act="accept" data-task="trial-0001"\s+aria-describedby="[^"]+">Accept and land<\/button>.*Accept and land sends this task to the project base/);
   bindTaskFeature(root, bind, api, task.id, setMove, move);
   await handlers.get('#task-feature-fix')!();
   assert.deepEqual(calls[1], ['/api/tasks/trial-0003', { method: 'PUT', body: { after: [], stop_waiting_on: 'trial-0002' } }]);
@@ -1387,7 +1387,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
   assert.match(nodes.get('home')!.innerHTML, /Press Try again with a note because the failed check needs a correction/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><div class="prose"><p>Tests failed\.<\/p>/);
-  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><span class="n">0 in motion<\/span><\/div>/);
+  assert.match(nodes.get('home')!.innerHTML, /<h2>In motion<\/h2><span class="n">0<\/span><\/div>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
   const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
@@ -1678,12 +1678,12 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   for (const row of rows) {
     assert.doesNotMatch(row, /class="pdot"/);
     assert.equal(row.match(/<a class="btn" /g)?.length, 1);
-    if (row !== rows[5]) assert.match(row, /Result ready: check it, then accept or ask for changes/);
+    if (row !== rows[5]) assert.match(row, /Result ready: check it, then accept and land or ask for changes/);
   }
   assert.doesNotMatch(moving, /Review first|Review flagged|Review stage-wait/);
   assert.match(moving, /Verify, 3 of 5/);
   assert.match(needed, /Verify, 3 of 5/);
-  assert.match(moving, /4 in motion.*Estimated queue time/);
+  assert.match(moving, /In motion<\/h2><span class="n">4<\/span>.*Estimated queue time/);
   assert.match(moving, /class="board-row" href="\/t\/demo-1"/);
   assert.match(moving, /class="board-activity">Tests, about 4 min left/);
   assert.match(moving, /Deep review with claude fable, up to 4 h and 10M tokens/);
@@ -1698,9 +1698,9 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   const [awake, group] = renderWait(now).split('<details class="adv" data-key="snoozed">');
   assert.doesNotMatch(awake, /Review sleeping/);
   assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*Snoozed until [^<\d]+\d{1,2}[^<\d:]+\d{1,2}:\d{2}(?: [^<\d:]+)?<\/span>[\s\S]*data-snooze="wake"/);
-  assert.match(group, /0 in motion<\/span><\/div>/);
+  assert.match(group, /In motion<\/h2><span class="n">0<\/span><\/div>/);
   assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*class="snooze-meta"><span>Waiting [^<]+<\/span><details class="adv snooze-control"><summary>Snooze<\/summary>[\s\S]*data-snooze="day"/);
-  assert.match(renderWait(now + 1000), /0 in motion<\/span><\/div>/);
+  assert.match(renderWait(now + 1000), /In motion<\/h2><span class="n">0<\/span><\/div>/);
   assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
   assert.doesNotMatch(renderWait(now + 1000), /class="needs-project"/);
 
@@ -1713,15 +1713,15 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(stuck, /class="stage-failure">Stuck: The check stopped\.<\/p>/);
   assert.match(stuck, /<details class="adv board-stuck"><summary>Why it is stuck<\/summary><div class="prose"><p>The check stopped\.<\/p><\/div><\/details>/);
   assert.match(stuck, /<a class="btn" href="\/t\/stuck" aria-label="Review issue for Review stuck">Review issue<\/a>/);
-  const merge = { ...owner('merge', 40), state: 'stuck', stop_advice: 'Press Approve this result and land because the merge passed its checks.', merge_review: { checks: { passed: ['Tests'] } } };
+  const merge = { ...owner('merge', 40), state: 'stuck', stop_advice: 'Press Accept and land because the merge passed its checks.', merge_review: { checks: { passed: ['Tests'] } } };
   const checked = boardSections({ needs_you: [merge, { ...merge, id: 'other-merge' }], running: [] }, deps, now);
-  assert.equal((checked.match(/Press Approve this result and land because the merge passed its checks/g) || []).length, 2);
+  assert.equal((checked.match(/Press Accept and land because the merge passed its checks/g) || []).length, 2);
   assert.match(checked, /data-state="waiting on you"/);
   assert.match(checked, /<a class="btn" href="\/t\/merge#merge-review" aria-label="Merge review for Review merge">Merge review<\/a>/);
   assert.doesNotMatch(checked, /board-failed|Stuck/);
 
   const empty = boardSections({ needs_you: [], running: [] }, deps, now);
-  assert.match(empty, /Nothing is waiting for you\. New plans, questions and results will appear here\.[\s\S]*Now[\s\S]*Nothing is in motion/);
+  assert.match(empty, /Nothing is waiting for you\. New plans, questions and results will appear here\.[\s\S]*In motion[\s\S]*Nothing is in motion/);
   assert.doesNotMatch(empty, /board-primary/);
 });
 
@@ -3002,9 +3002,9 @@ test('stopped task buttons explain the next step from the recorded failure', asy
   ]) assert.ok(advice(reason)?.includes(label), reason);
   assert.match(advice(testsBudgetStop, { gates: [{ key: 'tests', tests_result: { busy: true } }] })!, /Give tests 45 more minutes.*Mac was busy/);
   assert.match(advice('The push was rejected: ECONNRESET', { landing: {} })!, /Push again/);
-  assert.equal(advice('', { merge_review: { checks: { passed: [] } } }), 'Press Approve this result and land because the merge is prepared and ready for review.');
-  assert.match(advice('', { merge_review: { checks: { passed: ['Tests'] } } })!, /Approve this result and land because the merge passed its checks/);
-  assert.match(advice('', { merge_review: { checks: { failed: ['Tests'] } } })!, /Ask for a different merge/);
+  assert.equal(advice('', { merge_review: { checks: { passed: [] } } }), 'Press Accept and land because the merge is prepared and ready for review.');
+  assert.match(advice('', { merge_review: { checks: { passed: ['Tests'] } } })!, /Accept and land because the merge passed its checks/);
+  assert.match(advice('', { merge_review: { checks: { failed: ['Tests'] } } })!, /Ask for changes/);
   assert.match(advice('', { plan_risk_pending: 'high' })!, /Approve to continue/);
   assert.match(advice('', { title: 'Update Background Assets' })!, /Cancel and clean up/);
   assert.match(advice('', { worker: { environment: { folder: '/copy', message: 'The task folder is missing. Restore the folder or reconnect its drive.' } } })!, /Restore the missing task folder.*Try again/);

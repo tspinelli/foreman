@@ -15,7 +15,7 @@ export function isNewBuild(task: Readonly<Task>) {
 }
 
 const waitPrefix = 'Waiting: ';
-const waitEnd = 'Accept or send back a task at Ready to free a slot.';
+const waitEnd = 'On a Ready task, choose Accept and land or Ask for changes to free a slot.';
 const waitLine = (count: number, limit: number) => `${waitPrefix}${count} ${count === 1 ? 'task is' : 'tasks are'} built and not yet landed, and the limit is ${limit}. ${waitEnd}`;
 export const isLandingLimitWait = (reason?: string) => reason?.startsWith(waitPrefix) && (reason.endsWith(waitEnd) || reason.endsWith('on their way to landing'));
 

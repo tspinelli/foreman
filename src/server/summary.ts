@@ -166,7 +166,7 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
   const owner = ownerSections(needs.sort((a, b) => b.age - a.age), item => item.text);
   const name = heading(`${telegramLine(project.name, 80)}: ${count}`);
   const totals = `Yesterday: ${worked.size} ${worked.size === 1 ? 'task' : 'tasks'}, ${tokens.toLocaleString('en-US')} tokens, ${telegramAge(working)} of work`;
-  return fitSections(name, [...owner, ['Working now', motion], ['Landed yesterday', landedYesterday],
+  return fitSections(name, [...owner, ['In motion', motion], ['Landed yesterday', landedYesterday],
     ['Landed today', landedToday], ['Builds that went out', builds.map(build => bullet(messageBody(build)))],
     ['Landed without waiting for you', lowRisk]], totals);
 }

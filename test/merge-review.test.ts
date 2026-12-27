@@ -94,14 +94,14 @@ test('the merge review offers manual resolution and the task then shows its fold
     helpers.slice(helpers.indexOf('function folderPath('), helpers.indexOf('\nfunction ', helpers.indexOf('function folderPath(') + 1)) + '\n({ actionsFor, actionsHtml, folderPath })',
     { store, esc: String, current: {}, ...stopActions, planRiskActions },
   );
-  const advice = 'Press Approve this result and land because the merge passed its checks and is ready for your review before landing.';
+  const advice = 'Press Accept and land because the merge passed its checks and is ready for your review before landing.';
   const stopped = { ...task, stop_advice: advice };
   const review = mergeReviewHtml(stopped, actionsHtml);
   assert.ok(actionsHtml(stopped, { stagePart: 'main' }).includes(advice));
   assert.ok(!review.includes(advice));
-  assert.match(review, /data-act="use-resolution"[^>]*>Approve this result and land/);
+  assert.match(review, /data-act="use-resolution"[^>]*>Accept and land/);
   assert.match(review, /data-act="resolve-myself"[^>]*>I'll resolve it myself/);
-  assert.match(review, /data-act="retry-note"[^>]*>Ask for a different merge/);
+  assert.match(review, /data-act="retry-note"[^>]*>Ask for changes/);
   assert.doesNotMatch(actionsHtml(task, { stagePart: 'main' }), /data-act="use-resolution"/);
   assert.equal(actionsFor(task).find((action: { key: string }) => action.key === 'resolve-myself').action, 'resolve-myself');
 
@@ -110,7 +110,7 @@ test('the merge review offers manual resolution and the task then shows its fold
   assert.equal(failedActions.find((action: { primary?: boolean }) => action.primary).key, 'retry-note');
   const warnings = mergeReviewHtml(failed, (task: typeof failed, options: object) => actionsHtml(task, { ...options, stop: { recommendation: { key: 'use-resolution' } } }));
   assert.match(warnings, /class="" data-act="use-resolution"[^>]*>Approve anyway \(fails its checks\)/);
-  assert.match(warnings, /class="primary" data-act="retry-note"[^>]*>Ask for a different merge/);
+  assert.match(warnings, /class="primary" data-act="retry-note"[^>]*>Ask for changes/);
 
   const manual = { ...task, merge_review: undefined, resolve_files: ['download.js'], worktree: '/tmp/demo-task' };
   const panel = mergeReviewHtml(manual, actionsHtml, { folderPath, conflictPanel: '<button id="mark-resolved">Mark resolved and try again</button>' });

@@ -55,7 +55,7 @@ test('the secrets scan keeps only finding locations and rules', async t => {
   const result = await f.scan();
   assert.deepEqual(result, { findings: [finding] });
   assert.equal(secretsStopText(result.findings!),
-    'Secrets found before landing: keys.txt line 2 (example-rule). Send it back to remove it, or allow it once if it is not a secret.');
+    'Secrets found before landing: keys.txt line 2 (example-rule). Choose Ask for changes to remove it, or allow it once if it is not a secret.');
   assert.deepEqual(await filesLeft(), []);
   for (const exit of [0, 3]) {
     await f.fake(`echo not-a-real-secret >&2\nexit ${exit}`);

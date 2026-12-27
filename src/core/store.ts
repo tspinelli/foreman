@@ -815,7 +815,7 @@ export class ForemanStore {
       const running = await readFile(path, 'utf8').then(text => JSON.parse(text)?.running === true).catch(() => false);
       if (running) throw new ForemanError('A release is running. Wait for it to finish, then try again.', 409);
     }
-    if (task.state === 'checking') throw new ForemanError('It is checking the work. Wait until it is ready, then send it back or cancel it.', 409);
+    if (task.state === 'checking') throw new ForemanError('It is checking the work. Wait until it is ready, then ask for changes or cancel it.', 409);
     if (task.state === 'landing') throw new ForemanError("It is merging and pushing, so it can't be moved now.", 409);
     if (!['inbox', 'questions', 'plan-ready', 'queued', 'planning', 'running'].includes(task.state)) throw new ForemanError('Only tasks that have not finished their work can go back to the backlog.', 409);
   }

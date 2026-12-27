@@ -1122,8 +1122,8 @@ test('scenario: a full landing queue holds new builds while planning continues',
   const worker = await start();
   await until(async () => (await store.readRuns(plan.id)).some(run => run.step === 'plan'), 15000);
   const stages = new TaskStages(store, id => worker.live().active.includes(id));
-  const line = 'Waiting: 2 tasks are built and not yet landed, and the limit is 2. Accept or send back a task at Ready to free a slot.';
-  const named = line.replace('a task at Ready', ready[0].title + ' (' + ready[0].id + ') at Ready');
+  const line = 'Waiting: 2 tasks are built and not yet landed, and the limit is 2. On a Ready task, choose Accept and land or Ask for changes to free a slot.';
+  const named = `Waiting: 2 tasks are built and not yet landed, and the limit is 2. On ${ready[0].title} (${ready[0].id}) at Ready, choose Accept and land or Ask for changes to free a slot.`;
   const records = await store.listTasks(project.id);
   const board = await stages.board({ needs_you: ready, recent: [] }, task => ({ id: task.id }), records, 0);
   for (const task of [build, fast]) {
@@ -1684,7 +1684,7 @@ test('scenario: a conflict resolved at landing comes back to Ready', async t => 
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   const ready = await f.state('ready');
   assert.equal(ready.base, base);
-  assert.match(ready.result, /An agent merged newer work into answer\.js\. Review the change in Changes, then Accept/);
+  assert.match(ready.result, /An agent merged newer work into answer\.js\. Review the change in Changes, then choose Accept and land/);
   assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + base));
   const events = await f.store.readEvents(ready.id);
   const resolved = events.findIndex(event => event.type === 'landing-resolved');

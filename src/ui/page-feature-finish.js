@@ -57,7 +57,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
   const back = projectLink(project);
   const progress = pendingFinishes.get(finishKey(project, review, task))?.message;
   let action = "";
-  if (ready) action = `<button class="primary" type="submit" value="land">Land on ${esc(base)}</button>`;
+  if (ready) action = `<button class="primary" type="submit" value="land">Accept and land</button>`;
   else if (task?.state === "ready") {
     action = featureMoved ? '<button class="quiet board-failed" type="button" data-feature-cancel>Cancel review</button>'
       : eligible ? '<button class="primary" type="submit" value="recheck">Update and check again</button>'
@@ -85,7 +85,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
       <div class="actions">${action}${ready ? landingPriorityControl(task) : ""}
         ${!task && !closed ? '<button class="quiet" type="submit" value="try">Try the whole feature</button>'
           : ["ready", "stuck"].includes(task?.state) ? '<button class="quiet" type="button" data-feature-try>Try the whole feature</button>' : ""}
-        ${done || cancelled ? "" : `<a href="${back}">Not yet</a><span class="hint">Return to the project.${running && !landing ? " The checks keep running." : ""}</span>`}
+        ${done || cancelled ? "" : `<a href="${back}">Cancel</a><span class="hint">Return to the project.${running && !landing ? " The checks keep running." : ""}</span>`}
         ${task?.state === "ready" && !featureMoved ? '<button class="quiet board-failed" type="button" data-feature-cancel>Cancel review</button>' : ""}
       </div>
       <p class="hint" role="status"${progress ? "" : " hidden"}>${esc(progress)}</p>

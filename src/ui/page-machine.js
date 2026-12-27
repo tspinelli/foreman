@@ -352,7 +352,7 @@ function waitingPanel(waiting, taskLink, projectName) {
     return `<div><h3>${esc(heading)} (${rows.length})${landing ? ` for ${esc(projectName(rows[0].job.project))}` : ""}</h3>
     ${landing ? `<p class="hint">${sameLimit
       ? `${count} built ${count === "1" ? "task has" : "tasks have"} yet to land. The limit is ${limit} ${limit === "1" ? "task" : "tasks"}.`
-      : "This project is at its limit for built tasks waiting to land."} Accept or send back a task at Ready.</p>` : ""}
+      : "This project is at its limit for built tasks waiting to land."} On a Ready task, choose Accept and land or Ask for changes.</p>` : ""}
     ${list(rows.slice(0, 5), render, "", "machine-rows machine-queue")}
     ${rows.length > 5 ? `<details class="adv" id="waiting-group-${encodeURIComponent(key)}"><summary>Show ${rows.length - 5} more</summary>${list(rows.slice(5), render, "", "machine-rows machine-queue")}</details>` : ""}</div>`;
   }).join("")

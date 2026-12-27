@@ -102,7 +102,7 @@ export async function scanCommits(cwd: string, base: string, range: string, allo
 
 export const secretsFindingText = (findings: Findings) => findings.map(({ file, line, rule }) => `${file} line ${line} (${rule})`).join(', ');
 export const secretsStopText = (findings: Findings) =>
-  `${secretsStop} ${secretsFindingText(findings)}. Send it back to remove it, or allow it once if it is not a secret.`;
+  `${secretsStop} ${secretsFindingText(findings)}. Choose Ask for changes to remove it, or allow it once if it is not a secret.`;
 export const secretsSkipped = 'gitleaks is not installed';
 export const secretsPassed = "Secrets check passed: gitleaks found nothing in this task's commits.";
 export const secretsGate = (status: Gate['status'], detail: string): Gate =>

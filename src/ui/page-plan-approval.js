@@ -1,7 +1,7 @@
 import { actionArea, checkInstructions } from "./action-area.js";
 
 export function planApprovalActions(stale) {
-  const change = { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes", quiet: true };
+  const change = { key: "change-plan", action: "change-plan", label: "Ask for changes", busy: "Sending…", note: "What should change in the plan?", send: "Ask for changes", quiet: true };
   const cancel = { key: "cancel", action: "cancel", label: "Cancel this task", busy: "Cancelling…", quiet: true };
   if (stale) return [
     { ...change, label: "Update the plan", note: undefined, primary: true, hint: "Foreman changed how reports and temporary folders work. Update the plan to use the new rules, or run it as written." },

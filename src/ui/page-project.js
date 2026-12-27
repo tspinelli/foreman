@@ -40,7 +40,7 @@ function projectComposer(branchOptions, otherProjects) {
       <p class="hint" id="c-files-hint" hidden>These files will be attached to the task. Press × to remove one.</p>
       <div class="composer-foot">
         <button type="button" id="c-attach">Attach files</button><input id="c-file" type="file" multiple hidden>
-        <span class="actions flush"><button id="c-backlog" aria-describedby="c-backlog-hint">Save to backlog</button><button type="button" class="quiet" id="c-close">Close</button></span>
+        <span class="actions flush"><button id="c-backlog" aria-describedby="c-backlog-hint">Save to backlog</button><button type="button" class="quiet" id="c-close">Cancel</button></span>
       </div>
       <p class="hint" id="c-backlog-hint">Save to backlog keeps the task without starting it.</p>
     </div>

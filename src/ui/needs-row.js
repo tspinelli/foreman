@@ -21,11 +21,11 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
   const href = esc(item.href || "/t/" + encodeURIComponent(item.id) + (merge ? "#merge-review" : ""));
   const blocker = item.start_blocker;
   if (blocker) {
-    const action = { ready: blocker.limit ? "accept or send back" : "accept", "plan-ready": "review the plan for", questions: "answer questions on",
+    const action = { ready: blocker.limit ? "choose Accept and land or Ask for changes on" : "choose Accept and land on", "plan-ready": "review the plan for", questions: "answer questions on",
       stuck: "resolve the issue on", decision: "choose what happens next for" }[blocker.state];
     const target = "/t/" + encodeURIComponent(blocker.id);
     return `<li class="needs-row" data-key="${esc(item.id)}"><div><a class="t" href="${href}">${esc(item.title)}</a>
-      ${blocker.limit ? "is at the landing limit" : "is waiting"} — ${action} <a class="t" href="${target}">${esc(blocker.title)}</a>${blocker.state === "ready" && !blocker.limit ? " so it can land" : ""}.</div></li>`;
+      ${blocker.limit ? "is at the landing limit" : "is waiting"} — ${action} <a class="t" href="${target}">${esc(blocker.title)}</a>.</div></li>`;
   }
   const reason = displayStopReason(item.blocked || item.needs_you_reason || item.stages?.find(stage => stage.current)?.waiting_reason, advice);
   const [line, action] = item.href ? [item.blocked, "Open for review"]
@@ -36,7 +36,7 @@ export function needsRow(item, { advice, now = Date.now(), showProject = false, 
       decision: ["Decision needed: " + (item.decision?.headline || "choose what happens next"), "Review decision"],
       stuck: ["Stuck: open the task to review the issue", "Review issue"],
       ready: item.kind === "research" ? ["Report ready: read it and finish", "Read report"]
-        : ["Result ready: check it, then accept or ask for changes", "Review result"],
+        : ["Result ready: check it, then accept and land or ask for changes", "Review result"],
     })[item.state] || [reason || "Waiting for you: open the task to continue", "Open task"];
   const nextStep = !stuck && (advice || (!item.href && (merge || item.state === "decision" && !item.decision?.choices?.length) ? "" : line));
   const failedCheck = item.gates?.find(gate => gate.status === "failed");

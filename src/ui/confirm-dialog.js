@@ -4,7 +4,7 @@ export function confirmAction({ message, action }, trigger = document.activeElem
     dialog.className = "folder-dialog confirm-dialog";
     dialog.setAttribute("aria-label", action);
     dialog.setAttribute("aria-describedby", "confirm-description");
-    dialog.innerHTML = '<p class="prose" id="confirm-description"></p><div class="actions"><button type="button" class="quiet" autofocus>Not now</button><button type="button" class="quiet danger"></button></div>';
+    dialog.innerHTML = '<p class="prose" id="confirm-description"></p><div class="actions"><button type="button" class="quiet" autofocus>Cancel</button><button type="button" class="quiet danger"></button></div>';
     dialog.querySelector("p").textContent = message;
     const [dismiss, proceed] = dialog.querySelectorAll("button");
     proceed.textContent = action;

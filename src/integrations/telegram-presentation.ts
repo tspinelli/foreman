@@ -5,7 +5,7 @@ import type { ReleaseState } from '../worker/release.ts';
 import type { State, Task, TaskEvent } from '../core/index.ts';
 import type { taskStages } from '../server/task-stages.ts';
 
-export const labels: Record<string, string> = { start: 'Start now', 'to-backlog': 'To backlog', choose: 'Answered', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'approve-later': 'Approve to backlog', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', 'use-resolution': 'Approve this result and land', 'resolve-myself': "I'll resolve it myself", cancel: 'Cancel and clean up', open: 'Open' };
+export const labels: Record<string, string> = { start: 'Start now', 'to-backlog': 'To backlog', choose: 'Answered', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'approve-later': 'Approve to backlog', 'change-plan': 'Ask for changes', accept: 'Accept and land', 'accept-anyway': 'Accept anyway', 'request-changes': 'Ask for changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', 'use-resolution': 'Accept and land', 'resolve-myself': "I'll resolve it myself", cancel: 'Cancel and clean up', open: 'Open' };
 export const messageTextLimit = 4000;
 export const pairingHint = "To connect this chat, send /pair and the six-digit code from the project's Telegram settings.";
 
@@ -298,6 +298,7 @@ function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskS
 export const telegramBuild = (build: string) => build ? `Build ${telegramLine(build, 32)} is out` : 'A new build is out';
 
 export function actionLabel(task: Task, key: string): string {
+  if (key === 'use-resolution' && task.check_merge) return 'Accept';
   if (key === 'approve' && task.plan_stale) return 'Run as planned';
   if (key === 'retry' && task.plan_risk_pending) return 'Approve to continue';
   if (key === 'retry' && task.landing && task.needs_you_reason.startsWith('The push was rejected:')) return 'Push again';

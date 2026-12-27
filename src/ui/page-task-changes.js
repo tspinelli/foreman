@@ -34,8 +34,7 @@ export function changeFiles(files, selected, reasons, esc) {
 }
 
 export function changeActionLabel(action) {
-  if (action.key === "accept") return "Accept and land";
-  if (action.key === "request-changes") return "Send back with a note";
+  if (action.key === "request-changes") return "Ask for changes";
   return action.label;
 }
 
@@ -52,7 +51,7 @@ export function sinceAcceptedCard(task, esc) {
   if (!finished && (task.state !== "ready" || !task.since_accepted)) return "";
   const files = task.since_accepted;
   return `<details class="adv card" id="since-accepted"${finished ? "" : " open"}><summary>${finished ? "How the documentation conflict was resolved" : "What changed since you accepted"}</summary>
-    <p class="hint">${finished ? "Compare each file as you accepted it with the version that landed." : "After merging newer work, Foreman found differences in this task's changes. Review them below, then accept again if they look right or send the task back."}</p>
+    <p class="hint">${finished ? "Compare each file as you accepted it with the version that landed." : "After merging newer work, Foreman found differences in this task's changes. Review them below, then choose Accept and land or Ask for changes."}</p>
     ${files.length ? `<div class="stack">${files.map(({ file, notes, added, removed, resolved }, i) => `
       <details class="adv" data-key="${esc(task.reviewed_change?.id)}:${esc(file)}" ${i < 3 ? "open" : ""}>
         <summary class="prose"><code>${esc(file)}</code></summary>

@@ -8,7 +8,7 @@ export { imagePreview } from "./ui-helpers.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-const SUGGEST = { "change-plan": "Change the plan with this", "request-changes": "Request these changes", retry: "Try again with this note" };
+const SUGGEST = { "change-plan": "Ask for changes", "request-changes": "Ask for changes", retry: "Try again with this note" };
 const mounted = new Set();
 
 // Called by the board for every `chat` event from the server.

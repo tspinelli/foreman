@@ -199,7 +199,7 @@ export function taskFeatureStatus(task, move, esc) {
 
 export function acceptMoveNote(task, move) {
   if (move?.state === "pending") return "Wait for the move to finish.";
-  if (move?.state === "refused" || move?.state === "retry") return `Accept will land this task on ${task.feature || "the project base"}.`;
+  if (move?.state === "refused" || move?.state === "retry") return `Accept and land sends this task to ${task.feature || "the project base"}.`;
   return "";
 }
 

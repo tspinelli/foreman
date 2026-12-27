@@ -20,7 +20,7 @@ export const defaults = {
     layout: 'circling', snapshots: 'circling', budget: 'circling', 'tests-budget': 'circling', 'too-large': 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },
 } as const;
-export const featureReviewDefault = 'Wait for Accept on the checked feature diff.';
+export const featureReviewDefault = 'Wait for Accept and land on the checked feature diff.';
 export const launchCheckText = 'Needs a release build launch check';
 export type AskKind = keyof typeof defaults;
 export const askActions = Object.keys(defaults) as AskKind[];

@@ -8,7 +8,7 @@ export function stopActions(t, buildBox) {
   if (t.secrets?.found?.length && t.needs_you_reason?.startsWith("Secrets found before landing:")) {
     const findings = t.secrets.found.map(({ file, line, rule }) => `${file} line ${line} (${rule})`).join("\n");
     const sendBack = {
-      key: "retry", action: "retry", label: "Send back to remove it", busy: "Sending back…", primary: true,
+      key: "retry", action: "retry", label: "Ask for changes", busy: "Sending back…", primary: true,
       answer: "Remove the flagged values from the task's files. Read them from configuration or delete them. Never print or copy them.\n\n" + findings,
       hint: "An agent removes the flagged values, the checks run again, and the task comes back for you to accept.",
     };

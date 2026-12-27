@@ -97,7 +97,7 @@ test('Needs you links a Ready dependency of an approved task but skips running w
   const waiting = async () => boardWaiting(await view.board({ needs_you: [], recent: [] }, t => t, [row, other], 0))
     .find(item => item.id === row.id);
   const html = needsRow(await waiting(), { advice: '', pdot: () => '', projectName: String });
-  assert.match(html, /Stage example.*accept <a class="t" href="\/t\/trial-0002">Update search<\/a> so it can land/s);
+  assert.match(html, /Stage example.*choose Accept and land on <a class="t" href="\/t\/trial-0002">Update search<\/a>/s);
   other.state = 'running';
   assert.equal(await waiting(), undefined);
 });
@@ -111,11 +111,11 @@ test('Needs you shows a Ready capacity blocker only when ongoing landings cannot
   const view = new TaskStages(store, () => false);
   const observe = watchAdmission(store, 'Task ' + row.id, row.project, 'code', () => {});
   const waiting = async () => {
-    observe('wait', `Waiting: 2 tasks are built and not yet landed, and the limit is ${gates.landing_limit}. Accept or send back a task at Ready to free a slot.`);
+    observe('wait', `Waiting: 2 tasks are built and not yet landed, and the limit is ${gates.landing_limit}. On a Ready task, choose Accept and land or Ask for changes to free a slot.`);
     return boardWaiting(await view.board({ needs_you: [], recent: [] }, t => t, records, 0)).find(item => item.id === row.id);
   };
   assert.match(needsRow(await waiting(), { advice: '', pdot: () => '', projectName: String }),
-    /accept or send back <a class="t" href="\/t\/trial-0002">Update search<\/a>/);
+    /choose Accept and land or Ask for changes on <a class="t" href="\/t\/trial-0002">Update search<\/a>/);
   gates.landing_limit = 2;
   assert.equal(await waiting(), undefined);
 });
@@ -127,7 +127,7 @@ test('an inbox card and its page name the landing task and its current activity'
     readEvents: async (id: string) => id === blocker.id ? [event(1, 'activity', {}, 'Installing CocoaPods in ios.'), event(2, 'activity', {}, '$ pod install')] : [] } as unknown as ForemanStore;
   const view = new TaskStages(store, () => false);
   const observe = watchAdmission(store, 'Task ' + task.id, task.project, 'code', () => {});
-  observe('wait', 'Waiting: 4 tasks are built and not yet landed, and the limit is 4. Accept or send back a task at Ready to free a slot.');
+  observe('wait', 'Waiting: 4 tasks are built and not yet landed, and the limit is 4. On a Ready task, choose Accept and land or Ask for changes to free a slot.');
   const expected = 'Waiting for Update Background Assets (trial-0002) to land: Installing CocoaPods in ios.';
   const board = await view.board({ needs_you: [], recent: [] }, row => ({ id: row.id }), records, 0);
   assert.equal(board.running.find(row => row.id === task.id)?.stages.find(stage => stage.current)?.label, expected);

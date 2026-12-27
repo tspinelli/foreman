@@ -56,7 +56,7 @@ export function startWaits(store: ForemanStore, records: Readonly<Task>[], jobs:
         const step = await activity(landing);
         return 'Waiting for ' + name(landing) + ' to land' + (step ? ': ' + step.replace(/[.!]$/, '') : '') + '.';
       }
-      return ready ? reason!.replace('a task at Ready', () => name(ready) + ' at Ready') : reason;
+      return ready ? reason!.replace('a Ready task', () => name(ready) + ' at Ready') : reason;
     }
     if (pressure) return pressure;
     if (task.overlap) {

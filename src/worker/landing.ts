@@ -777,7 +777,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
               feature_work: { ...feature, ...(draft && { suggested_message: draft.message, suggestion_tried: draft.tried }),
                 reviewed_base: fetched, reviewed_tree: tree, checks: featureChecks, checked_at: new Date().toISOString() },
               base: fetched, merged_base: undefined, landed_commit: undefined,
-              result: 'Full checks passed. Review the complete diff and the stories listed in the request, then Accept to land one commit on ' + base + '.'
+              result: 'Full checks passed. Review the complete diff and the stories listed in the request, then choose Accept and land to put one commit on ' + base + '.'
             }));
             await host.move(ctx, 'ready');
             return;

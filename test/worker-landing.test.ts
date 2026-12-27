@@ -246,7 +246,7 @@ test('scenario: a secret found at landing stops the task, allow once lands it an
   assert.equal(stuck.gates?.find((gate: Gate) => gate.key === 'secrets')?.status, 'failed');
   assert.equal(f.git('rev-parse', 'origin/main'), base);
   const [sendBack, allow] = stopActions(taskSummary(stuck), () => ({}))!;
-  assert.equal(sendBack.label, 'Send back to remove it');
+  assert.equal(sendBack.label, 'Ask for changes');
   assert.equal(sendBack.action, 'retry');
   assert.ok('answer' in sendBack && typeof sendBack.answer === 'string');
   const retry = transition(stuck, 'retry', sendBack.answer);
@@ -678,7 +678,7 @@ for (const [name, file, conflict, expected, docs_folders, retryWithCodeChange, a
   } else {
     assert.deepEqual(kept, []);
     assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
-    assert.match(result.needs_you_reason, expected === 'ready' ? /accept again to land it/ : /checks failed/i);
+    assert.match(result.needs_you_reason, expected === 'ready' ? /choose Accept and land again/ : /checks failed/i);
   }
 });
 
@@ -862,7 +862,7 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
   if (scenario !== 'sensitive') {
     const resolved: Task = await f.state('ready');
     assert.equal(resolved.base, base);
-    assert.equal(resolved.needs_you_reason, 'The latest base also changed answer.js, which this task changed too. Both changes were merged and the checks passed. Review the merged file and accept again to land it.');
+    assert.equal(resolved.needs_you_reason, 'The latest base also changed answer.js, which this task changed too. Both changes were merged and the checks passed. Review the merged file and choose Accept and land again.');
     if (scenario === 'resolved') {
       assert.ok(resolved.reviewed_change && resolved.reviewed_change.id !== ready.reviewed_change?.id);
       assert.deepEqual(resolved.since_accepted?.map(({ file }) => file), ['answer.js']);

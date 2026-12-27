@@ -92,7 +92,7 @@ export const home = {
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const card = (p) => {
         const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = waiting.filter((t) => t.project === p.id && !snoozed(t, now)).length;
-        return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
+        return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in motion` : "Nothing in motion"}, ${p.counts.done || 0} done</span></span></a>`;
       };
       const recent = [...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))];
       const folderDisabled = this.projectSave ? "disabled" : "";
@@ -285,7 +285,7 @@ export function boardSections(o, { esc, pdot, projectName, activity, front }, no
         : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</div></section>
     ${notices.suggestions}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
-    <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><span class="n">${running.length} in motion</span>${running.length ? `<p class="hint">${clear}</p>` : ""}</div>
+    <section class="card" data-key="now"><div class="sec-head"><h2>In motion</h2><span class="n">${running.length}</span>${running.length ? `<p class="hint">${clear}</p>` : ""}</div>
       ${front?.frontError ? `<p id="board-front-status" class="inline-error" role="alert">${esc(front.frontError)} Try Move to front again.</p>`
         : o.scheduler_waiting?.length || front?.frontStatus ? `<p id="board-front-status" class="hint" role="status">${esc(front?.frontStatus || "Move a waiting task to the front. It starts when its resources are free.")}</p>` : ""}
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>`;

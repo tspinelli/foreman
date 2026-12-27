@@ -14,7 +14,7 @@ test('feature finish shows the combined evidence and offers one landing action w
   assert.match(html, /1 of 1 stories accepted\. 1 of 1 checks passed\. Up to date with main/);
   assert.match(html, /Full test suite: Passed/);
   assert.match(html, /Expected in build 42/);
-  assert.match(html, /value="land">Land on main/);
+  assert.match(html, /value="land">Accept and land/);
   assert.match(html, /textarea id="feature-message"/);
   assert.match(html, /data-tab="changes">View combined changes/);
   assert.equal((html.match(/<span aria-hidden="true" title=/g) ?? []).length, 5);
@@ -38,7 +38,7 @@ test('a base move after checks offers an update and requires another review', ()
 
 test('a checked feature can land when the base head is unavailable', () => {
   const html = featureFinishHtml({ ...review, current: undefined }, { ...project, task });
-  assert.match(html, /value="land">Land on main/);
+  assert.match(html, /value="land">Accept and land/);
   assert.doesNotMatch(html, /value="recheck"|Up to date with main/);
 });
 
@@ -167,7 +167,7 @@ test('research reports and cancelled tasks are explained outside both story coun
 test('preparation explains waiting and Ready puts the editor inside the form above Land', () => {
   const preparing = featureFinishHtml(review, { ...project, nextBuild: undefined, task: { ...task, state: 'landing', feature_work: {} } });
   assert.match(preparing, /Nothing to do\. Foreman is checking the combined result and will then ask you to land it on main/);
-  assert.match(preparing, /Not yet[^]*?project[^]*?checks keep running/i);
+  assert.match(preparing, /Cancel[^]*?project[^]*?checks keep running/i);
   assert.match(render(), /Offline mode lands as ONE commit on main\. The separate story commits stay on the feature branch/);
   assert.match(render(), /<form [^>]+>(?:(?!<\/form>|<details)[^])*<textarea id="feature-message"[^]*?<button [^>]+value="land"/);
 });

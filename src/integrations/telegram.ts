@@ -220,7 +220,7 @@ export class Telegram {
       const previous = (await this.#routing()).messages.filter(ref => ref.bot === connection.bot && ref.task === task.id && ref.active && !ref.card && !ref.stopChoice && !ref.incoming && !ref.answer && ref.state === event.data.from && ref.version === previousVersion);
       const action = String(event.data.action ?? '');
       for (const ref of previous) if (!ref.note && !ref.confirmCancel && !ref.intake && !ref.prefill) {
-        try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
+        try { await this.#editChoice(connection, ref, task.title, action === 'use-resolution' && task.check_merge ? 'Accept' : labels[action] ?? event.text); }
         catch { /* Deleted/old messages must not suppress the next needs-you notification. */ }
       }
       if (previous.length) await this.#updateRouting(state => { for (const ref of state.messages) if (previous.some(old => old.id === ref.id)) ref.active = false; });
@@ -664,7 +664,7 @@ export class Telegram {
     const activity = events.findLast(e => e.type === 'activity') ?? events.at(-1);
     const working = board.working.some(t => t.id === task.id);
     const project = await this.store.getProject(task.project);
-    const detail = task.needs_you_reason || (working ? 'Working now' : board.reason(task));
+    const detail = task.needs_you_reason || (working ? 'In motion' : board.reason(task));
     const stage = stageHistory(task, events, []).current.stage;
     const url = await this.#taskURL(task.id);
     const text = cardText(task, project.name, inBacklog(task), stage, detail, activity?.text, url);

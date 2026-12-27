@@ -209,7 +209,7 @@ export async function updateScreenshots(host: ScreenshotHost, ctx: Context, task
       }
       const commit = await gitRun('rev-parse', 'HEAD');
       restore = false;
-      const detail = `Foreman updated ${files.length} screenshot${files.length === 1 ? '' : 's'} to match this change (${files.filter(f => !f.expected).length} not mentioned in the plan). Check them on Changes before Accept.`;
+      const detail = `Foreman updated ${files.length} screenshot${files.length === 1 ? '' : 's'} to match this change (${files.filter(f => !f.expected).length} not mentioned in the plan). Check them on Changes before choosing Accept and land.`;
       await host.save(ctx, current => ({ ...current, snapshot_update: { ...attempt, state: 'done', commit, files: [...previousFiles, ...files] } }));
       await host.event(ctx.id, 'screenshots-updated', detail, { gate: gate.key, commit });
       return { detail, output };

@@ -1289,7 +1289,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
   .project-compose-row label { grid-column: 1 / -1; }
 }
 @media (max-width: 40rem) {
-  :is(#p-body, #p-more, .project-summary) a:not(.btn) { display: inline-block; align-content: center; min-height: var(--control-h); }
+  :is(#p-body, #p-more, .project-summary, #feature-finish-form) a:not(.btn) { display: inline-block; align-content: center; min-height: var(--control-h); }
 }
 
 .setup-list { max-width: var(--prose); margin-inline: auto; }
