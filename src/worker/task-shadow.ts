@@ -104,7 +104,3 @@ export function runTaskStart<T>(store: ForemanStore, task: Task, work: () => T) 
   admission.start();
   return admission.run(work);
 }
-
-export function releaseBlocksNewWork(store: ForemanStore, releasing?: () => unknown) {
-  return async () => false;
-}

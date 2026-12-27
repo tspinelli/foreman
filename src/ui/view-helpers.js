@@ -100,7 +100,7 @@ function md(src, activity = false) {
   const summary = readable(first, false);
   const inline = (s) => esc(readable(s, true)
     .replace(/(`[^`]*`|https?:\/\/\S+)|(^|\s)((?:[\w.-]*\/){2,}[\w.-]+)(?=\s|$|[,):])/g,
-      (match, protectedText, space, path) => protectedText || space + "`" + path + "`"))
+      (_, protectedText, space, path) => protectedText || space + "`" + path + "`"))
     .replace(/`([^`]+)`/g, (_, c) => (/^[\w@.()\[\]\/-]+\.[a-z]{1,5}(:\d+(-\d+)?)?$/i.test(c) || /^[\w@.()\[\]-]+(\/[\w@.()\[\]-]+)+\/?(:\d+(-\d+)?)?$/.test(c) ? `<code class="file">${c}</code>` : `<code>${c}</code>`))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\[([a-z0-9]+-\d{4})\]\(\/t\/\1\)/g, '<a href="/t/$1">$1</a>')

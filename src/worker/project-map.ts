@@ -374,24 +374,6 @@ async function refresh(store: ForemanStore, project: Project, path: string, stat
   }
 }
 
-export async function refreshApprovedMap(store: ForemanStore, project: Project, update: BaseUpdate, signal?: AbortSignal) {
-  const path = await statePath(store, project);
-  return withLock(path, async () => {
-    const state = await readState(path);
-    if (!mapOn(project) || !state.approved || active.has(path)) return false;
-    if (mapBaseAlreadyChecked(state, update.commit)) return true;
-    await refresh(store, project, path, state, undefined, update, signal);
-    signal?.throwIfAborted();
-    await saveState(store, path, state);
-    return true;
-  });
-}
-
-export function mapBaseAlreadyChecked(state: { commit?: string; notes: Record<string, { surface_fingerprint?: string; error?: string } | undefined> }, commit: string) {
-  return state.commit === commit &&
-    (Boolean(state.notes.layout?.surface_fingerprint) || Object.values(state.notes).some(note => Boolean(note?.error)));
-}
-
 export async function startMap(store: ForemanStore, p: Project) {
   const path = await statePath(store, p);
   return withLock(path, async () => {

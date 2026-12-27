@@ -16,30 +16,6 @@ export const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 };
-export function testMinutes(history: { events: TaskEvent[] }[], since: number, until: number) {
-  const groups = { before: { gate: [] as number[], landing: [] as number[] }, after: { gate: [] as number[], landing: [] as number[] } };
-  for (const { events } of history) {
-    let start: TaskEvent | undefined;
-    for (const event of events) {
-      if (event.data.gate !== 'tests') continue;
-      if (event.type === 'gate-started') start = event;
-      if (start && ['check-passed', 'check-failed'].includes(event.type)) {
-        const time = Date.parse(event.t), from = Date.parse(start.t);
-        if (time >= since && time <= until && time >= from) {
-          const group = groups[start.data.test_speedup ? 'after' : 'before'];
-          const landing = start.data.landing ?? start.text.endsWith(' at landing.');
-          group[landing ? 'landing' : 'gate'].push((time - from) / 60000);
-        }
-        start = undefined;
-      } else if (event.type === 'gate-finished') start = undefined;
-    }
-  }
-  const measure = (values: number[]) => ({ median: median(values), runs: values.length });
-  return {
-    before: { gate: measure(groups.before.gate), landing: measure(groups.before.landing) },
-    after: { gate: measure(groups.after.gate), landing: measure(groups.after.landing) },
-  };
-}
 export function projectTestMinutes(history: { task: Pick<Task, 'project'>; events: TaskEvent[] }[], since: number, until: number) {
   type Sample = { running: number; waiting: number; runs: number; timed: number };
   const sample = (): Sample => ({ running: 0, waiting: 0, runs: 0, timed: 0 });
@@ -314,12 +290,6 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
       median_output: median(receipts.map(u => u.tokens.output)), median_turns: median(turns),
       success_rate: completed.length ? completed.filter(u => byTask.get(u.task)?.state === 'done' && !flags.get(u)?.fix && !flags.get(u)?.owner).length / completed.length : null };
   }).sort((a, b) => a.step.localeCompare(b.step) || b.runs - a.runs);
-  const taskTotals = ids.map(id => {
-    const own = usageByTask.get(id)!;
-    return { id, title: byTask.get(id)!.title, new_tokens: own.reduce((n, u) => n + tokens(u), 0), runs: own.length,
-      fix_rounds: own.filter(u => flags.get(u)?.fix).length, retries: own.filter(u => flags.get(u)?.retry).length,
-      reviews: own.filter(u => u.step === 'review' || u.step === 'security' || u.step === 'chat' && ['review', 'security'].includes(u.chat_step ?? '')).length };
-  }).sort((a, b) => b.new_tokens - a.new_tokens || a.title.localeCompare(b.title)).slice(0, 10);
   const suggestions = (await Promise.all(projects.map(p => evidence.has(p.id) ? reviewSuggestions(store, p, evidence.get(p.id)!) : []))).flat();
   const groups = new Map<string, Sample[]>();
   for (const id of ids) {
@@ -339,8 +309,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
   const headlines = filters.dashboard ? await usageHeadlines(taskHistory, usage, previous,
     { since, until, previousSince, tz: filters.dashboard.tz }, rework, async id => history.get(id)?.runs ?? store.readRuns(id)) : undefined;
-  return { headlines, project_test_minutes: projectTestMinutes(taskHistory, since, until), test_minutes: testMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
-    by_step_model, effort_outcomes, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
-    by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id, Boolean(filters.dashboard)), tasks: taskTotals,
+  return { headlines, project_test_minutes: projectTestMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
+    by_step_model, effort_outcomes,
+    by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id, Boolean(filters.dashboard)),
     rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions };
 }

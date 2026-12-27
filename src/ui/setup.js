@@ -3,9 +3,10 @@ import { buildTime } from "./ui-helpers.js";
 // Suggestions stay in the form until the owner saves. Release commands always need an explicit choice.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const lines = (items) => (items || []).map(item => typeof item === 'string' ? item : item.path || item.command).join('\n');
+export const storageSize = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 0 && n < 1e6 ? 'under 1 MB' : Math.round((n || 0) / 1e6) + ' MB';
 export function buildStorageHtml(project, builds, folderPath, { compact = false } = {}) {
   if (!builds) return '';
-  const size = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 0 && n < 1e6 ? 'under 1 MB' : Math.round((n || 0) / 1e6) + ' MB';
+  const size = storageSize;
   const rows = builds.copies.map(copy => `<li><span class="t">${esc(copy.name)}</span><span class="sub">${size(copy.bytes)}, ${esc(copy.why)}</span>${(copy.paths || []).map(({ path, terminal }) => `<span class="sub">${folderPath(path, { terminal })}</span>`).join('')}${copy.removable && copy.removable_bytes >= 10_000_000 ? `<button type="button" class="quiet" data-cleanup="${esc(project)}" data-item="${esc(copy.item)}" aria-label="Clean up ${esc(copy.name)}">${copy.item === 'release-cache' ? 'Remove build cache' : 'Clean up now'} (${size(copy.removable_bytes)})</button>` : ''}</li>`).join('');
   const cleanup = builds.total_removable >= 10_000_000;
   const button = cleanup ? `<button type="button" class="quiet" data-cleanup="${esc(project)}">Clean up all (frees ${size(builds.total_removable)})</button>` : '';

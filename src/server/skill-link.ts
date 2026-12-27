@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, readdir, lstat, readFile, rm } from 'node:fs/promises';
-import { join, dirname, posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ForemanError } from '../core/types.ts';
 import { frontMatter } from '../core/files.ts';

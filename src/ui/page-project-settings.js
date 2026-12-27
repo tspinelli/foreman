@@ -1,4 +1,4 @@
-import { view, store, patch, bind, trail, projectNav, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
+import { view, store, patch, trail, projectNav, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
 import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";

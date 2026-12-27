@@ -1,5 +1,5 @@
 import { checkInstructions, ownerTurn } from "./action-area.js";
-import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
 import { taskRequirements } from "./task-requirements.js";
 import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
@@ -485,7 +485,7 @@ export const task = {
       patch(root, `
         ${finish}
         ${finishOverview && !finished ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
-        ${taskTop(this, { esc, clock, md, projectName, stateWord, stateClass, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
+        ${taskTop(this, { esc, md, projectName, stateWord, stateClass, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
           latestRetry, reviewGate, activeRounds, missingShareEvents, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, afterStatus: (finished ? "" : result) + howTo + findings, finishedStatus, detailSections: consoleDetail + reviewRisk(t) + taskDecisions(this.decisions?.task === t.id ? this.decisions.entries : []) + pageCheck(t), tryArea: featureTry ? trySection : "",

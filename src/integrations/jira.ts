@@ -262,7 +262,7 @@ export class Jira {
   }
   /** Owner marks a ticket as already implemented: the same "complete" changes, without a task. */
   async markDone(projectId: string, key: string, build?: string) {
-    const { project, credentials } = await this.#owner(projectId);
+    const { project, credentials } = await this.#context(projectId);
     const jira = flowFor(project, key);
     if (!jira) throw new ForemanError('That ticket is not in this project.', 404);
     if (!jira.done_status && !jira.done_assignee) throw new ForemanError('Choose what Foreman changes on a finished ticket in Project settings first.', 409);
@@ -367,13 +367,6 @@ export class Jira {
       if (failed.length) throw Object.assign(new ForemanError(failed.join(' '), 502), { steps });
       return steps;
     });
-  }
-  async #owner(projectId: string) {
-    const credentials = (await readSecrets(this.store)).projects?.[projectId]?.jira;
-    if (!credentials) throw new ForemanError('Connect Jira in Project settings first.', 409);
-    const project = await this.store.getProject(projectId);
-    if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
-    return { project, credentials };
   }
   async syncDone(taskId: string, build?: string, owner = false): Promise<Task> {
     return (await this.#syncDone(taskId, build, owner)).task;

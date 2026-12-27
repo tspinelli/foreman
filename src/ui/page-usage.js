@@ -301,7 +301,7 @@ export const usage = {
       update(host, `<details class="adv" id="usage-suggestions" data-live>
         <summary>Suggestions (${suggestions.filter(s => s.apply || (s.action?.href && s.action?.label)).length})</summary>
         ${suggestionsHtml(suggestions, options)}</details>` + insightsHtml(this.insights, options));
-      wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
+      wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, _, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { days, models, biggest, totals, builds } = this.data;
       const testCell = (stats) => stats ? `${stats.running == null ? "—" : figure(stats.running) + " min"} running<br>${stats.waiting == null ? "—" : figure(stats.waiting) + " min"} waiting<br>${figure(stats.runs)} runs` : "—";
       const testTime = details("Test minutes per task", `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length

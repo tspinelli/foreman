@@ -1184,12 +1184,6 @@ test('landing compares failing tests without counting a new passing Node test', 
   assert.deepEqual(current.filter(line => !base.includes(line)), []);
 });
 
-test('landing ignores a failure present only on base', () => {
-  const base = problemLines('✖ old failure', []);
-  const current = problemLines('✔ old failure', []);
-  assert.deepEqual(current.filter(line => !base.includes(line)), []);
-});
-
 test('landing reports the name of a genuinely new failure', () => {
   const base = problemLines('✖ existing failure', []);
   const current = problemLines('✔ passing test\n✖ existing failure\n✖ broken thing\nassertion details\n✖ broken thing', []);

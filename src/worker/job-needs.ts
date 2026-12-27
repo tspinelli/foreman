@@ -56,11 +56,10 @@ function measuredNeeds(samples: Sample[], mac = { cores: availableParallelism(),
 
 const recentCosts = new WeakMap<Job['store'], Map<string, ReturnType<typeof measuredNeeds>>>();
 export function shadowJobNeeds(job: Job, label: string, options: Pick<SchedulerJob, 'exclusive' | 'front' | 'pressure'> = {}, parallelFiles = () => job.parallelFiles) {
-  let front = false;
   const needs = () => ({ ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...options });
   const observe = watchAdmission(job.store, label, job.project, job.kind, reason => report('wait', reason));
   function report(action: Parameters<typeof observe>[0], reason: string) {
-    front = observe(action, reason);
+    observe(action, reason);
   }
   return Object.assign(report, { id: observe.id, needs });
 }

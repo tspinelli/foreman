@@ -25,9 +25,6 @@ import { openBrowser, PageStillLoading } from './devtools.ts';
 import { comparePng, compareViews } from './page-diff.ts';
 import { compareLayout, layoutDetail, layoutFixPrompt, type LayoutView } from './page-layout.ts';
 
-export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false }, speed: { trial_since: '2026-11-28', blocks: false },
-  actions: { trial_since: '2026-11-28', blocks: false } };
-
 type PageCheck = NonNullable<Task['page_check']>;
 type Side = 'before' | 'after';
 type Captures = { screenshots: PageCheck['screenshots']; layout: Record<Side, LayoutView[]>; notes: string[] };

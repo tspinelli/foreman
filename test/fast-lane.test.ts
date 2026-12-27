@@ -11,9 +11,8 @@ import { fastLaneExit } from '../src/worker/config.ts';
 import { diffStats } from '../src/worker/git.ts';
 import { PROBLEM_KINDS, type PageProblem } from '../src/worker/page-problems.ts';
 import { savePageCheckVerdict } from '../src/server/page-check.ts';
-import { PAGE_CHECK_RULES, checkPages, checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
+import { checkPages, checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
 import { proposeLaneTightening, reworkReport } from '../src/server/rework.ts';
-import { parseLane } from '../src/worker/intake.ts';
 import { fixture } from './context-fixture.ts';
 
 for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untracked', 'full']) {
@@ -263,14 +262,16 @@ test('page check compares problems on both copies', async t => {
     { kind: 'request', text: '404 /api/x' },
     { kind: 'heading', text: 'No page heading (h1) after loading' },
   ];
-  const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+  const result = await checkPages(store, project, input, new AbortController().signal,
+    update => store.updateTask(task.id, update), async () => {}, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
     const location = side === 'before' ? '4398/app.js:1:2' : '4399/app.js:3:4';
     const problems: PageProblem[] = [{ kind: 'exception', text: 'Error at http://127.0.0.1:' + location }];
     if (side === 'after') problems.push(...extra);
     await visit({ speed: async () => undefined, tree: repo, tasks: async () => [], capture: async () => Buffer.from('image'), problems: () => problems });
   });
+  assert.equal(result.stop, undefined);
+  const check = result.task.page_check;
   assert.ok(check && !check.incomplete);
-  assert.equal(PAGE_CHECK_RULES.errors.blocks, false);
   assert.deepEqual(check.would_block, extra.map(p => '/: ' + p.text));
   assert.equal(check.notes.filter(note => note.startsWith('Already on the base copy: /: Error at')).length, 1);
   assert.deepEqual(check.problems?.map(p => p.side), ['before', 'after', 'after', 'after', 'after']);
@@ -340,7 +341,8 @@ test('page check presses mapped actions after capture and compares their problem
   const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
   const path = '/p/atlas/tickets', failed = '404 /api/projects/atlas/start-selection';
   const pressed: string[] = [];
-  const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+  const result = await checkPages(store, project, input, new AbortController().signal,
+    update => store.updateTask(task.id, update), async () => {}, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
     let captures = 0;
     const problems: PageProblem[] = [];
     await visit({ tree: side === 'before' ? root : repo, tasks: async () => [{ project: 'atlas', id: 'atlas-1' }], speed: async () => undefined,
@@ -354,11 +356,12 @@ test('page check presses mapped actions after capture and compares their problem
         return 'pressed';
       } });
   });
+  assert.equal(result.stop, undefined);
+  const check = result.task.page_check;
   assert.ok(check && !check.incomplete);
   assert.deepEqual(pressed, ['before', 'after']);
   assert.deepEqual(check.would_block, [path + ': After pressing Start these: ' + failed]);
   assert.ok(check.notes.includes(`Could not press Start these on ${path} on the base copy: fewer than 2 items to pick.`));
-  assert.equal(PAGE_CHECK_RULES.actions.blocks, false);
 });
 
 test('page speed compares only matching data on idle copies and never blocks', async t => {
@@ -369,7 +372,8 @@ test('page speed compares only matching data on idle copies and never blocks', a
   git('add', 'usage.html');
   const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
   async function measure(after: number, idle = 45, data = 'same') {
-    const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+    const result = await checkPages(store, project, input, new AbortController().signal,
+      update => store.updateTask(task.id, update), async () => {}, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
       let captures = 0;
       await visit({ tree: repo, problems: () => [], capture: async () => { captures++; return Buffer.from('image'); },
         speed: async () => {
@@ -383,12 +387,13 @@ test('page speed compares only matching data on idle copies and never blocks', a
         },
       });
     });
+    assert.equal(result.stop, undefined);
+    const check = result.task.page_check;
     assert.ok(check && !check.incomplete);
     assert.deepEqual(check.speed?.map(s => [s.side, s.frames, s.longest_ms, s.long_tasks, s.idle_frames]),
       [['before', 100, 40, 1, 45], ['after', after, 40, 1, idle]]);
     return [check.would_block, check.notes];
   }
-  assert.equal(PAGE_CHECK_RULES.speed.blocks, false);
   assert.deepEqual(await measure(49), [['/: Speed at rest fell from 100 to 49 frames in 3 seconds'], []]);
   assert.deepEqual(await measure(50), [[], []]);
   assert.deepEqual(await measure(10, 44, 'different'), [[], [
@@ -424,19 +429,21 @@ test('diff accounting includes both rename paths and untracked lines without sta
   assert.deepEqual(stats.files.map(f => [f.path, f.old_path, f.status, f.added]), [
     ['renamed.test.ts', 'base.txt', 'R', 0], ['another.spec.ts', undefined, 'A', 2],
   ]);
+  assert.deepEqual(stats.files.map(f => f.removed), [0, 0]);
+  assert.deepEqual(stats.files.map(f => f.binary), [false, false]);
   assert.match(git('status', '--porcelain'), /\?\? another.spec.ts/);
   const project = await store.getProject('trial');
   const modified = (path: string) => ({ ok: true, files: [{ path, status: 'M', added: 1, removed: 1, binary: false }] });
   assert.match(fastLaneExit(project, task, modified('npm-shrinkwrap.json'))!, /dependency/);
   assert.match(fastLaneExit({ ...project, build_gate: { enabled: true, command: 'true' } }, task, modified('Sources/View.swift'))!, /native build input/);
-  assert.match(fastLaneExit({ ...project, gates: { sensitive: ['base.txt'] } }, task, stats)!, /sensitive/);
+  assert.equal(fastLaneExit({ ...project, gates: { sensitive: ['base.txt'] } }, task, stats), 'A sensitive file changed: base.txt');
+  assert.equal(fastLaneExit({ ...project, gates: { sensitive: ['renamed.test.ts'] } }, task, stats), 'A sensitive file changed: renamed.test.ts');
   assert.equal(fastLaneExit({ ...project, fast_lane: { files: 2, lines: 2 } }, task, stats), undefined);
   assert.match(fastLaneExit({ ...project, fast_lane: { files: 1 } }, task, stats)!, /2 changed files/);
+  assert.equal(fastLaneExit({ ...project, fast_lane: { lines: 1 } }, task, stats), '2 changed lines exceed the limit of 1');
   assert.match(fastLaneExit(project, task, { ok: false, files: [] })!, /measure/);
   await writeFile(join(repo, 'another.spec.ts'), Buffer.from([0]));
   assert.match(fastLaneExit(project, task, await diffStats(task, '', AbortSignal.timeout(10000)))!, /binary/);
-  assert.deepEqual(parseLane('quick: backlog: change this'), { lane: 'fast', backlog: true, text: 'change this' });
-  assert.deepEqual(parseLane('later full: change this'), { lane: 'full', backlog: true, text: 'change this' });
 });
 
 test('rework separates queue time from coding and counts a subsequent full-lane retry once', () => {

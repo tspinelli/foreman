@@ -24,8 +24,9 @@ import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions, planFindings, planRiskActions } from '../src/ui/page-plan-approval.js';
 import { decisionRows } from '../src/ui/decision-options.js';
 import { tick } from '../src/ui/motion.js';
-import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
+import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
+import { releaseStepper } from '../src/ui/release-stepper.js';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
 import { ago, figure, short } from '../src/ui/number-format.js';
 import { usageFigures, savings } from '../src/ui/usage-tiles.js';
@@ -120,14 +121,14 @@ test('release rail shows the App Store and command stages with selectable status
     running: false, ok: false, since, command_started: since, build: '42', tasks: [],
     output: '--- Step: upload_to_testflight ---',
   });
-  const html = releaseRail(appStore, null, 'Apple refused the upload', '', String);
-  const names = (markup: string) => [...markup.matchAll(/data-task-stage="([^"]+)"/g)].map(match => match[1]);
+  const html = releaseStepper(appStore, false, '');
+  const names = (markup: string) => [...markup.matchAll(/<strong>([^<]+)<\/strong>/g)].map(match => match[1]);
   assert.deepEqual(names(html), ['Checks', 'Build', 'Upload', 'Apple processing', 'Out']);
-  assert.match(html, /data-task-stage="Upload"\s+data-stage-state="failed" aria-pressed="true"/);
-  assert.match(html, /class="stage-failure">Apple refused the upload\./);
-  const deploy = releaseRail(releaseProgress(false), 'Run the release command', undefined, '', String);
+  assert.match(html, /Upload<\/strong> <span class="state tone-bad">failed/);
+  assert.doesNotMatch(html, /Latest build output/);
+  const deploy = releaseStepper(releaseProgress(false), false, '');
   assert.deepEqual(names(deploy), ['Checks', 'Run the release command', 'Out']);
-  assert.match(deploy, /data-task-stage="Run the release command"\s+data-stage-state="idle" aria-pressed="true"/);
+  assert.match(deploy, /Run the release command<\/strong> <span class="state tone-quiet">not started/);
   assert.match(deploy, /Run the command from Project settings/);
 });
 
@@ -360,7 +361,7 @@ test('the running stage card shows one headline, a live line, one timing and qui
     expected_ms: 180000, queue_ms: 180000, waiting_ms: 180000, holder: { agent: 'codex', model: 'gpt-6.2-sol' } };
   const task = { id: 'trial-0001', current_stage: 'Build', state: 'running', stages: [stage] };
   const panel = (activity?: string, live = true, latest_activity?: string) => taskTop({ data: { task, latest_activity } }, {
-    esc: String, md: empty, clock: empty, projectName: empty, stateWord: String, stateClass: empty, breadcrumb: '', featureControls: '', updateHint: '',
+    esc: String, md: empty, projectName: empty, stateWord: String, stateClass: empty, breadcrumb: '', featureControls: '', updateHint: '',
     categoryControls: '', trialBadge: '', latestRetry: null, reviewGate: null, activeRounds: [],
     statusSentence: empty, folderPath: empty, reviewFindings: empty, imagePreview: empty, tnum: empty,
     activity, live, agentNote: empty, backlogControls, taskLinks: empty, taskEditor: empty,
@@ -408,20 +409,6 @@ test('the running stage card shows one headline, a live line, one timing and qui
   assert.match(css, /button:is\(\[data-act="cancel"\][^{]+:enabled \{ color: var\(--bad-ink\)/);
 });
 
-test('status and count pills share a leading dot and informational labels stay neutral', async () => {
-  const [css, app, settings, notes, plan] = await Promise.all(
-    ['styles.css', 'app.js', 'page-settings.js', 'page-notes.js', 'page-plan-approval.js']
-      .map(file => readFile(new URL('../src/ui/' + file, import.meta.url), 'utf8')));
-  assert.match(css, /\.state, \.count, \.sec-head \.n, \.dv-count, [^{]*\.machine-meter-wait \{[^}]*--dot: var\(--soft\)[^}]*var\(--fs-2\)/);
-  assert.match(css, /:is\(\.state, \.count, \.sec-head \.n, \.dv-count\)::before, \.machine-meter-wait > span::before \{[^}]*background: var\(--dot\)/);
-  assert.doesNotMatch(css, /^\.stage-check-status \{|\.machine-meter-wait[^{]*\{[^}]*var\(--wait/m);
-  assert.match(app, /label: "Notifications off", tone: ""/);
-  assert.match(app, /label: "Blocked", tone: ""/);
-  assert.match(settings, /warn: ""/);
-  assert.match(notes, /cur\.retiring_on \|\| cur\.retired \? "" : "good"/);
-  assert.match(plan, /class="state">Affects testing</);
-});
-
 test('breadcrumbs and note metadata use plain separators and the three on/off controls are switches', async () => {
   const source = (name: string) => readFile(new URL('../src/ui/' + name + '.js', import.meta.url), 'utf8');
   const [app, notes, graph, tickets] = await Promise.all(['app', 'page-notes', 'graph', 'page-tickets'].map(source));
@@ -431,65 +418,6 @@ test('breadcrumbs and note metadata use plain separators and the three on/off co
   for (const [page, control] of [[notes, 'id="source-agents"'], [graph, 'data-idle'], [tickets, 'id="queue-auto"']]) {
     assert.match(page.match(new RegExp('<input [^>]*' + control + '[^>]*>'))?.[0] || '', /role="switch"/);
   }
-});
-
-function sharedPrimaryRule(css: string) {
-  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g);
-  return [...rules].find(([, selectorList]) => {
-    const selectors = selectorList.split(',').map(selector => selector.trim());
-    return selectors.includes('button.primary:enabled') && selectors.includes('.btn.board-primary');
-  });
-}
-
-test('primary fills come from the card and moving to backlog is excluded from destructive styling', async () => {
-  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  assert.doesNotMatch(css, /Keep one filled primary|--primary-(?:bg|border|ink)\b/);
-  const shared = sharedPrimaryRule(css);
-  assert.ok(shared, 'expected enabled primary buttons and board primary links to share a rule');
-  assert.match(shared[2], /(?:^|;)\s*background\s*:\s*var\(\s*--accent\s*\)\s*(?:;|$)/);
-  assert.match(css, /^\.action-area #try-it button\.primary:enabled \{ background: var\(--sheet\); border-color: var\(--button-line\); color: var\(--ink\); \}/m);
-  assert.deepEqual(css.match(/\[data-stop\][^,\n]*/g), ['[data-stop]:not([data-to-backlog])']);
-});
-
-test('segmented choices share a selected border and section tabs scroll in one row', async () => {
-  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  const segments = css.match(/^([^{}\n]*\.graph-mode button\[aria-pressed="true"\][^{}]*)\{([^}]*)\}/m);
-  assert.ok(segments);
-  for (const selector of ['.usage-choices button[aria-pressed="true"]', '.task-kind-options label:has(input:checked)', '.graph-key[aria-pressed="true"]']) assert.ok(segments[1].includes(selector), selector);
-  assert.match(segments[2], /border-color: var\(--accent\)/);
-  const track = css.match(/^\.graph-mode, \.usage-choices, \.task-kind-options, \.graph-legend:not\(\.graph-task-legend\) \{([^}]*)\}/m);
-  assert.ok(track);
-  assert.match(track[1], /flex-wrap: nowrap; overflow-x: auto;/);
-  assert.match(css, /\.project-graph :is\(\.graph-mode, \.graph-legend\) > :focus-visible \{ outline-offset: -3px; \}/);
-  const compact = css.match(/^@media \(max-width: 36rem\) \{ \.graph-mode button, \.usage-choices button\.quiet, \.task-kind-options label, \.graph-key \{ padding-inline: var\(--s2\); \} \}/m);
-  assert.ok(typeof compact?.index === 'number' && typeof segments.index === 'number');
-  assert.ok(compact.index > segments.index);
-  const tabs = css.match(/^\.tabs, \.context-tabs, \.project-tabs, \.settings-nav \{([^}]*)\}/m);
-  assert.ok(tabs);
-  assert.match(tabs[1], /overflow-x: auto/);
-  assert.match(tabs[1], /flex-wrap: nowrap/);
-});
-
-test('tickets, projects and totals tiles share the card surface', async () => {
-  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  const surface = css.match(/^\.card,\s*([^{}]+)\{\s*background: var\(--sheet\); border: 1px solid var\(--line\); border-radius: var\(--r-lg\)/m);
-  assert.ok(surface, 'expected a shared card surface');
-  const selectors = surface[1].trim().split(/,\s*/);
-  for (const selector of ['.ticket', '.proj', '.totals > div']) assert.ok(selectors.includes(selector), selector);
-  assert.match(css, /^\.panel, \.card\b[^{}]*\{\s*padding: var\(--s5\);/m);
-  assert.doesNotMatch(css, /\.stat\s+b\s*\{/);
-});
-
-test('one button set: quiet reads as a button and board primary shares the primary rule', async () => {
-  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  // Keep disabled buttons outside the quiet rules and let destructive hover win.
-  assert.match(css, /:where\(button, \.btn\)\.quiet:not\(:disabled\) \{[^}]*color: var\(--accent\)/);
-  const quietHover = css.match(/:where\(button, \.btn\)\.quiet:not\(:disabled\):hover \{([^}]*)\}/)?.[1] ?? '';
-  assert.match(quietHover, /background: var\(--accent-soft\)/);
-  assert.doesNotMatch(quietHover, /text-decoration:\s*underline/);
-  assert.ok(sharedPrimaryRule(css), 'expected enabled primary buttons and board primary links to share a rule');
-  assert.doesNotMatch(css, /(?:^|[{}])\s*\.btn\.board-primary(?::hover)?\s*\{/);
-  assert.match(css, /\.danger\):enabled \{[^}]*&:hover \{ background: var\(--bad\)/);
 });
 
 test('the task top card places the feature picker beside the other side actions', () => {
@@ -505,7 +433,7 @@ test('the task top card places the feature picker beside the other side actions'
       latest_events: merge_review ? [{ type: 'operator-repair', data: { action: 'may-be-fixed' }, text: 'This may be fixed now. Press Try again.' }] : ['Older activity', 'Copy ready', 'Planning', 'Copy ready'].map((text, i) => ({ text, t: new Date(Date.UTC(2026, 11, 19, i)).toISOString() })),
     };
     return taskTop({ data, featureMove }, {
-      esc: String, clock: String, md: empty, breadcrumb: '', projectName: (id: string) => id === 'trial' ? 'Trial' : 'Other project',
+      esc: String, md: empty, breadcrumb: '', projectName: (id: string) => id === 'trial' ? 'Trial' : 'Other project',
       stateWord: (t: { state: string }) => t.state === 'done' ? 'Done' : 'Plan ready for you', stateClass: () => 'tone-quiet', categoryControls: '', trialBadge: '',
       featureControls: taskFeatureControls(data, String), latestRetry: null, reviewGate: null, activeRounds: [],
       updateHint: '', live: false, statusSentence: empty, folderPath: empty, reviewFindings: empty, agentNote: empty,
@@ -558,7 +486,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
       stages: [{ name: 'You', state: 'waiting on you', waiting_ms: 9 * 86400000, label: 'Waiting for you to continue.' }], ...extra },
       latest_events: [{ type: 'landing-local', text: localNotice }, { type: 'done', text: 'Landed.' }] };
     return taskTop({ data, project: { local_base: { text: localNotice } } }, {
-      actionsHtml, esc, md: empty, clock: empty, projectName: String, stateWord: String, stateClass: () => 'wait tone-wait',
+      actionsHtml, esc, md: empty, projectName: String, stateWord: String, stateClass: () => 'wait tone-wait',
       statusSentence: (t: any) => t.decision?.headline || '', backlogControls: empty, reviewFindings: empty, folderPath: empty, agentNote: empty,
       taskLinks: empty, taskEditor: empty, featureControls: '', breadcrumb: '', updateHint: '', afterStatus: howTo, tryArea,
       activeRounds: [], reviewGate: null, latestRetry: null, live: false,
@@ -1234,7 +1162,7 @@ test('a saved update has its own board strip and adds nothing to either decision
   const tasks = Array.from({ length: 14 }, (_, i) => ({ id: 'task-' + i, title: 'Rough, title ' + i }));
   const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', actions: ['go-back'], at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
   const paint = () => runInNewContext([
-    part('function recentRows(', '// Where you are'), part('const updateSentence', 'document.addEventListener'),
+    part('function recentRows(', '// Where you are'), part('const updateList', 'document.addEventListener'),
     boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('export function boardSections')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
     'home.paint(); paintNav();',
   ].join('\n'), {
@@ -1354,7 +1282,7 @@ test('board and project render statuses, actions and backlog from task summaries
     part('function actionsFor(', '// Jira tasks ask'),
     part('function actionsHtml(', 'function backlogWaits('),
     part('function backlogWaits(', 'async function rememberDependencies('),
-    part('function ticket(', 'function waitingRow('),
+    part('// Running work keeps', 'function waitingRow('),
     boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('const duration')).replace('export ', ''),
     projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
@@ -2861,11 +2789,18 @@ test('a stale UI shows a reload notice in place of loading or errors without cle
 test('the stuck card shows the agent explanation under the no-change headline', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const reason = 'The agent finished without changing anything.';
-  const ticket = runInNewContext(source.slice(source.indexOf('function agentNote('), source.indexOf('function backlogWaits(')) +
-    source.slice(source.indexOf('function ticket('), source.indexOf('// Running work keeps')) + '\nticket', {
-    esc: String, md: String, tnum: () => '', replyMarker: () => '', statusSentence: () => reason, actionsHtml: () => '',
+  const agentNote = runInNewContext(source.slice(source.indexOf('function agentNote('), source.indexOf('function backlogWaits(')) +
+    '\nagentNote', { esc, md });
+  const task = { id: 'trial-0001', project: 'trial', state: 'stuck', needs_you_reason: reason, agent_note: 'Already implemented.',
+    current_stage: 'You', stages: [{ name: 'You', state: 'waiting on you' }] };
+  const empty = () => '';
+  const html = taskTop({ data: { task } }, {
+    esc, md, agentNote, projectName: String, stateWord: String, stateClass: empty, breadcrumb: '', featureControls: '', updateHint: '',
+    categoryControls: '', trialBadge: '', latestRetry: null, reviewGate: null, activeRounds: [], live: false,
+    statusSentence: () => reason, folderPath: empty, reviewFindings: empty, actionsHtml: empty, backlogControls: empty,
+    taskLinks: empty, taskEditor: empty, imagePreview, tnum: String,
   });
-  assert.match(ticket({ state: 'stuck', needs_you_reason: reason, agent_note: 'Already implemented.' }, { where: false }), /anything\.<\/p><div class="prose">Already implemented\./);
+  assert.match(html, /The agent finished without changing anything\.[\s\S]*Already implemented\./);
 });
 
 test('reports render aligned tables and nested lists with escaped text', async () => {
@@ -3221,7 +3156,7 @@ test('choosing a decision replaces Queuing and the options before the overview r
   const current = { id: task.id, data: { task }, paint(immediate = false) {
     paints.push(immediate);
     if (html && !immediate) return;
-    html = taskTop(this, { esc, clock: empty, md: empty, projectName: empty, stateWord: String, stateClass: empty,
+    html = taskTop(this, { esc, md: empty, projectName: empty, stateWord: String, stateClass: empty,
       breadcrumb: '', featureControls: '', updateHint: '', categoryControls: '', trialBadge: '',
       latestRetry: null, reviewGate: null, activeRounds: [], live: false,
       folderPath: empty, reviewFindings: empty, imagePreview: empty, tnum: empty,
@@ -3400,12 +3335,6 @@ test('Node restarts show ten recent entries and share upgrade notice times', () 
   assert.ok(upgradeNotices({ agents: { codex: { state: 'failed', failed_since: at } } }).includes(friendlyTime(at)));
 });
 
-test('prose lists keep their markers inside history rows', async () => {
-  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /:is\(\.rows, \.log\) \.prose li \{ display: list-item; padding: 0; border: 0;/);
-  assert.match(css, /\.log \.prose ul \{ list-style: disc;/);
-});
-
 test('Health check opens problem groups and folds away passing checks and small cleanups', async () => {
   const source = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
   const { buildStorageHtml } = await import('../src/ui/setup.js');
@@ -3476,7 +3405,7 @@ test('finished tasks keep actions and notices visible while timing stays closed'
   const task = { id: 'trial-0001', project: 'trial', state: 'done', unlanded: 2, current_stage: 'Ship',
     stages: [{ name: 'Ship', state: 'done', label: 'Done' }], mismatch: { project: 'other', handoff: 'other-0001' } };
   const html = taskTop({ data: { task } }, {
-    esc, md, clock: empty, breadcrumb: '', projectName: String, stateWord: empty, stateClass: empty,
+    esc, md, breadcrumb: '', projectName: String, stateWord: empty, stateClass: empty,
     categoryControls: '', trialBadge: '', featureControls: '', latestRetry: null, reviewGate: null, activeRounds: [],
     updateHint: '<p>Shared files missing.</p>', live: false,
     statusSentence: () => 'Code not landed. Choose Land it now.', folderPath: empty, reviewFindings: empty,

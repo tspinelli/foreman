@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { atomicWrite, withLock } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { ForemanError, type Project, type Task } from '../core/types.ts';
-import { featuresFor, featureFinish, type Feature } from '../core/features.ts';
+import { featuresFor, featureFinish } from '../core/features.ts';
 import { object, safeBranch } from '../core/validation.ts';
 import { readyReason } from '../core/transitions.ts';
 import { featureHead, git, resolveBase, ensureWorktree, workdir, changedFiles } from '../worker/git.ts';

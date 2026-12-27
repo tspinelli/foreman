@@ -1,4 +1,4 @@
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { atomicWrite, frontMatter, textFile } from './files.ts';
 import type { Proposal } from './proposals.ts';
 import { detectAgentsUsed } from './skill-usage.ts';

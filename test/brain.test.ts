@@ -74,8 +74,8 @@ test('insights measures cache reuse without suggesting changes that have no acti
   assert.deepEqual(data.totals, { runs: 3, new_tokens: 33000, cached_share: 0.1 });
   assert.equal(data.project_map.pending, false);
   assert.deepEqual(data.by_step, [{ label: 'code', new_tokens: 33000, share: 1 }]);
-  assert.equal(data.tasks[0].title, 'Bird names');
-  assert.equal(data.tasks[0].fix_rounds, 1);
+  assert.equal(data.rework.fix_rounds, 1);
+  assert.equal(data.rework.first_pass_tokens, 22000);
   assert.equal(data.rework.new_tokens, 11000);
   assert.equal(data.rework.share, 1 / 3);
   assert.deepEqual(data.suggestions, []);
@@ -126,6 +126,7 @@ test('insights separates first pass, owner changes, retries and reviews and hand
   const empty = (await json('/api/insights')).data;
   assert.deepEqual(empty.totals, { runs: 0, new_tokens: 0, cached_share: 0 });
   assert.deepEqual(empty.suggestions, []);
+  for (const field of ['test_minutes', 'by_size', 'tasks']) assert.equal(field in empty, false);
   const task = await store.createTask('ibird-react', { title: 'Small fix', request: 'Fix.' });
   await store.updateTask(task.id, t => ({ ...t, size: 'small' }));
   const start = Date.now() - 100000;
@@ -142,8 +143,9 @@ test('insights separates first pass, owner changes, retries and reviews and hand
   const data = (await json('/api/insights?days=14')).data;
   assert.equal(data.totals.new_tokens, 500);
   assert.equal(data.rework.new_tokens, 300);
-  assert.equal(data.tasks[0].retries, 1);
-  assert.equal(data.tasks[0].reviews, 3);
+  assert.equal(data.stuck.retries, 1);
+  assert.equal(data.by_step_model.find((row: { step: string }) => row.step === 'review').runs, 3);
+  assert.deepEqual(data.by_step.map(({ label, new_tokens }: { label: string; new_tokens: number }) => [label, new_tokens]), [['review', 300], ['code', 200]]);
   assert.deepEqual(data.suggestions, []);
   assert.equal((await json('/api/insights', 'PUT', {})).status, 405);
 });

@@ -12,6 +12,7 @@ import { tryPort } from '../src/core/repositories.ts';
 import { recordProviderProbe } from '../src/worker/providers.ts';
 
 const entry = new URL('../src/server/index.ts', import.meta.url);
+const summary = new URL('../src/server/summary.ts', import.meta.url);
 const runner = new URL('../src/worker/runner.ts', import.meta.url);
 const worker = new URL('../src/worker/index.ts', import.meta.url);
 
@@ -25,7 +26,7 @@ async function fixture(t: test.TestContext) {
   });
   const store = await ForemanStore.open(data, { cache, watch: false });
   try {
-    // Keep the first server's startup provider checks from writing during the folder comparison.
+    // Keep startup provider checks from running the real CLIs.
     const settings = await store.readSettings();
     for (const agent of ['codex', 'claude'] as const) {
       await recordProviderProbe(store, settings, agent, { installed: true, signed_in: true, version: '1.0.0' });
@@ -71,7 +72,11 @@ async function snapshot(data: string) {
 
 test('a second Foreman on a different port refuses a data folder in use without changing it', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
-  const first = await f.start();
+  // Even healthy providers write alerts during the startup summary.
+  const first = await f.start(undefined, `
+    const { MorningSummary } = await import(${JSON.stringify(summary.href)});
+    MorningSummary.prototype.start = () => {};
+  `);
   assert.ok(await first.waitStartup(), first.stderr());
   const before = await snapshot(f.data);
   const second = await f.start('');

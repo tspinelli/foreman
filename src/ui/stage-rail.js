@@ -176,7 +176,7 @@ function runningHeader(task, stage, activity, live, controls, esc) {
     <p class="hint">${esc(who)}.${stage.queue_ms > 0 ? ` Queue time: ${estimateDuration(stage.queue_ms)}.` : ""}</p>`;
 }
 
-export function stopDetails(task, stop, esc) {
+export function stopDetails(task, stop) {
   const full = stop?.fullReason ? `<details class="adv"><summary>Read the full reason</summary><div class="stage-stop-detail prose">${md(stop.fullReason)}</div></details>` : "";
   const setup = stop?.setup ? `<p class="hint">The check needs something this Mac is not running. <a href="/p/${encodeURIComponent(task.project)}/settings?section=checks">Open Project settings, Checks</a> to fix the check command.</p>` : "";
   return full + setup;
@@ -255,7 +255,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           ${!(decisionTurn && activeStop) && (landing || showExplanation || activeStop || (present(stage) && reason)) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop && !compact ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}${tryWaitLink(explanation)}</p>` : ""}
           ${present(stage) && task.landing_wait_tasks?.length ? `<details class="adv" open><summary>Tasks still to land</summary><ul class="rows">${task.landing_wait_tasks.map(({ id, title }) =>
             `<li><a href="/t/${encodeURIComponent(id)}">${esc(title)}</a></li>`).join("")}</ul></details>` : ""}
-          ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
+          ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
           ${!checks.length || stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc, stage === running && !stage.waiting_reason && stage.timing_live !== false), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
           ${stage === running ? (showActions ? runningActions() : "") + "</div>" : ""}
@@ -266,24 +266,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   </section>`;
 }
 
-export function releaseRail(progress, selected, reason, side, esc) {
-  if (!progress) return "";
-  const stages = progress.stages.map(stage => ({
-    ...stage,
-    label: stage.step,
-    checks: [{
-      key: stage.name, name: stage.step, status: ({
-        done: "passed", failed: "failed", "in progress": "running", "not started": "next",
-      })[stage.state],
-    }],
-  }));
-  return stageRail({ stages, current_stage: progress.current_stage }, selected, {
-    esc, reason, side, subject: "Release", showHolder: false, showExplanation: false,
-    labelFor: (stage, status) => `${progress.estimated && stage.name === progress.current_stage ? "About here, " : ""}${status}, usually ${estimateDuration(stage.expected_ms)}`,
-  });
-}
-
-function taskBrief(request, events, id, { esc, clock }) {
+function taskBrief(request, events, id, { esc }) {
   const groups = new Map();
   for (const event of events.slice(-3).reverse()) {
     const text = event.type === "left-out" ? event.text.split("\n", 1)[0] : event.text;
@@ -343,7 +326,7 @@ export function runningActionRow(t, backlogControls, sideActions, featureControl
 }
 
 export function taskTop(page, {
-  esc, clock, md, breadcrumb, projectName, stateWord, stateClass, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
+  esc, md, breadcrumb, projectName, stateWord, stateClass, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
   updateHint, live, activity = page.data.latest_activity, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
   taskLinks, taskEditor, imagePreview, tnum, mergeReview = "", afterStatus = "", finishedStatus = "", detailSections = "", tryArea = "", missingShareEvents = [],
 }) {
@@ -418,7 +401,7 @@ export function taskTop(page, {
     ${data.chosen && t.state === "decision" ? "" : approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: acts, more, controls }) : turn ? actionArea({
       ...turnCopy(t, { stop, reason: stageReason, mergeTitle: reviewingMerge && mergeReadyHeadline, hasTarget, pictureStop }), turn: true,
       lead: (optionRows?.join("") || "") + decisionChecks,
-      body: tryArea + controls + stopDetails(t, stop, esc),
+      body: tryArea + controls + stopDetails(t, stop),
       actions: tryLink + mergeLink + acts, more,
     }) : skipped ? actionArea({ title: "Your local branch was not updated",
       why: skipped.text.replace(/ Pull when ready\.$/, " Pull it in your own folder when you are ready.") }) : ""}
@@ -426,7 +409,7 @@ export function taskTop(page, {
     ${turn ? "" : tryArea}
     ${mergeReview}
     <div class="card stack">${finishedStatus && progress ? `<details class="adv" id="finished-progress"><summary>Task progress and timing</summary>${progress}</details>` : ""}
-    ${taskBrief(request, latest, t.id, { esc, clock })}
+    ${taskBrief(request, latest, t.id, { esc })}
     ${detailSections}</div>
     ${details}`;
 }

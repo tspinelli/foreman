@@ -4,7 +4,7 @@ import { captureCodeSpec, planSpec, specInstructions, specResult, stageSpecs } f
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
-import { fixGate, checkLane, recordWeakening, verify, unrunNote } from './verify.ts';
+import { checkLane, recordWeakening, verify, unrunNote } from './verify.ts';
 import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
 import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
@@ -56,7 +56,7 @@ import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
-import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
+import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, testRunHandOver, type runAgent, processIdentity, processGroupAlive, EventParser, ReadOnlyToolsUnavailable, type Pause } from './runner.ts';
 import { hasWrittenPlan } from '../core/transitions.ts';
 import { directOwnerFix, fixAgainStop, ownerRevisionNeedsPlan, pendingOwnerRevision, planAttempts, rootCauseFindings } from './fix-again.ts';
@@ -81,7 +81,7 @@ import { agentError, attachReviewPictures, authorRun, fittedDiff, independenceTe
 import { checkPages, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, batchWait, carry, firstLine, gatesForChecking, Interrupted, landingCheckWait, landingKey, landingQueuedAt, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
-import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
+import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, TaskRangeError, unlandedFiles, diff, workdir, snapshot, changedFiles, streamGit } from './git.ts';
 import { planFindings, object } from '../core/validation.ts';
 import { safePath, withLock } from '../core/files.ts';
 import { dependencyIds, planSentBack, planWithRetry, specPlanningRetry, validatePlan } from './plan-answer.ts';
@@ -443,7 +443,7 @@ export class Worker {
             await this.#ask(task, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: task.state, after: task.after }, { remove_after: cancelled });
             continue;
           }
-          const done = dependencies.filter((dependency, i): dependency is Task => states[i] === 'done');
+          const done = dependencies.filter((_dependency, i): _dependency is Task => states[i] === 'done');
           const landed = done.length ? await landedDependencies(this.store, await this.store.getProject(task.project), task, done, () => this.#pass.request()) : [];
           if (landed.length) {
             await this.store.updateTask(task.id, current => {
@@ -1796,7 +1796,6 @@ export class Worker {
     const worker = this;
     return {
       ...this.#landingCheckHost(),
-      get releasing() { return worker.releasing; },
       get simulator() { return worker.#simulator; },
       get androidLaunch() { return worker.#androidLaunch; },
       gateOutcomes,
@@ -1812,7 +1811,6 @@ export class Worker {
       reviewHost: () => this.#reviewHost(),
     };
   }
-  async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> { return fixGate(this.#verifyHost(), ctx, project, cwd); }
   #saveRemainingChanges(ctx: Context, task: Task) { return saveRemainingChanges({ store: this.store, event: this.#event.bind(this) }, task, ctx.controller.signal); }
   #reviewHost() {
     return {

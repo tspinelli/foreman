@@ -203,7 +203,7 @@ export const release = {
       : `${m?.result ? `<div class="prose${m.ok ? "" : " inline-error"}" ${m.ok ? "" : 'role="alert"'}>${md(m.result)}</div>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
         <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || live || this.data.android_state?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
         <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up under <a href="/p/${esc(this.p)}/settings?section=release">Try it and release in Project settings</a>.</p>`}</div>`);
-    const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
+    const st = this.storage, size = (bytes) => bytes == null ? "size unknown" : setupModule.storageSize(bytes);
     const problems = this.preflight?.problems || [];
     const localAdvice = this.preflight?.local_build_advice;
     const preflight = problems.length || localAdvice ? `<section class="card form release-preflight"><h2>Before you cut ${problems.length ? `<span class="state">${problems.length} to check</span>` : ""}</h2>
@@ -217,7 +217,7 @@ export const release = {
           <div class="sub">Mentioned in ${names(files.slice(0, 3))}
             ${more > 0 ? `<details class="adv"><summary>and ${more} more</summary>${names(files.slice(3))}</details>` : ""}
           </div>
-          ${problem.share_blocked ? `<p class="sub">${problem.bytes == null ? "Foreman could not measure this folder. Check its size in your checkout." : `Data folder, not needed to build (${esc(size(problem.bytes))}).`}</p>` : ""}
+          ${problem.share_blocked ? `<p class="sub">${problem.bytes == null ? "Foreman could not measure this folder. Check its size in your checkout." : `Data folder, not needed to build (${esc(problem.bytes < 1048576 ? "1 MB" : setupModule.preparedSize(problem.bytes))}).`}</p>` : ""}
         </li>`;
       }).join("")}</ul>` : ""}
       ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";

@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ForemanStore } from '../src/core/store.ts';
 import { contextIndex, selectNotes } from '../src/core/context.ts';
 import { frontMatter } from '../src/core/files.ts';
-import { startMap, mapState, approveMap, refreshApprovedMap } from '../src/worker/project-map.ts';
+import { startMap, mapState, approveMap } from '../src/worker/project-map.ts';
 
 test('review gates map notes, body-only edits skip descriptions, and automatic retries wait for a new base', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-map-test-'));
@@ -63,7 +63,9 @@ test('review gates map notes, body-only edits skip descriptions, and automatic r
   const task = { title: 'Database birds schema', request: '', plan: '', owner_notes: '' };
   const index = async (p = project) => contextIndex(store, p, undefined, false, undefined, true, await selectNotes(store, p, 'task', task));
   assert.doesNotMatch(await index(), /map\/database\.md/);
-  await approveMap(store, project);
+  assert.equal((await approveMap(store, project)).status, 'approved');
+  const approved = await store.readNote(project.id, 'map/database.md');
+  assert.equal(frontMatter(approved.content).body, draft.drafts.database);
   assert.match(await index(), /map\/database\.md/);
   assert.doesNotMatch(await index(), /Fixture map description|map\/assets\.md/);
   assert.doesNotMatch(await index({ ...project, project_map: false } as typeof project), /map\/database\.md/);
@@ -79,6 +81,9 @@ test('review gates map notes, body-only edits skip descriptions, and automatic r
   git('add', 'ios/Podfile');
   git('commit', '-qm', 'Add Podfile');
   assert.equal((await scan()).status, 'approved');
+  const refreshedDatabase = await store.readNote(project.id, 'map/database.md');
+  assert.match(refreshedDatabase.content, /birds \(2 rows\)/);
+  assert.doesNotMatch(refreshedDatabase.content, /another-private-marker/);
   const usage = await store.readUsage({ project: project.id });
   assert.equal(usage.filter(u => u.task.endsWith(':native')).length, 0);
   assert.match((await store.readNote(project.id, 'map/native.md')).content, /Podfile found, no Podfile.lock committed yet/);
@@ -89,20 +94,16 @@ test('review gates map notes, body-only edits skip descriptions, and automatic r
   assert.match((await store.readNote(project.id, 'map/native.md')).content, /PostHog 3\.92\.7.*posthog-react-native.*~> 3\.92\.0/);
   assert.match((await store.readNote(project.id, 'map/layout.md')).content, /Fixture area description for ios\./);
   assert.ok((await store.listNotes(project.id)).filter(note => note.file.startsWith('map/')).every(note => note.content.length <= 6000));
-  const approved = await store.readNote(project.id, 'map/database.md');
   const database = await readFile(dbPath);
   await rm(dbPath);
   git('commit', '--allow-empty', '-qm', 'Advance base without shared database');
-  const commit = () => git('rev-parse', 'HEAD').toString().trim();
-  const refresh = () => refreshApprovedMap(store, project, { commit: commit(), reason: 'Base branch changed' });
-  await refresh();
+  await scan();
   assert.match((await mapState(store, project)).notes.database.error, /Could not find/);
-  assert.equal((await store.readNote(project.id, 'map/database.md')).content, approved.content);
+  assert.equal((await store.readNote(project.id, 'map/database.md')).content, refreshedDatabase.content);
   await writeFile(dbPath, database);
-  await refresh();
   assert.match((await mapState(store, project)).notes.database.error, /Could not find/);
   git('commit', '--allow-empty', '-qm', 'Advance base with shared database restored');
-  await refresh();
+  await scan();
   assert.equal((await mapState(store, project)).notes.database.error, undefined);
   await writeFile(join(repo, 'AGENTS.md'), 'Use the configured checks.\n');
   git('commit', '-qam', 'Change project rules');

@@ -22,7 +22,6 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
   const [all, settings, pauses] = await Promise.all([store.listTasks(), store.readSettings(), store.chatPauses()]);
   const tasks = all.filter(t => projects.some(p => p.id === t.project));
   const active = new Set(live?.active);
-  const scheduled = all.map(t => active.has(t.id) && t.state === 'queued' ? { ...t, state: 'running' as const } : t);
   const blocked = new Map<Agent, 'limit' | 'auth' | 'upgrade'>();
   function dependencyFor(t: Task) {
     const id = t.after?.find(id => all.find(other => other.id === id)?.state !== 'done');

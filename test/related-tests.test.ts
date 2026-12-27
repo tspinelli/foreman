@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture } from './context-fixture.ts';
-import { projectTestMinutes, testMinutes } from '../src/server/insights.ts';
+import { projectTestMinutes } from '../src/server/insights.ts';
 import { useLearnedRules } from '../src/worker/learned-rules.ts';
 import { baselineCommand, failedTestFiles, nodeCommand, parallelFiles, planTests, selectTests, testConcurrency, testDetails, testSlot } from '../src/worker/related-tests.ts';
 import { setMachineReader } from '../src/worker/machine.ts';
@@ -272,15 +272,16 @@ test('scenario: a nightly full run catches a test outside selection and names th
 
 test('Usage separates test gates and landings before and after the speed change', () => {
   const event = (minute: number, type: string, data = {}, text = 'Running related tests.') =>
-    ({ t: new Date(minute * 60000).toISOString(), type, text, data: { gate: 'tests', ...data } });
-  const before = { events: [event(0, 'gate-started'), event(6, 'check-failed'),
-    event(9, 'gate-started', { selected: true }, 'Running the full test suite at landing.'), event(12, 'check-passed')] };
-  const after = { events: [event(2, 'gate-started', { test_speedup: true }), event(3, 'check-passed'),
-    event(5, 'gate-skipped', { selected: true }), event(7, 'gate-started', { test_speedup: true, landing: true }), event(9, 'check-passed')] };
-  assert.deepEqual(testMinutes([before, after, { events: [event(8, 'gate-started')] }], 0, Infinity), {
-    before: { gate: { runs: 1, median: 6 }, landing: { runs: 1, median: 3 } },
-    after: { gate: { runs: 1, median: 1 }, landing: { runs: 1, median: 2 } },
-  });
+    ({ t: new Date(minute * 60000).toISOString(), type, text, data: { gate: 'tests', narrow_tests: true, ...data } });
+  const before = { task: { project: 'trial' }, events: [event(0, 'gate-started'), event(6, 'check-failed'),
+    event(9, 'gate-started', {}, 'Running the full test suite at landing.'), event(12, 'check-passed')] };
+  const after = { task: before.task, events: [event(2, 'gate-started', { test_speedup: true }), event(3, 'check-passed'),
+    event(5, 'gate-skipped'), event(7, 'gate-started', { test_speedup: true, landing: true, narrow_tests: false }), event(9, 'check-passed')] };
+  for (const task of [before, after]) {
+    const [usage] = projectTestMinutes([task], 0, Infinity);
+    assert.equal(usage.related?.runs, 1);
+    assert.equal(usage.full?.runs, 1);
+  }
 });
 
 test('Usage averages test runtime, wait and completed checks per task and test mode', () => {

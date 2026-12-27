@@ -103,12 +103,3 @@ export function environmentReport(message: string, failures: string[], baseline?
     return line + status;
   }).join('\n') + (baseline?.unusable ? '\nComparison with the original code was unavailable. ' + baseline.unusable : '');
 }
-
-export async function retryPortCheck<T extends { exit: number; output: string }>(
-  store: Tasks, task: string, result: T, again: (stopped: string[]) => Promise<T>,
-) {
-  const startup = result.exit && serverFailure(result.output);
-  if (!startup) return { result, retried: false };
-  const { stopped } = await checkEnvironment(store, startup, { retry: true, task });
-  return stopped.length ? { result: await again(stopped), retried: true } : { result, retried: false };
-}

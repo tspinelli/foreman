@@ -3,7 +3,6 @@ import { bugFix, compileSkip, passedCases, proofFailures, proofOutcome, proofRun
 import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import type { Agent, ForemanStore, Gate, Project, Task, ReviewRecord } from '../core/index.ts';
 import type { Context, CheckOrigin } from './index.ts';
 import { nativeFingerprint, nativeBuilds, nativeChange, buildGatePatterns } from './build-copy.ts';
@@ -16,9 +15,8 @@ import { formatFindings } from '../core/review-rounds.ts';
 import { independenceText } from './reviews.ts';
 import { firstLine, Interrupted } from './landing.ts';
 import { MachineStillBusy } from './machine.ts';
-import { releaseBlocksNewWork } from './task-shadow.ts';
 import { git } from './git.ts';
-import { TestsTimeout, releaseTaskSlotWait, startTestsRound } from './task-budget.ts';
+import { TestsTimeout, startTestsRound } from './task-budget.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { picturesOnly, sortFailures, updateCommands, uiFile } from './snapshots.ts';
 import { launchCommand, redact, runLaunchGate, type LaunchShell } from './launch-gate.ts';
@@ -27,7 +25,6 @@ import type { SimulatorRunner } from './launch-simulator.ts';
 type VerifyHost = {
   store: ForemanStore;
   simulator: SimulatorRunner;
-  releasing?: () => unknown;
   gateSave(ctx: Context, key: string, update: Partial<Gate>): Promise<Task>;
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
   runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
@@ -98,18 +95,9 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   else if (gate.key === 'build') {
     const runs = await host.store.readRuns(ctx.id);
     log = `${Math.max(0, ...runs.map(run => run.run))}/gate-build-${task.build_runs?.length ?? 0}.log`;
-    const waitForRelease = async () => {
-      const blocked = releaseBlocksNewWork(host.store, host.releasing); if (!await blocked()) return;
-      ctx.building ??= Date.now();
-      try {
-        await host.store.activity(ctx.id, 'Waiting for the release to finish', true, 'release');
-        while (await blocked()) await sleep(2000, undefined, { signal: ctx.controller.signal });
-      } finally { releaseTaskSlotWait(ctx); }
-    };
     const path = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log);
     let result;
     do {
-      await waitForRelease();
       result = await host.shell(ctx, command, cwd, path, 'task-check', undefined, true);
     } while (result.releaseInterrupted);
     await host.gateSave(ctx, gate.key, { ms: result.ms, built_at: result.exit ? undefined : result.at, commit: result.exit ? undefined : result.commit });

@@ -29,7 +29,7 @@ export function researchPage(page, {
   });
   const extra = (t.jira_key ? `<span>${esc(t.jira_key)}</span>` : "") + (t.deep_review ? `<span>${esc(deepReviewLabel(t))}</span>` : "");
   return `${taskHeading(t, trail([`/p/${t.project}`, projectName(t.project)]), { esc, projectName, featureName, stateWord, stateClass }, extra)}
-    ${turn ? progress + actionArea({ ...copy, turn, body: agentNote(t) + stopDetails(t, stop, esc) + areaNotes.join(""), actions, more: backlogControls(t) + sideActions }) + howTo : ""}
+    ${turn ? progress + actionArea({ ...copy, turn, body: agentNote(t) + stopDetails(t, stop) + areaNotes.join(""), actions, more: backlogControls(t) + sideActions }) + howTo : ""}
     ${report && (!turn || t.state !== "ready") ? `<section class="card stack"><h2>The short answer</h2>${answer}</section>` : ""}
     ${researchTeamCard(t)}${waitingTeamField(t)}
     ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}

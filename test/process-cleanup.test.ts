@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import test, { type TestContext } from 'node:test';
 import type { ForemanStore } from '../src/core/store.ts';
 import type { Task } from '../src/core/types.ts';
-import { checkEnvironment, retryPortCheck, serverFailure } from '../src/worker/busy-port.ts';
+import { checkEnvironment, serverFailure } from '../src/worker/busy-port.ts';
 import { commandCleanup, processFolder, processProbes, processRows, recoverCleanup } from '../src/worker/process-cleanup.ts';
 import { runProcess } from '../src/worker/runner.ts';
 
@@ -252,7 +252,7 @@ for (const { mode, detached, unreadableFolders } of sweepCases) {
 for (const proof of ['marker', 'hold file', 'saved identity'] as const) {
   const name = proof === 'hold file'
     ? 'an open hold file alone does not prove a leftover is Foreman\'s'
-    : 'a finished check retries exactly once for a leftover proved by ' + proof;
+    : 'a finished check frees a port held by a leftover proved by ' + proof;
   test(name, { timeout: 20000 }, async t => {
     const { copy, outside, records, task, store, onExit } = await fixture(t);
     const marker = randomUUID(), hold = join(records, marker + '.hold');
@@ -274,31 +274,31 @@ for (const proof of ['marker', 'hold file', 'saved identity'] as const) {
     if (pid !== parent.pid) onExit.push(async () => { if (await processFolder(pid) === copy) try { process.kill(pid, 'SIGKILL'); } catch {} });
     const [row] = await processRows([pid]);
     assert.ok(row);
+    assert.equal(await processFolder(pid), copy);
+    if (proof === 'hold file') assert.equal(parent.pid, pid);
     const processes = proof === 'saved identity' ? [{ pid, started: row.started }] : [];
     await writeFile(join(records, marker + '.json'), JSON.stringify({ marker, root: copy, processes }));
     const original = processProbes.marker;
     processProbes.marker = async checked => checked === pid && proof === 'marker' ? marker : undefined;
     t.after(() => { processProbes.marker = original; });
-    const failed = { exit: 1, output: `[help-demo] Port ${port} is in use` };
+    const startup = serverFailure(`[help-demo] Port ${port} is in use`);
+    assert.ok(startup);
+    const diagnosis = await checkEnvironment(store, startup);
+    assert.deepEqual(diagnosis.stopped, []);
+    assert.match(diagnosis.message, /Foreman could not verify that it started/);
+    const { message, stopped } = await checkEnvironment(store, startup, { task: task.id, retry: true });
     if (proof === 'hold file') {
       // Any process can open the hold file, so holding it never authorises a stop.
-      const retried = await retryPortCheck(store, task.id, failed, async () => assert.fail('The check should not run again.'));
-      assert.equal(retried.retried, false);
-      const { message } = await checkEnvironment(store, serverFailure(failed.output)!, { task: task.id, retry: true });
+      assert.deepEqual(stopped, []);
+      assert.match(message, /Stop it, then press Try again/);
       assert.match(message, new RegExp(`\\(process ${pid}\\).*Foreman could not verify that it started`));
       assert.ok((await processRows([pid])).some(row => row.pid === pid));
       return;
     }
-    let attempts = 1;
-    const retried = await retryPortCheck(store, task.id, failed, async stopped => {
-      attempts++;
-      assert.ok(stopped.some(line => line.includes(`(process ${pid})`)));
-      await portFree(port);
-      return { exit: 7, output: 'The second check failed for a different reason.' };
-    });
-    assert.equal(attempts, 2);
-    assert.equal(retried.retried, true);
-    assert.equal(retried.result.exit, 7);
+    assert.equal(stopped.length, 1);
+    assert.ok(stopped[0].includes(`(process ${pid})`));
+    assert.equal((await processRows([pid])).length, 0);
+    await portFree(port);
     if (pid !== parent.pid) assert.equal(parent.kill(0), true);
   });
 }

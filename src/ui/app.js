@@ -16,7 +16,7 @@ import { paintMachineMeter } from "./machine-meter.js";
 import { planRiskActions, planApprovalActions } from "./page-plan-approval.js";
 import { retryNote, stopActions, stopAdvice } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
-import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, tryWaitLink } from "./view-helpers.js";
+import { esc, folderPath, api, when, timeOptions, dayLabel, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, tryWaitLink } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule, researchModule, tryPage;
 
@@ -729,10 +729,6 @@ document.addEventListener("click", async e => {
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
 });
-const updateSentence = tasks => {
-  if (!tasks.length) return "The latest changes are now running.";
-  return tasks.length === 1 ? `Now running: ${tasks[0].title}.` : `${tasks.length} finished tasks are now running.`;
-};
 const updateList = (tasks, id) => recentRows(tasks, t => `<li><a href="/t/${esc(t.id)}" title="${esc(t.title)}">${esc(t.title)} ${tnum(t.id)}</a></li>`,
   "rows update-list", id, tasks.length <= 6 ? 6 : 5, `Show all ${tasks.length}`);
 const selfUpdateCard = (u) => {
@@ -1205,25 +1201,12 @@ document.addEventListener("toggle", async ({ target }) => {
 }, true);
 
 // ---------- shared pieces ----------
-function ticket(t, { move = false, where = true, review } = {}) {
-  const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
-  const rounds = review?.review_rounds?.[gate];
-  const findings = ["review", "security"].includes(gate) ? `<details class="adv" id="ticket-review-${esc(t.id)}" data-ticket-review="${esc(t.id)}"${review?.review_rounds ? "" : " data-loading"}><summary>Review findings</summary>${review?.error ? `<p class="inline-error" role="alert">${esc(review.error)} Close and reopen to retry.</p>` : review?.review_rounds ? rounds?.length ? reviewFindings(rounds, gate, t.id, true) : '<p class="empty">No findings were saved for this check. Open the task to see its status.</p>' : '<p class="hint" role="status">Loading review findings…</p>'}</details>` : "";
-  return `<article data-key="${esc(t.id)}" class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
-    ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : t.state === "stuck" ? '<span class="state bad stuck-segment">Stuck, needs you</span>' : ""}
-    <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
-    <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
-    <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${findings}${agentNote(t)}
-    ${actionsHtml(t, { showCancelOnly: false, stop: t.state === "stuck" || t.state === "decision" ? {} : null })}${move ? backlogAction(t) : ""}
-  </article>`;
-}
 // Running work keeps its place (oldest first) instead of jumping each time a task reports progress.
 const steady = (list) => [...list].sort((a, b) => String(a.created).localeCompare(String(b.created)));
 // Each project has its own muted colour, used wherever a task or page belongs to it.
 const PROJECT_COLORS = ["blue", "sage", "clay", "plum", "teal", "ochre", "rose", "moss"];
 const pcOf = (id) => store.overview?.projects?.find((p) => p.id === id)?.color || "blue";
 const pc = (id) => `--pc:var(--pc-${pcOf(id)});--pc-bg:var(--pc-${pcOf(id)}-bg)`;
-const pmark = (id, cls = "") => { const words = projectName(id).split(/[\s_-]+/).filter(Boolean); const text = (words.length > 1 ? words[0][0] + words[1][0] : words[0]?.slice(0, 2) || "?").toUpperCase(); return `<span class="pmark ${cls}" style="${pc(id)}" aria-hidden="true">${esc(text)}</span>`; };
 const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></span>`;
 const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
 function row(t, { move = false, where = true, sub } = {}) {
@@ -1989,6 +1972,6 @@ const started = start();
 export {
   boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, projectNav, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
   alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles,
-  loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
+  loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateList, overviewError, remember, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
   chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render,
 };
