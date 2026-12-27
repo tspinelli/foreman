@@ -125,17 +125,19 @@ export function checkList(checks, row, classes = "rows", taskChecks = true) {
     ? `<details class="adv"><summary>All ${checks.length} ${checks.length === 1 ? "check" : "checks"} passed</summary>${list}</details>` : list;
 }
 
-function checkRow(check, esc) {
+function checkRow(check, esc, live = false) {
+  const tick = live && check.status === "running" && Number.isFinite(check.duration_ms)
+    ? ` data-tick="${check.duration_ms}" data-tick-check data-tick-left="${esc(check.remaining_ms ?? "")}" data-tick-of="${esc(check.expected_ms ?? "")}"` : "";
   return `<li data-key="${esc(check.key)}">
     <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
     <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
-    <span class="hint">${esc(checkTime(check))}</span>
+    <span class="hint"${tick}>${esc(checkTime(check))}</span>
   </li>`;
 }
 
 const estimateDuration = ms => ms < 60000 ? "under a minute" : duration(ms);
 
-function checkTime(check) {
+export function checkTime(check) {
   const elapsed = check.duration_ms == null ? "" : duration(check.duration_ms);
   const estimate = check.remaining_ms != null ? `${check.remaining_ms < 60000 ? "under a minute" : "about " + duration(check.remaining_ms)} left`
     : check.expected_ms != null && ["next", "running"].includes(check.status) ? `usually ${estimateDuration(check.expected_ms)}` : "";
@@ -254,7 +256,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
           ${present(stage) && task.landing_wait_tasks?.length ? `<details class="adv" open><summary>Tasks still to land</summary><ul class="rows">${task.landing_wait_tasks.map(({ id, title }) =>
             `<li><a href="/t/${encodeURIComponent(id)}">${esc(title)}</a></li>`).join("")}</ul></details>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${decisionTurn ? "" : stopDetails(task, stop, esc)}<p class="hint">${esc(holderLine)}</p>` : ""}`}
-          ${!checks.length || stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
+          ${!checks.length || stage === running && !stage.checks?.length ? "" : checkList(checks, check => checkRow(check, esc, stage === running && !stage.waiting_reason && stage.timing_live !== false), "rows stage-checks", subject === "Task" && !!stage.checks?.length)}
           ${present(stage) ? controls : ""}
           ${stage === running ? (showActions ? runningActions() : "") + "</div>" : ""}
         </section>`;

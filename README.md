@@ -20,7 +20,7 @@ After a Foreman update, an idle tab reloads and returns to the same page, tab an
 
 During an install, Connected devices shows the latest output alongside the step and elapsed time. The build commit appears once Foreman knows which copy it is building.
 
-Board actions show progress while Foreman sends the request and update the affected view when it completes. If a request fails, the control becomes available again and the error appears beside it or in the action’s status area. Task activity, Try it and releases show ongoing work as it moves through the next steps. Project folder saves and queue moves keep their status through live updates. Clearing build or prepared files updates the disk-use figures in place.
+Board actions show progress while Foreman sends the request and update the affected view when it completes. If a request fails, the control becomes available again and the error appears beside it or in the action’s status area. Task activity, Try it and releases show ongoing work as it moves through the next steps. Elapsed times advance on the page without refreshing the overview when only worker counters change. Project folder saves and queue moves keep their status through live updates. Clearing build or prepared files updates the disk-use figures in place.
 
 ## Install and open the board
 

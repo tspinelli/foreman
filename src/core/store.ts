@@ -32,7 +32,7 @@ import { EventEmitter } from 'node:events';
 import { lstatSync, watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, lstat, realpath, rm } from 'node:fs/promises';
-import { stripVTControlCharacters } from 'node:util';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative, isAbsolute, dirname, basename, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -243,13 +243,23 @@ export class ForemanStore {
     if (extra.external && !extname(path)) {
       for (const key of this.#parsed.keys()) if (path === this.root || key.startsWith(path + '/')) this.#parsed.delete(key);
     }
+    // Only the same atomic replacement is a quiet echo. A later edit must reach pages.
+    if (extra.external && this.#watcher && this.#fileStats.has(path)) {
+      let info;
+      try { info = lstatSync(path, { throwIfNoEntry: false }); } catch { /* Report uncertain changes. */ }
+      if (info && this.#fileStats.get(path) === `${info.mtimeMs}:${info.size}:${info.ino}`) extra.countersOnly = true;
+      else this.#fileStats.delete(path);
+    }
     const rel = relative(this.root, path);
     const match = rel.match(/^projects\/([^/]+)\/tasks\/([a-z0-9]+-\d{4})(?:-[^/]+)?(?:\/|$)/);
     const project = rel.match(/^projects\/([^/]+)/)?.[1];
     this.changes.emit('change', { path, ...(project ? { project } : {}), ...(match ? { taskId: match[2] } : {}), ...extra } satisfies Change);
   }
   async #write(path: string, content: string | Uint8Array, extra: Partial<Change> = {}) {
-    await atomicWrite(path, content);
+    await atomicWrite(path, content, extra.countersOnly && (this.#watcher || this.#pollTimer) ? async temporary => {
+      const info = await stat(temporary);
+      this.#fileStats.set(path, `${info.mtimeMs}:${info.size}:${info.ino}`);
+    } : undefined);
     if (basename(path) === 'task.md') creatingTasks.delete(dirname(path));
     this.#notify(path, extra);
   }
@@ -653,7 +663,12 @@ export class ForemanStore {
     dropStaleSnooze(task);
     validateTask(task);
     const { request, plan, result, owner_notes, attachments, ...header } = task;
-    await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
+    const visible = (record: Task) => ({
+      ...record, updated: undefined, tests_spent_ms: undefined, tests_round: undefined,
+      worker: { ...record.worker, spent_ms: undefined, tokens: undefined },
+    });
+    const countersOnly = previous?.worker && task.worker && isDeepStrictEqual(visible(previous), visible(task));
+    await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })), countersOnly ? { countersOnly } : {});
   }
   async openFeature(project: string, branch: unknown): Promise<string> {
     await this.getProject(project);

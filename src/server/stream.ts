@@ -54,7 +54,7 @@ export class LiveStream {
     this.#showActivity(id, event.text, event.data.wait_kind);
   }
   #change = (change?: Change) => {
-    if (this.#closed || !change) return;
+    if (this.#closed || !change || change.countersOnly) return;
     if (change.chat) { this.#broadcast('chat', change.chat); return; }
     if (change.activity) { this.#showActivity(change.activity.id, change.activity.text, change.activity.wait_kind); return; }
     const { taskId: id, project, event, path } = change;

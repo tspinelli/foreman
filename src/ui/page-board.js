@@ -264,13 +264,17 @@ export function boardSections(o, { esc, pdot, projectName, activity, front }, no
     const label = stage?.waiting_reason || (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
     const left = stage?.remaining_ms;
     const ahead = stage?.queue_ahead;
-    const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
+    const showAhead = ahead > 0 && !/\bahead\b/i.test(label);
+    const status = showAhead ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
       : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
     const elapsed = stage?.state === "in progress" && Number.isFinite(stage.working_ms) && stage.timing_live !== false && !stage.waiting_reason
       ? `<span class="hint" data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "";
+    const base = stage?.is_testing ? label.replace(/, (?:less than a minute|\d+ min) left$/, "") : label;
+    const countdown = elapsed && !showAhead && left > 0 && (status !== label || base !== label)
+      ? ` data-tick="${esc(left)}" data-tick-board="${esc(base)}"` : "";
     const actions = tryWaitLink(label) + (o.scheduler_waiting?.includes(t.id) ? `<button type="button" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}" ${front?.frontBusy ? "disabled" : ""}>Move to front</button>` : "");
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}"><span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)} ${id(t)}</span></span>
-      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages) || stage?.name || "Starting")}${elapsed}</span><span class="board-activity">${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>${actions ? `<div class="row-actions">${actions}</div>` : ""}</li>`;
+      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages) || stage?.name || "Starting")}${elapsed}</span><span${countdown} class="board-activity">${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>${actions ? `<div class="row-actions">${actions}</div>` : ""}</li>`;
   }).join("");
   const notices = boardNotices(o.task_notices || [], now, o.model_recommendations);
   return `<h1>Board</h1>

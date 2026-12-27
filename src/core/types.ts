@@ -390,7 +390,7 @@ export interface ChatSession {
 export type WaitKind = 'queue' | 'machine' | 'release' | 'restart';
 export type ActivityLine = { text: string; wait_kind?: WaitKind };
 
-export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: ActivityLine & { id: string } }
+export interface Change { countersOnly?: boolean; chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: ActivityLine & { id: string } }
 export interface Overview {
   folders?: { name: string; projects: string[] }[];
   needs_you: Task[]; running: Task[]; recent: Task[];

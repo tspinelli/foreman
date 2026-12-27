@@ -1,4 +1,4 @@
-import { duration, stageRemaining } from "./stage-rail.js";
+import { checkTime, duration, stageRemaining } from "./stage-rail.js";
 
 // Navigation can overlap a slow load. Only the latest page can end its quiet window.
 let generation = 0, muted = true, installed = false;
@@ -63,7 +63,7 @@ function countUp(el, number, preference) {
 }
 
 const samples = new WeakMap();
-function tick(el, now) {
+export function tick(el, now) {
   const value = Number(el.dataset.tick);
   let sample = samples.get(el);
   if (!sample || sample.value !== value) samples.set(el, sample = { value, at: now });
@@ -71,6 +71,19 @@ function tick(el, now) {
   const text = el.lastChild;
   if (text?.nodeType !== 3) return;
   const expected = Number(el.dataset.tickOf);
+  if (el.dataset.tickBoard !== undefined) {
+    const left = value - (now - sample.at);
+    const label = el.dataset.tickBoard + (left <= 0 ? "" : left < 60000 ? ", less than a minute left" : `, about ${duration(left)} left`);
+    if (text.data !== label) text.data = label;
+    return;
+  }
+  if (el.dataset.tickCheck !== undefined) {
+    const left = Number(el.dataset.tickLeft) - (now - sample.at);
+    const label = checkTime({ status: "running", duration_ms: elapsed, expected_ms: expected || undefined,
+      remaining_ms: left > 0 ? left : undefined });
+    if (text.data !== label) text.data = label;
+    return;
+  }
   const remaining = el.previousElementSibling?.querySelector("[data-stage-remaining]");
   if (remaining) {
     const label = stageRemaining(expected, elapsed);

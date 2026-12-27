@@ -23,6 +23,7 @@ import { projectTabs } from '../src/ui/project-tabs.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions, planFindings, planRiskActions } from '../src/ui/page-plan-approval.js';
 import { decisionRows } from '../src/ui/decision-options.js';
+import { tick } from '../src/ui/motion.js';
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
@@ -1441,6 +1442,26 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 function readBoardSections(source: string) {
   return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { boardWaiting, boardNotices, compactStageRail, deepReviewLabel, tryWaitLink, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
 }
+
+test('running check and board times advance without another overview or progress event', async () => {
+  const stage = { name: 'Verify', current: true, state: 'in progress', label: 'Tests', working_ms: 0, remaining_ms: 180000,
+    checks: [{ key: 'tests', name: 'Tests', status: 'running', duration_ms: 0, remaining_ms: 180000 }] };
+  const task = { id: 'demo-1', project: 'Demo', title: 'Check', state: 'checking', current_stage: 'Verify', stages: [stage] };
+  const rail = stageRail(task, 'Verify', { esc: String, live: true });
+  const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  const html = board({ needs_you: [], running: [task] }, { esc: String, pdot: () => '', projectName: String, activity: () => '' });
+  assert.match(rail, /data-tick="0" data-tick-check data-tick-left="180000"/);
+  assert.match(html, /data-tick="180000" data-tick-board="Tests"/);
+  function afterMinute(dataset: Record<string, string>) {
+    const el = { dataset, lastChild: { nodeType: 3, data: '' } };
+    tick(el, 0);
+    tick(el, 60000);
+    return el.lastChild.data;
+  }
+  assert.equal(afterMinute({ tick: '0', tickCheck: '', tickLeft: '180000' }), '1 min so far, about 2 min left');
+  assert.equal(afterMinute({ tick: '0', tickCheck: '', tickOf: '180000' }), '1 min so far, usually 3 min');
+  assert.equal(afterMinute({ tick: '180000', tickBoard: 'Tests' }), 'Tests, about 2 min left');
+});
 
 test('board notice paragraphs escape HTML and link evidence to tasks', async () => {
   const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
