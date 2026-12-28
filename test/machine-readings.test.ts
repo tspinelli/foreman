@@ -94,26 +94,35 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   assert.deepEqual((await readMachineReading(store, true, probes)).allowed, { cores: 0, memoryBytes: active.memory.jobs });
   at += 5000;
   pressure = 'warn';
-  freePercent = 51;
+  freePercent = 26;
   memory = 34 * 1024 ** 3;
   const warning = await readMachineReading(store, true, probes);
   const budget = budgetFromReading(warning);
-  assert.deepEqual(scheduleJobs(budget, [], [{ id: 'check', cores: 3, memory: 4, rank: 2, queuedAt: at }], at),
-    [{ id: 'check', start: false, reason: 'The Mac is busy (warn memory pressure).' }]);
+  const checkJobNeeds = { id: 'check', cores: 3, memory: 3, rank: 2, queuedAt: at } as const;
+  assert.equal(scheduleJobs(budget, [], [checkJobNeeds], at)[0].start, false);
+  assert.deepEqual(scheduleJobs(budget, [], [{ ...checkJobNeeds, stalled: true }], at),
+    [{ id: 'check', start: true }]);
   assert.equal(warning.allowed.cores, away.allowed.cores);
-  assert.equal(warning.allowed.memoryBytes, warning.memory.jobs + Math.floor(memory * 0.16));
+  assert.equal(warning.allowed.memoryBytes, warning.memory.jobs + Math.floor(memory * 0.01));
+  at += 5000;
+  freePercent = 45;
+  const generousWarning = await readMachineReading(store, true, probes);
+  assert.equal(generousWarning.allowed.memoryBytes, generousWarning.memory.jobs + Math.floor(memory * 0.10));
 
   for (const expected of ['warn', 'critical'] as const) {
     at += 5000;
     pressure = expected;
-    freePercent = expected === 'warn' ? 24 : 51;
+    freePercent = expected === 'warn' ? 10 : 45;
     const busy = await readMachineReading(store, true, probes);
     assert.equal(busy.pressure, expected);
-    assert.equal(budgetFromReading(busy).hold, `The Mac is busy (${expected} memory pressure).`);
+    assert.deepEqual(scheduleJobs(budgetFromReading(busy), [], [checkJobNeeds], at), [{
+      id: 'check', start: false,
+      reason: `The Mac is busy (${expected} memory pressure, ${freePercent}% free). Closing apps or a simulator you are not using can free enough memory for this to start.`,
+    }]);
     assert.deepEqual(busy.allowed, { cores: 0, memoryBytes: busy.memory.jobs });
   }
   const rows = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(rows.map(row => row.pressure), ['normal', 'normal', 'normal', 'warn', 'warn', 'critical']);
+  assert.deepEqual(rows.map(row => row.pressure), ['normal', 'normal', 'normal', 'warn', 'warn', 'warn', 'critical']);
 
   at = active.at + 24 * 60 * 60 * 1000 + 60_000;
   hidIdle = 0;

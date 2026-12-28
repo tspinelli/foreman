@@ -204,8 +204,9 @@ test('a stalled job can exceed the budget with light work running but respects h
 });
 
 test('warn allows light work only within the budget left by running jobs', () => {
-  const hold = 'The Mac is busy (warn memory pressure).';
-  const criticalHold = 'The Mac is busy (critical memory pressure).';
+  const hint = 'Closing apps or a simulator you are not using can free enough memory for this to start.';
+  const hold = 'The Mac is busy (warn memory pressure). ' + hint;
+  const criticalHold = 'The Mac is busy (critical memory pressure). ' + hint;
   const warn = budgetFromReading({ pressure: 'warn', allowed: { cores: 0, memoryBytes: 0 } });
   const allowed = { cores: 3, memoryBytes: 4 * 1024 ** 3 };
   assert.deepEqual(warn, { cores: 2, memory: 2, hold });
@@ -220,16 +221,24 @@ test('warn allows light work only within the budget left by running jobs', () =>
   ];
   const warnWithFreeMemory = budgetFromReading({ pressure: 'warn', freePercent: 51,
     allowed: { ...allowed, cores: 0 } });
-  assert.deepEqual(warnWithFreeMemory, { cores: 0, memory: 4, hold });
+  assert.deepEqual(warnWithFreeMemory, { cores: 0, memory: 4 });
   assert.deepEqual(scheduleJobs(warnWithFreeMemory, [], waiting, 0, undefined, true), [
     { id: 'plan', start: false, reason: 'needs 0.3 cores, 0 free' },
-    { id: 'heavy test', start: false, reason: hold },
+    { id: 'heavy test', start: false, reason: 'needs 1 cores, 0 free' },
     { id: 'code', start: false, reason: 'needs 0.5 cores, 0 free' },
   ]);
   assert.deepEqual(scheduleJobs(warn, running, waiting, 0, undefined, true), [
     { id: 'plan', start: true },
     { id: 'heavy test', start: false, reason: hold },
     { id: 'code', start: false, reason: 'needs 1 GB of memory, 0.2 GB free' },
+  ]);
+});
+
+test('regression: a memory warning with 45% free starts checks that fit the measured allowance', () => {
+  const warn = budgetFromReading({ pressure: 'warn', freePercent: 45, allowed: { cores: 3, memoryBytes: 4 * 1024 ** 3 } });
+  const waiting = [job('first check', { rank: 2, memory: 2 }), job('second check', { rank: 2, memory: 2 })];
+  assert.deepEqual(scheduleJobs(warn, [], waiting, 0), [
+    { id: 'first check', start: true }, { id: 'second check', start: true },
   ]);
 });
 

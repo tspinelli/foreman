@@ -151,18 +151,25 @@ export function cpuBusy(r: Reading) {
 }
 export function reduceTestConcurrency(r: Reading) {
   const cpu = r.instantCpuPercent ?? r.cpuPercent ?? 0;
-  return cpu >= (r.recentHighLoad ? corroboratedCpuPercent : busyCpuPercent) || memoryPressureBusy(r);
+  return cpu >= (r.recentHighLoad ? corroboratedCpuPercent : busyCpuPercent) || r.pressure === 'critical' || r.pressure === 'warn';
 }
-export function memoryPressureBusy(r: Pick<Reading, 'pressure'>) {
-  return r.pressure === 'critical' || r.pressure === 'warn';
+export function memoryPressureBusy(r: Pick<Reading, 'pressure' | 'freePercent'>) {
+  return r.pressure === 'critical' || lowMemoryWarning(r);
 }
 export function lowMemoryWarning(r: Pick<Reading, 'pressure' | 'freePercent'>) {
   return r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < 25);
 }
+function memoryPressureDetails(r: Pick<Reading, 'pressure' | 'freePercent'>) {
+  return r.pressure + ' memory pressure' + (r.freePercent === undefined ? '' : `, ${r.freePercent}% free`);
+}
+const memoryWaitHint = 'Closing apps or a simulator you are not using can free enough memory for this to start';
+export function memoryWaitReason(r: Pick<Reading, 'pressure' | 'freePercent'>) {
+  return `The Mac is busy (${memoryPressureDetails(r)}). ${memoryWaitHint}.`;
+}
 export function machineBusyCause(r: Reading) {
   const causes = [];
   if (r.cpuPercent !== undefined && cpuBusy(r)) causes.push(`CPU ${Math.round(r.cpuPercent)}% in use`);
-  if (memoryPressureBusy(r)) causes.push(`${r.pressure} memory pressure`);
+  if (memoryPressureBusy(r)) causes.push(`${memoryPressureDetails(r)}. ${memoryWaitHint}`);
   return causes.length ? causes.join(', ') : undefined;
 }
 export function overloaded(r: Reading) { return cpuBusy(r) || memoryPressureBusy(r); }
@@ -183,7 +190,7 @@ export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachi
     if (!(criticalOnly ? reading.pressure === 'critical' : overloaded(reading))) return { cleared: true, reading };
     if (!notified) {
       notified = true;
-      await onWait?.(criticalOnly ? 'The Mac is busy (critical memory pressure)' : busyReason(reading));
+      await onWait?.(memoryPressureBusy(reading) ? memoryWaitReason(reading) : busyReason(reading));
     }
     const remaining = end - Date.now();
     if (remaining <= 0) return { cleared: false, reading };

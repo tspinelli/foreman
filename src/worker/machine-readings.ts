@@ -257,8 +257,9 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const idleTimes = [...hid.matchAll(/"HIDIdleTime"\s*=\s*(\d+)/g)];
     const ownerActive = !idleTimes.length || idleTimes.some(match => Number(match[1]) < 300e9);
     const reservePercent = pressure === 'warn' ? 35 : 25;
+    // A recoverable warning keeps a small allowance at the reserve boundary.
     const memoryHeadroom = pressure !== 'critical' && !lowMemoryWarning(machine) && availablePercent <= 100
-      ? Math.max(0, Math.floor(machine.memory * (availablePercent - reservePercent) / 100)) : 0;
+      ? Math.floor(machine.memory * Math.max(pressure === 'warn' ? 1 : 0, availablePercent - reservePercent) / 100) : 0;
     const settings = await store.readSettings?.().catch(() => undefined);
     const share = ownerActive ? settings?.cores_share_while_active ?? defaultCoresShareWhileActive : 0.9;
     const coresForJobs = Math.max(0, logicalCores * share - cores.other - cores.server);

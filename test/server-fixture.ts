@@ -17,7 +17,7 @@ export function addSampleProject(store: ForemanStore, repo: string) {
     setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], shared_rules: '' });
 }
 
-export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({}), { sample = true, inMemory = false } = {}) {
+export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({}), { sample = true, inMemory = false, cleanupRetries = 0 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir, { watch: false });
   if (sample) await addSampleProject(store, dir);
@@ -41,7 +41,7 @@ export async function fixture(t: test.TestContext, options: (store: ForemanStore
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error; agent = memoryAgent(server); }
   const port = (server.address() as { port: number } | null)?.port ?? 14317;
   const fetch = httpFetch(agent);
-  t.after(async () => { for (const cleanup of cleanups) await cleanup(); await services?.telegram?.stop(); services?.jira?.stop(); await services?.jira?.idle(); store.close(); agent?.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { for (const cleanup of cleanups) await cleanup(); await services?.telegram?.stop(); services?.jira?.stop(); await services?.jira?.idle(); store.close(); agent?.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true, maxRetries: cleanupRetries }); });
   const base = `http://127.0.0.1:${port}`;
   const json = async (path: string, method = 'GET', body?: unknown) => {
     const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });

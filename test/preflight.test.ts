@@ -76,7 +76,8 @@ test('preflight withholds sharing for a large folder and marks SSH releases as l
 });
 
 test('Cut checks the push destination and extra commands before reserving a release, and only overrides warnings', async t => {
-  const { dir, store, json, beforeClose } = await fixture(t);
+  // Release job-cost recording can still be writing when the release finishes.
+  const { dir, store, json, beforeClose } = await fixture(t, undefined, { cleanupRetries: 3 });
   const repo = join(dir, 'repo'), origin = join(dir, 'origin.git'), path = '/api/projects/ibird-react/release';
   beforeClose(async () => {
     assert.equal((await json(path + '/stop', 'POST', {})).status, 200);

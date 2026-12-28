@@ -17,16 +17,29 @@ import { machineJobs } from '../src/worker/machine-jobs.ts';
 import { repairBuild } from '../src/server/builds.ts';
 import { TryManager } from '../src/worker/try.ts';
 import type { Context } from '../src/worker/index.ts';
-import { MachineStillBusy, observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
+import { MachineStillBusy, observeCheck, overloaded, reduceTestConcurrency, retryBusyCheck, setMachineReader, waitForMachine, type Reading } from '../src/worker/machine.ts';
 
 const idleReading = () => idle;
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
-test('full swap alone does not count as a busy Mac; low free memory under pressure does', () => {
+test('full swap alone does not count as a busy Mac; low free memory under pressure does', async t => {
   const quiet = { ...idle, cores: 10, load: [7.6, 8, 24] };
   assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'normal', freePercent: 58 }), false);
-  assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'warn', freePercent: 58 }), true);
+  assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'warn', freePercent: 58 }), false);
   assert.equal(overloaded({ ...quiet, pressure: 'warn', freePercent: 12 }), true);
   assert.equal(overloaded({ ...quiet, pressure: 'critical', freePercent: 40 }), true);
+  assert.equal(reduceTestConcurrency({ ...quiet, pressure: 'warn', freePercent: 45 }), true);
+
+  t.after(() => setMachineReader());
+  const signal = new AbortController().signal;
+  for (const [pressure, freePercent, cleared] of [
+    ['warn', 45, true], ['warn', 10, false], ['warn', undefined, false], ['critical', 45, false],
+  ] as const) {
+    setMachineReader(() => ({ ...quiet, pressure, freePercent }));
+    const reasons: string[] = [];
+    assert.equal((await waitForMachine(signal, { maxWaitMs: 0, onWait: reason => reasons.push(reason) })).cleared, cleared);
+    if (cleared) assert.deepEqual(reasons, []);
+    else assert.match(reasons[0], /memory pressure.*Closing apps/);
+  }
 });
 
 test('busy decisions use the full minute across the sample interval that contains the cutoff', async () => {
@@ -300,7 +313,10 @@ test('Tests gate spends its budget only after the landing and machine waits', { 
   t.mock.method(store, 'activity', async (_id: string, reason: string) => {
     if (reason === "Waiting for landing's tests to finish") queueWait.resolve();
     if (reason.includes('load 100.0 on 4 cores')) loadWait.resolve();
-    if (reason.includes('critical memory pressure')) memoryWait.resolve();
+    if (reason.includes('critical memory pressure')) {
+      assert.match(reason, /45% free.*Closing apps or a simulator/);
+      memoryWait.resolve();
+    }
   });
   const result = shell({ store, task: async () => task, save: async () => task, event: async () => {}, closed: () => false },
     ctx, 'sleep 0.05', repo, join(root, 'tests.log'), 'task-check', undefined, false, undefined, false, true);
@@ -312,7 +328,7 @@ test('Tests gate spends its budget only after the landing and machine waits', { 
   reading = { ...idle, load: [100, 100, 100] };
   await landing();
   await loadWait.promise;
-  reading = { ...idle, pressure: 'critical' };
+  reading = { ...idle, pressure: 'critical', freePercent: 45 };
   await memoryWait.promise;
   skipped += 61_000;
   assert.equal(checkpointTestsTime(ctx), 0);
