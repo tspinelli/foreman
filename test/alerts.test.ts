@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { Alerts } from '../src/server/alerts.ts';
+import { cacheSizeSample } from '../src/server/cache-health.ts';
 import { fixture } from './context-fixture.ts';
 
 const day = 86_400_000;
-const firing = { firing: true, value: '26.0 GB', text: 'Foreman’s cache is using 26.0 GB.' };
+const firing = { firing: true, ...cacheSizeSample([{ name: 'builds', bytes: 26e9 }]) };
 const clear = { firing: false, value: 'Clear' };
 const row = async (alerts: Alerts, id: string) => (await alerts.view()).find(warning => warning.id === id)!;
 
@@ -29,7 +30,7 @@ test('a trial records what it would send, adds a board link, and removes the old
   const warning = await row(alerts, 'cache-size');
   assert.equal(warning.value, '26.0 GB');
   assert.equal(warning.trial?.count, 1);
-  assert.match(warning.trial?.text ?? '', /26\.0 GB.*Open Machine/);
+  assert.match(warning.trial?.text ?? '', /26\.0 GB.*builds.*cleans up prepared files automatically/);
   assert.deepEqual(await alerts.notices(), [{ kind: 'machine', text: '1 warning being tried out has fired: Cache size', href: '/machine' }]);
   await assert.rejects(readFile(legacy), { code: 'ENOENT' });
   await assert.rejects(readFile(legacyProviders), { code: 'ENOENT' });
@@ -43,13 +44,22 @@ test('marking a trial as seen allows one message during a continuing incident', 
   await alerts.report('cache-size', firing);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].project, 'demo');
-  assert.match(sent[0].text, /use Clean up now in the project’s storage settings if needed\.$/);
+  assert.match(sent[0].text, /Foreman cleans up prepared files automatically\.$/);
+  assert.deepEqual(await alerts.notices(), [{ kind: 'machine', text: sent[0].text, href: '/machine' }]);
   const reloaded = create();
   advance(day - 1);
   await reloaded.report('cache-size', { firing: false });
   await reloaded.report('cache-size', firing);
   assert.equal(sent.length, 1);
   assert.equal((await row(reloaded, 'cache-size')).trial?.reason, 'seen');
+});
+
+test('the cache-size warning counts only space outside prepared files', () => {
+  const prepared = { name: 'prepared', bytes: 30e9 };
+  assert.deepEqual(cacheSizeSample([prepared, { name: 'builds', bytes: 25e9 }]), { value: '25.0 GB', text: undefined });
+  assert.deepEqual(cacheSizeSample([prepared, { name: 'builds', bytes: 20e9 }, { name: 'logs', bytes: 6e9 }]), {
+    value: '26.0 GB', text: 'Foreman’s cache uses 26.0 GB excluding prepared files. The largest part is builds (20.0 GB).',
+  });
 });
 
 test('a clear report never sends', async t => {

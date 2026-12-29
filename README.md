@@ -36,6 +36,7 @@ npm start
 Open [http://127.0.0.1:4317](http://127.0.0.1:4317). Foreman listens on loopback. The default port is `4317`. Set `FOREMAN_PORT` to change it. If the port is already taken, this instance stands down before opening the data folder. If Foreman detects a running copy using the same data folder on another port, it reports that the folder is in use and exits before opening it.
 
 Foreman creates a separate Git repository for its records on first run. The default data folder is `./data` relative to where you start it. Set `FOREMAN_DATA` to use a different folder. Task records, project settings and notes live there. Connection credentials live in a private, Git-ignored file in that folder. The primary Mac board uses `~/Library/Caches/Foreman` for rebuildable files. Set `FOREMAN_CACHE` to select another cache folder. If the selected cache already holds files, Foreman uses it and leaves any old `data/cache` in place.
+Automatic cleanup keeps prepared files needed by active tasks or used by unfinished tasks in the last 14 days, plus the two most recent unused sets eligible for reuse. The cache-size warning counts only files outside the prepared sets and fires above 25 GB.
 
 If Foreman cannot read a `task.md` file, the board names its project and task folder. Foreman leaves the file alone and continues with other tasks. Tasks that depend on it wait while you repair the file or restore it from a backup. Finish also waits until Foreman can check every task in that project.
 

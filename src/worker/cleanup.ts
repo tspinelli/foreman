@@ -349,10 +349,16 @@ export async function preparedPruneReport(store: ForemanStore, project: string):
   return JSON.parse(await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return 'null'; throw error; })) ?? undefined;
 }
 
-async function activePrepared(store: ForemanStore, project: string) {
-  const keys = await store.listTaskSummaries(project, task => task.worktree && !finished(task) ? task.preparation?.key : undefined)
-    .catch(error => { if (error.code === 'NOT_FOUND') return []; throw error; });
-  return new Set(keys.filter(Boolean));
+async function preparedPlan(store: ForemanStore, project: string, root: string, hasUsers = true) {
+  const candidates = await Promise.all((await children(root)).map(async path => ({ path, age: (await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; }))?.mtimeMs ?? 0 })));
+  const used = new Set(candidates.filter(({ age }) => Date.now() - age <= 14 * day).map(({ path }) => basename(path)));
+  const readActive = async () => new Set((await store.listTaskSummaries(project, task => task.trying?.running || task.trying?.queued || task.worker?.process ||
+    ['planning', 'running', 'checking', 'landing'].includes(task.state) || !finished(task) && used.has(task.preparation?.key ?? '') ? task.preparation?.key : undefined)
+    .catch(error => { if (error.code === 'NOT_FOUND') return []; throw error; })).filter(key => key !== undefined));
+  const active = candidates.length && hasUsers ? await readActive() : new Set<string>();
+  candidates.sort((a, b) => b.age - a.age || a.path.localeCompare(b.path));
+  const recent = candidates.filter(({ path, age }) => !active.has(basename(path)) && !basename(path).endsWith('.tmp') && (project === 'ibird-react' || Date.now() - age <= 14 * day)).slice(0, preparedCopiesKept);
+  return { candidates, active, recent, readActive, canRemove: async (path: string) => !active.has(basename(path)) && !recent.some(copy => copy.path === path) && !await protectedOwner(store, path) };
 }
 
 export async function prunePrepared(store: ForemanStore, project: string): Promise<Removal[]> {
@@ -360,13 +366,9 @@ export async function prunePrepared(store: ForemanStore, project: string): Promi
     const root = await store.path('cache', 'prepared', project);
     // Preparation reads and publishes snapshots under this same lock.
     const removed = await withLock(root, async () => {
-      const candidates = await Promise.all((await children(root)).map(async path => ({ path, age: (await lstat(path)).mtimeMs })));
+      const { candidates, active, recent, readActive } = await preparedPlan(store, project, root);
       const previous = await preparedPruneReport(store, project);
       if (!candidates.length && !previous?.kept?.length) return [];
-      candidates.sort((a, b) => b.age - a.age || a.path.localeCompare(b.path));
-      const active = candidates.length ? await activePrepared(store, project) : new Set<string>();
-      const recent = candidates.filter(({ path, age }) => !active.has(basename(path)) && !basename(path).endsWith('.tmp') &&
-        (project === 'ibird-react' || Date.now() - age <= 14 * day)).slice(0, preparedCopiesKept);
       const kept: NonNullable<PreparedPrune['kept']> = [], removed: Removal[] = [];
       for (const candidate of candidates) {
         const { path } = candidate, name = basename(path);
@@ -374,8 +376,9 @@ export async function prunePrepared(store: ForemanStore, project: string): Promi
         else if (recent.includes(candidate)) kept.push({ name, why: 'One of the two most recent unused copies' });
         else if (await protectedOwner(store, path)) kept.push({ name, why: 'Overlaps an owner checkout' });
         else {
-          const entry = await erase(store.cacheRoot, path);
+          const entry = await erase(store.cacheRoot, path, async () => !(await readActive()).has(name));
           if (entry) { removed.push(entry); await record(store, project, entry, 'unused prepared cache'); }
+          else if (await exists(path)) kept.push({ name, why: 'Used by an unfinished task' });
         }
       }
       if (removed.length || JSON.stringify(kept) !== JSON.stringify(previous?.kept)) {
@@ -589,12 +592,11 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
   const fixedBuild = await store.path('cache', 'builds', id);
   if (await exists(fixedBuild)) items.push({ item: 'fixed-build', name: 'Project build folder', paths: [fixedBuild], why: 'Reused by Try builds' });
   const prepared = await store.path('cache', 'prepared', id);
-  const active = new Set(tasks.filter(task => task.worktree && !finished(task)).map(task => task.preparation?.key));
-  for (const path of await children(prepared)) {
-    const expired = async () => Date.now() - (await lstat(path)).mtimeMs > 14 * day && !await protectedOwner(store, path);
-    const unused = !active.has(basename(path)) && await expired();
-    items.push({ item: 'prepared/' + basename(path), name: 'Prepared cache · ' + basename(path), paths: [path], manual: true, why: unused ? 'Unused for 14 days' : 'Kept for faster preparation', clean: unused ? () => withLock(prepared, async () => {
-      const entry = !(await activePrepared(store, id)).has(basename(path)) && await expired() && await erase(store.cacheRoot, path); return entry ? [entry] : [];
+  const { candidates, canRemove } = await preparedPlan(store, id, prepared, tasks.some(task => task.preparation?.key));
+  for (const { path } of candidates) {
+    const unused = await canRemove(path);
+    items.push({ item: 'prepared/' + basename(path), name: 'Prepared cache ' + basename(path), paths: [path], manual: true, why: unused ? 'Ready for automatic cleanup' : 'Kept for faster preparation', clean: unused ? () => withLock(prepared, async () => {
+      const entry = await erase(store.cacheRoot, path, async () => (await preparedPlan(store, id, prepared)).canRemove(path)); return entry ? [entry] : [];
     }) : undefined });
   }
   for (const task of tasks.filter(finished)) {

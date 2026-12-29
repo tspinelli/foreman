@@ -252,7 +252,7 @@ function cachePanel(cache, pruning, topProcess) {
   return `<ul class="rows flat machine-rows"><li><strong class="t">Cache folder</strong><div><code>${esc(cache?.path ?? "unavailable")}</code>
     <p class="hint">${cache?.bytes == null ? "Cache size is still being measured or is unavailable." : `Cache size is ${size(cache.bytes)}.`}
     ${cache?.files == null ? "File count is still being measured or is unavailable." : `${cache.files.toLocaleString()} files.`}</p></div></li></ul>
-    ${cache?.byteLimit ? `<p class="hint">Foreman warns if Time Machine includes the cache, Spotlight can index it, disk usage exceeds ${size(cache.byteLimit)}, or cleanup fails.</p>` : ""}
+    ${cache?.byteLimit ? `<p class="hint">Foreman cleans up prepared files automatically. It warns if the rest of the cache exceeds ${size(cache.byteLimit)}, Time Machine backs it up, Spotlight can index it, or cleanup fails.</p>` : ""}
     ${cache?.warning ? `<p class="hint" role="status">${esc(cache.warning)}</p>` : ""}
     ${topProcess ? `<p>Top process while the Mac is busy is <strong>${esc(topProcess.name)}</strong>.</p>` : ""}
     <details class="adv"><summary>System process readings</summary>

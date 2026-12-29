@@ -1,4 +1,4 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { missing } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -16,6 +16,12 @@ export function cacheSizeWarningValue(bytes: number | undefined) {
   return (bytes / 1e3).toFixed(1) + ' KB';
 }
 
+export function cacheSizeSample(parts: { name: string; bytes: number }[]) {
+  const other = parts.filter(part => part.name !== 'prepared').sort((a, b) => b.bytes - a.bytes);
+  const bytes = other.reduce((sum, part) => sum + part.bytes, 0), value = cacheSizeWarningValue(bytes), largest = other[0];
+  return { value, text: bytes > byteLimit ? `Foreman’s cache uses ${value} excluding prepared files. The largest part is ${largest.name} (${cacheSizeWarningValue(largest.bytes)}).` : undefined };
+}
+
 export class CacheHealth {
   processes?: ProcessReading[];
   files?: number;
@@ -28,6 +34,7 @@ export class CacheHealth {
   #controller = new AbortController();
   #inventoryAt = -Infinity;
   #inventoryPending = false;
+  #size?: ReturnType<typeof cacheSizeSample>;
   #inventoryDirty = false;
   #pruned = () => { this.#inventoryDirty = true; };
 
@@ -75,6 +82,7 @@ export class CacheHealth {
       const path = await this.#store.path('cache');
       if (!await lstat(path, { throwIfNoEntry: false })) {
         this.files = this.bytes = 0;
+        this.#size = undefined;
         this.backup = this.indexing = undefined;
         return;
       }
@@ -92,7 +100,10 @@ export class CacheHealth {
         this.files = files;
       };
       await Promise.allSettled([
-        measuredBytes(path, true, signal).then(bytes => { this.bytes = bytes; }),
+        Promise.all((await readdir(path)).map(async name => ({ name, bytes: await measuredBytes(join(path, name), true, signal) }))).then(parts => {
+          this.bytes = parts.reduce((sum, part) => sum + part.bytes, 0);
+          this.#size = cacheSizeSample(parts);
+        }),
         count(),
       ]);
     } finally { this.#inventoryPending = false; }
@@ -117,8 +128,7 @@ export class CacheHealth {
       ['cache-backup', backupText ? 'Included in backups' : backup === 'excluded' ? 'Excluded from backups' : undefined, backupText],
       ['cache-indexing', indexing === undefined ? undefined : indexing ? 'Indexing allowed' : 'Indexing blocked',
         indexing ? `Spotlight can index Foreman’s cache at ${path}.` : undefined],
-      ['cache-size', size,
-        bytes !== undefined && bytes > byteLimit ? `Foreman’s cache is using ${size}. Its warning limit is ${byteLimit / 1e9} GB.` : undefined],
+      ['cache-size', this.#size?.value ?? size, this.#size?.text],
       ['cleanup-failed', cleanupError ?? 'No cleanup error recorded', cleanupError ? 'Foreman could not finish cleaning up.' : undefined],
     ] as const;
     this.warning = samples.flatMap(([id, , text]) => text ? [this.#alerts.message(id, text)] : []).join(' ') || undefined;

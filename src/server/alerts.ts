@@ -33,7 +33,7 @@ export class Alerts {
     this.#definitions = new Map<string, Definition>([
       ['cache-backup', { title: 'Time Machine backs up the cache', measure: 'Time Machine backup', action: timeMachineAdvice(store.cacheRoot), version: 1, trial: true }],
       ['cache-indexing', { title: 'Spotlight can index the cache', measure: 'Spotlight indexing', action: 'Restart Foreman to restore its .metadata_never_index file, or use FOREMAN_CACHE to select a writable cache folder.', version: 1, trial: true }],
-      ['cache-size', { title: 'Cache size', measure: `Limit ${cacheByteLimit / 1e9} GB`, action: 'Open Machine to see what cleanup kept and use Clean up now in the project’s storage settings if needed.', version: 1, trial: true }],
+      ['cache-size', { title: 'Cache size', measure: `Limit ${cacheByteLimit / 1e9} GB excluding prepared files`, action: 'Foreman cleans up prepared files automatically.', version: 2, trial: true }],
       ['learned-run-alone', { title: 'Learned rule: tests that run alone', measure: 'Last learned file', action: "Undo a file in the project's settings if it should not run alone.", version: 1, trial: true, rule: true }],
       ['cleanup-failed', { title: 'Cache cleanup failed', measure: 'Cleanup result', action: 'Open Settings, then Health check and Disk space, for the error and the project storage controls.', version: 1 }],
       ['scheduler-idle', { title: 'Jobs waiting while the scheduler is idle', measure: 'Limit 2 minutes with work waiting', action: 'Open Machine to see what the waiting jobs need.', version: 1 }],

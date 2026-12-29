@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { ForemanStore, withLock } from '../src/core/index.ts';
+import type { Task } from '../src/core/types.ts';
 import { Worker } from '../src/worker/index.ts';
 import { removeCopy, sweep, buildStorage, temporaryCopy, prunePrepared, preparedPruneReport } from '../src/worker/cleanup.ts';
 
@@ -157,17 +158,26 @@ test('sweep respects finished retention and removes expired prepared keys and lo
 
 test('prepared pruning waits for the lock and keeps active and recent copies in the external cache', async t => {
   const f = await fixture(t, true), root = await f.store.path('cache', 'prepared', f.project.id);
-  const task = await f.copy('ready');
-  await f.store.updateTask(task.id, current => ({ ...current, preparation: { log: 'preparation.log', key: 'active' } }));
-  const snapshots = ['held', 'active', 'alternate', 'current'];
+  for (const key of ['parked', 'active', 'tried', 'waiting', 'recently-used']) {
+    const task = await f.copy('ready');
+    await f.store.updateTask(task.id, current => ({
+      ...current, state: key === 'active' ? 'running' : current.state, preparation: { log: 'preparation.log', key },
+      ...(['tried', 'waiting'].includes(key) && { trying: { running: key === 'tried', queued: key === 'waiting',
+        since: new Date().toISOString(), output: '', target: 'web', mode: 'fast', reason: 'Trying the task copy' } }),
+    }));
+  }
+  const snapshots = ['parked', 'active', 'tried', 'waiting', 'held', 'recently-used', 'alternate', 'current'];
   const now = Date.now();
   for (const [index, name] of snapshots.entries()) {
     const copy = join(root, name);
     await mkdir(copy, { recursive: true });
     await writeFile(join(copy, 'fixture'), name);
-    const used = new Date(now - (snapshots.length - index) * 60_000);
+    const used = new Date(now - (index < 4 ? 15 * 86400000 : 0) - (snapshots.length - index) * 60_000);
     await utimes(copy, used, used);
   }
+  const storage = await buildStorage(f.store, f.project);
+  const removable = storage.copies.filter(item => item.item.startsWith('prepared/') && item.removable).map(item => item.item).sort();
+  assert.deepEqual(removable, ['prepared/held', 'prepared/parked']);
   let held = true;
   const readdir = fs.readdir;
   const spy = t.mock.method(fs, 'readdir', (path: string, options: { withFileTypes: true }) => {
@@ -182,16 +192,35 @@ test('prepared pruning waits for the lock and keeps active and recent copies in 
       assert.equal(await readFile(join(root, 'held', 'fixture'), 'utf8'), 'held');
       held = false;
     });
-    assert.deepEqual((await pruning).map(entry => entry.path), [join(root, 'held')]);
+    assert.deepEqual((await pruning).map(entry => entry.path), [join(root, 'held'), join(root, 'parked')]);
   } finally { spy.mock.restore(); syncBuiltinESMExports(); }
-  for (const name of snapshots.slice(1)) assert.equal(await present(join(root, name)), true);
+  for (const name of snapshots) assert.equal(await present(join(root, name)), !['held', 'parked'].includes(name), name);
   const report = await preparedPruneReport(f.store, f.project.id);
   assert.ok(report?.before !== undefined && report.after !== undefined && report.before >= report.after);
   assert.deepEqual(report?.kept, [
     { name: 'current', why: 'One of the two most recent unused copies' },
     { name: 'alternate', why: 'One of the two most recent unused copies' },
-    { name: 'active', why: 'Used by an unfinished task' },
+    ...['recently-used', 'waiting', 'tried', 'active'].map(name => ({ name, why: 'Used by an unfinished task' })),
   ]);
+});
+
+test('prepared pruning reports a parked set kept when its task starts during the final check', async t => {
+  const f = await fixture(t, true), task = await f.copy('ready');
+  const path = await f.store.path('cache', 'prepared', f.project.id, 'waking');
+  await mkdir(path, { recursive: true });
+  await writeFile(join(path, 'fixture'), 'keep');
+  const old = new Date(Date.now() - 15 * 86400000);
+  await utimes(path, old, old);
+  await f.store.updateTask(task.id, current => ({ ...current, preparation: { key: 'waking', log: 'preparation.log' } }));
+  const list = f.store.listTaskSummaries.bind(f.store);
+  let scans = 0;
+  t.mock.method(f.store, 'listTaskSummaries', async <T>(project: string | undefined, select: (task: Readonly<Task>) => T) => {
+    if (++scans === 2) await f.store.updateTask(task.id, current => ({ ...current, state: 'running' }));
+    return list(project, select);
+  });
+  assert.deepEqual(await prunePrepared(f.store, f.project.id), []);
+  assert.equal(await readFile(join(path, 'fixture'), 'utf8'), 'keep');
+  assert.deepEqual((await preparedPruneReport(f.store, f.project.id))?.kept, [{ name: 'waking', why: 'Used by an unfinished task' }]);
 });
 
 test('sweep cannot claim another data folder’s copies or orphan builds, even with a matching task name', async t => {
