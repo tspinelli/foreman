@@ -270,6 +270,7 @@ export interface Task {
   from_branch_copied?: { branch: string; head: string; commits: number };
   unlanded?: number; stopping?: true;
   questions?: string[];
+  question_reasons?: string[];
   options?: { title: string; request: string; size: Task['size']; task?: string }[];
   proposal_id?: string; proposal_ids?: string[]; proposal_applied?: boolean; proposal_head?: string;
   declined?: boolean;

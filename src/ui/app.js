@@ -13,7 +13,7 @@ import { boardWaiting, snoozed } from "./needs-row.js";
 import { boardOwnerNotices } from "./notice-row.js";
 import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
-import { planRiskActions, planApprovalActions } from "./page-plan-approval.js";
+import { planRiskActions, planApprovalActions, planQuestion } from "./page-plan-approval.js";
 import { retryNote, stopActions, stopAdvice } from "./stop-actions.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, tokens, deepReviewLabel, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, tryWaitLink } from "./view-helpers.js";
@@ -808,7 +808,7 @@ const buildBox = (t) => (!t.feature && t.jira_key && !store.overview?.projects?.
 
 function questionsHtml(t, includeCancel = true) {
   const { key, busy } = store.pending.get(t.id) || {}, answers = store.answers.get(t.id) || [];
-  return `<div class="note-box">${(t.questions || []).map((q, i) => `<div><label for="q-${esc(t.id)}-${i}">${esc(q)}</label>
+  return `<div class="note-box">${(t.questions || []).map((_, i) => `<div>${planQuestion(t, i, esc)}
       <textarea id="q-${esc(t.id)}-${i}" rows="2" data-keep="q-${esc(t.id)}-${i}" data-answer="${esc(t.id)}" data-index="${i}" ${busy ? "disabled" : ""}>${esc(answers[i] || "")}</textarea></div>`).join("")}</div>
     <div class="actions"><button class="primary" data-answer-send="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(key === "answer" ? busy : "Send answers")}</button>
       ${includeCancel ? `<button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(key === "cancel" ? busy : "Cancel and clean up")}</button>` : ""}

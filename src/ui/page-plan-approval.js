@@ -1,5 +1,11 @@
 import { actionArea, checkInstructions } from "./action-area.js";
 
+export function planQuestion(t, i, esc) {
+  const reason = t.question_reasons?.[i];
+  return `<label class="source-text" for="q-${esc(t.id)}-${i}">${esc(t.questions[i])}</label>
+    ${reason ? `<details class="adv"><summary>Why this is asked</summary><p class="hint source-text">${esc(reason)}</p></details>` : ""}`;
+}
+
 export function planApprovalActions(stale) {
   const change = { key: "change-plan", action: "change-plan", label: "Ask for changes", busy: "Sending…", note: "What should change in the plan?", send: "Ask for changes", quiet: true };
   const cancel = { key: "cancel", action: "cancel", label: "Cancel this task", busy: "Cancelling…", quiet: true };

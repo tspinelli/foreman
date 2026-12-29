@@ -465,7 +465,7 @@ async function executeAgent(options: {
   onSpawn?: (pid: number, resuming: boolean) => Promise<void>;
   onRunning?: () => () => void;
   gitDir?: string; codexResumable?: boolean; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
-  taskReadOnly?: boolean; alsoRead?: AlsoRead[]; probeReadOnly?: string[];
+  taskReadOnly?: boolean; alsoRead?: AlsoRead[]; probeReadOnly?: string[]; taskRecordDir?: string;
 }): Promise<{ parser: EventParser; exit: number }> {
   const noFiles = options.noTools || options.webOnly;
   if (noFiles && (!options.readonly || Boolean(options.web) !== Boolean(options.webOnly) || options.noTools && options.webOnly ||
@@ -499,7 +499,9 @@ async function executeAgent(options: {
   const withheld = options.withheld ?? [];
   const ownerFolder = alsoRead.length && withheld.length && options.project
     ? await realpath(join(options.project.repo, options.project.subdir)).catch(() => undefined) : undefined;
-  const ownFolders = ownerFolder ? new Set([await realpath(options.cwd), ownerFolder]) : [];
+  const ownFolders = new Set(ownerFolder ? [await realpath(options.cwd), ownerFolder] : []);
+  // With linked projects, file tools use absolute denials instead of matching withheld names everywhere.
+  if (ownerFolder && options.taskRecordDir) ownFolders.add(await realpath(options.taskRecordDir));
   // Keep the task project's global denials if its owner checkout cannot be resolved.
   const unscopedWithheld = ownerFolder ? [] : withheld;
   const scopedWithheld = alsoRead.length ? [

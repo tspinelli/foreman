@@ -517,6 +517,10 @@ async function writeDemo(destination: string) {
         output: 'Waiting for Pixel_9_Pro to finish booting.\nBuilding and installing the app on Pixel_9_Pro.', issues: { warnings: 2, errors: 0 } },
     }));
     await seedSuggestions(store, skill, now);
+    await store.createTask('field-guide', { title: 'Restore the last page when a guide opens', request: 'Return to the page I was reading.' },
+      task => ({ ...task, state: 'questions', needs_you: true, needs_you_reason: 'Foreman has questions before it can plan this.',
+        questions: ['1. Open a saved guide.\n2. Close it and open it again.\nWhich page do you see first?'],
+        question_reasons: ['The guide saved your place, but the launch log does not show which page appeared first.'] }));
     if (large) await seedAtlas(store);
     if (updateCount) {
       const tasks = [];

@@ -5,6 +5,20 @@ import { fileList, npmSpec, object, plannedAreas, podfileLockPaths } from '../co
 
 const invalidFiles = 'The planner returned invalid project-relative files.';
 
+export function planQuestions(items: unknown) {
+  const invalid = 'The agent did not return one to four questions.';
+  if (!Array.isArray(items) || !items.length || items.length > 4) throw new Error(invalid);
+  const reasons: string[] = [];
+  const questions = items.map(item => {
+    const { question, steps = [], reason = '' }: Record<string, unknown> = object(item) ? item : { question: item };
+    if (typeof question !== 'string' || !question.trim() || typeof reason !== 'string' ||
+        !Array.isArray(steps) || !steps.every(step => typeof step === 'string' && step.trim())) throw new Error(invalid);
+    reasons.push(reason.trim());
+    return [...steps.map((step, i) => `${i + 1}. ${step.trim()}`), question.trim()].join('\n');
+  });
+  return { questions, question_reasons: reasons.some(Boolean) ? reasons : undefined };
+}
+
 export function dependencyIds(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
 }

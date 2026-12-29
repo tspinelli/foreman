@@ -219,7 +219,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(['request-changes', 'change-plan', 'answer', 'replan', 'plan-wrong'].includes(action) ? { tests_spent_ms: undefined, tests_budget_minutes: undefined } : {}),
     ...(retryTests && action === 'more-budget' ? { tests_budget_minutes: (task.tests_budget_minutes ?? testsBudgetMinutes) + testsBudgetMinutes } : {}),
     budget: action === 'more-budget' && !retryTests ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
-    ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
+    ...(['answer', 'change-plan'].includes(action) ? { questions: undefined, question_reasons: undefined } : {}),
     ...(['retry', 'request-changes', 'cancel'].includes(action) ? { base_check_priority: undefined } : {}),
     ...(state === 'landing' ? { landing_queued_at: now } : {}),
     ...(action === 'accept' || carried || action === 'accept-anyway' ? {

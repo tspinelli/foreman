@@ -329,6 +329,7 @@ test('Also read gives both providers extra files and Git in report, plan and cod
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { runAgent } = await import('../src/worker/runner.ts');
+  const { researchFiles } = await import('../src/worker/research-files.ts');
   const { git } = await import('../src/core/repositories.ts');
   const dir = await mkdtemp(join(tmpdir(), 'also-read-runner-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -340,8 +341,13 @@ test('Also read gives both providers extra files and Git in report, plan and cod
     if (claude) console.log(JSON.stringify({type:'system',subtype:'init',tools:['mcp__foreman_git__git']}));
     console.log(JSON.stringify(claude ? {type:'result',result:text} : {type:'item.completed',item:{type:'agent_message',text}}));
   `);
-  const withheld = ['own-private.txt'], otherWithheld = ['other-private.txt'];
-  const project = { repo: join(dir, 'owner'), subdir: 'app', share_agents: { [withheld[0]]: false } } as Project;
+  const records = join(await realpath(dir), 'records');
+  await mkdir(records);
+  await writeFile(join(records, 'try.log'), 'withheld log');
+  await writeFile(join(records, 'chat.jsonl'), 'available chat');
+  const withheld = ['own-private.txt', 'try.log'], otherWithheld = ['other-private.txt'];
+  const project: Project = { id: 'trial', name: 'Trial', repo: join(dir, 'owner'), subdir: 'app', setup: '', checks: [], agent: 'codex', rules: '',
+    share_agents: { [withheld[0]]: false, 'try.log': false } };
   const ownerFolder = join(project.repo, project.subdir);
   await mkdir(ownerFolder, { recursive: true });
   await git(project.repo, 'init', '-q');
@@ -349,11 +355,12 @@ test('Also read gives both providers extra files and Git in report, plan and cod
   await git(cwd, 'init', '-q');
   await writeFile(join(cwd, project.subdir, withheld[0]), 'withheld fixture\n');
   await git(cwd, 'add', '-f', '--', join(project.subdir, withheld[0]));
-  const scopedPaths = [join(await realpath(cwd), withheld[0]), join(await realpath(ownerFolder), withheld[0]),
-    join(folder, otherWithheld[0])];
+  const scopedPaths = [await realpath(cwd), await realpath(ownerFolder), records].flatMap(root => withheld.map(name => join(root, name)));
+  scopedPaths.push(join(folder, otherWithheld[0]));
   const shellPaths = [...withheld, ...otherWithheld].flatMap(path => [`/**/${path}`, `/**/${path}/**`]);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['report', 'plan', 'code']) {
     const outcome = await runAgent({
+      taskRecordDir: records, readDirectories: mode === 'report' ? [] : [records],
       agent, model: '', project, readonly: mode !== 'code', research: mode === 'report', probes: mode === 'report', worktree: cwd, gitDir: join(cwd, '.git'),
       alsoRead: [{ id: 'other', name: 'Other', repo, folder, gitDir, branch: 'main', dirty: false, withheld: otherWithheld }], withheld,
       executable: { command: process.execPath, args: [cli] }, cwd, prompt: '', transcript: join(dir, 'transcript'),
@@ -403,6 +410,11 @@ test('Also read gives both providers extra files and Git in report, plan and cod
       const fileArgs = JSON.parse(config('mcp_servers.research_files.args')!);
       assert.ok(fileArgs.slice(3).includes(folder));
       assert.deepEqual(JSON.parse(fileArgs[1]), [...scopedPaths, gitDir].map(path => path.slice(1)));
+      if (mode !== 'report') {
+        const read = (name: string) => researchFiles(fileArgs.slice(3), 'read_file', { path: join(records, name) }, JSON.parse(fileArgs[1]));
+        assert.equal(await read('chat.jsonl'), 'available chat');
+        await assert.rejects(read('try.log'), /not available to research/);
+      }
       if (mode !== 'plan') {
         const filesystem = config('permissions.foreman.filesystem')!;
         assert.ok(filesystem.includes(`${JSON.stringify(join(cwd, '.git', 'objects'))}="deny"`));

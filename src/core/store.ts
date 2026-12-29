@@ -828,7 +828,7 @@ export class ForemanStore {
     if (stopRunning === false && ['planning', 'running'].includes(task.state)) throw new ForemanError('This task has started. Open its task page to stop it and move it to the backlog.', 409);
     return { ...task, state: ['queued', 'running'].includes(task.state) ? 'queued' : 'inbox',
       backlog: true, backlog_ordered: undefined, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
-      worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
+      worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, question_reasons: undefined, needs_you: false, needs_you_reason: '' };
   }
   async editTask(id: string, { stop_running, stop_waiting_on, ...input }: { stop_running?: boolean; stop_waiting_on?: string; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean; review_risk_min?: Task['review_risk_min'] }, stepRunning = () => false): Promise<Task> {
     const all = input.backlog === true ? await this.listTasks() : [];

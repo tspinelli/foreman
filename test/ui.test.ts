@@ -21,7 +21,8 @@ import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { projectTabs } from '../src/ui/project-tabs.js';
 import { searchResults } from '../src/ui/page-search.js';
-import { planApproval, planApprovalActions, planFindings, planRiskActions } from '../src/ui/page-plan-approval.js';
+import { planApproval, planApprovalActions, planFindings, planQuestion, planRiskActions } from '../src/ui/page-plan-approval.js';
+import { planQuestions } from '../src/worker/plan-answer.ts';
 import { decisionRows } from '../src/ui/decision-options.js';
 import { tick } from '../src/ui/motion.js';
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
@@ -477,7 +478,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
   const store = { pending: new Map(), drafts: new Map(), errors: new Map(), answers: new Map() };
   const actionsHtml = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) +
     source.slice(source.indexOf('function questionsHtml('), source.indexOf('function agentNote(')) + '; actionsHtml',
-    { stopAdvice, planRiskActions, store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
+    { stopAdvice, planRiskActions, planQuestion, store, esc, decisionRows, mergeReady, current: {}, retryNote, buildBox: () => ({}) });
   const notice = 'Your local Develop has uncommitted changes, so Foreman left it alone. Pull when ready.';
   const howTo = '<section><h2>How to test it yourself</h2></section>';
   const empty = () => '';
@@ -510,7 +511,9 @@ test("the owner's turn shows one action area under the stepper", async () => {
   const decision = render('decision', { decision: { headline: 'Keep this report?', choices: [{ label: 'Keep the report', effect: 'Save it.' }] },
     stages: [{ name: 'Verify', state: 'done', label: 'Checks complete', checks: [{ key: 'reports', name: 'Report check', status: 'passed' }] },
       { name: 'You', state: 'waiting on you', waiting_ms: 9 * 86400000 }] });
-  const questions = render('questions', { questions: ['Which title?'] });
+  const questions = render('questions', planQuestions(['Which title?', {
+    steps: ['Open the guide.', 'Tap Saved.'], question: 'Which page appears?', reason: 'The <launch> event has no page.',
+  }]));
   for (const html of [ready, stuck, decision, questions]) {
     assert.match(html, /<p class="stage-current hint">Waiting on you for 9 days\.<\/p>\s*<div class="card stage-detail" hidden>/);
   }
@@ -519,6 +522,8 @@ test("the owner's turn shows one action area under the stepper", async () => {
   assert.equal(decision.split('Keep this report?').length - 1, 1);
   assert.doesNotMatch(decision, /class="primary" data-act=/);
   assert.match(questions, /Questions for you[\s\S]*?<textarea[\s\S]*?Send answers[\s\S]*?<summary>More/);
+  assert.match(questions, /Which title\?<\/label>\s*<textarea/);
+  assert.match(questions, /1\. Open the guide\.\n2\. Tap Saved\.\nWhich page appears\?<\/label>\s*<details class="adv"><summary>Why this is asked<\/summary><p[^>]*>The &lt;launch&gt; event has no page\.<\/p><\/details>\s*<textarea/);
   assert.match(render('ready', { feature_work: { action: 'try' } }, '<section id="try-it"></section>'),
     /action-area" data-turn>[\s\S]*?Try the feature[\s\S]*?<summary>More<\/summary>[\s\S]*?Close feature Try it[\s\S]*?id="try-it"/);
   assert.match(actionsHtml({ state: 'ready', kind: 'research' }, { stagePart: 'main', areaNotes: [] }), /class="primary" data-act="finish"[^>]*>Close this research/);
@@ -1118,7 +1123,7 @@ test('page modules are imported by the shell and use exported helpers', async ()
     if (file === 'page-plan-approval.js') {
       const rail = await readFile(new URL('stage-rail.js', ui), 'utf8');
       assert.match(rail, /from "\.\/page-plan-approval\.js"/);
-      assert.match(shell, /import \{ planRiskActions, planApprovalActions \} from "\.\/page-plan-approval\.js"/);
+      assert.match(shell, /import \{ planRiskActions, planApprovalActions, planQuestion \} from "\.\/page-plan-approval\.js"/);
       continue;
     }
     if (file === 'page-models.js') {
