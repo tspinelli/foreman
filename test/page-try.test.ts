@@ -49,6 +49,25 @@ test('a full simulator run shows Running and counts elapsed time from opening', 
   assert.doesNotMatch(row, /Building|5:12/);
 });
 
+test('simulator starts show progress until confirmation, then Stop and completed steps', () => {
+  for (const mode of ['fast', 'full']) {
+    const trying = { target: 'iPhone', mode, running: true, since: new Date().toISOString(),
+      step: mode === 'fast' ? 'Starting the app' : 'Building' };
+    const render = (run: object) => tryHtml({ id: 'birds-2', state: 'ready', trying: run },
+      { try: [{ name: 'iPhone' }] }, { esc: String, webLinks, folderPath: String, pending: false });
+    const starting = render(trying);
+    assert.ok(starting.includes(trying.step));
+    assert.match(starting, /data-elapsed/);
+    if (mode === 'fast') assert.doesNotMatch(starting, /Building/);
+    const ready = render({ ...trying, confirmed_at: trying.since, step: 'The app is open and ready to test' });
+    assert.match(ready, /Confirmed[^]*The app is open and ready to test[^]*data-try-stop/);
+    assert.doesNotMatch(ready, /data-elapsed|<strong>(Waiting|Running)\./);
+    assert.ok(ready.includes(mode === 'fast' ? 'Build. <strong>Not needed.' : 'Build. <strong>Finished.'));
+    assert.match(ready, /Install and launch. <strong>Launched/);
+    assert.doesNotMatch(render({ ...trying, verification: 'failed', step: 'The app did not load' }), /data-elapsed/);
+  }
+});
+
 test('a device run shows its step, elapsed time, device states and bounded live log', () => {
   const task = { id: 'devices-1', state: 'ready', trying: { running: true, step: 'Installing on Phone', commit: '123456789',
     since: new Date().toISOString(), devices: [{ name: 'Phone', status: 'installing' }, { name: 'Tablet', status: 'waiting' }],

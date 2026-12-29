@@ -555,7 +555,12 @@ export class TryManager {
       // A custom fast command owns the simulator launch and serves Metro on the assigned port.
       let launched = Boolean(verification && !verification.command);
       let bundleOutput = '';
-      ctx.value.step = 'Building';
+      ctx.value.step = ctx.value.mode === 'fast' && !ctx.value.testCopy ? 'Starting the app' : 'Building';
+      const confirmApp = (at: string) => {
+        ctx.value.verification = 'confirmed';
+        ctx.value.confirmed_at = at;
+        ctx.value.step = 'The app is open and ready to test';
+      };
       const attemptedDevices = ctx.value.devices?.filter(d => d.status === 'waiting');
       const progress = ctx.value.devices && deviceProgress(ctx.value.devices, step => { ctx.value.step = step; });
       const counter = (ctx.value.devices || android) && buildIssueCounter(Boolean(android));
@@ -579,7 +584,7 @@ export class TryManager {
             if (!ctx.value.running || signal.aborted) return;
             markSimulatorServing(this.store, ctx.pid, ctx.id);
             ctx.value.running_since = opened;
-            ctx.value.step = 'Running';
+            confirmApp(opened);
             ctx.value.reason = 'The app is open in the simulator.';
             await this.#save(ctx);
           })().catch(error => { this.store.changes.emit('warning', String(error)); });
@@ -597,13 +602,13 @@ export class TryManager {
         if (verification && ctx.value.verification !== 'native-missing' && missingNativeModule(ctx.buffer.slice(-128) + chunk)) {
           ctx.value.verification = 'native-missing';
           delete ctx.value.confirmed_at;
+          ctx.value.step = 'The app did not load';
         }
         if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed' && ctx.value.verification !== 'native-missing') {
           bundleOutput = (bundleOutput + chunk).slice(-8192);
           if ((!verification.command || ctx.value.verification === 'failed') &&
             bundleOutput.split(/[\r\n]/).slice(0, -1).some(line => bundleServed(line, true))) {
-            ctx.value.verification = 'confirmed';
-            ctx.value.confirmed_at = new Date().toISOString();
+            confirmApp(new Date().toISOString());
           }
         }
         writer.write(chunk);
@@ -692,8 +697,11 @@ export class TryManager {
         releaseStart?.();
         const saveConfirmation = async (confirmed?: string) => {
           if (signal.aborted || !ctx.value.running || ctx.value.verification !== 'waiting') return;
-          ctx.value.verification = confirmed ? 'confirmed' : 'failed';
-          ctx.value.confirmed_at = confirmed;
+          if (confirmed) confirmApp(confirmed);
+          else {
+            ctx.value.verification = 'failed';
+            ctx.value.step = 'The app did not load';
+          }
           await this.#save(ctx);
         };
         if (verification?.command) void confirmTaskBundle(verification, signal, () => {

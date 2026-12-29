@@ -80,7 +80,9 @@ function elapsed(since) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function elapsedSpan(since, esc) {
+function elapsedSpan(run, esc) {
+  if (run.confirmed_at || run.verification === "failed" || run.verification === "native-missing") return "";
+  const since = run.running_since || run.since;
   if (!since) return "";
   if (!elapsedTimer && typeof document !== "undefined") {
     elapsedTimer = setInterval(() => {
@@ -123,8 +125,8 @@ function trySteps(target, run) {
     ["Confirm the app loaded it", fast ? "Wait for the bundle request" : "Check it yourself"],
   ];
   return [
-    ["Build", run.mode === "fast" ? "Not needed" : run.queued ? "Waiting" : run.running ? "Running" : run.exit === 0 ? "Finished" : run.exit ? "Failed" : "Stopped"],
-    ["Install and launch", run.launch_requested_at ? "Launch requested" : run.running ? "Waiting" : "See build output"],
+    ["Build", run.mode === "fast" ? "Not needed" : run.confirmed_at ? "Finished" : run.queued ? "Waiting" : run.running ? "Running" : run.exit === 0 ? "Finished" : run.exit ? "Failed" : "Stopped"],
+    ["Install and launch", run.confirmed_at ? "Launched" : run.launch_requested_at ? "Launch requested" : run.running ? "Waiting" : "See build output"],
     ["Load this task’s code", run.confirmed_at ? "Loaded" : ["failed", "native-missing"].includes(run.verification) ? "Failed" : run.verification === "waiting" ? "Waiting" : "Check it yourself"],
     ["Confirm the app loaded it", run.confirmed_at ? "Confirmed" : ["failed", "native-missing"].includes(run.verification) ? "Failed" : run.verification === "waiting" ? "Waiting for the bundle request" : "Check it yourself"],
   ];
@@ -170,7 +172,7 @@ function targetRow(target, info, run, project, local, disabled, esc, startStyle,
   let detail = info?.status === "ready" ? "Usually a few seconds." : speed?.last ? "Last full build took " + duration(speed.last.ms) + "." : "";
   if (speed?.next && speed.next.why !== "nothing built yet") detail += " Next full build: " + esc(speed.next.why) + ".";
   if (active?.running) detail = local.busy ? "" : address && !active.queued ? "Running at " + esc(address)
-    : [esc(active.step || active.reason || ""), elapsedSpan(active.running_since || active.since, esc)].filter(Boolean).join(" ");
+    : [esc(active.step || active.reason || ""), elapsedSpan(active, esc)].filter(Boolean).join(" ");
   else if (active && !local.busy) detail = esc(active.step || active.reason || (active.exit === 0 ? "Done" : "")) || detail;
   if (rowBusy) detail = esc(rowBusy);
   const reason = local.statusError || info?.reason;
@@ -213,7 +215,7 @@ function androidRow(info, run, id, local, disabled, esc, startStyle) {
     ${deviceRows ? `<details class="adv" data-live open><summary>Connected phones and tablets</summary><div class="prose">${deviceRows}</div></details>` : ""}
     ${phones.length && info.phoneReason ? `<p class="hint">${esc(info.phoneReason)}</p>` : !phones.length && !active ? '<p class="hint">To add a phone, turn on Developer options and USB or wireless debugging, connect it, then press Check again.</p>' : ""}
     ${results.map(phone => `<p class="hint prose">${esc(phone.name)} (${esc(phone.serial)}): ${esc(phone.progress)}</p>`).join("")}</div>
-    <div class="hint"${local.busy && !rowBusy ? "" : ' role="status"'}>${rowBusy ? esc(rowBusy) : local.busy ? "" : active ? `<strong>${esc(run.step || run.reason)}</strong> ${elapsedSpan(run.since, esc)}`
+    <div class="hint"${local.busy && !rowBusy ? "" : ' role="status"'}>${rowBusy ? esc(rowBusy) : local.busy ? "" : active ? `<strong>${esc(run.step || run.reason)}</strong> ${elapsedSpan(run, esc)}`
       : esc(reason || (android && run.step ? run.step : "Pick phones, an emulator, or both to build and open the app."))}</div>
     <div class="row-actions">${active ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>`
       : `<button class="${blocked ? "quiet" : startStyle()}" data-try-android ${blocked ? "disabled" : ""}>Build and try</button>
@@ -269,7 +271,7 @@ function connectedDevices(local, run, project, projectId, esc, disabled, launchC
     ${picker}
     ${missing?.length ? `<ul class="rows flat">${missing.map(d => `<li><strong>${esc(d.name)}</strong> ${installStatus(d)}</li>`).join("")}</ul>` : ""}
     ${run?.devices && (!local.busy || local.install) && (!run.running || run.step) ? `<p class="hint" role="status"><strong>${esc(run.step || (run.exit === 0 ? "Done" : run.reason))}</strong>
-      ${run.running ? elapsedSpan(run.since, esc) : ""}
+      ${run.running ? elapsedSpan(run, esc) : ""}
       ${run.running && estimate ? `This usually takes about ${duration(estimate.ms)}.` : ""}
       ${run.commit ? `Building commit <code>${esc(run.commit.slice(0, 8))}</code>.` : ""}
       ${run.running ? `You can install${again} when it finishes.` : ""}</p>` : ""}

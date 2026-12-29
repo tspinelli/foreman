@@ -669,6 +669,33 @@ test('simulator readiness checks the installed build against the task base nativ
   assert.match((await readiness()).reason, /This task changed native files \(app\.json\)/);
 });
 
+test('a fast simulator start saves Starting the app and never Building', async t => {
+  const f = await repoFixture(t, false), { store, beforeClose } = await fixture(t, undefined, { inMemory: true });
+  const lookup: typeof simulatorTarget = async () => ({
+    installed: 'development', identity: 'trial', builtAt: Date.now(), bundle: 'test.app', scheme: 'trial',
+    device: { name: 'iPhone', udid: 'trial', dataPath: f.root, state: 'Booted' },
+  });
+  const manager = new TryManager(store, undefined, lookup);
+  beforeClose(() => manager.close());
+  await store.writeProject({ ...f.project, share: [], try: [{ name: 'iPhone', fast: 'printf fast', full: 'printf full' }] });
+  const task = await store.createTask('trial', { title: 'Fast simulator start', request: '' });
+  await store.updateTask(task.id, current => ({ ...current, state: 'ready', worktree: f.tree, base: f.base }));
+  const savedSteps: string[] = [];
+  const updateTask = store.updateTask.bind(store);
+  t.mock.method(store, 'updateTask', async (...args: Parameters<typeof updateTask>) => {
+    const saved = await updateTask(...args);
+    if (saved.id === task.id && saved.trying?.step) savedSteps.push(saved.trying.step);
+    return saved;
+  });
+  await manager.start(task.id, { target: 'iPhone', mode: 'fast' });
+  for (let i = 0; i < 1200 && manager.alive; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  const run = (await store.getTask(task.id)).trying!;
+  assert.equal(run.mode, 'fast');
+  assert.equal(run.exit, 0, run.output);
+  assert.ok(savedSteps.includes('Starting the app'), savedSteps.join('\n'));
+  assert.ok(!savedSteps.includes('Building'), savedSteps.join('\n'));
+});
+
 test('a quick simulator run reporting a missing native module is not Confirmed', () => {
   const confirmed_at = '2026-12-23T12:00:00Z';
   const task = { id: 'old-simulator-app', state: 'ready', trying: {

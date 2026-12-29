@@ -239,8 +239,9 @@ test('a full simulator Try it frees the heavy slot at the first iOS bundle but h
   });
 
   await manager.start(task.id, { target: 'iPhone', mode: 'full' });
-  const serving = await waitFor(run => run.step === 'Running' || !run.running);
-  assert.equal(serving.step, 'Running', serving.output);
+  const serving = await waitFor(run => Boolean(run.confirmed_at) || !run.running);
+  assert.equal(serving.step, 'The app is open and ready to test', serving.output);
+  assert.equal(serving.confirmed_at, serving.running_since);
   assert.ok(serving.running_since);
   assert.ok(Date.parse(serving.running_since) > Date.parse(serving.since));
   await (await landing())();
