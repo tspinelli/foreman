@@ -37,7 +37,7 @@ export interface Reading {
   freePercent?: number;
   topProcess?: ProcessReading;
 }
-const minute = 60000, week = 7 * 24 * 60 * minute;
+const minute = 60000, day = 24 * 60 * minute, week = 7 * day;
 const busyCpuPercent = 90, corroboratedCpuPercent = 80, loadPerCore = 1.5;
 const cpuHistory: ReturnType<typeof cpuTicks>[] = [];
 let highLoadSince: number | undefined, wasHighLoad: boolean | undefined;
@@ -288,8 +288,11 @@ export async function sample(store: ForemanStore) {
   if (rows.length && at - rows.at(-1)!.at < minute - 1000) return;
   const [r, heavy] = await Promise.all([readMachine(), heavyLane()]);
   const row: Sample = { at, load1: r.load[0], swapPct: r.swapTotal ? 100 * (r.swapUsed ?? 0) / r.swapTotal : undefined, pressure: r.pressure, busy: overloaded(r), heavy: heavy.running.length, running: [...heavy.running, ...lightLane().running] };
-  if (partial || !rows.length || rows[0].at < at - week) await atomicWrite(path, [...rows.filter(s => s.at >= at - week), row].map(s => JSON.stringify(s)).join('\n') + '\n');
-  else await appendFile(path, JSON.stringify(row) + '\n');
+  const trim = rows.length > 0 && rows[0].at < at - week - day;
+  if (partial || !rows.length || trim) {
+    const kept = trim ? rows.filter(s => s.at >= at - week) : rows;
+    await atomicWrite(path, [...kept, row].map(s => JSON.stringify(s)).join('\n') + '\n');
+  } else await appendFile(path, JSON.stringify(row) + '\n');
 }
 function sustained(rows: Sample[], predicate: (s: Sample) => boolean) {
   let start: number | undefined, previous = 0;

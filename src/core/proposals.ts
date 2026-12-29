@@ -37,14 +37,24 @@ async function ownProposals(store: ForemanStore, project: string): Promise<Propo
   const proposals = await Promise.all(names.filter(n => /^[a-f0-9-]+\.json$/.test(n)).map(async n => JSON.parse(await textFile(await store.path('projects', project, 'proposals', n))) as Proposal));
   return proposals.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
 }
-export async function listProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
-  const own = await ownProposals(store, project), p = await store.getProject(project);
+export async function listProposals(store: ForemanStore, project: string,
+  readOwn = (id: string) => ownProposals(store, id)): Promise<Proposal[]> {
+  const own = await readOwn(project), p = await store.getProject(project);
   let shared; try { shared = await sharedRules(p); } catch { return own; }
   if (!shared) return own;
+  const combined = [...own];
   for (const other of await store.listProjects()) if (other.id !== project) {
-    own.push(...(await ownProposals(store, other.id)).filter(p => p.kind === 'shared-rules-file' && p.path === shared.path));
+    combined.push(...(await readOwn(other.id)).filter(p => p.kind === 'shared-rules-file' && p.path === shared.path));
   }
-  return own.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
+  return combined.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
+}
+export function proposalReader(store: ForemanStore) {
+  const reads = new Map<string, Promise<Proposal[]>>();
+  return (project: string) => listProposals(store, project, id => {
+    let pending = reads.get(id);
+    if (!pending) reads.set(id, pending = ownProposals(store, id));
+    return pending;
+  });
 }
 export async function proposalFiles(store: ForemanStore, proposal: Proposal): Promise<SkillFile[]> {
   if (!proposal.files) return [];

@@ -8,10 +8,13 @@ type Kind = 'note' | 'research' | 'map' | 'task';
 type SearchState = Extract<Task['state'], 'done' | 'stuck'>;
 type Doc = { state?: SearchState; group?: string; doc: string; kind: Kind; title: string; content: string; updated: string };
 type Passage = { title: string; state?: SearchState; group?: string; doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
-type Index = { fingerprint: string; passages: Passage[]; frequencies: Record<string, number>; length: number };
+type Index = { fingerprint: string; passages: Passage[]; frequencies: Record<string, number>; length: number; documentFingerprints?: Record<string, string> };
+const indexVersion = 'titles-and-states:v2:';
+const parsedIndexes = new WeakMap<ForemanStore, Map<string, Index>>();
+const documentFingerprint = ({ updated: _updated, ...doc }: Doc) => createHash('sha256').update(indexVersion).update(JSON.stringify(doc)).digest('hex');
 
 async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]> {
-  const [notes, tasks] = await Promise.all([store.listNotes(project), store.listTasks(project)]);
+  const [notes, tasks] = await Promise.all([store.listNotes(project), store.listTaskRecordsForDisplay(project)]);
   const docs: Doc[] = notes.map(n => ({
     doc: n.file, kind: n.file.startsWith('map/') ? 'map' : n.file.startsWith('research/') ? 'research' : 'note',
     title: /^#\s+(.+)$/m.exec(n.content)?.[1] || n.file.replace(/\.md$/, ''), content: n.content, updated: n.updated,
@@ -65,27 +68,60 @@ function passages(doc: Doc): Passage[] {
   return result;
 }
 
+function updateIndex(docs: Doc[], fingerprint: string, prior?: Index): Index {
+  const previous = prior?.documentFingerprints ? prior : undefined;
+  const remaining = new Map<string, Passage[]>(previous && Map.groupBy(previous.passages, p => p.doc));
+  const documentFingerprints: Record<string, string> = Object.create(null);
+  const frequencies: Record<string, number> = Object.assign(Object.create(null), previous?.frequencies);
+  let length = previous?.length ?? 0;
+  const count = (items: Passage[], delta: 1 | -1) => {
+    for (const p of items) {
+      length += delta * p.length;
+      for (const term of Object.keys(p.terms)) {
+        const next = (frequencies[term] || 0) + delta;
+        if (next) frequencies[term] = next;
+        else delete frequencies[term];
+      }
+    }
+  };
+  const items = docs.flatMap(doc => {
+    const signature = documentFingerprints[doc.doc] = documentFingerprint(doc);
+    const reusable = remaining.get(doc.doc);
+    if (reusable && previous?.documentFingerprints?.[doc.doc] === signature) {
+      remaining.delete(doc.doc);
+      return reusable;
+    }
+    const fresh = passages(doc);
+    count(fresh, 1);
+    return fresh;
+  });
+  for (const removed of remaining.values()) count(removed, -1);
+  return { fingerprint, passages: items, frequencies, length, documentFingerprints };
+}
+
 export async function knowledgeIndex(store: ForemanStore, project: string, rebuild = false): Promise<Index> {
   await store.getProject(project);
   const path = await store.path('projects', project, 'knowledge.json');
   return withLock(path, async () => {
     const docs = await collectDocs(store, project);
-    const fingerprint = createHash('sha256').update('titles-and-states:v2:').update(JSON.stringify(docs)).digest('hex');
-    if (!rebuild) {
+    const fingerprint = createHash('sha256').update(indexVersion).update(JSON.stringify(docs)).digest('hex');
+    let cache = parsedIndexes.get(store);
+    if (!cache) parsedIndexes.set(store, cache = new Map());
+    let previous = rebuild ? undefined : cache.get(project);
+    if (!rebuild && !previous) {
       try {
-        const saved: Index = JSON.parse(await readFile(path, 'utf8'));
-        if (saved?.fingerprint === fingerprint) return saved;
+        previous = JSON.parse(await readFile(path, 'utf8'));
       } catch (error) { if (!missing(error) && !(error instanceof SyntaxError)) throw error; }
     }
-    const items = docs.flatMap(passages);
-    const frequencies: Record<string, number> = Object.create(null);
-    let length = 0;
-    for (const p of items) {
-      length += p.length;
-      for (const term of Object.keys(p.terms)) frequencies[term] = (frequencies[term] || 0) + 1;
+    if (previous?.fingerprint === fingerprint) {
+      // Older saved indexes already match these documents but have no per-document fingerprints.
+      previous.documentFingerprints ??= Object.fromEntries(docs.map(doc => [doc.doc, documentFingerprint(doc)]));
+      cache.set(project, previous);
+      return previous;
     }
-    const index = { fingerprint, passages: items, frequencies, length };
+    const index = updateIndex(docs, fingerprint, previous);
     await atomicWrite(path, JSON.stringify(index));
+    cache.set(project, index);
     return index;
   });
 }

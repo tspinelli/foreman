@@ -15,7 +15,7 @@ import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { deepReviewConfig } from '../worker/config.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
-import { listProposals } from './proposals.ts';
+import { listProposals, type Proposal } from './proposals.ts';
 import { assignContextLists, contextList, contextTrialState, startMapTrial } from './context-trials.ts';
 import { appendLesson, enabledNote, eventLesson } from './context.ts';
 import { recordMapUsage } from './map-usage.ts';
@@ -79,12 +79,21 @@ function skipUnreadable(error: unknown) {
   return undefined;
 }
 
+function freezeTaskRecord(record: object) {
+  if (Object.isFrozen(record)) return;
+  Object.freeze(record);
+  for (const value of Object.values(record)) {
+    if (value && typeof value === 'object') freezeTaskRecord(value);
+  }
+}
+
 // Attachments and the created event expose a folder before its first task.md exists.
 const creatingTasks = new Set<string>();
 const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
   'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
 type SchedulerRead = { scheduler: true; unreadable?: Set<string>; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string>; startupFinished?: ReadonlySet<string> };
+type OverviewDisplay = { records: Promise<Readonly<Task>[]>; proposals(project: string): Promise<Proposal[]> };
 const usageRun = (task: string, run: number) => task + ':' + run;
 const usageChanged = new Error('Usage changed during recovery.');
 async function usageVersion(path: string) {
@@ -638,6 +647,12 @@ export class ForemanStore {
       return structuredClone(tasks);
     }
     return structuredClone(await this.#listTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(), this.#readTask));
+  }
+  async listTaskRecordsForDisplay(project?: string): Promise<Readonly<Task>[]> {
+    const projects = project ? [await this.getProject(project)] : await this.listProjects();
+    const tasks = await this.#listTaskRecords(projects, this.#readTaskRecord);
+    if (process.env.NODE_TEST_CONTEXT) tasks.forEach(freezeTaskRecord);
+    return tasks;
   }
   async listTaskSummaries<T>(project: string | undefined, projectTask: (task: Readonly<Task>) => T, options?: { unfinished: true }): Promise<T[]> {
     if (options) {
@@ -1600,12 +1615,12 @@ export class ForemanStore {
     });
   }
   async overview(): Promise<Overview>;
-  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T, records?: Promise<Task[]>): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;
-  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask?: (task: Readonly<Task>) => T, records?: Promise<Task[]>) {
+  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T, display?: OverviewDisplay): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;
+  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask?: (task: Readonly<Task>) => T, display?: OverviewDisplay) {
     const listed = await this.listProjects();
-    const tasks = records ? await records : projectTask ? await this.#listTaskRecords(listed, this.#readTaskRecord)
+    const tasks = display ? await display.records : projectTask ? await this.#listTaskRecords(listed, this.#readTaskRecord)
       : structuredClone(await this.#listTaskRecords(listed, this.#readTask));
-    const rows = (selected: Task[]) => projectTask ? selected.map(task => structuredClone(projectTask(task))) : selected;
+    const rows = (selected: Readonly<Task>[]) => projectTask ? selected.map(task => display ? projectTask(task) : structuredClone(projectTask(task))) : selected;
     // Colours are stable (by creation order) unless the owner picked one; the board order is the owner's.
     const auto = new Map([...listed].sort((x, y) => x.id.localeCompare(y.id)).map((p, index) => [p.id, PROJECT_COLORS[index % PROJECT_COLORS.length]]));
     const settings = await this.readSettings();
@@ -1613,8 +1628,12 @@ export class ForemanStore {
     const projects = [...listed].sort((x, y) => place(x.id) - place(y.id) || x.name.localeCompare(y.name));
     const unreadable = [...this.#unreadable.keys()].map(dir => relative(this.root, dir));
     const task_warning = unreadable.length ? `Foreman could not read task.md in ${unreadable.join(', ')}. Repair the file or restore it from a backup. Tasks that depend on it will wait.` : undefined;
+    const proposals = (await Promise.all(projects.map(async p =>
+      (await (display ? display.proposals(p.id) : listProposals(this, p.id)))
+        .filter(proposal => proposal.status === 'open')
+        .map(({ id, title, kind }) => ({ id, project: p.id, title, kind }))))).flat();
     return { task_warning,
-      folders: (settings.folders ?? []).map(folder => ({ ...folder, projects: folder.projects.filter(id => listed.some(project => project.id === id)) })), proposals: (await Promise.all(projects.map(async p => (await listProposals(this, p.id)).map(proposal => ({ ...proposal, project: p.id }))))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: rows(tasks.filter(task => task.needs_you)), running: rows(tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state))), recent: rows(tasks.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20)),
+      folders: (settings.folders ?? []).map(folder => ({ ...folder, projects: folder.projects.filter(id => listed.some(project => project.id === id)) })), proposals, needs_you: rows(tasks.filter(task => task.needs_you)), running: rows(tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state))), recent: rows(tasks.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20)),
       projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, color: PROJECT_COLORS.includes(project.color ?? '') ? project.color! : auto.get(project.id)!, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

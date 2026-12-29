@@ -69,7 +69,7 @@ import { machineReport } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, latestRelease, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus, appendLesson } from '../core/context.ts';
-import { listProposals, getProposal, proposalFiles, approveProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
+import { listProposals, proposalReader, getProposal, proposalFiles, approveProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
 import { TryManager } from '../worker/try.ts';
 import { ReleaseManager } from '../worker/release.ts';
@@ -169,7 +169,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
     stages.changed(change);
-    if (!change.activity) {
+    if (!change.activity && !change.countersOnly) {
       const [area, project, entry] = relative(store.root, change.path).split('/');
       // A proposal or project configuration can affect shared rules and skills.
       const shared = ['', 'skills', 'context', 'foreman.json', 'usage.jsonl'].includes(area) ||
@@ -260,9 +260,10 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     release: resumeAfterRestartCheck,
   });
   async function readOverview() {
-    const records = store.listTaskSummaries(undefined, task => task);
+    const records = store.listTaskRecordsForDisplay();
+    const proposals = proposalReader(store);
     const [waiting, overview, notices, providers, tasks, alertNotices] = await Promise.all([
-      waitingItems(store), store.overview(task => task, records), models.notices(),
+      waitingItems(store, undefined, undefined, undefined, proposals), store.overview(task => task, { records, proposals }), models.notices(),
       Promise.all([store.readSettings(), records])
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
       records, alerts.notices(),
@@ -599,7 +600,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const draft = () => draftReleaseNotes(store, project, fresh === true || url.searchParams.get('fresh') === '1', branch);
       return send(res, await (branch ? draft() : duringBaseNotesDraft(store, project, draft)));
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') {
+      const { waiting, jira_pending, ...release } = await releases.view(match[1]);
+      return send(res, { ...release,
+        waiting: waiting.map(({ id, title, jira_key }) => ({ id, title, jira_key })),
+        jira_pending: jira_pending.map(({ id, title, jira_key, jira_pending }) => ({ id, title, jira_key, jira_pending })),
+      });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/checks$/)) && method === 'GET') return send(res, await releaseChecks(store, releases, match[1], { trying }));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') {

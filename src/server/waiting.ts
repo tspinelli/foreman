@@ -60,11 +60,12 @@ const KINDS: Record<string, Kind> = {
   } },
 };
 
-export async function waitingItems(store: ForemanStore, projectId?: string, now = new Date(), notices?: { hidden: Set<string>; onError(): void }) {
+export async function waitingItems(store: ForemanStore, projectId?: string, now = new Date(),
+  notices?: { hidden: Set<string>; onError(): void }, readProposals = (id: string) => listProposals(store, id)) {
   const settings = await store.readSettings(), items: (Item & { wait: string })[] = [];
   for (const project of projectId ? [await store.getProject(projectId)] : await store.listProjects()) {
     let proposals: Promise<Proposal[]> | undefined;
-    const source = { store, project, settings, now, hidden: notices?.hidden, proposals: () => proposals ??= listProposals(store, project.id) };
+    const source = { store, project, settings, now, hidden: notices?.hidden, proposals: () => proposals ??= readProposals(project.id) };
     for (const [kind, collector] of Object.entries(KINDS)) {
       try {
         for (const item of await collector.collect(source)) items.push({ ...item, kind, wait: waitText(item.since, now) });

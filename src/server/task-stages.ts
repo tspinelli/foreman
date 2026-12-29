@@ -492,7 +492,7 @@ export class TaskStages {
       if (runsChanged) this.#runs.delete(id);
     }
     this.#history.delete(id);
-    this.#schedule(change.project ?? id.replace(/-\d+$/, ''));
+    if (!change.countersOnly) this.#schedule(change.project ?? id.replace(/-\d+$/, ''));
   }
 
   #read<T>(cache: Map<string, Promise<T>>, id: string, load: () => Promise<T>) {
