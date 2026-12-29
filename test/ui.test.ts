@@ -26,6 +26,7 @@ import { planQuestions } from '../src/worker/plan-answer.ts';
 import { decisionRows } from '../src/ui/decision-options.js';
 import { tick } from '../src/ui/motion.js';
 import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
+import { fullSuite } from '../src/worker/config.ts';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { releaseStepper } from '../src/ui/release-stepper.js';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
@@ -814,9 +815,10 @@ test('Project settings give every existing field one home across six sections', 
     store: { overview: {} }, pcOf: () => 'blue', PROJECT_COLORS: ['blue'], testFileLimits: [1, 2],
     jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String, lowRiskSettingsHost, projectTeamField,
   });
-  const project = { id: 'trial', name: 'Trial', base: 'main' };
+  const project = { id: 'atlas', name: 'Bird Atlas', base: 'main' };
   const branches = ['main', 'next'];
-  const html = render.projectPanels(project, branches, '/tmp/trial');
+  const html = render.projectPanels(project, branches, '/tmp/atlas');
+  assert.match(html, /Enter one extra command per line[\s\S]*id="check-patterns"[\s\S]*Type checks do not wait for other checks and still follow CPU and memory limits/);
   const ids = (markup: string) => [...markup.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id);
   const expected = {
     basics: ['pf-name', 'pf-base', 'pf-keep-local', 'pf-color-label'],
@@ -866,6 +868,30 @@ test('Project settings give every existing field one home across six sections', 
     } });
     assert.equal(details.open, true);
   });
+});
+
+test('Project settings shows one optional file pattern list for each extra check', async () => {
+  const source = await readFile(new URL('../src/ui/page-project-settings.js', import.meta.url), 'utf8');
+  const patterns = { innerHTML: '', querySelectorAll: () => [] };
+  const tests = { value: 'node --test {files}' }, full = { value: '' };
+  const form = { querySelector: (id: string) => id === '#pf-g-tests' ? tests : full };
+  const project = { check_files: [{ command: ' browser ', files: ['client/', '*.css'] }] };
+  const render = runInNewContext(source.slice(source.indexOf('const renderPatterns ='), source.indexOf('      renderPatterns();')) + 'renderPatterns', {
+    form, fullSuite, patterns, project, commands: { value: 'browser\nlint\n  node --test ' }, esc: String, layoutSettingRows() {},
+  });
+  render();
+  assert.equal(patterns.innerHTML.match(/Run while working only when these files change/g)?.length, 2);
+  assert.match(patterns.innerHTML, /data-command="browser"[^>]*>client\/\n\*\.css<\/textarea>/);
+  assert.match(patterns.innerHTML, /data-command="lint"[^>]*><\/textarea>/);
+  assert.match(patterns.innerHTML, /Tests setting handles the full test suite <code>node --test/);
+  full.value = ' browser ';
+  render();
+  assert.doesNotMatch(patterns.innerHTML, /data-command="browser"/);
+  assert.match(patterns.innerHTML, /data-command="node --test"/);
+  full.value = '';
+  project.check_files = [];
+  render();
+  assert.doesNotMatch(patterns.innerHTML, /client\/\n\*\.css/);
 });
 
 test('Project settings save the base and quick lane separately, and Undo only the last edit', async () => {

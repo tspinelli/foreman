@@ -12,7 +12,7 @@ import { isCategory } from './task-kinds.ts';
 import { picturesOnly, sortFailures } from '../worker/snapshots.ts';
 import { baseHead } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
-import { deepReviewConfig } from '../worker/config.ts';
+import { deepReviewConfig, fullSuite } from '../worker/config.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals, type Proposal } from './proposals.ts';
@@ -413,6 +413,8 @@ export class ForemanStore {
   }
   async writeProject(project: Project): Promise<Project> {
     projectFile(project, await modelCatalog(this, true)); projectId(project.id);
+    const suite = fullSuite(project);
+    if (suite !== undefined && project.check_files) project = { ...project, check_files: project.check_files.filter(row => row.command.trim() !== suite) };
     return withLock(join(this.root, 'settings'), async () => {
       const { id, rules, ...header } = project;
       Reflect.deleteProperty(header, 'auto_tune');
@@ -476,7 +478,7 @@ export class ForemanStore {
       const candidate: any = id ? await this.getProject(id) : { standing_spec: true, subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const previousTargets = candidate.try ?? [];
       const previousCheckSandbox = candidate.gates?.sandbox;
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'rule_budget_kb', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'check_files', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'rule_budget_kb', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
         'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));

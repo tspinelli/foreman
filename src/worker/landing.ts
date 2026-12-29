@@ -14,7 +14,7 @@ import { keepLocalBase } from './local-base.ts';
 import { appendLesson } from '../core/context.ts';
 import { oncePerRun, shareFiles, withheldBaseAdvice, withheldEditedAdvice, withheldHistoryAdvice, withheldInTaskHistory, withheldInTree } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
-import { fullSuite, requiredGates } from './config.ts';
+import { checkFiles, landingRequired, fullSuite, requiredGates } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
 import { digest } from './reviews.ts';
 import { jobScope } from './job-needs.ts';
@@ -246,10 +246,12 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       try {
         if (await run(['rev-parse', 'HEAD']) !== tip) await run(['reset', '--hard', tip]);
         const start = Date.now();
-        const candidate = { ...first, worktree: copy!, base: fetched, lane: undefined, gates: undefined, lockfiles: undefined, landing: { checks_pending: true } };
+        const deferred = members.slice(0, count).flatMap(member => member.task.gates?.filter(g => g.deferred_command) ?? []);
+        const candidate = { ...first, worktree: copy!, base: fetched, lane: undefined, gates: deferred, lockfiles: undefined, landing: { checks_pending: true } };
         const testBase = await run(['merge-base', '--octopus', fetched, ...new Set(members.slice(0, count).map(({ task }) => task.base!))]);
-        const inputs = await changedFilesFrom(candidate, testBase, project.subdir, signal);
+        const { files: inputs, error } = await checkFiles(project, candidate, signal, () => changedFilesFrom(candidate, testBase, project.subdir, signal));
         const checks = await host.checks(ctx, project, await workdir(copy!, project.subdir), base, 'landing-batch', inputs, { candidate, strict: true, testBase, sources: members.slice(0, count).map(member => member.source) });
+        if (error) throw error;
         const failure = checks.find(check => check.exit);
         if (failure?.output.startsWith("The check itself couldn't run:") || failure?.headline?.startsWith(checkSetupStop) ||
             await run(['rev-parse', 'HEAD']) !== tip || await run(['status', '--porcelain', '--untracked-files=no'])) return;
@@ -468,6 +470,7 @@ export function gatesForChecking(project: Project, task: Task, files: string[]):
 
 export async function landTask(host: TaskLandingHost, ctx: Context, project: Project, task: Task): Promise<void> {
   const signal = ctx.controller.signal;
+  const filteredChecks = project.checks.some(command => landingRequired(project, task, command));
   const feature = task.feature_work;
   const syncing = feature?.action === 'sync', finishing = feature?.action === 'finish';
   let base = project.base ?? '';
@@ -735,13 +738,10 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). ${resolution} ${next}`);
         }
         let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
-        if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
+        if (feature || isolate || task.landing?.checks_pending || filteredChecks || fullSuite(project)) {
           // Related tests include upstream changes since the task's check or the last landing attempt.
           const since = fullSuite(project) ? task.base : undefined;
-          const files = !task.landing?.checks_pending ? [] : since
-            ? (await run(['diff', '--name-only', '--no-renames', '-z', since, fetched]))
-              .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file))
-            : undefined;
+          const files = task.landing?.checks_pending ? undefined : [];
           const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate, testBase: since, fetched });
           if (finishing) {
             const names = new Map(requiredGates(project, task, []).map(gate => [gate.key, gate.name]));
@@ -829,7 +829,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       } catch {}
     } else {
       if (await mergeHead(task.worktree!, signal)) throw new Error('There is no remote to confirm the latest base branch');
-      if (fullSuite(project)) {
+      if (filteredChecks || fullSuite(project)) {
         const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', []);
         const failed = checks.find(check => check.exit);
         if (failed) { await checkStopped(failed, task.base!); return; }

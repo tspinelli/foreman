@@ -14,6 +14,13 @@ export function buildTime(ms) {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+/** @param {Pick<import("../core/types.ts").Project, "gates">} project */
+export function fullSuite(project) {
+  const template = project.gates?.tests?.trim();
+  if (!template?.includes('{files}')) return;
+  return project.gates?.tests_full?.trim() || template.replace(/--findRelatedTests\b|\b(vitest)\s+related\b/g, '$1').replaceAll('{files}', '').trim();
+}
+
 export function boardMac(o) {
   const { tests = 0, agents = 0 } = o.mac || {};
   const older = ["available", "restart-pending"].includes(o.self_update?.state) && !o.self_update.recovery;

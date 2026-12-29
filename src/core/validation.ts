@@ -34,6 +34,8 @@ function validFile(valid: boolean, name: string): void {
 const agent = (value: unknown) => value === 'codex' || value === 'claude';
 const independence = (value: unknown) => value === undefined || value === 'other-provider' || value === 'other-model' || value === 'fresh-session';
 const steps = ['research', 'plan', 'code', 'check', 'review', 'security'];
+const checkFiles = (value: unknown) => value === undefined || Array.isArray(value) && value.every(row =>
+  object(row) && typeof row.command === 'string' && strings(row.files) && row.files.every((file: string) => file.trim()));
 const strings = (value: unknown) => Array.isArray(value) && value.every(x => typeof x === 'string');
 const numberPart = '(?:0|[1-9][0-9]*)';
 const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
@@ -168,6 +170,7 @@ export function validateProjectInput(candidate: Project) {
   if (candidate.keep_finished_days !== undefined && (!Number.isInteger(candidate.keep_finished_days) || candidate.keep_finished_days < 0 || candidate.keep_finished_days > 30)) throw new ForemanError('Keep finished copies must be a whole number from 0 to 30 days.');
   required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
   for (const key of ['subdir', 'setup', 'rules'] as const) string(candidate[key], key);
+  if (!checkFiles(candidate.check_files)) throw new ForemanError('Enter one file pattern per line for each check.');
   if (!strings(candidate.checks)) throw new ForemanError('Checks must be a list of commands.');
   if (typeof candidate.release_notes_file === 'string') candidate.release_notes_file = candidate.release_notes_file.trim();
   if (candidate.release_notes_file === '') delete candidate.release_notes_file;
@@ -229,6 +232,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
   validFile(value.keep_local_base === undefined || typeof value.keep_local_base === 'boolean', 'project');
+  validFile(checkFiles(value.check_files), 'project');
   validFile(value.checks_one_at_a_time === undefined || typeof value.checks_one_at_a_time === 'boolean', 'project');
   const trial = value.effort_trial;
   validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && date(trial.started) && (trial.category === undefined || isCategory(trial.category)) &&

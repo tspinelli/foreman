@@ -40,8 +40,8 @@ type VerifyHost = {
 export async function evaluateGate(host: VerifyHost, ctx: Context, project: Project, task: Task, cwd: string, files: string[], gate: Gate,
   prepare: (ctx: Context) => Promise<unknown>, fail: () => Promise<void> = async () => {}) {
   const model = gate.key === 'review' || gate.key === 'security';
-  let { command, reason } = model ? {} : gateCommand(project, gate, files);
   const landingFix = !model && task.worker?.landing_fix?.gate === gate.key ? task.worker.landing_fix : undefined;
+  let { command, reason } = model ? {} : gateCommand(project, gate, files, !landingFix);
   const landingCommand = landingFix?.command;
   if (landingCommand) command = landingCommand;
   const launch = gate.key === 'launch' ? await launchCommand(host.store, project) : undefined;
@@ -60,8 +60,11 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     if (reason) command = undefined;
   }
   ctx.controller.signal.throwIfAborted();
-  await host.gateSave(ctx, gate.key, { status: 'running', command });
-  await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
+  const deferred = !command && gate.key.startsWith('check-') && reason;
+  if (!deferred) {
+    await host.gateSave(ctx, gate.key, { status: 'running', command });
+    await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
+  }
   let testFields: Partial<Gate> = {};
   let environment = false;
   let baseReused: Gate['base_reused'];
@@ -337,6 +340,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     detail = proof.detail + ' ' + detail;
   }
   if (gate.key === 'tests') testFields.tests_result = undefined;
+  if (deferred) testFields.deferred_command = project.checks[Number(gate.key.slice(6))];
   if (environment) Object.assign(event, { outcome: 'environment' });
   return { gate, model, landingFix, command, event, testFields: { ...testFields, base_reused: baseReused, run_base_again: undefined }, detail, failure, sorted, headline, log, projectProblem, unrelated, loadRelated, reviewed, proofLine };
 }

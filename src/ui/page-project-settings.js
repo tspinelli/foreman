@@ -3,6 +3,7 @@ import { api, esc, folderPath, when, md } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
+import { fullSuite } from "./ui-helpers.js";
 import { mountAndroidSigning } from "./page-release-android.js";
 import { lowRiskSettingsHost, mountLowRiskSettings } from "./low-risk.js";
 
@@ -87,6 +88,21 @@ export const projectSettings = {
       mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
       void mountLowRiskSettings(root.querySelector("#low-risk-settings"), p);
       const form = root.querySelector("#pf");
+      const commands = form.querySelector("#pf-checks"), patterns = form.querySelector("#check-patterns");
+      const renderPatterns = (saved) => {
+        const suite = fullSuite({ gates: { tests: form.querySelector("#pf-g-tests").value, tests_full: form.querySelector("#pf-g-tests_full").value } });
+        const previous = new Map([...patterns.querySelectorAll("textarea")].map(input => [input.dataset.command, input.value]));
+        const checks = new Set(commands.value.split("\n").map(line => line.trim()).filter(Boolean));
+        patterns.innerHTML = [...checks].map((command, i) => {
+          if (command === suite) return `<p class="hint">The Tests setting handles the full test suite <code>${esc(command)}</code>.</p>`;
+          const value = (saved ? undefined : previous.get(command)) ?? (saved ?? project.check_files)?.find(row => row.command.trim() === command)?.files.join("\n") ?? "";
+          return `<label for="pf-patterns-${i}">Run while working only when these files change</label>
+            <textarea id="pf-patterns-${i}" data-command="${esc(command)}" class="code" rows="2">${esc(value)}</textarea>
+            <p class="hint">For <code>${esc(command)}</code>, enter one pattern per line, like client/ or *.css. Leave blank to run every round. This check always runs before landing.</p>`;
+        }).join("");
+        layoutSettingRows(patterns);
+      };
+      renderPatterns();
       layoutSettingRows(form);
       mountTestIsolation(form.querySelector("#learned-isolation"), url + "/test-isolation");
       const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
@@ -130,6 +146,9 @@ export const projectSettings = {
       };
       const read = () => {
         const fields = readProjectFields(project.prepare);
+        fields.check_files = [...patterns.querySelectorAll("textarea")].map(input => ({
+          command: input.dataset.command, files: input.value.split("\n").map(line => line.trim()).filter(Boolean),
+        })).filter(row => row.files.length);
         fields.gates.landing_limit = Number(form.querySelector("#pf-landing-limit").value);
         const reference = form.querySelector("#pf-reference").value.split("\n").map(path => path.trim()).filter(Boolean);
         return { ...fields, reference, jira: fields.jira ?? null, share_agents: fields.share_agents ?? {}, standing_spec: form.querySelector("#pf-standing-spec").checked, project_map: form.querySelector("#pf-map").checked };
@@ -138,6 +157,7 @@ export const projectSettings = {
       const write = async (body, undo = false) => {
         const result = await api(url, { method: "PUT", body });
         const updated = result.project;
+        project.check_files = updated.check_files;
         if (!root.isConnected) return;
         setupModule.showTrySuggestion(form, result);
         if (Object.hasOwn(body, "project_map")) {
@@ -152,7 +172,7 @@ export const projectSettings = {
         void loadOverview().catch(() => {});
       };
       void mountAndroidSigning(form.querySelector("#android-release-settings"), p);
-      bindProjectForm(form, read, write, form.firstElementChild, project);
+      bindProjectForm(form, read, write, form.firstElementChild, project, renderPatterns);
       wireRuleHelp(p);
       await paintProjectConnections(p, layoutSettingRows);
       if (!root.isConnected) return;
@@ -276,8 +296,9 @@ function mergeRows(current, before, after) {
   return result;
 }
 
-function bindProjectForm(form, read, write, feedback, project) {
+function bindProjectForm(form, read, write, feedback, project, renderCheckPatterns) {
   const save = panelSaves(feedback);
+  const checkSources = ["pf-checks", "pf-g-tests", "pf-g-tests_full"];
   const model = /^mr-research-(a|m|e)$/;
   const jiraChoice = /^pf-j(start|done)-/;
   const keyOf = input => input.dataset.agentPath ? "file:" + input.dataset.agentPath : input.name === "pf-color" ? "colour" : input.id;
@@ -305,6 +326,7 @@ function bindProjectForm(form, read, write, feedback, project) {
       else input.value = value;
       if (focus && key === focus && (input.type !== "radio" || input.checked)) input.focus();
     }
+    if (keys.some(key => checkSources.includes(key))) renderCheckPatterns(fields.check_files);
     if (keys.includes("pf-try")) syncReleaseTargets(form, keys.includes("pf-release-target") ? values.get("pf-release-target") : undefined);
     if (focus && model.test(focus)) form.querySelector("#mr-research-a").focus();
   };
@@ -330,6 +352,7 @@ function bindProjectForm(form, read, write, feedback, project) {
     // The research picker also updates its companion controls on the document's change handler.
     const changed = () => {
       if (!form.isConnected) return;
+      if (checkSources.includes(input.id)) renderCheckPatterns();
       if (input.id === "pf-try") syncReleaseTargets(form);
       const currentValues = controls(), next = read();
       const changes = projectChanges(observed, next);

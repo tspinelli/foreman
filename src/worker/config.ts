@@ -1,6 +1,7 @@
 import { blocks } from './test-weakening.ts';
 import { posix } from 'node:path';
 import { buildGatePatterns, isNative } from './build-copy.ts';
+import { fullSuite } from '../ui/ui-helpers.js';
 import type { Category } from '../core/task-kinds.ts';
 import { circling, stuckReason } from '../core/stuck-reasons.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -208,14 +209,32 @@ export function fastLaneExit(project: Project, task: Task, stats: import('./git.
   if (stats.files.length > fileLimit) return `${stats.files.length} changed files exceed the limit of ${fileLimit}`;
 }
 
-export function fullSuite(project: Project) {
-  const template = project.gates?.tests?.trim();
-  if (!template?.includes('{files}')) return;
-  return project.gates?.tests_full?.trim() || template.replace(/--findRelatedTests\b|\b(vitest)\s+related\b/g, '$1').replaceAll('{files}', '').trim();
+export { fullSuite };
+
+function checkPatterns(project: Project, command: string) {
+  const name = command?.trim();
+  if (name && name !== fullSuite(project)) return project.check_files?.find(row => row.command.trim() === name)?.files;
 }
 
+export function landingRequired(project: Project, task: Task, command: string) {
+  const name = command.trim();
+  return Boolean(checkPatterns(project, name)?.length || task.gates?.some(g => g.deferred_command?.trim() === name) && name !== fullSuite(project));
+}
+
+export async function checkFiles(project: Project, task: Task, signal: AbortSignal, read: () => Promise<string[]>) {
+  try { return { files: await read(), error: undefined }; }
+  catch (error) {
+    signal.throwIfAborted();
+    if (!project.checks.some(command => landingRequired(project, task, command))) throw error;
+    return { files: [], error };
+  }
+}
+
+export const filteredCheck = (project: Project, gate: Gate) =>
+  gate.key.startsWith('check-') && Boolean(checkPatterns(project, project.checks[Number(gate.key.slice(6))])?.length);
+
 /** The worker owns policy; planner additions can only make it stricter. */
-export function requiredGates(project: Project, task: Task, files: string[]): Gate[] {
+export function requiredGates(project: Project, task: Task, files: string[], landing = false): Gate[] {
   const sensitive = files.some(file => sensitivePath(project, file) || task.lane_exit && sensitivePath(project, posix.join(project.subdir || '.', file)));
   const gates: Gate[] = [];
   const add = (key: string, name: string, why: string) => gates.push({ key, name, why, status: 'pending', detail: '', rounds: 0 });
@@ -225,11 +244,13 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
   const high = task.review_risk?.level === 'high';
   const raised = Boolean(task.review_risk_min);
   const low = task.review_risk?.level === 'low';
-  if (task.lane === 'fast' && !high && !raised) return gates.map(g => ({ ...g, why: 'Quick change: ' + g.why }));
+  const quick = task.lane === 'fast' && !high && !raised;
   const full = fullSuite(project);
   project.checks.forEach((command, i) => {
+    if (quick && !(landing && landingRequired(project, task, command))) return;
     if (command.trim() !== full) add(`check-${i}`, `Project check ${i + 1}`, 'This is a project check.');
   });
+  if (quick) return gates.map(g => ({ ...g, why: 'Quick change: ' + g.why }));
   if (project.build_gate?.enabled && project.build_gate.command.trim()) add('build', 'Build', 'This project compiles the app when a task changes native files.');
   const weakensTests = task.test_weakening?.some(blocks);
   const updatedScreenshots = task.snapshot_update?.files?.length;
@@ -260,9 +281,15 @@ export function commandDir(command: string) {
   return leadingDirectory(command)?.dir;
 }
 
-export function gateCommand(project: Project, gate: Gate, files: string[]): { command?: string; reason?: string } {
+export function gateCommand(project: Project, gate: Gate, files: string[], working = false): { command?: string; reason?: string } {
   if (gate.key === 'build') return project.build_gate?.enabled ? { command: project.build_gate.command.trim() } : { reason: 'The Build gate is off in Project settings.' };
-  if (gate.key.startsWith('check-')) return { command: project.checks[Number(gate.key.slice(6))] };
+  if (gate.key.startsWith('check-')) {
+    const command = project.checks[Number(gate.key.slice(6))];
+    const patterns = working && checkPatterns(project, command);
+    if (patterns && patterns.length && files?.length && !files.some(file => !file || file.includes('\uFFFD') || isNative(file, patterns)))
+      return { reason: `Skipped ${command.trim()} because no changed file matched ${patterns.join(', ')}. It will run before landing.` };
+    return { command };
+  }
   const template = project.gates?.[gate.key as 'types' | 'lint' | 'tests' | 'tests_full'];
   if (!template) return { reason: `No ${gate.key} command is configured for this project.` };
   // Known tools accept only their source file types. Other configured commands receive all files.

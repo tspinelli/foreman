@@ -1251,3 +1251,19 @@ test('landing reports the name of a genuinely new failure', () => {
 test('landing drops common runner pass and neutral lines', () => {
   assert.deepEqual(problemLines('ok a test\nok 1 - test\nPASS\nPASS suite\n✓ test\n√ test\n▶ suite\nℹ tests 1\npath::test PASSED\ntest name ... ok\n--- PASS: test\n=== RUN test', []), []);
 });
+
+test('scenario: a skipped project check still starts a landing fix after its patterns are cleared', async t => {
+  const f = await fixture(t);
+  const project = await f.store.getProject('trial');
+  const command = "grep -q 'answer = 0' answer.js || { echo 'FAIL answer.js must be zero'; exit 1; }";
+  await f.store.writeProject({ ...project, checks: [command], check_files: [{ command, files: ['client/'] }] });
+  await f.start();
+  const ready = await f.state('ready');
+  const skipped = ready.gates!.find((g: Gate) => g.key === 'check-0')!;
+  assert.equal(skipped.status, 'skipped');
+  assert.match(skipped.detail, /no changed file matched client\/.*will run before landing/);
+  await f.store.writeProject({ ...project, checks: [command] });
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.state('stuck');
+  assert.ok((await f.store.readRuns(f.task.id)).some(run => run.fix_gate === 'check-0'));
+});

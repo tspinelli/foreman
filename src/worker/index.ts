@@ -4,7 +4,7 @@ import { captureCodeSpec, planSpec, specInstructions, specResult, stageSpecs } f
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
-import { checkLane, recordWeakening, retireWaitingReviewExplanations, verify, unrunNote } from './verify.ts';
+import { checkLane, recordWeakening, retireWaitingReviewExplanations, verify, verificationFiles, unrunNote } from './verify.ts';
 import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
 import { saveRemainingChanges } from './save-changes.ts';
 import { resolveConflict, ship } from './ship.ts';
@@ -1219,7 +1219,7 @@ export class Worker {
       if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
       if (task.lane === 'fast') task = await this.#recordWeakening(ctx, project, task, changeSource);
       task = await this.#checkLane(ctx, project, task);
-      const files = await changedFiles(task, project, ctx.controller.signal);
+      const { files } = await verificationFiles(task, project, ctx.controller.signal);
       await this.#save(ctx, task => {
         if (rechecking && task.gates) return task;
         const gates = gatesForChecking(project, task, files);

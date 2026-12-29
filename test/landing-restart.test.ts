@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './context-fixture.ts';
+import { gateCommand, requiredGates } from '../src/worker/config.ts';
 import { landingChecks } from '../src/worker/landing-checks.ts';
 import { acquireBuildSlot, checkAdmission, runningChecks } from '../src/worker/build-queue.ts';
 import type { Context } from '../src/worker/index.ts';
@@ -24,7 +25,9 @@ async function landing(t: test.TestContext) {
   } satisfies Parameters<typeof landingChecks>[0];
   const run = (fetched = base, overrides: Partial<Parameters<typeof landingChecks>[0]> = {}) =>
     landingChecks({ ...host, ...overrides }, ctx, project, repo, 'main', 'landing-check', [], { fetched });
-  return { git, store, run, runs: () => runs };
+  const upstream = (fetched?: string) =>
+    landingChecks(host, ctx, project, repo, 'main', 'landing-check', undefined, { testBase: base, fetched });
+  return { git, store, run, upstream, project, task, runs: () => runs };
 }
 
 test('a resumed full landing suite requires the same base and task commit even with identical trees', async t => {
@@ -92,4 +95,59 @@ test('a resumed landing reuses a successful whole-suite retry only after a compl
   assert.equal(attempts, 2);
   await run();
   assert.equal(runs(), 0);
+});
+
+test('project checks skip only known non-matches during work and run even on an unchanged landing base', async t => {
+  const { project, run, store, task } = await landing(t);
+  const command = ' npm run browser ';
+  project.checks = [command];
+  project.check_files = [{ command: command.trim(), files: ['client/', '*.css'] }];
+  const gate = { key: 'check-0' } as Parameters<typeof gateCommand>[1];
+  const working = (files: string[]) => gateCommand(project, gate, files, true);
+  const skipped = working(['server/app.ts']);
+  assert.equal(skipped.command, undefined);
+  assert.match(skipped.reason!, /Skipped npm run browser because no changed file matched client.*will run before landing/);
+  for (const files of [['client/app.ts'], ['theme/app.css'], [], ['bad\uFFFDpath']]) assert.equal(working(files).command, command);
+  task.lane = 'fast';
+  assert.ok((await run()).some(check => check.command === command));
+  await store.writeProject(project);
+  const gates = { ...project.gates, tests_full: '  npm run browser ' };
+  assert.deepEqual((await store.saveProject({ gates }, project.id)).check_files, []);
+  const stale = { ...project, gates };
+  assert.equal(gateCommand(stale, gate, ['server/app.ts'], true).command, command);
+  assert.ok(!requiredGates(stale, task, [], true).some(g => g.key === gate.key));
+  assert.ok(!requiredGates(stale, { ...task, lane: undefined }, []).some(g => g.key === gate.key));
+  project.check_files[0].files = [];
+  assert.equal(working(['server/app.ts']).command, command);
+  task.gates = [{ ...gate, deferred_command: command }];
+  project.checks = [command.trim()];
+  assert.ok((await run()).some(check => check.command === command.trim()));
+});
+
+test('an unreadable landing diff runs the filtered command and still blocks completion', async t => {
+  const { project, run, runs, task } = await landing(t);
+  project.checks = ['browser'];
+  project.check_files = [{ command: 'browser', files: ['client/'] }];
+  task.base = 'missing-revision';
+  await assert.rejects(run(), /missing-revision/);
+  assert.equal(runs(), 1);
+});
+
+test('landing falls back to task files only when the upstream list is missing', async t => {
+  const { project, task, upstream } = await landing(t);
+  Object.assign(project.gates, { lint: 'lint {files}' });
+  project.checks = ['browser'];
+  project.check_files = [{ command: 'browser', files: ['client/'] }];
+  assert.equal((await upstream()).find(check => check.gate === 'lint')?.command, "lint 'one.test.js'");
+  const unchanged = await upstream(task.base);
+  assert.ok(!unchanged.some(check => check.gate === 'lint'));
+  assert.ok(unchanged.some(check => check.command === 'browser'));
+});
+
+test('an unreadable upstream diff runs the filtered check but cannot complete landing', async t => {
+  const { project, upstream, runs } = await landing(t);
+  project.checks = ['browser'];
+  project.check_files = [{ command: 'browser', files: ['client/'] }];
+  await assert.rejects(upstream('missing-upstream'), /missing-upstream/);
+  assert.equal(runs(), 1);
 });

@@ -54,6 +54,7 @@ export interface Settings {
 }
 export interface GatePolicy { sandbox?: boolean; picture_update?: string; types?: string; types_strict?: boolean; lint?: string; tests?: string; tests_full?: string; tests_full_at_landing?: boolean; test_files_at_once?: number; landing_limit?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
 export interface Gate {
+  deferred_command?: string;
   base_reused?: import('./base-check-cache.ts').BaseCheckLog;
   run_base_again?: boolean;
   tests_result?: { commit: string; command: string; log: string; busy: boolean; retried: boolean };
@@ -95,6 +96,7 @@ export interface Project {
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices
   agent: Agent; rules: string;
   keep_local_base?: boolean; // fast-forward the owner's local base after pushes; absent = on
+  check_files?: { command: string; files: string[] }[];
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
   test_isolation?: IsolationRecord[];

@@ -10,7 +10,7 @@ import { checkSetupStop } from '../core/stuck-reasons.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
 import { buildCommand } from './check-runner.ts';
 import { sortedFix } from './checks.ts';
-import { fastLaneExit } from './config.ts';
+import { checkFiles, filteredCheck, fastLaneExit } from './config.ts';
 import { reviewRiskWithMinimum, riskIncreased, taskDiffRisk } from './review-risk.ts';
 import { taskForkPoint } from './feature-updates.ts';
 import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats, type DiffStats } from './git.ts';
@@ -113,7 +113,7 @@ export async function fixGate(host: VerifyHost, ctx: Context, project: Project, 
     await host.prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
     await recordWeakening(host, ctx, project, task, 'fix', pending);
-    const files = await changedFiles(task, project, ctx.controller.signal);
+    const { files } = await verificationFiles(task, project, ctx.controller.signal);
     const fork = await taskForkPoint(project, task, ctx.controller.signal);
     const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
     const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
@@ -211,10 +211,13 @@ export async function recordWeakening(host: VerifyHost, ctx: Context, project: P
     if (JSON.stringify(findings) === JSON.stringify(task.test_weakening ?? [])) return task;
     return host.save(ctx, current => ({ ...current, test_weakening: findings }));
 }
+export const verificationFiles = (task: Task, project: Project, signal: AbortSignal) =>
+  checkFiles(project, task, signal, () => changedFiles(task, project, signal));
+
 export async function verify(host: VerifyHost, ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
     let task = await host.task(ctx);
     if (!task.gates) {
-      const files = await changedFiles(task, project, ctx.controller.signal);
+      const { files } = await verificationFiles(task, project, ctx.controller.signal);
       const launch = await launchGates(project, task, files);
       task = await host.save(ctx, task => ({ ...task, gates: [...codeGates(project, task, files), ...launch] }));
     }
@@ -237,7 +240,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         task = await retireWaitingReviewExplanations(host, ctx, task);
         const result = await host.codingResult(ctx, project, 'code', cwd);
         await host.prepareTaskCopy(ctx, project, task);
-        const files = await changedFiles(task, project, ctx.controller.signal);
+        const { files } = await verificationFiles(task, project, ctx.controller.signal);
         const launch = await launchGates(project, task, files);
         task = await host.save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = [...codeGates(project, task, files), ...launch].map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         source = 'chat';
@@ -258,7 +261,7 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         task = await host.save(ctx, current => ({ ...current, review_risk: risk,
           gates: dropSecurity ? current.gates!.filter(g => g.key !== 'security') : current.gates }));
       }
-      const files = await changedFiles(task, project, ctx.controller.signal);
+      const { files, error: readError } = await verificationFiles(task, project, ctx.controller.signal);
       const measured = task.lane === 'fast';
       task = await checkLane(host, ctx, project, task);
       if (!launchEnabled(project) && task.gates!.some(g => g.key === 'launch'))
@@ -274,6 +277,10 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
         }
       }
       let pending = task.gates!.filter(g => g.key !== 'layout' && !['passed', 'skipped'].includes(g.status));
+      if (readError) {
+        pending = pending.filter(g => filteredCheck(project, g));
+        if (!pending.length) throw readError;
+      }
       if (!pending.length) {
         if (!measured) await recordChangeSize(host, ctx, project, task);
         await recordLaunchCheck(host, ctx, project, task, files, cwd);

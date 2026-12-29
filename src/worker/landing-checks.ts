@@ -1,10 +1,10 @@
 import { checkLifetime } from './build-queue.ts';
 import { checkEnvironment, environmentReport, namedFailures, serverFailure } from './busy-port.ts';
 import { realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
 import { changedFilesFrom, git } from './git.ts';
-import { requiredGates, fullSuite, gateCommand } from './config.ts';
+import { checkFiles, landingRequired, requiredGates, fullSuite, gateCommand } from './config.ts';
 import { planTests, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, nodeFailures } from './related-tests.ts';
 import { cannotRun, failureHeadline, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
 import { busyTestDetail } from './test-isolation.ts';
@@ -30,21 +30,30 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
   const results: Check[] = [];
   const commands = new Set<string>();
   const task = candidate ?? await host.task(ctx);
-  const files = await changedFilesFrom(task, task.base!, project.subdir, ctx.controller.signal);
+  const { files, error } = await checkFiles(project, task, ctx.controller.signal, async () => {
+    if (newFiles === undefined && testBase && fetched && task.landing?.checks_pending) {
+      newFiles = (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', testBase, fetched], ctx.controller.signal))
+        .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file));
+    }
+    return changedFilesFrom(task, task.base!, project.subdir, ctx.controller.signal);
+  });
   const runs = await host.store.readRuns(ctx.id);
-  const gates = requiredGates(project, strict ? { ...task, lane: undefined } : task, strict ? files : newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && (g.key !== 'build' || Boolean(task.feature_work)));
+  const gates = requiredGates(project, strict ? { ...task, lane: undefined } : task, strict ? files : newFiles ?? files, true).filter(g => g.key !== 'review' && g.key !== 'security' && (g.key !== 'build' || Boolean(task.feature_work)));
   for (const gate of gates) {
     using check = checkLifetime();
     await check.run(() => runGate(gate));
     if (strict && results.at(-1)?.exit) break;
   }
+  if (error) throw error;
   return results;
 
   async function runGate(gate: Gate) {
     const full = gate.key === 'tests' && fullSuite(project);
-    const recorded = task.gates?.find(g => g.key === gate.key);
+    const required = gate.key.startsWith('check-') && landingRequired(project, task, project.checks[Number(gate.key.slice(6))]);
+    if (error && !required) return;
+    const recorded = candidate ? undefined : task.gates?.find(g => g.key === gate.key);
     if (full && !task.landing?.checks_pending && recorded?.status === 'overridden') return;
-    if (!strict && !full && newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) return;
+    if (!strict && !full && !required && newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) return;
     const signal = ctx.controller.signal;
     if (full && !project.gates?.tests_full_at_landing && !task.landing?.checks_pending && await passedTree(host.store, project, await cleanTree(cwd, signal), false, task.id)) {
       const previous = task.gates?.find(gate => gate.key === 'tests');
@@ -53,13 +62,13 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       await host.event(ctx.id, 'gate-skipped', detail, { gate: gate.key, selected: true });
       return;
     }
-    const scoped = origin === 'landing-check' && !strict && newFiles !== undefined && task.landing?.checks_pending;
+    const scoped = origin === 'landing-check' && !strict && task.landing?.checks_pending ? newFiles : undefined;
     const tests = full ? await planTests(host.store, project, cwd, [...new Set([...files, ...(newFiles ?? [])])], signal, true, testBase ?? task.base!) : undefined;
     if (tests?.full && results.some(check => check.gate === 'types' && check.exit)) {
       if (recorded?.status === 'overridden' || recorded?.status === 'failed') await host.gateSave(ctx, gate.key, { status: 'pending', detail: 'The merged code still needs the full test suite.' });
       return;
     }
-    let command = tests?.command ?? gateCommand(project, gate, scoped ? newFiles : files).command;
+    let command = tests?.command ?? gateCommand(project, gate, scoped ?? files).command;
     if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); return; }
     commands.add(command.trim());
     // A task-gate pass alone never satisfies a required full landing suite.
@@ -74,7 +83,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       return;
     }
     const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;
-    if (recorded && !tests) await host.gateSave(ctx, gate.key, { status: 'running', command });
+    if (recorded && !tests) await host.gateSave(ctx, gate.key, { status: 'running', command, detail: '' });
     const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, narrow_tests: Boolean(tests), landing: true } : {}) };
     await host.event(ctx.id, 'gate-started', `Running ${tests?.full ? 'the full test suite' : gate.name.toLowerCase()} at landing.`, event);
     await host.prepareTaskCopy(ctx, project, task, origin);
