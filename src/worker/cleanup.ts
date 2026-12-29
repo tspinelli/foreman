@@ -1,3 +1,4 @@
+import { folderRemovalOptions } from './folder-removal.ts';
 import { xcodeCacheItem } from './xcode-cache.ts';
 import { commandPriority } from './runner.ts';
 import { createHash } from 'node:crypto';
@@ -110,7 +111,7 @@ export async function erase(root: string, path: string, eligible?: () => Promise
   const bytes = await folderBytes(path);
   if (eligible && !await eligible()) return;
   if (!await insideRoot(root, path)) throw new Error('Cleanup path changed');
-  await rm(path, { recursive: true, force: true }); return { path, bytes };
+  await rm(path, folderRemovalOptions); return { path, bytes };
 }
 type StorageTask = Pick<Task, 'id' | 'project' | 'state' | 'updated' | 'branch' | 'worktree' | 'landed_commit' | 'unlanded'> & {
   worker?: Pick<NonNullable<Task['worker']>, 'process'>;

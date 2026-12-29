@@ -1,3 +1,4 @@
+import { folderRemovalOptions } from './folder-removal.ts';
 import { shellQuote as quote } from '../core/files.ts';
 import { linkReferences, shareFiles } from '../core/shared.ts';
 import { guardReferences } from './references.ts';
@@ -173,7 +174,7 @@ async function copy(source: string, destination: string, signal: AbortSignal, jo
   await mkdir(dirname(destination), { recursive: true });
   const result = process.platform === 'darwin' ? await runProcess('/bin/cp', ['-c', '-R', source, destination], { cwd: dirname(destination), signal, slot, job }) : undefined;
   if (result?.exit === 0) return;
-  await rm(destination, { recursive: true, force: true });
+  await rm(destination, folderRemovalOptions);
   const fallback = await runProcess('/bin/cp', ['-R', source, destination], { cwd: dirname(destination), signal, slot, job });
   if (fallback.exit) throw new Error(fallback.output || 'Could not copy prepared files.');
 }
@@ -435,9 +436,9 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       const packageKey = await packageKeyFor(project, root, info);
       const retainPackages = previous?.packageKey === packageKey;
       await save(); await log('Preparing this task’s copy.');
-      if (previous?.key && previous.key !== key) for (const path of artifacts) if (!retainPackages || !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
+      if (previous?.key && previous.key !== key) for (const path of artifacts) if (!retainPackages || !path.endsWith('node_modules')) await rm(await inside(root, path), folderRemovalOptions);
       if (force) {
-        for (const path of artifacts) if (force === 'all' || force === 'dependencies' && path.endsWith('node_modules') || force === 'pods' && !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
+        for (const path of artifacts) if (force === 'all' || force === 'dependencies' && path.endsWith('node_modules') || force === 'pods' && !path.endsWith('node_modules')) await rm(await inside(root, path), folderRemovalOptions);
       }
       const ready = !force && await exists(join(cache, 'ready.json'));
       const materialized = new Set<string>();
@@ -446,7 +447,7 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
         for (const path of artifacts) if (!await exists(await inside(root, path)) || previous?.key !== key && !(retainPackages && path.endsWith('node_modules'))) {
           // CocoaPods output holds absolute paths to the copy it was installed in, so it is installed in each copy (about half a minute), never cloned.
           if (path.endsWith('Pods') || path.includes('build/generated')) continue;
-          await rm(await inside(root, path), { recursive: true, force: true });
+          await rm(await inside(root, path), folderRemovalOptions);
           await copy(join(cache, 'files', path), await inside(root, path), signal, { store, project: project.id, kind: 'prepare' }, options.slot ?? release);
         }
         await utimes(cache, new Date(), new Date());
@@ -669,10 +670,10 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       }
       if (!ready) {
         const staging = join(cacheRoot, `${key}.tmp`);
-        await rm(staging, { recursive: true, force: true }); await mkdir(staging, { recursive: true });
+        await rm(staging, folderRemovalOptions); await mkdir(staging, { recursive: true });
         for (const path of artifacts) await copy(await inside(root, path), join(staging, 'files', path), signal, { store, project: project.id, kind: 'prepare' }, options.slot ?? release);
         await writeFile(join(staging, 'ready.json'), JSON.stringify(info));
-        await rm(cache, { recursive: true, force: true }); await rename(staging, cache);
+        await rm(cache, folderRemovalOptions); await rename(staging, cache);
         await log('Saved prepared files in Foreman’s cache.');
       }
       await mkdir(stateRoot, { recursive: true }); await writeFile(state, JSON.stringify({ key, packageKey }));
@@ -740,7 +741,7 @@ export async function preparationStorage(store: ForemanStore, project: Project) 
 }
 export async function clearPrepared(store: ForemanStore, project: Project) {
   const path = await store.path('cache', 'prepared', project.id);
-  await withLock(path, () => rm(path, { recursive: true, force: true }));
+  await withLock(path, () => rm(path, folderRemovalOptions));
   storageSizes.get(store)?.delete(project.id);
 }
 
