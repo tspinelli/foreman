@@ -526,6 +526,15 @@ if (prompt.startsWith('Probe background sleep')) {
       writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace("test('answer'", "test('answer is 42'"));
     }
     if (step === 'code' && request.includes('add-skip') || step === 'fix' && request.includes('fix-skip')) writeFileSync('optional.test.js', "import test from 'node:test';\ntest.skip('optional service', () => {});\n");
+    if (request.includes('remove-test-cases')) {
+      const files = [1, 2, 3].map(n => `remove-${n}.test.js`);
+      if (step === 'code') files.forEach(file => unlinkSync(file));
+      else {
+        const restore = existsSync(files[0]) ? files.slice(1) : files.slice(0, 1);
+        for (const file of restore) writeFileSync(file, execFileSync('git', ['show', 'main:' + file]));
+        if (restore.length === 2 && existsSync('optional.test.js')) unlinkSync('optional.test.js');
+      }
+    }
     if (step === 'fix' && request.includes('fix-skip') && !request.includes('omit-reason')) {
       appendFileSync('optional.test.js', "test('service fallback', () => {});\n");
     }
@@ -535,6 +544,7 @@ if (prompt.startsWith('Probe background sleep')) {
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && (request.includes('blocking-review') || request.includes('db-0076 checklist')) ? '// Reviewed edge case\n' : ''}`);
+    if (step === 'code' && prompt.includes('Add an owner-requested comment.')) appendFileSync('answer.js', '// Owner-requested comment\n');
     if (request.includes('sensitive-operation')) appendFileSync('answer.js', 'export const clear = "DELETE FROM answers";\n');
     if (request.includes('plan-risk-escalates') && prompt.includes('Clarify the README wording.'))
       writeFileSync('README.md', 'The answer is 42.\n');

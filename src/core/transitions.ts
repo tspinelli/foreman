@@ -155,6 +155,10 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (reviewDecision && listedChoice?.label === 'Accept and put the rest in a follow-up task')
     return { ok: false, error: { code: 'INVALID_ACTION', message: 'Accept and put the rest in a follow-up task files a follow-up and then accepts. Press it on the task page, or file the follow-up and send accept-anyway.' } };
   const scopedChoice = reviewDecision && (blockOnly === 'P1' || waive.length > 0);
+  const resumeWaiver = state === 'queued' && reviewDecision && !blockOnly && matchingChoices?.length === 1 &&
+    !!listedChoice?.waive?.length && waive.length === listedChoice.waive.length && listedChoice.waive.every(id => waive.includes(id)) &&
+    task.gates?.some(g => g.key === reviewGate && g.status === 'failed' && g.commit);
+  const reuseWaiverResult = resumeWaiver && task.worker?.result;
   if (scopedChoice) note = `For the ${reviewGate === 'review' ? 'adversarial' : 'security'} review only: ${note!.trim()}`;
   const ownerNote = note?.trim() && !['stuck', 'package-replan', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const retryRange = action === 'retry' && ['absorbed-work', 'fork-point'].includes(stuckReason(task.needs_you_reason).key);
@@ -194,7 +198,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
       } },
     } : {}),
     ...(action === 'choose' && state === 'ready' ? { decision: undefined, screenshots_missing: undefined, unlanded: undefined, stopping: undefined, reviewed_change: undefined, since_accepted: undefined } : {}),
-    ...(choice && state !== 'ready' && !closeReport ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: resumeArbitration && task.worker?.result ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } : undefined, decision: undefined } : {}),
+    ...(choice && state !== 'ready' && !closeReport ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: (resumeArbitration || reuseWaiverResult) && task.worker?.result ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } : undefined, decision: undefined } : {}),
+    ...(reuseWaiverResult ? { gates: task.gates?.map(g => g.key === reviewGate ? { ...g, rounds: Math.min(g.rounds, 1) } : g) } : {}),
     ...(task.retry_choice && state !== 'stuck' ? { retry_choice: undefined } : {}),
     ...(action === 'stop-here' || closeReport ? { result: report } : {}),
     ...(action === 'finish-unlanded' ? { result: report + `\n\nThe code was not landed: the changed files stay on branch \`${task.branch}\`.` } : {}),
@@ -277,7 +282,9 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ? 'Plan approved automatically: ' + (input.planEstimate ?? task.plan_risk) + ' risk'
     : action === 'plan-ready' && state === 'queued' && autoPackagePlan ? 'Queued the plan for checking published package information.' : '';
   const text = queuedPlan || (approveRisk ? 'Approved the higher-risk change. Queued to continue checks.' : action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? accepted : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'Small plan queued for work.')  : retryTests && action === 'more-budget' ? 'Gave the Tests gate 45 more minutes and queued another try.' : copy[action]);
-  return { ok: true, task: updated, event: { t: now, type: eventType, text: closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith(landingCheckStop) ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
+  const eventText = reuseWaiverResult ? 'Saved your waiver and queued the remaining checks.'
+    : closeReport && !checkBeforeStopping ? copy['stop-here'] : text;
+  return { ok: true, task: updated, event: { t: now, type: eventType, text: eventText, data: { action, from: task.state, to: state, ...(reuseWaiverResult ? { waiver_recheck: true } : {}), ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith(landingCheckStop) ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 
 /** Identifies the last saved state change, independent of worker checkpoint/activity writes. */

@@ -81,6 +81,78 @@ test('scenario: a malformed fix decision with only scan findings reaches a waive
   assert.ok(review.findings.some(f => f.text.startsWith(skip.key + ' Test skipped or restricted:')));
 });
 
+for (const mixed of [false, true]) test('scenario: ' + (mixed
+  ? 'test removals mixed with a skip finding get a second fix'
+  : 'remaining test removals ask for a decision after one changed fix'), async t => {
+  const f = await fixture(t, 'remove-test-cases' + (mixed ? ' add-skip' : ''), true);
+  for (const n of [1, 2, 3]) await writeFile(join(f.repo, `remove-${n}.test.js`),
+    `import test from 'node:test';\ntest('case ${n}', () => {});\n`);
+  f.git('add', '.');
+  f.git('commit', '-qm', 'Add three test cases');
+  await f.start();
+  const task: Task = await f.state(mixed ? 'ready' : 'decision');
+  assert.equal(task.gates?.find(g => g.key === 'review')?.rounds, mixed ? 2 : 1);
+  const reviews = (await f.store.readReviews(task.id)).filter(r => r.gate === 'review');
+  assert.deepEqual(reviews.map(r => r.findings.length), mixed ? [4, 3, 0] : [3, 2]);
+  if (!mixed) {
+    const findings = reviews.at(-1)!.classified!.blocking;
+    assert.ok(findings.every(item => / Test removed: /.test(item.text)));
+    assert.deepEqual(task.decision?.choices.flatMap(choice => choice.waive ?? []), findings.map(item => item.id));
+    assert.equal(task.review_scope, undefined);
+  }
+});
+
+test('scenario: removed tests reach a waiver after the reviewer accepts an unchanged fix explanation', async t => {
+  const f = await fixture(t, 'remove-test-cases unchanged-fix accept-fixer-explanation', true);
+  for (const n of [1, 2, 3]) await writeFile(join(f.repo, `remove-${n}.test.js`),
+    `import test from 'node:test';\ntest('case ${n}', () => {});\n`);
+  f.git('add', '.');
+  f.git('commit', '-qm', 'Add tests for review');
+  await f.start();
+  const task: Task = await f.state('decision');
+  const reviews = (await f.store.readReviews(task.id)).filter(r => r.gate === 'review');
+  assert.deepEqual(reviews.map(r => r.findings.length), [4, 3]);
+  assert.equal(reviews[0].commit, reviews[1].commit);
+  assert.match(task.decision?.headline ?? '', /test removals after a fix attempt/);
+  assert.equal(task.decision?.choices.flatMap(choice => choice.waive ?? []).length, 3);
+});
+
+for (const [mode, name] of [
+  ['none', 'a review waiver reuses the saved result and runs the remaining review gates'],
+  ['choice', 'a review waiver with an instruction runs the coder'],
+  ['decision', 'a review waiver runs the coder for work added in chat while deciding'],
+  ['pending', 'a review waiver runs the coder for unanswered chat sent during the decision'],
+  ['queued', 'a review waiver runs the coder for a chat note added while queued'],
+]) test('scenario: ' + name, async t => {
+  const instruction = 'Add an owner-requested comment.';
+  const f = await fixture(t, 'add-skip unchanged-fix', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review', 'security'] }));
+  const worker = await f.start();
+  const stopped: Task = await f.state('decision');
+  const waiver = stopped.decision?.choices.find(choice => choice.waive);
+  assert.ok(waiver);
+  const codeRuns = async () => (await f.store.readRuns(stopped.id)).filter(run => run.step === 'code').length;
+  const before = await codeRuns();
+  await worker.stop();
+  if (mode === 'decision') await f.store.amendTask(stopped.id, instruction);
+  if (mode === 'pending') {
+    const { message } = await f.store.sendChat('task', stopped.id, instruction);
+    assert.equal(message.state, 'sent');
+  }
+  assert.ok((await f.store.transition(stopped.id, 'choose', waiver.label + ' — ' + waiver.effect +
+    (mode === 'choice' ? '\n' + instruction : ''), undefined, mode === 'choice' ? { waive: waiver.waive } : {})).ok);
+  if (mode === 'pending') assert.ok((await f.store.getTask(stopped.id)).worker?.result);
+  if (mode === 'queued') await f.store.sendChat('task', stopped.id, instruction);
+  await f.start();
+  const task: Task = await f.state('ready');
+  assert.equal(await codeRuns(), before + Number(mode !== 'none'));
+  for (const gate of ['review', 'security']) assert.equal(task.gates?.find(g => g.key === gate)?.status, 'passed');
+  if (mode !== 'none') {
+    assert.ok(task.worktree);
+    assert.match(await readFile(join(task.worktree, 'answer.js'), 'utf8'), /Owner-requested comment/);
+  }
+});
+
 for (const remark of [false, true]) test('scenario: ' + (remark ? 'a reviewer finding on a test file becomes a note' : 'an edited test without a reason or verdict is a note'), async t => {
   const f = await fixture(t, 'fix-round edit-test-in-fix' + (remark ? ' test-file-remark' : ''), true);
   await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));

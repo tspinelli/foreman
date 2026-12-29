@@ -81,7 +81,7 @@ export async function pumpChats(host: ChatHost, tasks: Task[]) {
       continue;
     }
     if (task && ['inbox', 'queued'].includes(task.state)) {
-      await store.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, message.text].filter(Boolean).join('\n\n') }));
+      await store.appendTaskChatNote(id, message.text);
       await store.saveChat(scope, id, { ...message, state: 'answered', waiting_reason: undefined }); continue;
     }
     if (task && ['planning', 'running', 'checking'].includes(task.state)) {

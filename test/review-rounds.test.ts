@@ -93,6 +93,7 @@ test('choose applies review choice scope and rejects choices that need a follow-
   assert.deepEqual(waived.task.review_scope, { review: { waived: [latest.findings[0].id] } });
   assert.equal(waived.task.state, 'queued');
   assert.equal(waived.task.links, undefined);
+  assert.equal(waived.task.worker, undefined);
   const legacy = { ...task, decision: { ...task.decision!, choices: [{ label: p1.label, effect: p1.effect }] } };
   for (const decisionTask of [task, legacy]) {
     const scoped = transition(decisionTask, 'choose', p1.label + ' — ' + p1.effect);
@@ -113,6 +114,34 @@ test('choose applies review choice scope and rejects choices that need a follow-
   const selected = transition(sharedTask, 'choose', second.label + ' — ' + second.effect);
   assert.ok(selected.ok);
   assert.deepEqual(selected.task.review_scope, { review: { waived: [sharedKey.findings[1].id] } });
+});
+
+test('a committed review waiver resumes checks with the saved result unless the owner adds an instruction', () => {
+  const [latest] = reviewRounds([round(scan, 'W-222bbb Test skipped or restricted: other.test.js — test.skip')], 'review');
+  const choices = reviewDecisionChoices(latest);
+  const [waiver] = choices;
+  const result = { summary: 'Saved work', how_to_test: '', learned: [], check_steps: [], watch_for: [] };
+  const task: Task = {
+    id: 'trial-0001', project: 'trial', title: 'Review decision', state: 'decision', source: 'direct',
+    size: 'small', agent: 'codex', model: '', budget: { tokens: 100, minutes: 10 }, steps: ['code', 'check'],
+    created: '', updated: '', request: '', plan: '', result: '', owner_notes: '', attachments: [],
+    needs_you: true, needs_you_reason: '', decision: { gate: 'review', report: '', choices },
+    worker: { epoch: 'old', spent_ms: 100, tokens: 100, result },
+    gates: [{ key: 'review', name: 'Adversarial review', why: 'Requested review', status: 'failed', detail: '', rounds: 2, commit: 'saved-head' }],
+  };
+  const resumed = transition(task, 'choose', waiver.label);
+  assert.ok(resumed.ok);
+  assert.equal(resumed.task.worker?.result, result);
+  assert.notEqual(resumed.task.worker.epoch, task.worker!.epoch);
+  assert.equal(resumed.task.gates?.[0].status, 'failed');
+  assert.equal(resumed.task.gates?.[0].rounds, 1);
+  assert.deepEqual(resumed.task.review_scope?.review?.waived, waiver.waive);
+
+  const instructed = transition(task, 'choose', waiver.label + '\nAdd a comment.', { waive: waiver.waive });
+  assert.ok(instructed.ok);
+  assert.equal(instructed.task.worker, undefined);
+  assert.match(instructed.task.request, /Add a comment\./);
+  assert.deepEqual(instructed.task.review_scope, resumed.task.review_scope);
 });
 
 test('fix checks distinguish changed lines, previous findings, priority and owner scope', () => {

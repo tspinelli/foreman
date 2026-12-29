@@ -1269,6 +1269,19 @@ export class ForemanStore {
   async sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = [], source?: ChatMessage['source'], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
     return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text, attachments, source, beforeSave));
   }
+  async #invalidateWaiverResult(task: Task) {
+    if (!task.worker?.result) return;
+    if (task.state === 'decision' && ['review', 'security'].includes(task.decision?.gate ?? '') && task.decision?.choices.some(choice => choice.waive?.length) ||
+        task.state === 'queued' && (await this.readEvents(task.id)).findLast(event => event.data.to === 'queued')?.data.waiver_recheck) {
+      delete task.worker.result;
+    }
+  }
+  async appendTaskChatNote(id: string, text: string): Promise<Task> {
+    return this.updateTask(id, async latest => {
+      await this.#invalidateWaiverResult(latest);
+      return { ...latest, owner_notes: [latest.owner_notes, text].filter(Boolean).join('\n\n') };
+    });
+  }
   async #sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[], source?: ChatMessage['source'], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
     if (!Array.isArray(attachments) || attachments.length > 5) throw new ForemanError('Attach at most 5 images.');
     const files = this.#attachments(attachments);
@@ -1282,7 +1295,7 @@ export class ForemanStore {
     const suggest_action = task && ['plan-ready', 'questions', 'ready', 'stuck'].includes(task.state) && /^(?:(?:please|(?:can|could|would) you(?: please)?|I (?:want|need) (?:you )?to)\s+)?(?:change|fix|update|add|remove|replace|implement|rewrite|retry|try|use|make|do|switch|run|rename|delete|create|move|set|ensure|stop|revert|apply|enable|disable)\b/i.test(text.trim())
       ? task.state === 'plan-ready' || task.state === 'questions' ? 'change-plan' : task.state === 'ready' ? 'request-changes' : 'retry' : undefined;
     const note = task && ['inbox', 'queued'].includes(task.state);
-    if (note || task && ['planning', 'running', 'checking'].includes(task.state)) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
+    if (note || task && ['planning', 'running', 'checking'].includes(task.state)) await this.appendTaskChatNote(id, text.trim());
     const images = [];
     for (const file of files) {
       const name = `${randomUUID()}-${file.name.slice(-140)}`;
@@ -1303,9 +1316,10 @@ export class ForemanStore {
   async amendTask(id: string, text: string): Promise<Task> {
     required(text, 'text to add');
     if (text.length > 30000) throw new ForemanError('Keep the addition under 30000 characters.');
-    const task = await this.updateTask(id, task => {
+    const task = await this.updateTask(id, async task => {
       if (task.state === 'landing') throw new ForemanError('This task is landing. Press New task from this for more work.', 409);
       if (['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task has ended.', 409);
+      await this.#invalidateWaiverResult(task);
       task.request += '\n\nAdded from chat:\n' + text.trim();
       delete task.package_fact;
       delete task.package_plan_done;

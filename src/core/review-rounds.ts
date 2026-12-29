@@ -123,7 +123,7 @@ const reviewChoices: NonNullable<Task['decision']>['choices'] = [
   { label: 'Split this task', effect: 'Keep the ticked findings here and move the others to a dependent backlog task.' },
   { label: 'Try again with a different approach', effect: 'Send the remaining findings back to the coder.' },
 ];
-export function reviewDecisionChoices(round: Round): NonNullable<Task['decision']>['choices'] {
+export function reviewDecisionChoices(round: Pick<Round, 'findings'>): NonNullable<Task['decision']>['choices'] {
   const waivers = round.findings.flatMap(finding => {
     const scan = /^W-[0-9a-f]{6} [^:]+/.exec(finding.text);
     if (!scan) return [];

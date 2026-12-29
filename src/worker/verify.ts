@@ -367,6 +367,16 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
         // A paused sibling sorts after the failure that starts a repair.
         if (failure || result === results.at(-1)) lifetimes.dispose();
+        const blockers = reviewed?.classified?.blocking;
+        const onlyRemovalsAfterFix = gate.key === 'review' && gate.rounds >= 1 && blockers?.length &&
+          blockers.every(f => /^W-[0-9a-f]{6} Test removed: /.test(f.text));
+        if (failure && onlyRemovalsAfterFix && phase !== 'scoped' && phase !== 'final') {
+          const decision = { gate: gate.key, headline: gate.name + ' still blocks on test removals after a fix attempt',
+            report: formatFindings(blockers), choices: reviewDecisionChoices({ findings: blockers }) };
+          await host.save(ctx, current => ({ ...current, decision, agent_note: decision.report, result: task.worker!.result!.summary }));
+          await host.move(ctx, 'decide');
+          throw new Interrupted(decision.headline);
+        }
         if (explanation && failure && phase !== 'scoped' && phase !== 'final')
           await stopUnchangedReview(host, ctx, project, { ...gate, detail }, task.worker!.result!, explanation, true);
         const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
