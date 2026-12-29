@@ -275,20 +275,25 @@ export async function resolveConflict(host: ShipHost, ctx: Context, project: Pro
     if (!sensitive && heldLocks.length) files = files.filter(file => !heldLocks.includes(file));
     const sensitiveReason = `${sensitive} is marked sensitive for this project, so it was not resolved automatically`;
     const editable = sensitive ? [...files, ...lockReview.keys()] : [...files, ...heldLocks];
-    const otherEntries = async () => (await run(['ls-files', '-s'])).split('\n').filter(line => !editable.includes(line.slice(line.indexOf('\t') + 1)));
+    const entryPath = (line: string) => line.slice(line.indexOf('\t') + 1);
+    const otherEntries = async () => (await run(['ls-files', '-s', '-z'])).split('\0').filter(line => !editable.includes(entryPath(line)));
     const entries = await otherEntries();
+    const indexChanges = async (before: string[]) => {
+      const after = await otherEntries();
+      const oldEntries = new Set(before), newEntries = new Set(after);
+      return [...new Set([...before.filter(line => !newEntries.has(line)), ...after.filter(line => !oldEntries.has(line))].map(entryPath))];
+    };
     const untracked = (await run(['ls-files', '--others', '--exclude-standard'])).split('\n');
     const titles = await run(['log', '--format=%s', '-30', 'HEAD..MERGE_HEAD']);
     const index = sensitive ? digest(await run(['ls-files', '-s', '-z'])) : '';
     const incoming = await run(['rev-parse', 'MERGE_HEAD']);
     const touched = new Set<string>();
-    if (sensitive) {
-      const common = await run(['merge-base', head, incoming]);
-      for (const side of [head, incoming]) {
-        for (const file of (await run(['diff', '--name-only', '--no-renames', '-z', common, side])).split('\0')) {
-          if (file && !conflicts.includes(file) && !isLandingLock(file) && !protectedPaths.has(file) && !file.endsWith('docs/agent-handoff.md') &&
-            agentsMayRead(project, file) && agentsMayRead(project, relative(project.subdir || '.', file))) touched.add(file);
-        }
+    const common = await run(['merge-base', head, incoming]);
+    for (const side of [head, incoming]) {
+      for (const file of (await run(['diff', '--name-only', '--no-renames', '-z', common, side])).split('\0')) {
+        if (file && !conflicts.includes(file) && !isLandingLock(file) && !protectedPaths.has(file) && !file.endsWith('docs/agent-handoff.md') &&
+          (sensitive || (!sensitivePath(project, file) && !packageLocks.includes(basename(file)))) &&
+          agentsMayRead(project, file) && agentsMayRead(project, relative(project.subdir || '.', file))) touched.add(file);
       }
     }
     const namedIn = (file: string, output: string) => {
@@ -359,10 +364,24 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
         }
       }
       if (!why && !sensitive) {
-        for (const file of files) {
-          if (conflictMarkers.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
+        const extra = (await run(['diff', '--name-only', '--no-renames', '-z'])).split('\0').filter(file => file && !editable.includes(file));
+        const outside = extra.filter(file => !touched.has(file));
+        if (outside.length) why = `the agent changed files outside the allowed list: ${outside.join(', ')}`;
+        const stagedByAgent = why ? [] : await indexChanges(entries);
+        if (stagedByAgent.length) why = `the agent changed other files in the index: ${stagedByAgent.join(', ')}`;
+        const staged = [...files, ...extra];
+        for (const file of why ? [] : staged) {
+          let path = join(cwd, file);
+          if (!files.includes(file)) {
+            try {
+              path = await safePath(cwd, file);
+              const info = await lstat(path, { throwIfNoEntry: false });
+              if (info && !info.isFile()) throw new Error('Expected a regular file');
+            } catch { why = `unsafe replacement at ${file}`; break; }
+          }
+          if (conflictMarkers.test(await readFile(path, 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
         }
-        if (!why && files.length) await run(['--literal-pathspecs', 'add', '--', ...files]).catch(() => {});
+        if (!why && staged.length) await run(['--literal-pathspecs', 'add', '--', ...staged]).catch(() => {});
         if (!why && heldLocks.length) {
           try { await host.prepareTaskCopy(ctx, project, task); }
           catch (error) {
@@ -373,7 +392,9 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
         }
         if (!why && await unmerged()) why = 'unmerged paths remain';
         if (!why && await run(['diff', '--name-only'])) why = 'unstaged changes remain';
-        if (!why && JSON.stringify(entries) !== JSON.stringify(await otherEntries())) why = 'it changed other files';
+        editable.push(...extra);
+        const changed = why ? [] : await indexChanges(entries.filter(line => !extra.includes(entryPath(line))));
+        if (changed.length) why = `it changed other files in the index: ${changed.join(', ')}`;
       }
       if (!why && await createdFiles()) why = 'it created other files';
       if (why || !sensitive) break;
@@ -443,7 +464,7 @@ Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anyth
       const advice = await undo(head, blocked);
       return stop(`${sensitive ? sensitiveReason + ". " : ""}the agent could not resolve it: ${why}`, advice);
     }
-    await beforeCommit?.(conflicts.filter(file => !managed.has(file)));
+    await beforeCommit?.([...conflicts.filter(file => !managed.has(file)), ...editable.filter(file => !conflicts.includes(file))]);
     await run(['commit', '--no-edit']);
     return true;
 }

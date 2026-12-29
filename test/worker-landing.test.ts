@@ -1083,6 +1083,35 @@ test('a review-needed merge keeps edits to files the merge touched and rejects e
   });
 });
 
+test('scenario: an ordinary merge keeps related edits and names unrelated edits or conflict markers', async t => {
+  for (const scenario of ['touched-edit', 'untouched-edit', 'touched-markers', 'touched-staged']) await t.test(scenario, async t => {
+    const f = await fixture(t, `Fix answer.js merge-${scenario}`);
+    const remote = join(f.root, 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', remote]);
+    f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+    await f.start();
+    await f.state('ready');
+    await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+    await writeFile(join(f.repo, 'analyticsEvents.ts'), 'export const event = "open";\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'Add newer work and an event'); f.git('push', '-q');
+    assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+    if (scenario === 'touched-edit') {
+      const ready = await f.state('ready');
+      assert.match(ready.needs_you_reason, /analyticsEvents\.ts/);
+      assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+      await f.state('done');
+      assert.equal(f.git('show', 'origin/main:answer.js'), 'export const answer = 42;');
+      assert.match(f.git('show', 'origin/main:analyticsEvents.ts'), /\/\/ merged fix/);
+    } else {
+      const stuck = await f.state('stuck');
+      assert.match(stuck.needs_you_reason, scenario === 'untouched-edit'
+        ? /outside the allowed list: \.gitignore/
+        : scenario === 'touched-markers' ? /conflict markers remain in analyticsEvents\.ts/
+        : /changed other files in the index: analyticsEvents\.ts/);
+    }
+  });
+});
+
 test('scenario: a sandbox-blocked merge saves partial edits and shows the sandbox stop', async t => {
   const f = await sensitiveMerge(t, 'Fix answer.js merge-sandbox-blocked');
   f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');

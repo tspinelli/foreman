@@ -389,6 +389,12 @@ if (prompt.startsWith('Probe background sleep')) {
     const failure = request.includes('merge-check-fails') ? '// duplicate event\n' : '';
     writeFileSync('answer.js', 'export const answer = 42;\n' + failure);
     if (request.includes('merge-touched-edit')) appendFileSync('analyticsEvents.ts', '// merged fix\n');
+    if (request.includes('merge-touched-markers')) appendFileSync('analyticsEvents.ts', '<<<<<<< HEAD\n');
+    if (request.includes('merge-touched-staged')) {
+      appendFileSync('analyticsEvents.ts', '// staged edit\n');
+      execFileSync('git', ['add', '--', 'analyticsEvents.ts']);
+      appendFileSync('analyticsEvents.ts', '// unstaged edit\n');
+    }
     if (request.includes('merge-untouched-edit')) appendFileSync('.gitignore', '# unrelated resolver edit\n');
     if (failure && prompt.includes('Files you may edit')) appendFileSync('analyticsEvents.ts', '// Retry edit\n');
     if (!prompt.includes('Do NOT stage')) execFileSync('git', ['add', '--', 'answer.js']);
