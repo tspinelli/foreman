@@ -1,5 +1,5 @@
 import { lstat, unlink, mkdir, realpath, copyFile, constants, readFile, readlink, symlink, rm, readdir } from 'node:fs/promises';
-import { resolve, relative, join, dirname, isAbsolute } from 'node:path';
+import { resolve, relative, join, dirname, basename, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -17,23 +17,26 @@ const absent = (error: any) => error.code === 'ENOENT';
 export function sharePath(path: string) {
   if (!path || isAbsolute(path) || path.split(/[\\/]/).some(p => p === '..' || p === '.git') || path === '.') throw new ForemanError('Shared paths must stay inside the project folder.');
 }
-async function noLinks(root: string, path: string) {
+async function noLinks(root: string, path: string, folders?: Set<string>) {
   let current = root;
   for (const part of relative(root, path).split('/').filter(Boolean)) {
     current = join(current, part);
-    try { if ((await lstat(current)).isSymbolicLink()) throw new ForemanError('Shared paths cannot pass through a symbolic link.'); }
-    catch (error) { if (absent(error)) return; throw error; }
+    if (current !== path && folders?.has(current)) continue;
+    const info = await fileInfo(current);
+    if (!info) return;
+    if (info.isSymbolicLink()) throw new ForemanError('Shared paths cannot pass through a symbolic link.');
+    if (info.isDirectory()) folders?.add(current);
+    if (current === path) return info;
   }
 }
 type SharedEntry = { path: string; files: string[]; missing: boolean; directory: boolean };
 
 /** Validate the entire request before copying; mixed folders are containers, never tracked inputs. */
-export async function sharedEntries(project: Project, allowMissing = false): Promise<SharedEntry[]> {
+export async function sharedEntries(project: Project, allowMissing = false, folders?: Set<string>): Promise<SharedEntry[]> {
   const root = resolve(project.repo, project.subdir); const result = [];
   for (const path of project.share ?? []) {
-    sharePath(path); const source = resolve(root, path); await noLinks(root, source);
-    let info;
-    try { info = await lstat(source); } catch (error) { if (!absent(error)) throw error; }
+    sharePath(path); const source = resolve(root, path);
+    const info = source === root ? await fileInfo(source) : await noLinks(root, source, folders);
     const files = info?.isDirectory() ? (await git(root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', path)).split('\0').filter(Boolean) : [];
     // Once a mixed folder disappears, Git can no longer enumerate its ignored files.
     if ((info || !allowMissing) && !await ignored(root, path) && !files.length) throw new ForemanError(`Only paths that git ignores can be shared: ${path}.`);
@@ -402,10 +405,9 @@ async function removeWithheldFile(file: string, target: string, root: string, tr
 type SharedTaskBase = Pick<Task, 'base' | 'merged_base'>;
 type SharedTracking = { sourceTracked?: Set<string>; taskCommitted?: Set<string>; task?: SharedTaskBase };
 
-async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRoot: string, targetRoot: string, tracked: Set<string>, cache: SharedTracking) {
+async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRoot: string, targetRoot: string, tracked: Set<string>, cache: SharedTracking, folders?: Set<string>) {
   const target = resolve(targetRoot, entry.path);
-  await noLinks(targetRoot, target);
-  const info = await fileInfo(target);
+  const info = target === targetRoot ? await fileInfo(target) : await noLinks(targetRoot, target, folders);
   const leftovers = info?.isDirectory()
     ? (await readdir(target, { recursive: true, withFileTypes: true }))
         .filter(file => !file.isDirectory()).map(file => join(file.parentPath, file.name))
@@ -435,6 +437,19 @@ async function* withheldLeftovers(project: Project, entry: SharedEntry, sourceRo
   }
 }
 
+async function copySharedGroup(folder: string, sources: string[]) {
+  // Node 26 cannot force APFS clones, and Git can list a nested repo as one directory.
+  try { await run('cp', ['-Rcn', '--', ...sources, folder]); }
+  catch {
+    for (const source of sources) {
+      const target = join(folder, basename(source));
+      if (await fileInfo(target)) continue;
+      try { await run('cp', ['-Rc', '-n', '--', source, target]); }
+      catch { await copyFile(source, target, constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; }); }
+    }
+  }
+}
+
 export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent: boolean | SharedTaskBase = false, store?: ReferenceStore) {
   await linkReferences(project, destination, store);
   if (!project.share?.length) return;
@@ -442,30 +457,53 @@ export async function shareFiles(project: Project, destination: string, event: (
   if (sourceRoot === targetRoot) throw new ForemanError('Shared files need a separate task copy.');
   const tracked = forAgent ? new Set((await git(targetRoot, 'ls-files', '-z')).split('\0')) : undefined;
   const cache: SharedTracking = { task: typeof forAgent === 'object' ? forAgent : undefined };
-  for (const entry of await sharedEntries(project, Boolean(forAgent))) {
+  const folders = new Set<string>();
+  for (const entry of await sharedEntries(project, Boolean(forAgent), folders)) {
     if (entry.missing) await event(`Couldn't find ${entry.path} in your checkout to share.`);
     if (tracked && (entry.missing || entry.directory)) {
-      for await (const { file, leftover } of withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache)) {
-        await noLinks(targetRoot, leftover);
+      for await (const { file, leftover } of withheldLeftovers(project, entry, sourceRoot, targetRoot, tracked, cache, folders)) {
+        await noLinks(targetRoot, leftover, folders);
         if (await removeWithheldFile(file, leftover, targetRoot, tracked, cache.task)) await event(`Removed ${file} from the task copy because agents may not read it.`);
       }
     }
     if (entry.missing) continue;
     if (entry.directory) {
-      const target = resolve(targetRoot, entry.path); await noLinks(targetRoot, target);
+      const target = resolve(targetRoot, entry.path);
+      if (!folders.has(target)) await noLinks(targetRoot, target, folders);
       await mkdir(target, { recursive: true });
     }
-    for (const file of entry.files) {
-      const source = resolve(sourceRoot, file), target = resolve(targetRoot, file);
-      await noLinks(sourceRoot, source); await noLinks(targetRoot, target);
-      if (forAgent && !agentsMayRead(project, file)) {
-        await removeWithheldFile(file, target, targetRoot, tracked, cache.task);
-        continue;
+    const groups = new Map<string, { sources: string[]; bytes: number }>();
+    try {
+      for (const file of entry.files) {
+        const source = resolve(sourceRoot, file), target = resolve(targetRoot, file);
+        await noLinks(sourceRoot, source, folders);
+        const existing = await noLinks(targetRoot, target, folders);
+        if (forAgent && !agentsMayRead(project, file)) {
+          await removeWithheldFile(file, target, targetRoot, tracked, cache.task);
+          continue;
+        }
+        if (existing) continue;
+        const folder = dirname(target);
+        let group = groups.get(folder);
+        if (!group) {
+          if (!folders.has(folder)) await mkdir(folder, { recursive: true });
+          group = { sources: [], bytes: 0 };
+          groups.set(folder, group);
+        }
+        const bytes = Buffer.byteLength(source) + 1;
+        // Leave room for the environment and destination under macOS ARG_MAX.
+        if (group.sources.length === 500 || group.bytes + bytes > 96 * 1024) {
+          const batch = group.sources;
+          group.sources = [];
+          group.bytes = 0;
+          await copySharedGroup(folder, batch);
+        }
+        group.sources.push(source);
+        group.bytes += bytes;
       }
-      try { await lstat(target); continue; } catch (error) { if (!absent(error)) throw error; }
-      await mkdir(dirname(target), { recursive: true });
-      try { await run('cp', ['-Rc', '-n', source, target]); }
-      catch { await copyFile(source, target, constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; }); }
+    } finally {
+      // Earlier siblings still arrive if a later path is refused.
+      for (const [folder, group] of groups) if (group.sources.length) await copySharedGroup(folder, group.sources);
     }
   }
 }
