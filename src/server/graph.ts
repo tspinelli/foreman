@@ -5,27 +5,43 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import type { ForemanStore } from '../core/store.ts';
 import type { Task } from '../core/types.ts';
 import { taskCategory } from '../core/task-kinds.ts';
-import { listSkills, repoPath } from '../core/context.ts';
+import { skillFiles, repoPath } from '../core/context.ts';
 import { frontMatter, jsonLines, textFile } from '../core/files.ts';
 
 interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; created?: string; started?: string; updated?: string; landed?: string; landed_work?: boolean; unlanded?: boolean; category?: Task['category']; reviewRounds?: number; extraReviewRounds?: number; stuckStops?: number; weight: number }
 interface Graph { nodes: Item[]; edges: { from: string; to: string; why: string }[] }
 const run = promisify(execFile);
-const cache = new WeakMap<ForemanStore, Map<string, { until: number; value: Promise<Graph> }>>();
+const cache = new WeakMap<ForemanStore, Map<string, { until: number; dirty: boolean; value: Promise<Graph> }>>();
 const title = (text: string, fallback: string) => text.match(/^#\s+(.+)$/m)?.[1] ?? fallback;
 const normalized = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
 const field = (task: Task, name: string) => task.result.match(new RegExp(`^\\s*(?:[-*] )?(?:\\*\\*)?${name}(?:\\*\\*)?\\s*:\\s*(.+)$`, 'im'))?.[1].trim().replace(/^`|`$/g, '');
 
+export function invalidateGraph(store: ForemanStore, project?: string) {
+  for (const [id, entry] of cache.get(store) ?? []) {
+    if (!project || project === id) entry.dirty = true;
+  }
+}
+
 /** Read-only, disposable cache; concurrent requests share the same derivation. */
 export async function projectGraph(store: ForemanStore, id: string): Promise<Graph> {
   let projects = cache.get(store); if (!projects) { projects = new Map(); cache.set(store, projects); }
-  const existing = projects.get(id); if (existing && existing.until > Date.now()) return existing.value;
-  const entry = { until: Date.now() + 30000, value: buildGraph(store, id) }; projects.set(id, entry);
-  try { return await entry.value; } catch (error) { if (projects.get(id) === entry) projects.delete(id); throw error; }
+  const existing = projects.get(id);
+  if (existing?.dirty && existing.until === Infinity) {
+    // Wait for the old build before joining or starting its replacement.
+    await existing.value.catch(() => {});
+    return projectGraph(store, id);
+  }
+  if (existing && !existing.dirty && existing.until > Date.now()) return existing.value;
+  const entry = { until: Infinity, dirty: false, value: buildGraph(store, id) }; projects.set(id, entry);
+  try {
+    const graph = await entry.value;
+    entry.until = Date.now() + 30000;
+    return graph;
+  } catch (error) { if (projects.get(id) === entry) projects.delete(id); throw error; }
 }
 async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   const project = await store.getProject(id), home = `/p/${encodeURIComponent(id)}`;
-  const [notes, skills, tasks] = await Promise.all([store.listNotes(id), listSkills(store, project), store.listTasks(id)]);
+  const [notes, skills, tasks] = await Promise.all([store.listNotes(id), skillFiles(store, project), store.listTasks(id)]);
   const nodes: Item[] = [], edges: Graph['edges'] = [], texts = new Map<string, string>(), aliases = new Map<string, string[]>(), seen = new Set<string>();
   const add = (item: Omit<Item, 'weight'>, text = '', names: string[] = []) => { nodes.push({ ...item, weight: 0 }); texts.set(item.id, text); aliases.set(item.id, names.filter(Boolean)); };
   const connect = (from: string, to: string, why: string) => { const key = JSON.stringify([from, to, why]); if (from !== to && !seen.has(key)) { seen.add(key); edges.push({ from, to, why }); } };
@@ -119,9 +135,10 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
       } catch { /* Removed trees and unavailable bases fall back to recorded paths. */ }
     }
     if (!found) for (const path of paths(`${task.result}\n${task.plan}\n${events.map(e => `${e.text}\n${JSON.stringify(e.data)}`).join('\n')}`)) linkPath(from, path, 'Changed this file', true);
+    if (!skills.length) continue;
     // Receipts identify runs; tool-read evidence in those runs identifies actual skill use.
     for (const receipt of await store.readRuns(task.id)) {
-      const { transcript } = await store.readRunFiles(task.id, receipt.run);
+      const transcript = await store.readRunTranscript(task.id, receipt.run);
       const reads = transcript.split('\n').flatMap(line => {
         let e: any; try { e = JSON.parse(line); } catch { return []; } // CLI diagnostics and interrupted lines are retained verbatim.
         const blocks = Array.isArray(e.message?.content) ? e.message.content : [];

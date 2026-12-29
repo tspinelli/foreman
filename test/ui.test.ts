@@ -1683,6 +1683,8 @@ test('live task changes update the shared overview without refreshing unrelated 
   let scheduled: (() => Promise<void>) | undefined;
   const document = { hidden: false };
   const views = {
+    release: { p: 'other', refresh: () => calls.push('release') },
+    tickets: { p: 'other', refresh: () => calls.push('tickets') },
     task: { id: 'demo-0001', refresh: () => calls.push('task') },
     project: { p: 'demo', paint: () => calls.push('project paint'), refresh: () => calls.push('project fetch') },
   };
@@ -1703,6 +1705,14 @@ test('live task changes update the shared overview without refreshing unrelated 
     setTimeout(callback: () => Promise<void>) { scheduled = callback; return 1; },
   });
   const change = { id: 'other-0001', project: 'other' };
+  for (const name of ['graph', 'notes', 'context', 'projectEdit']) {
+    await run({ p: change.project, refresh: () => calls.push(name) }, change);
+    assert.deepEqual(calls.splice(0), ['overview'], name);
+  }
+  for (const name of ['release', 'tickets'] as const) {
+    await run(views[name], change);
+    assert.deepEqual(calls.splice(0), ['overview', name]);
+  }
   await run(views.task, change, { ...change, id: 'other-0002' });
   assert.deepEqual(calls.splice(0), ['overview']);
   await run(views.project, change);
@@ -3476,4 +3486,33 @@ test('Cut stays available as a secondary action when the release list is empty',
   const render = (waiting: object[]) => baseCutButton({ data: { waiting, next_build: 28, base: 'main' } }, false, false, String);
   assert.match(render([]), /class="quiet" data-release-start=""\s*>Cut build 28 from main/);
   assert.match(render([{}]), /class="primary" data-release-start=""\s*>Cut build 28 from main/);
+});
+
+test('Notes leaves selected text in place on identical refreshes and paints changed notes', async () => {
+  const source = await readFile(new URL('../src/ui/page-notes.js', import.meta.url), 'utf8');
+  let selected = 'Birds';
+  const current = { p: 'demo', list: [{ content: selected }], paint() { selected = ''; } };
+  let content = selected;
+  const refresh = runInNewContext('({' + source.slice(source.indexOf('  async refresh('), source.indexOf('  paint() {')) + '}).refresh',
+    { current, document: { getElementById: () => null }, api: async () => ({ notes: [{ content }] }), clearTimeout });
+  await refresh.call(current);
+  assert.equal(selected, 'Birds');
+  content = 'Bird calls';
+  await refresh.call(current);
+  assert.equal(selected, '');
+});
+
+test('Backlog loads Jira once and refreshes the list on the Jira tab', async t => {
+  const { tickets } = await import('../src/ui/page-tickets.js');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ project: { jira: { project: 'BIRD' } }, tasks: [] }));
+  let loads = 0;
+  const page = { ...tickets, tickets: null as unknown[] | null, p: 'demo', base: '/p/demo', tab: 'backlog', importDrafts: {}, paint() {},
+    loadTickets() { loads++; this.tickets = []; }, ui: { current: null as any, rememberDependencies() {}, patch() {}, view: { querySelector() {} } } };
+  page.ui.current = page;
+  await page.refresh();
+  await page.refresh();
+  assert.equal(loads, 1);
+  page.tab = 'jira';
+  await page.refresh();
+  assert.equal(loads, 2);
 });

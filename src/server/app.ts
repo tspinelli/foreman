@@ -57,7 +57,7 @@ import { applyChatSuggestion } from './chat-suggestions.ts';
 import { selectionAfter, selectionFeature, suggestedTasks } from './suggested-tasks.ts';
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
-import { projectGraph } from './graph.ts';
+import { invalidateGraph, projectGraph } from './graph.ts';
 import { tuningState, applyTuning, undoTuning, dismissTuning, ContextTrials } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
@@ -174,6 +174,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       // A proposal or project configuration can affect shared rules and skills.
       const shared = ['', 'skills', 'context', 'foreman.json', 'usage.jsonl'].includes(area) ||
         area === 'projects' && (!project || !entry || entry === 'project.md' || entry === 'proposals');
+      if (shared && area !== 'usage.jsonl') invalidateGraph(store);
+      else if (entry === 'notes') invalidateGraph(store, project);
       if (shared) contextCache.clear();
       else if (change.project) contextCache.delete(change.project);
     }

@@ -105,7 +105,7 @@ export function mountGraph(host, { project, api, go }) {
   const storedPins = saved.pins && typeof saved.pins === 'object' ? saved.pins : {};
   const abort = new AbortController(), listen = (el, event, fn, opts = {}) => el.addEventListener(event, fn, { ...opts, signal: abort.signal });
   const motion = matchMedia('(prefers-reduced-motion: reduce)'), systemTheme = matchMedia('(prefers-color-scheme: dark)');
-  let reduced = motion.matches, disposed = false, onScreen = true, generation = 0, fingerprint = '';
+  let reduced = motion.matches, disposed = false, onScreen = true, loading, fingerprint = '';
   let graphData, areas, large = false, idleSize = 0, showAllFiles = false, expandedFolder = null;
   let simulationScope = null;
   let autoFit = true; // until the owner touches the map, it keeps itself fitted to its space
@@ -885,22 +885,34 @@ export function mountGraph(host, { project, api, go }) {
     requestDraw(); armIdle();
   }
 
-  async function reload() {
-    const version = ++generation;
+  let pendingRefresh = false;
+  function reload(changed = false) {
+    if (disposed) return;
+    if (loading && changed) pendingRefresh = true;
+    return loading ??= loadGraph().finally(() => {
+      loading = null;
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        return reload();
+      }
+    });
+  }
+
+  async function loadGraph() {
     try {
       const data = await api(`/api/projects/${encodeURIComponent(id)}/graph`);
-      if (disposed || !host.isConnected || version !== generation) return;
+      if (disposed || !host.isConnected) return;
       const signature = JSON.stringify([data.nodes, data.edges]); if (signature === fingerprint) return;
       const first = !fingerprint; fingerprint = signature;
       graphData = data; areas = graphAreas(data); updateLegend();
       applyGraph(first);
     } catch (error) {
-      if (!disposed && version === generation) { if (!fingerprint) canvas.setAttribute('aria-label', 'Project map unavailable'); status.textContent = `Could not load the map: ${error.message}`; status.className = 'inline-error'; }
+      if (!disposed) { if (!fingerprint) canvas.setAttribute('aria-label', 'Project map unavailable'); status.textContent = `Could not load the map: ${error.message}`; status.className = 'inline-error'; }
     }
   }
   readColors(); resize(); reload();
   return { reload, unmount() {
-    disposed = true; generation++; cancelAnimationFrame(frame); clearTimeout(idleTimer); clearTimeout(saveTimer); clearTimeout(fallbackDraw);
+    disposed = true; cancelAnimationFrame(frame); clearTimeout(idleTimer); clearTimeout(saveTimer); clearTimeout(fallbackDraw);
     // Flush final pin locations without retaining the detached graph through a timer.
     rememberPins();
     try { if (fingerprint) localStorage.setItem(storageKey, JSON.stringify({ ...settings, hidden: [...hidden], files: !hidden.has('file'), pins: storedPins })); } catch { /* Optional storage. */ }

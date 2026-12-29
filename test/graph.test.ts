@@ -102,9 +102,13 @@ test('Graph keeps idle canvas work constant for 400 visible items and stops afte
       for (const render of pending) render(now);
     }
   }
-  const graph = mount(host, { project: 'demo', api: async () => data });
+  let requests = 0;
+  const graph = mount(host, { project: 'demo', api: async () => { requests++; return data; } });
   try {
     await graph.reload();
+    assert.equal(requests, 1);
+    await Promise.all([graph.reload(), graph.reload(true), graph.reload(true)]);
+    assert.equal(requests, 3);
     const root = host.querySelector('.project-graph');
     const status = root.querySelector('[data-status]');
     assert.match(status.textContent, /^400 of 400 items, 300 connections/);
@@ -182,4 +186,34 @@ test('Graph keeps idle canvas work constant for 400 visible items and stops afte
   assert.ok(saved);
   const { files: showFiles, colour, idle: motionEnabled } = JSON.parse(saved);
   assert.deepEqual([showFiles, colour, motionEnabled], [true, 'Trouble', false]);
+});
+
+test('Graph shares a slow build and caches it for 30 seconds after completion', async t => {
+  const { projectGraph, invalidateGraph } = await import('../src/server/graph.ts');
+  const { fixture } = await import('./server-fixture.ts');
+  const { ForemanStore } = await import('../src/core/store.ts');
+  const { dir } = await fixture(t, undefined, { inMemory: true });
+  // Count only Graph reads, excluding background work on the server's store.
+  const store = new ForemanStore(dir);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const builds = t.mock.method(store, 'listTasks');
+  const first = projectGraph(store, 'ibird-react');
+  now += 34000;
+  const second = projectGraph(store, 'ibird-react');
+  const graph = await first;
+  assert.equal(await second, graph);
+  now += 29999;
+  assert.equal(await projectGraph(store, 'ibird-react'), graph);
+  assert.equal(builds.mock.callCount(), 1);
+  now++;
+  const expired = await projectGraph(store, 'ibird-react');
+  assert.notEqual(expired, graph);
+  invalidateGraph(store, 'ibird-react');
+  const rebuilding = projectGraph(store, 'ibird-react');
+  invalidateGraph(store);
+  const latest = projectGraph(store, 'ibird-react');
+  assert.notEqual(await rebuilding, expired);
+  assert.notEqual(await latest, await rebuilding);
+  assert.equal(builds.mock.callCount(), 4);
 });

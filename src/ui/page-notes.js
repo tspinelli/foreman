@@ -110,18 +110,21 @@ export const notes = {
     await this.refresh();
   },
   unmount() { clearTimeout(this.summaryTimer); },
-  async refresh() {
+  async refresh(force = false) {
     if (this.editing || this.retirementBusy || document.getElementById("source-rename")?.open || document.activeElement?.matches("#source-tag")) return;
+    let repaint = true;
     const request = this.request = (this.request || 0) + 1;
     try {
       const result = await api(`/api/notes/${encodeURIComponent(this.p)}`);
       if (current !== this || request !== this.request || this.editing || this.retirementBusy) return;
-      this.list = result.notes; this.historyPending = result.history_pending; this.error = null;
+      repaint = force || this.error || this.historyPending !== result.history_pending || JSON.stringify(this.list) !== JSON.stringify(result.notes);
+      if (repaint) this.list = result.notes;
+      this.historyPending = result.history_pending; this.error = null;
     } catch (e) {
       if (current !== this || request !== this.request) return;
       this.error = e.message;
     }
-    this.paint();
+    if (repaint) this.paint();
     clearTimeout(this.summaryTimer);
     if (this.list?.some(n => n.source?.summary === "pending")) {
       this.summaryTimer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
@@ -275,7 +278,7 @@ export const notes = {
     document.getElementById("note-cancel")?.addEventListener("click", () => { this.editing = false; this.draft = null; this.paint(); document.getElementById("note-edit")?.focus(); });
     document.getElementById("note-save")?.addEventListener("click", async (e) => {
       e.target.disabled = true; e.target.textContent = "Saving…";
-      try { await api(`/api/notes/${encodeURIComponent(this.p)}/${encodeURIComponent(cur.file)}`, { method: "PUT", body: { content: this.draft } }); this.editing = false; this.draft = null; this.saved = true; await this.refresh(); if (current === this) document.getElementById("note-edit")?.focus(); }
+      try { await api(`/api/notes/${encodeURIComponent(this.p)}/${encodeURIComponent(cur.file)}`, { method: "PUT", body: { content: this.draft } }); this.editing = false; this.draft = null; this.saved = true; await this.refresh(true); if (current === this) document.getElementById("note-edit")?.focus(); }
       catch (ex) { if (current !== this) return; const er = document.getElementById("note-err"); er.textContent = `${ex.message} Try saving again.`; er.hidden = false; e.target.disabled = false; e.target.textContent = "Save note"; }
     });
   },

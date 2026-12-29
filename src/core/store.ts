@@ -1443,8 +1443,11 @@ export class ForemanStore {
     }));
     return receipts.filter((receipt): receipt is RunReceipt => receipt !== undefined);
   }
+  async readRunTranscript(id: string, n: number): Promise<string> {
+    return textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'transcript.jsonl'), '');
+  }
   async readRunFiles(id: string, n: number): Promise<RunFiles> {
-    return { prompt: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'prompt.md'), ''), transcript: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'transcript.jsonl'), '') };
+    return { prompt: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'prompt.md'), ''), transcript: await this.readRunTranscript(id, n) };
   }
   async #writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>) {
     receiptFile(receipt); const n = this.#runNumber(receipt.run);

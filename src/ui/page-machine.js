@@ -221,18 +221,17 @@ export function bindChart(content, data, state) {
     const box = svg.getBoundingClientRect();
     return lo + Math.max(0,Math.min(1,(e.clientX-box.left)/box.width))*(hi-lo);
   };
-  let start;
   svg.onpointermove = e => inspect(stamp(e));
-  svg.onpointerdown = e => { start = stamp(e); svg.setPointerCapture(e.pointerId); inspect(start); };
-  svg.onpointercancel = () => { start = undefined; };
+  svg.onpointerdown = e => { state.dragStart = stamp(e); svg.setPointerCapture(e.pointerId); inspect(state.dragStart); };
+  svg.onpointercancel = () => { delete state.dragStart; };
   svg.onpointerup = e => {
-    const end = stamp(e);
+    const start = state.dragStart, end = stamp(e);
+    delete state.dragStart;
     if (start != null && Math.abs(end-start)/(hi-lo) > .02) {
       state.range = [Math.min(start,end),Math.max(start,end)];
       redraw();
       content.querySelector(".machine-chart svg").focus();
     }
-    start = undefined;
   };
   svg.onkeydown = e => {
     if (!["ArrowLeft","ArrowRight"].includes(e.key)) return;
@@ -436,6 +435,11 @@ export function renderMachine({ environment = [], now, reading, running = [],
       "No limit changes recorded today.")}</details></details></section>`;
 }
 
+function focusKey(element) {
+  if (element.matches("summary")) return element.parentElement.id || element.textContent;
+  return JSON.stringify([element.tagName, element.id, element.getAttribute("href"), element.dataset]);
+}
+
 export const machine = {
   async load() {
     const view = document.getElementById("view");
@@ -462,11 +466,19 @@ export const machine = {
         // JSON omits optional readings and notices once they clear.
         else data = { ...data, scheduler_notice: undefined, reading_error: undefined, reading: undefined,
           top_process: undefined, cpu_percent: undefined, load_one: undefined, ...update };
-        if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement) && !document.activeElement.matches("[data-upgrade-test]")) return;
+        if (!root.isConnected || document.hidden || moved) return;
+        const focused = content.contains(document.activeElement) ? document.activeElement : null;
+        if (focused?.matches("input, textarea, select, [contenteditable]")) return;
+        const key = focused && focusKey(focused);
+        const matches = () => [...content.querySelectorAll("summary, button, a, [tabindex]")].filter(el => focusKey(el) === key);
+        const occurrence = focused && matches().indexOf(focused);
         const open = new Set([...content.querySelectorAll("details[open]")].map(detail => detail.id || detail.querySelector("summary").textContent));
         this.patch(content, upgradeNotices(data.cli_updates) + renderMachine(data, chartState), undefined, true);
         bindChart(content, data, chartState);
         content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.id || detail.querySelector("summary").textContent); });
+        if (focused && document.activeElement !== focused) {
+          matches()[occurrence]?.focus({ preventScroll: true });
+        }
         if (feedback.dataset.refreshError) { feedback.textContent = ""; delete feedback.dataset.refreshError; }
       } catch {
         if (!root.isConnected || document.hidden) return;

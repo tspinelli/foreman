@@ -558,6 +558,7 @@ test('Machine chart inspects linked tasks and process groups and moves the guide
     'Owner apps 3 cores']) assert.ok(detail.innerHTML.includes(text), text);
   svg.onkeydown({ key: 'ArrowRight', preventDefault() {} });
   assert.equal(state.at, day / 100);
+  bindChart(content, { history }, state);
   svg.onpointerup({ clientX: 5 });
   assert.deepEqual(state.range, [0, day / 20]);
   svg.onkeydown({ key: 'ArrowLeft', preventDefault() {} });
@@ -571,23 +572,38 @@ test('Machine loads history on open and only once per minute during five-second 
   const requests: string[] = [];
   t.mock.method(globalThis, 'fetch', async (path: string) => {
     requests.push(path);
-    return Response.json({});
+    return Response.json({ now: 0, history: { points: [], waiting: [], changes: [] }, reading_error: `Sample ${requests.length}` });
   });
-  // Keep focus inside the page so polling runs without repainting the chart.
-  const root = { isConnected: true, querySelector: () => root, addEventListener() {}, contains: () => true };
-  Object.assign(globalThis, { document: {
-    getElementById: () => root, activeElement: { matches: () => false },
-    addEventListener() {}, removeEventListener() {},
-  } });
-  const page = { ...machine };
+  const detail = { id: 'machine-cache', open: true };
+  const summary = { parentElement: detail, matches: (selector: string) => selector === 'summary',
+    focus() { document.activeElement = summary; } };
+  const document = { getElementById: () => root, activeElement: summary as object | null,
+    addEventListener() {}, removeEventListener() {} };
+  const link = () => ({ tagName: 'A', matches: () => false, getAttribute: () => '/t/app-0001',
+    focus() { document.activeElement = this; } });
+  const running = link(), reading = link();
+  const root = { isConnected: true, dataset: {}, addEventListener() {}, contains: (el: object) => !!el,
+    querySelector: (selector: string) => selector === '.machine-chart' ? null : root,
+    querySelectorAll: (selector: string) => selector.startsWith('details') ? [detail] : [summary, running, reading] };
+  Object.assign(globalThis, { document });
+  let rendered = '';
+  const page = { ...machine, patch(_content: unknown, html: string) {
+    rendered = html;
+    detail.open = false;
+    document.activeElement = null;
+  } };
   t.after(() => { page.unmount(); Reflect.deleteProperty(globalThis, 'document'); });
 
   await page.load();
   const full = '/api/machine/page';
   assert.deepEqual(requests, [full]);
   for (let tick = 1; tick <= 24; tick++) {
+    if (tick === 2) reading.focus();
     t.mock.timers.tick(5000);
     await new Promise(resolve => setImmediate(resolve));
+    assert.ok(rendered.includes(`Sample ${tick + 1}`));
+    assert.equal(detail.open, true);
+    assert.equal(document.activeElement, tick === 1 ? summary : reading);
     assert.equal(requests.length, tick + 1);
     assert.equal(requests[tick], tick % 12 === 0 ? full : full + '?refresh=live');
   }

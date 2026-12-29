@@ -57,7 +57,7 @@ export function inspectSkill(name: string, content: string) {
 export async function listSkills(store: ForemanStore, project: Project, root = project.repo) {
   return (await skillInventory(store, project, root)).skills;
 }
-async function skillInventory(store: ForemanStore, project: Project, root = project.repo) {
+export async function skillFiles(store: ForemanStore, project: Project, root = project.repo) {
   const result: any[] = [], seen = new Set<string>();
   const promoted = new Set((await listProposals(store, project.id)).filter(p => p.kind === 'skill-promote' && p.status === 'approved').map(p => p.path));
   // A project's skills may live in any of the folders the CLIs and repos commonly use; the first copy of a name wins.
@@ -73,6 +73,10 @@ async function skillInventory(store: ForemanStore, project: Project, root = proj
       result.push({ name, ...inspectSkill(name, content), scope, path, enabled: !project.disabled_skills?.includes(name), used: 0, last_used: null, content });
     }
   }
+  return result;
+}
+async function skillInventory(store: ForemanStore, project: Project, root = project.repo) {
+  const result = await skillFiles(store, project, root);
   const files = await Promise.all(result.map(async s => ({ path: s.path, scope: s.scope, added: (await stat(s.path)).birthtime.toISOString() })));
   const usage = root === project.repo ? await skillUsage(store, project.id, files) : { runs: [], added: {}, pending: false }, runs = usage.runs;
   for (const skill of result) {

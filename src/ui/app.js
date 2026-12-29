@@ -1872,7 +1872,7 @@ function refreshSoon() {
         const local = listChanges.some(({ id, project }) => project === page.p || page.data?.tasks.some(t => t.after?.includes(id)));
         if (reconnect || local || projects.has(page.p)) await page.refresh(!reconnect && !projects.has(page.p));
         else if (refreshOverview) page.paint();
-      } else if (reconnect || overview || page.p && listChanges.some(({ project }) => project === page.p)) {
+      } else if (reconnect || overview || (page === views.release || page === views.tickets) && page.p && listChanges.some(({ project }) => project === page.p)) {
         await page.refresh();
       }
     } finally {
@@ -1911,7 +1911,8 @@ function connect() {
   });
   es.addEventListener("overview", (e) => {
     try {
-      const { ui_version, project, machine } = JSON.parse(e.data);
+      const { ui_version, project, machine, context } = JSON.parse(e.data);
+      if (context && (project && current?.p !== project || ![views.notes, views.context, views.graph, views.projectEdit].includes(current))) return;
       if (machine) { store.machine = machine; return paintMachineMeter(machine, store.overview.mac); }
       if (ui_version) { store.overview.ui_version = ui_version; paintNav(); showStale(); return; }
       if (project) liveProjects.add(project);

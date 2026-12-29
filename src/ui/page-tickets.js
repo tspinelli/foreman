@@ -362,7 +362,7 @@ export const tickets = {
         this.error = error.message;
       }
       this.paint(ownerAction);
-      if (this.ui.current === this && this.data?.project.jira?.project && !this.loadingTickets) void this.loadTickets();
+      if (this.ui.current === this && this.data?.project.jira?.project && !this.loadingTickets && (this.tab === "jira" || !this.tickets)) void this.loadTickets();
     },
 
     paint() {
@@ -376,12 +376,14 @@ export const tickets = {
       patch(view.querySelector("#queue-tabs"), queueTabs(this.tab, this.backlog.length,
         this.data?.project.jira?.project && !this.ticketError ? this.tickets?.length : 0));
       view.querySelectorAll("[data-queue-tab]").forEach(button => button.onclick = () => {
+        const enteringJira = this.tab !== "jira" && button.dataset.queueTab === "jira";
         this.tab = button.dataset.queueTab;
         try { localStorage.setItem(`foreman-queue-tab:${this.p}`, this.tab); } catch {}
         this.query = "";
         this.backlogLimit = 20;
         view.querySelector("#queue-find").value = "";
-        this.paint();
+        if (enteringJira && this.data?.project.jira?.project && !this.loadingTickets) void this.loadTickets();
+        else this.paint();
       });
       view.querySelector("#queue-intro").textContent = this.tab === "backlog"
         ? "Pick saved tasks to start. Drag or use the move buttons to reorder, with prerequisites first."
