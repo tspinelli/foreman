@@ -18,6 +18,7 @@ import { buildDetails } from '../src/server/builds.ts';
 import { reworkReport } from '../src/server/rework.ts';
 import { taskSummary } from '../src/server/task-summary.ts';
 import { stopActions } from '../src/ui/stop-actions.js';
+import { landingChecks } from '../src/worker/landing-checks.ts';
 import { ownChange } from '../src/worker/acceptance.ts';
 import { fixture, until } from './worker-fixture.ts';
 
@@ -682,6 +683,56 @@ for (const [name, file, conflict, expected, docs_folders, retryWithCodeChange, a
   }
 });
 
+test('scenario: a full landing suite runs again when the receipt inputs differ or the previous run failed', async t => {
+  const f = await fixture(t, 'Fix answer.js', false, '', undefined, { separateCache: true });
+  const project = { ...await f.store.getProject('trial'), checks: [],
+    gates: { tests: 'echo {files}', tests_full: 'echo full', tests_full_at_landing: true } };
+  await f.store.writeProject(project);
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('commit', '--allow-empty', '-qm', 'Task revision');
+  const ctx = { id: f.task.id, controller: new AbortController() } as Context;
+  const task = { ...f.task, base, worktree: f.repo };
+  const commands: string[] = [];
+  let shouldFail = true;
+  const host: Parameters<typeof landingChecks>[0] = {
+    store: f.store,
+    task: async () => task,
+    event: async () => {},
+    gateSave: async () => {},
+    prepareTaskCopy: async () => {},
+    shell: async () => { throw new Error('Unexpected build'); },
+    baselineProblems: async () => { throw new Error('Unexpected baseline'); },
+    confirmProblems: async () => { throw new Error('Unexpected confirmation'); },
+    runCheck: async (_ctx, command) => {
+      commands.push(command);
+      return { exit: shouldFail ? 127 : 0, output: shouldFail ? 'command not found' : 'Suite passed',
+        busy: false, detail: '', environment: undefined, load_related: undefined };
+    },
+  };
+  const run = (fetched = base, tests_full = project.gates.tests_full) =>
+    landingChecks(host, ctx, { ...project, gates: { ...project.gates, tests_full } }, f.repo, 'main', 'landing-check', [], { fetched });
+
+  assert.notEqual((await run())[0]?.exit, 0);
+  assert.equal(commands.length, 1);
+  shouldFail = false;
+  assert.equal((await run())[0]?.exit, 0);
+  assert.equal(commands.length, 2);
+  assert.match((await run())[0]?.output ?? '', /already passed/);
+  assert.equal(commands.length, 2);
+
+  const head = f.git('rev-parse', 'HEAD');
+  await run(head);
+  assert.equal(commands.length, 3);
+  await run(base, 'echo different');
+  assert.deepEqual(commands.slice(2), ['echo full', 'echo different']);
+  f.git('commit', '--allow-empty', '-qm', 'New task revision with the same tree');
+  await run();
+  assert.equal(commands.length, 5);
+  await writeFile(join(f.repo, 'dirty.txt'), 'Uncommitted change');
+  await run();
+  assert.equal(commands.length, 6);
+});
+
 test('scenario: a failed landing type check queues a fix without starting the suite', t => checkLandingTypes(t, true));
 test('scenario: a passed landing type check runs the full suite', t => checkLandingTypes(t, false));
 
@@ -820,6 +871,9 @@ test('scenario: resolving a merge by hand keeps the names for staging and retry'
 
 for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive']) test(`landing conflict: ${scenario}`, async t => {
   const f = await fixture(t, `Fix answer.js${scenario === 'sensitive' ? ' plan-files' : ''}${scenario === 'markers left' ? ' merge-markers-left' : ''}`);
+  if (scenario === 'resolved') await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: {
+    tests: 'node --test {files}', tests_full: 'node --test', tests_full_at_landing: true,
+  } });
   if (scenario === 'sensitive') await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });
   const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -878,6 +932,10 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
     assert.ok(events.some(event => event.type === 'plan-files'));
     const lessons = (await readFile(await f.store.path('projects', 'trial', 'lessons.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(lessons.find(lesson => lesson.kind === 'plan-files')?.missed, ['answer.js']);
+  }
+  if (scenario === 'resolved') {
+    assert.equal(events.filter(event => event.type === 'gate-started' && event.data.landing && event.data.gate === 'tests').length, 1);
+    assert.ok(events.some(event => event.type === 'gate-skipped' && event.text === 'The full landing suite already passed on these commits.'));
   }
   const resolved = events.findIndex(event => event.type === 'landing-resolved' && event.text.includes('answer.js'));
   assert.ok(resolved >= 0);

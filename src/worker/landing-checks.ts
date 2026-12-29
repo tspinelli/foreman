@@ -63,7 +63,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await host.gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); return; }
     commands.add(command.trim());
     // A task-gate pass alone never satisfies a required full landing suite.
-    const revisions = async () => JSON.stringify([task.id, task.landing_queued_at, fetched ?? task.base,
+    const revisions = async () => JSON.stringify([task.id, fetched ?? task.base,
       sources ?? await git(cwd, ['rev-parse', 'HEAD'], signal), command]);
     const receipt = tests?.full && await revisions();
     if (receipt && await passedTree(host.store, project, await cleanTree(cwd, signal), false, receipt)) {
@@ -82,7 +82,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     const logPath = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log);
     const result = gate.key === 'build'
       ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', environment: undefined, load_related: undefined }
-      : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work, undefined, gate.key === 'tests');
+      : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work, undefined, gate.key === 'tests', gate.key === 'types');
     command = tests?.command ?? command;
     let incomplete = result.incomplete || result.exit === 124 || (result.exit > 128 && result.exit <= 192)
       || result.load_related?.retried === false || /^\s*No tests found/m.test(result.output);
@@ -113,7 +113,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
       known = problems.length - added.length;
       const confirm = before.unusable ? !before.unusable.startsWith("The check itself couldn't run:") && tests?.node : added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length;
       if (confirm) {
-        const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy, gate.key === 'tests');
+        const rerun = await host.confirmProblems(ctx, command, cwd, logPath, output, roots, added, baseline, project, origin, !tests?.node && result.load_related?.retried ? result : undefined, tests, result.busy, gate.key === 'tests', gate.key === 'types');
         if (rerun.unconfirmed) incomplete = true;
         output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
         if (tests?.node && flaky) {

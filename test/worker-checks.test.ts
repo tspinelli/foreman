@@ -910,25 +910,44 @@ test('project check suites wait for one another when enabled', async t => {
   liveScheduler(f.store, async () => ({ cores: 16, memory: 64 }));
   const marker = join(f.root, 'check-marker');
   const finish = join(f.root, 'finish-check');
+  const typesPassed = join(f.root, 'types-passed');
+  await writeFile(join(f.repo, 'hold.test.js'), `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout } from 'node:timers/promises';
+    writeFileSync(${JSON.stringify(marker)}, '');
+    while (!existsSync(${JSON.stringify(finish)})) await setTimeout(25);
+  `);
+  f.git('add', 'hold.test.js'); f.git('commit', '-qm', 'Add a controllable full suite');
   const project = await f.store.getProject('trial');
-  await f.store.writeProject({ ...project, checks_one_at_a_time: true, checks: [`mkdir '${marker}' || exit 1; while [ ! -f '${finish}' ]; do sleep 0.1; done; rmdir '${marker}'`] });
+  await f.store.writeProject({ ...project, checks_one_at_a_time: true, checks: [], gates: {
+    types: `echo {files} > '${typesPassed}'`,
+    tests: 'node --test',
+  } });
   await assert.rejects(f.store.saveProject({ checks_one_at_a_time: 'yes' }, 'trial'));
   await f.store.saveProject({ checks_one_at_a_time: false }, 'trial');
   assert.equal((await f.store.getProject('trial')).checks_one_at_a_time, false);
   await f.store.saveProject({ checks_one_at_a_time: true }, 'trial');
-  const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
-  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
+  const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js', backlog: true });
   await f.start();
   try {
+    await until(async () => existsSync(marker));
+    await until(async () => existsSync(typesPassed));
+    await unlink(typesPassed);
+    await f.store.updateTask(second.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
     await until(async () => {
-      if (!existsSync(marker)) return false;
-      const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
-      return events.some(e => e.text.startsWith('Waiting for a check for ') && e.text.endsWith('to release its shared resources.'));
+      const events = await f.store.readEvents(second.id);
+      // Gate outcomes are published together after the waiting suite finishes.
+      return existsSync(typesPassed) &&
+        events.some(e => e.text === `Waiting for a check for ${f.task.id} to release its shared resources.`);
     });
+    assert.equal((await readFile(typesPassed, 'utf8')).trim(), 'answer.js');
+    assert.equal((await f.store.getTask(f.task.id)).state, 'checking');
   } finally { await writeFile(finish, ''); }
   await f.state('ready');
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
-  const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
+  const secondEvents = await f.store.readEvents(second.id);
+  assert.ok(secondEvents.some(e => e.type === 'check-passed' && e.data.gate === 'types'));
+  const events = [...await f.store.readEvents(f.task.id), ...secondEvents];
   assert.ok(!events.some(e => e.type === 'check-failed'));
 });
 

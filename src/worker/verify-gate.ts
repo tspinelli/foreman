@@ -29,10 +29,10 @@ type VerifyHost = {
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
   runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
   shell: LaunchShell;
-  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; incomplete?: boolean; proofMs?: number; detail: string; environment?: string; load_related?: Gate['load_related'] }>;
+  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean, typesGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; incomplete?: boolean; proofMs?: number; detail: string; environment?: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
   baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unfinished?: number; unusable?: string; environment?: string; reused?: Gate['base_reused'] }>;
-  confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
+  confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean, typesGate?: boolean): Promise<Confirmation>;
   buildCommand(command: string, project: Project): unknown;
   updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun, configured?: string): Promise<{ detail: string; output: string }>;
 };
@@ -144,7 +144,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     } else {
       if (saved) await host.gateSave(ctx, gate.key, { tests_result: undefined });
       const logPath = join(runsDir, log);
-      output = await host.runCheck(ctx, command, cwd, logPath, 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined, gate.key === 'tests')
+      output = await host.runCheck(ctx, command, cwd, logPath, 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined, gate.key === 'tests', gate.key === 'types')
         .catch(async error => {
           if (!(error instanceof TestsTimeout) || !error.started) throw error;
           const text = checkLogOutput(await readFile(logPath, 'utf8').catch(() => ''));
@@ -210,7 +210,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
             headline = failureHeadline(output.output);
           }
         } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
-          const rerun: Confirmation = shortcut ? { confirmed: [], flaky: [], unconfirmed: outstanding } : await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests')
+          const rerun: Confirmation = shortcut ? { confirmed: [], flaky: [], unconfirmed: outstanding } : await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests', gate.key === 'types')
             .catch(error => {
               if (!(error instanceof TestsTimeout)) throw error;
               return { confirmed: [], flaky: [], unconfirmed: outstanding };

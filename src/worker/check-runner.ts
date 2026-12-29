@@ -43,10 +43,10 @@ export const buildCommand = (command: string, project?: Project) => (Boolean(com
 export const shareWithAndroidLaunch = (path: string) =>
   basename(path) === 'debug.keystore' || !/\.(?:keystore|jks|jceks|p12|pfx|pem|key)$/i.test(path);
 
-export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string) {
+export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string, typesGate = false) {
   let resumeAfterRelease: string | undefined;
   for (;;) {
-    const result = await shellAttempt(host, ctx, command, cwd, log, origin, clearBy, gateBuild, tests, isolate, testsGate, afterBuild, androidLaunch, retryNote, resumeAfterRelease);
+    const result = await shellAttempt(host, ctx, command, cwd, log, origin, clearBy, gateBuild, tests, isolate, testsGate, afterBuild, androidLaunch, retryNote, resumeAfterRelease, typesGate);
     if (!result.releaseInterrupted || !result.releaseToken) return result;
     resumeAfterRelease = result.releaseToken;
     command = result.command;
@@ -54,7 +54,7 @@ export async function shell(host: CheckHost, ctx: Context, command: string, cwd:
   }
 }
 
-async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string, resumeAfterRelease?: string) {
+async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false, afterBuild?: (cwd: string, tree: string) => Promise<void>, androidLaunch?: AbortSignal, retryNote?: string, resumeAfterRelease?: string, typesGate = false) {
   let charged = 0;
   const parent = ctx.parallelParent ?? ctx;
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
@@ -65,6 +65,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
   const deadline = budgetedTests ? new AbortController() : undefined;
   if (deadline && parent.testsSpent >= testsLimit(task)) throw new TestsTimeout(command);
   const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
+  const typecheck = typesGate || command === project.gates?.types;
   const landingTests = origin !== 'task-check' && Boolean(testsGate || tests?.full || isolate && node);
   const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
   const refreshTests = !isolate && !native ? refreshQueuedTests(tests, command, project) : undefined;
@@ -99,7 +100,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
   try {
     ctx.building ??= Date.now();
     release = await acquireBuildSlot(ctx.id, proofTimeout || androidLaunch ? signal : checkSignal, undefined, {
-      shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed() || retryForRelease, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+      shadow: { store: host.store, project: project.id, kind: native ? 'build' : typecheck ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed() || retryForRelease, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
       pauseForRelease: origin === 'task-check' && !native && !afterBuild && !androidLaunch ? token => {
         if (!commandEnded && !signal.aborted) releaseAbort.abort(token);
       } : undefined,
@@ -107,7 +108,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
       project: native ? undefined : project.id,
       landingTests, testsGate, launchCheck: Boolean(afterBuild),
       heavy: native ? 'the device build for ' + ctx.id : tests?.full && !isolate && command === tests.command ? 'the full test suite for ' + ctx.id : undefined,
-      tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+      tests: testSlotInfo, refreshTests, resource: native || (project.checks_one_at_a_time && !typecheck) ? buildDir : undefined,
       onWait: (reason, holder, kind) => host.store.activity(ctx.id, (kind === 'queue' && !holder ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
     });
     if (proofLimit !== undefined && resumeAfterRelease) {
@@ -176,7 +177,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
     result = await observeCheck(() => guardReferences(project, () => stageCommand(host.store, ctx.id, cache.command, {
       cleanup: { store: host.store, root: copy, log: line => host.event(ctx.id, 'process-cleanup', line) },
       sandbox, cwd, signal: baseTimeout ? AbortSignal.any([signal, baseTimeout]) : signal,
-      slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
+      slot: release, job: checkJob(host.store, project.id, command, { native, typecheck, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }),
       stdout: chunk => { tracker?.feed(chunk); testOutput.write(chunk); }, stderr: output, onRunning: () => {
         if (proof || androidLaunch) return () => {};
         const stop = timeProcess(ctx, task, () => releaseAbort.signal.aborted || !budgetedTests && host.closed() && ctx.controller.signal.aborted, budgetedTests, deadline, command)();
@@ -280,7 +281,7 @@ type CheckResult = Awaited<ReturnType<typeof retryBusyCheck>> & {
   baseProofTimedOut?: boolean;
 };
 
-export async function runCheck(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true, onFailure?: () => Promise<void>, testsGate = false): Promise<CheckResult> {
+export async function runCheck(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true, onFailure?: () => Promise<void>, testsGate = false, typesGate = false): Promise<CheckResult> {
   try {
     let portRetried = false;
     const taskTests = testsGate && confirmFiles && origin === 'task-check';
@@ -289,7 +290,7 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
       const script = retry && tests?.refreshIsolation ? tests.command : command;
       const path = retry ? log.replace(/\.log$/, '-rerun.log') : log;
       const selection = retry && tests ? { ...tests, refreshIsolation: undefined } : tests;
-      const run = (note?: string) => shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate, undefined, undefined, note);
+      const run = (note?: string) => shell(host, ctx, script, cwd, path, origin, clearBy, false, selection, false, testsGate, undefined, undefined, note, typesGate);
       const output = await run().catch(async error => {
         if (tests?.proof || portRetried || !(error instanceof Environment) || !error.issue.port) throw error;
         const { stopped } = await checkEnvironment(host.store, { busy: true, port: error.issue.port }, { retry: true, task: ctx.id });
@@ -324,7 +325,7 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
   } finally { releaseTaskSlotWait(ctx); }
 }
 
-export async function confirmProblems(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy = false, testsGate = false): Promise<Confirmation> {
+export async function confirmProblems(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy = false, testsGate = false, typesGate = false): Promise<Confirmation> {
   if (tests?.node && !retried) {
     const result = await confirmNodeFailures(host.store, project.id, ctx.id, tests, output, cwd, roots, added, baseline, busy,
       (retry, index) => shell(host, ctx, retry, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true, testsGate));
@@ -335,7 +336,7 @@ export async function confirmProblems(host: CheckHost, ctx: Context, command: st
   if (buildCommand(command, project)) return { confirmed: added.length ? added : problemLines(output, roots), flaky: [] };
   const rerunCommand = tests ? baselineCommand(tests, failedTestFiles(tests, output, cwd), project.gates!.tests!) : retryLegacyCheck(command, output);
   if (!rerunCommand) return { confirmed: added.length ? added : [firstLine(output) || 'The test command failed without identifying a test file.'], flaky: [] };
-  const rerun = await shell(host, ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin, undefined, false, tests, false, testsGate);
+  const rerun = await shell(host, ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin, undefined, false, tests, false, testsGate, undefined, undefined, undefined, typesGate);
   const environment = await rerunEnvironment(host.store, rerun, roots, baseline);
   if (environment) return environment;
   if (rerun.exit && cannotRun(rerun.output)) return { confirmed: [firstLine(rerun.output)], flaky: [], cannotRun: true };
@@ -407,7 +408,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       catch (error) { if (!['EEXIST', 'ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
     }
     const baseLog = (proof ? log.replace('.log', '-proof.log') : log).replace(/\.log$/, gate.run_base_again ? '-' + randomUUID() + '-base.log' : '-base.log');
-    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', baseLog), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, gate.key === 'tests');
+    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', baseLog), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, gate.key === 'tests', gate.key === 'types');
     // An unusable baseline can never prove the task's problems predate the change.
     if (result.environment) return {
       problems: namedFailures(result.output, [baseCwd, path, await realpath(path)]),
