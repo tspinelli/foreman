@@ -402,7 +402,7 @@ export interface Overview {
   folders?: { name: string; projects: string[] }[];
   needs_you: Task[]; running: Task[]; recent: Task[];
   proposals?: { id: string; project: string; title: string; kind: string }[];
-  projects: { id: string; name: string; color: string; release?: boolean; counts: Record<State, number>; total: number }[];
+  projects: { id: string; name: string; color: string; release?: boolean; jira_linked: boolean; backlog_count: number; counts: Record<State, number>; total: number }[];
 }
 /** Muted colours that tell projects apart across the app. */
 export const PROJECT_COLORS = ['blue', 'sage', 'clay', 'plum', 'teal', 'ochre', 'rose', 'moss'];

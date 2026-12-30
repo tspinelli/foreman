@@ -1195,7 +1195,7 @@ test('a saved update has its own board strip and adds nothing to either decision
   const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', actions: ['go-back'], at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
   const paint = () => runInNewContext([
     part('function recentRows(', '// Where you are'), part('const updateList', 'document.addEventListener'),
-    boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('export function boardSections')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
+    boardSource.slice(boardSource.indexOf('function boardBacklogs'), boardSource.indexOf('export function boardSections')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
     'home.paint(); paintNav();',
   ].join('\n'), {
     clearTimeout, snoozed, boardWaiting, boardOwnerNotices, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{ id: 'a' }, { id: 'b', snooze: {} }], running: [], recent: [], projects: [] } },
@@ -1315,7 +1315,7 @@ test('board and project render statuses, actions and backlog from task summaries
     part('function actionsHtml(', 'function backlogWaits('),
     part('function backlogWaits(', 'async function rememberDependencies('),
     part('// Running work keeps', 'function waitingRow('),
-    boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('const duration')).replace('export ', ''),
+    boardSource.slice(boardSource.indexOf('function boardBacklogs'), boardSource.indexOf('const duration')).replace('export ', ''),
     projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
@@ -1572,6 +1572,20 @@ test('board keeps a feature update in Needs you with its start action', async ()
   const [waiting] = html.split('data-key="board-suggestions"');
   assert.match(waiting, /data-key="needs-you"[\s\S]*data-create-notice="sync">Start the update/);
   assert.doesNotMatch(waiting, /Nothing is waiting for you/);
+});
+
+test('board backlog rows show local counts and the outcome of loading Jira counts', async () => {
+  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
+  const render = runInNewContext(source.slice(source.indexOf('function boardBacklogs'), source.indexOf('export const home')) + '\nboardBacklogs', { esc, pdot: () => '' });
+  const projects = [
+    { id: 'local', name: 'Local only', backlog_count: 2 },
+    { id: 'linked', name: 'Linked', backlog_count: 0, jira_linked: true },
+  ];
+  assert.match(render(projects), /Local only backlog<\/a>\s*<div class="hint">Local backlog \(2\)<\/div>/);
+  assert.match(render(projects), /Local backlog \(0\), Loading Jira count/);
+  assert.match(render(projects, new Map([['linked', 0]])), /Local backlog \(0\), Jira backlog \(0\)/);
+  assert.match(render(projects, new Map([['linked', 50]])), /Jira backlog \(50 shown\)/);
+  assert.match(render(projects, new Map([['linked', null]])), /Jira count unavailable/);
 });
 
 test('a board drop saves folder membership and order together and preserves queue feedback on repaint', async () => {

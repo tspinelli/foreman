@@ -72,8 +72,21 @@ document.addEventListener("keydown", (e) => {
   document.querySelector(`[data-proj="${CSS.escape(id)}"]`)?.focus();
 });
 
+function boardBacklogs(projects, jiraCounts) {
+  return `<details class="adv" id="board-backlogs" data-live><summary>Backlog by project (${projects.length})</summary>
+    <p class="hint">Open a project’s backlog to work on saved tasks or Jira tickets.</p>
+    ${projects.length ? `<ul class="rows">${projects.map(p => {
+      const jiraCount = jiraCounts?.get(p.id);
+      const jiraLabel = !p.jira_linked ? "" : typeof jiraCount === "number" ? `Jira backlog (${jiraCount}${jiraCount === 50 ? " shown" : ""})`
+        : jiraCount === null ? "Jira count unavailable. Reopen this section to try again." : "Loading Jira count…";
+      return `<li><a href="/p/${encodeURIComponent(p.id)}/tickets">${pdot(p.id)}${esc(p.name)} backlog</a>
+        <div class="hint">Local backlog (${p.backlog_count})${jiraLabel ? `, ${jiraLabel}` : ""}</div></li>`;
+    }).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>`;
+}
+
 export const home = {
     async load() {
+      this.jiraCounts = new Map();
       view.innerHTML = `<div id="home" class="stack">${loadingLine}</div>`; document.title = "Foreman";
       if (overviewDirty || overviewRequest) await loadOverview();
       if (current === this) this.paint();
@@ -110,8 +123,7 @@ export const home = {
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${o.self_update?.restart_notice && !o.self_update.dismissed ? `<p class="hint" role="status">${esc(o.self_update.restart_notice)}</p>` : ""}
         ${!updateNeedsRecovery && ["applied", "available", "restart-pending"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
-        <details class="adv"><summary>Backlog by project (${o.projects.length})</summary><p class="hint">Open a project’s backlog to start or reorder saved tasks.</p>
-          ${o.projects.length ? `<ul class="rows">${o.projects.map(p => `<li><a href="/p/${encodeURIComponent(p.id)}/tickets">${pdot(p.id)}${esc(p.name)} backlog</a></li>`).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>
+        ${boardBacklogs(o.projects, this.jiraCounts)}
         ${section("Projects", null, `${orderError}${this.projectSave ? `<p class="hint" role="status">${esc(this.projectSave)}</p>` : ""}<div class="actions folder-actions"><button id="new-folder" ${folderDisabled}>New folder</button></div>${folders.map((f) =>
           `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span></div><details class="adv" data-key="edit-${esc(f.name)}"><summary>Edit folder</summary><div class="actions"><button data-rename-folder="${esc(f.name)}" ${folderDisabled}>Rename</button>${!f.projects.length ?
             `<button class="quiet" data-delete-folder="${esc(f.name)}" ${folderDisabled}>Delete folder</button>` : ""}</div>${f.projects.length ? `<ul class="rows">${o.projects.filter((p) => f.projects.includes(p.id)).map(p =>
@@ -120,6 +132,16 @@ export const home = {
           <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         <details class="adv" data-key="recently-finished"><summary>Recently finished (${recent.length} shown)</summary>${recent.length ? `<ul class="rows">${recent.map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
         ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
+      const backlogs = document.getElementById("board-backlogs");
+      if (backlogs) backlogs.ontoggle = () => {
+        if (!backlogs.open) return;
+        const counts = this.jiraCounts;
+        for (const project of store.overview.projects.filter(p => p.jira_linked)) {
+          void api(`/api/projects/${encodeURIComponent(project.id)}/jira/tickets`, { method: "GET", action: { managed: true } })
+            .then(({ tickets }) => counts.set(project.id, tickets.length), () => counts.set(project.id, null))
+            .then(() => { if (current === this && this.jiraCounts === counts) this.paint(true); });
+        }
+      };
       bindModelCards(host, api, async () => {
         await loadOverview(true);
         this.paint(true);

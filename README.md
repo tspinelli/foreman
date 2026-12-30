@@ -22,6 +22,8 @@ During an install, Connected devices shows the latest output alongside the step 
 
 Board actions show progress while Foreman sends the request and update the affected view when it completes. If a request fails, the control becomes available again and the error appears beside it or in the action’s status area. Task activity, Try it and releases show ongoing work as it moves through the next steps. Elapsed times advance on the page without refreshing the overview when only worker counters change. Project folder saves and queue moves keep their status through live updates. Clearing build or prepared files updates the disk-use figures in place.
 
+Open **Backlog by project** on the board to see each project’s local backlog count and, for linked projects, the number of tickets shown in **From Jira**.
+
 ## Install and open the board
 
 Use a Mac with Node.js 26 or later and Git. Foreman runs directly from source, with no build step. Install and sign in to at least one of the `claude` and `codex` CLIs on this Mac. Foreman can use both when available. Set your Git author name and email and make sure Git can reach your project's remote if you want Foreman to push.
