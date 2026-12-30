@@ -205,10 +205,10 @@ async function writeDemo(destination: string) {
       ['Remove the duplicate save button', 'The new toolbar already includes Save, so remove the extra action below the photo.'],
     ];
     const states = Object.keys(paths) as (keyof typeof paths)[];
-    const queuedReason = 'Waiting for a free core (the Mac is busy). Other work running: research for ibird-0002.';
-    type DemoDeviceRun = Pick<NonNullable<Task['trying']>, 'queued' | 'issues'> & { step: string; output: string; reason?: string };
+    let queuedTryId: string | undefined;
+    type DemoDeviceRun = Pick<NonNullable<Task['trying']>, 'queued' | 'issues'> & { step: string; output: string };
     const deviceRuns: Partial<Record<State, DemoDeviceRun>> = {
-      queued: { step: 'Waiting because the Mac is busy', output: queuedReason, queued: true, reason: queuedReason },
+      queued: { step: 'Waiting to start', output: '', queued: true },
       checking: { step: 'Preparing the copy', output: "Making Foreman's build copy (first time, slower)." },
       ready: { step: 'Building', output: 'Building for Demo iPhone and Demo iPad.', issues: { warnings: 3, errors: 0 } },
     };
@@ -261,8 +261,9 @@ async function writeDemo(destination: string) {
         });
       }
       const deviceRun = project === 'ibird-react' && deviceRuns[state];
+      if (deviceRun && state === 'queued') queuedTryId = task.id;
       if (deviceRun) await store.updateTask(task.id, current => ({ ...current, trying: {
-        ...deviceRun, demo: true, mode: 'full', target: 'Phones', running: true, reason: deviceRun.reason ?? deviceRun.step,
+        ...deviceRun, demo: true, mode: 'full', target: 'Phones', running: true, reason: deviceRun.step,
         since: new Date(Date.now() - 120000).toISOString(),
         devices: [{ id: 'demo-iphone', name: 'Demo iPhone', status: 'waiting' }, { id: 'demo-ipad', name: 'Demo iPad', status: 'waiting' }],
       } }));
@@ -418,7 +419,13 @@ async function writeDemo(destination: string) {
         log: '0/android-launch-demo.log' } : undefined;
       if (android_launch_check) await atomicWrite(join(dirname(await store.taskFile(task.id)), 'runs', android_launch_check.log), android_launch_check.detail);
       await store.updateTask(task.id, current => ({ ...current, ...changes, state: 'ready', needs_you: true, needs_you_reason: readyReason,
-        launch_check, gates, android_launch_check }));
+        launch_check, gates, android_launch_check,
+        ...(variant === 'confirmed' ? { trying: { demo: true, mode: 'full', target: 'iPhone', running: true, since: now,
+          running_since: now, confirmed_at: now, step: 'The app is open and ready to test', reason: 'The app is open in the simulator.', output: '' } } : {}),
+      }));
+      if (variant === 'confirmed' && queuedTryId) await store.updateTask(queuedTryId, current => ({ ...current, trying: {
+        ...current.trying!, waiting_for: task.id, reason: `Waiting for your open Try it of ${title} on iPhone. Stop it to start this one.`,
+      } }));
     }
     const stuck = await store.createTask('ibird-react', { title: 'Keep photo labels after the gallery reloads',
       request: 'Keep the bird name and view angle available after reloading the gallery.' });

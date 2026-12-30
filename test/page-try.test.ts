@@ -36,6 +36,27 @@ test('the web Try it card shows startup, the wait reason and the test copy link'
   assert.match(failed, /href="\/p\/site\/settings\?section=release">Open Project settings to use this command/);
 });
 
+test('a queued Try it names the open run and its button stops that other task', async t => {
+  const reason = 'Waiting for your open Try it of Develop on iPhone Duo. Stop it to start this one.';
+  const trying = { running: true, queued: true, waiting_for: 'birds-0001', target: 'iPad', step: 'Waiting to start', reason };
+  const task = { id: 'birds-0002', state: 'ready', trying };
+  const project = { try: [{ name: 'iPad', full: 'build' }] };
+  const html = tryHtml(task, project, helpers);
+  assert.equal(html.split(reason).length, 2);
+  assert.match(html, /data-try-stop="birds-0001"[^>]*>Stop it and start this one<\/button>/);
+
+  const button = { dataset: { tryStop: trying.waiting_for }, hasAttribute: (attr: string) => attr === 'data-try-stop',
+    closest: () => ({ dataset: { tryTask: task.id } }) };
+  const refreshed = Promise.withResolvers<void>();
+  const api = t.mock.fn(async (_path: string, _options: { body: unknown }) => ({ task: { trying: { running: false } } }));
+  handleTryClick({ target: { closest: () => button } }, { current: { data: { task }, paint() {} }, api, refreshAll: refreshed.resolve } as never);
+  await refreshed.promise;
+  assert.equal(api.mock.calls.length, 1);
+  assert.equal(api.mock.calls[0].arguments[0], '/api/tasks/birds-0001/try/stop');
+  assert.deepEqual(api.mock.calls[0].arguments[1].body, { next: task.id });
+  assert.equal(task.trying, trying);
+});
+
 test('a full simulator run shows Running and counts elapsed time from opening', t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-23T23:00:12Z') });
   const opening = '2026-12-23T23:00:00.000Z';

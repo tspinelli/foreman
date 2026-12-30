@@ -44,6 +44,7 @@ export function machineMeter(store: ForemanStore) {
 const day = 86_400_000;
 const minute = 60_000;
 function waitCategory(reason: string) {
+  if (reason.startsWith('Waiting for your open Try it of ')) return 3;
   if (/^(Waiting for the Mac to calm down\b|The Mac is busy \(|Waiting for (a free core|free memory) \(the Mac is busy\))/.test(reason)) return 0;
   if (/^Waiting for [^:]+: both change /.test(reason)) return 1;
   if (reason.startsWith('Starts after ')) return 2;

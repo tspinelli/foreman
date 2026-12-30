@@ -329,14 +329,15 @@ function waitingPanel(waiting, taskLink, projectName) {
   const groups = new Map();
   for (const jobs of tasks.values()) {
     const job = jobs[0];
-    const blocker = /^(?:Waiting for |Waiting its turn: |Starts after )/.test(job.reason)
+    const openTry = job.reason.startsWith("Waiting for your open Try it of ");
+    const blocker = !openTry && /^(?:Waiting for |Waiting its turn: |Starts after )/.test(job.reason)
       ? job.reason.split(": both change ")[0].match(/\b[a-z][a-z0-9-]*-\d{4,}\b/i)?.[0] : undefined;
-    const files = job.reason.match(/: both change (.+)\.$/)?.[1];
+    const files = openTry ? undefined : job.reason.match(/: both change (.+)\.$/)?.[1];
     const landing = job.reason.match(/^Waiting: (\d+) tasks? (?:is|are) built and not yet landed, and the limit is (\d+)\./);
     const busy = /^(Waiting for the Mac to calm down|The Mac is busy)/.test(job.reason);
     const heading = blocker ? "Waiting for another task to finish" : landing ? "Waiting for a landing slot" : busy ? "Waiting for the Mac to calm down" : job.reason;
     const key = landing ? `landing:${job.project}` : heading;
-    if (!groups.has(key)) groups.set(key, { heading, landing, rows: [] });
+    if (!groups.has(key)) groups.set(key, { heading, landing, openTry, rows: [] });
     groups.get(key).rows.push({ job, jobs, blocker, files, landing });
   }
   const render = ({ job, jobs, blocker, files }) => `<div class="machine-job-title">${job.task ? taskLink(job.task, true) : `<strong>${esc(job.label)}</strong>`}</div>
@@ -345,10 +346,10 @@ function waitingPanel(waiting, taskLink, projectName) {
       ${files ? `<p>${esc(files)}</p>` : ""}${jobs.filter(item => item.reason !== job.reason).map(item => `<p>${md(item.reason)}</p>`).join("")}</details>` : ""}
     <div class="row-actions">${jobs.some(item => item.front) ? '<span class="hint">At the front</span>' :
       `<button class="quiet" type="button" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}</div>`;
-  return waiting.length ? [...groups].map(([key, { heading, landing, rows }]) => {
+  return waiting.length ? [...groups].map(([key, { heading, landing, openTry, rows }]) => {
     const [count, limit] = landing?.slice(1) ?? [];
     const sameLimit = landing && rows.every(row => row.landing?.[1] === count && row.landing?.[2] === limit);
-    return `<div><h3>${esc(heading)} (${rows.length})${landing ? ` for ${esc(projectName(rows[0].job.project))}` : ""}</h3>
+    return `<div><h3${openTry ? ' class="prose"' : ""}>${esc(heading)} (${rows.length})${landing ? ` for ${esc(projectName(rows[0].job.project))}` : ""}</h3>
     ${landing ? `<p class="hint">${sameLimit
       ? `${count} built ${count === "1" ? "task has" : "tasks have"} yet to land. The limit is ${limit} ${limit === "1" ? "task" : "tasks"}.`
       : "This project is at its limit for built tasks waiting to land."} On a Ready task, choose Accept and land or Ask for changes.</p>` : ""}

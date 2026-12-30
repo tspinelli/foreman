@@ -165,7 +165,7 @@ export async function tryCopyState(project: Project, task: Task) {
 }
 
 export async function taskTry(store: ForemanStore, trying: TryManager, id: string, action?: string, input?: any, recheck = false) {
-  if (action === 'stop') return { task: await trying.stop(id) };
+  if (action === 'stop') return { task: await trying.stop(id, input?.next) };
   if (action === 'launch-check') return updateLaunchCheck(store, id, input);
   if (input !== undefined && action !== 'refresh') return { task: await trying.start(id, input) };
   const task = await store.getTask(id), project = await store.getProject(task.project);

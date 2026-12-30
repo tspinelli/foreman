@@ -24,7 +24,7 @@ import { prepareCopy, buildDirectory } from './preparation.ts';
 import { jobScope, markSimulatorServing, trackJob, tryJob } from './job-needs.ts';
 import { commandCleanup, recoverCleanup } from './process-cleanup.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
-import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
+import { queueBuild, markBuildPid, reserveTryStart, startTryNext, type BuildRelease } from './build-queue.ts';
 import { admitLight } from './machine.ts';
 import { nativeChange, buildCopyPath, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed, recordBuildTime } from './build-copy.ts';
 import { phoneCommand } from './android-install.ts';
@@ -40,7 +40,7 @@ interface Trying {
   controller: AbortController; own?: boolean;
   releaseCache?: () => void;
   dispose?: () => Promise<void>;
-  release?: BuildRelease; untrack?: () => void;
+  release?: BuildRelease; untrack?: () => void; startToken?: string;
   build?: { project: Project; tree: string; commit?: string; recorded?: boolean };
   timer?: ReturnType<typeof setTimeout>; launching?: Promise<void>; done: Promise<void>; pending: Promise<void>;
 }
@@ -114,6 +114,7 @@ export class TryManager {
           if (value.clean !== undefined && task.worktree) ctx.build = { project, tree: task.worktree, commit: value.commit };
           ctx.release = await queueBuild(task.id, ctx.controller.signal, value.pid, {
             shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, heavy: 'the device build for ' + task.id, resource: await buildDirectory(this.store, project),
+            tryTarget: { title: task.title, name: value.target },
           }).ready;
           await markBuildPid(value.pid!, value.identity, ctx.release);
           if (value.running_since) await ctx.release.keepFolderOnly?.();
@@ -364,6 +365,7 @@ export class TryManager {
         this.#commands.set(id, ctx);
         const waiting = Promise.withResolvers<void>();
         const startReservation = releaseStart;
+        ctx.startToken = startReservation?.token;
         ctx.launching = background
           ? nextTurn().then(() => this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, startReservation, phase => prepareTree(ctx, phase)))
           : this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, startReservation);
@@ -374,7 +376,7 @@ export class TryManager {
       } finally { await preparedTree.dispose?.(); }
     }).then(async ({ started, response }) => { await response; return started ?? this.store.getTask(id); }).finally(() => { simulatorStart?.release(); releaseStart?.(); this.#starting--; });
   }
-  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void, prepareTree?: (phase: ReportPhase) => Promise<{ task: Task; cwd: string }>) {
+  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: ReturnType<typeof reserveTryStart>, prepareTree?: (phase: ReportPhase) => Promise<{ task: Task; cwd: string }>) {
     const reason = ctx.value.reason, signal = ctx.controller.signal;
     const phase: ReportPhase = async (step, line) => {
       signal.throwIfAborted();
@@ -385,7 +387,10 @@ export class TryManager {
     const onWait = async (text: string, holder = 'the Mac') => {
       if (!acceptingWait || signal.aborted || this.#commands.get(ctx.id) !== ctx) return;
       ctx.value.queued = true; ctx.value.waiting_for = holder; ctx.value.reason = text;
-      if (ctx.value.devices || ctx.value.android) {
+      if (text.startsWith('Waiting for your open Try it of ')) {
+        ctx.value.step = 'Waiting to start';
+        await this.#save(ctx, text);
+      } else if (ctx.value.devices || ctx.value.android) {
         const notice = waitPhase(text, otherWork(this.store, ctx.id));
         ctx.value.reason = notice.line;
         await phase(notice.step, notice.line);
@@ -406,7 +411,7 @@ export class TryManager {
       if (ctx.value.mode === 'full') {
         ctx.release = await queueBuild(ctx.id, signal, undefined, {
           shadow: tryJob(this.store, project.id, ctx.value, owner), kind: owner ? 'try-owner' : 'task-check', label: 'a build for ' + ctx.id, heavy: 'the device build for ' + ctx.id, resource: folder,
-          onWait,
+          onWait, tryStart: releaseStart, tryTarget: { title: task.title, name: ctx.value.target },
         }).ready;
         acceptingWait = false;
       }
@@ -751,9 +756,14 @@ export class TryManager {
     await this.#save(ctx, text);
     this.#commands.delete(ctx.id);
   }
-  async stop(id: string): Promise<Task> {
+  async stop(id: string, next?: unknown): Promise<Task> {
     return this.#serial(async () => {
       const ctx = this.#commands.get(id);
+      if (next !== undefined) {
+        const waiting = typeof next === 'string' ? this.#commands.get(next) : undefined;
+        if (!ctx?.release || !waiting?.startToken || !await startTryNext(ctx.release.token, waiting.startToken))
+          throw new ForemanError('This Try it is no longer blocking the selected run. Check the latest status and try again.', 409);
+      }
       if (ctx) await this.#stop(ctx, 'Stopped trying this task.');
       return this.store.getTask(id);
     });

@@ -382,6 +382,47 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   assert.ok((await store.getProject('trial')).last_full_build_ms! >= 500);
 });
 
+test('stopping the open Try it starts the waiting Try it automatically', async t => {
+  const f = await repoFixture(t, false);
+  const { store, json, beforeClose } = await fixture(t, undefined, { inMemory: true });
+  await store.writeProject({ ...f.project, share: ['assets/db'], xcode_cache: false, try: [
+    { name: 'iPhone Duo', full: `printf 'Opening the app on iPhone\niOS Bundled 42ms index.js (10 modules)\n'; exec sleep 60` },
+    { name: 'Another target', full: 'echo Second Try it started' },
+  ] });
+  const tasks: Task[] = [];
+  for (const title of ['Develop', 'Earlier queued task', 'Check new code']) {
+    const task = await store.createTask('trial', { title, request: '' });
+    tasks.push(await store.updateTask(task.id, current => ({ ...current, state: 'ready', worktree: f.tree, base: f.base })));
+  }
+  const [open, earlier, waiting] = tasks;
+  const path = (task: Task) => `/api/tasks/${task.id}/try`;
+  beforeClose(async () => { for (const task of tasks) await json(path(task) + '/stop', 'POST', {}); });
+  async function waitFor(task: Task, ready: (run: NonNullable<Task['trying']>) => boolean) {
+    for (let i = 0; i < 200; i++) {
+      const run = (await store.getTask(task.id)).trying;
+      if (run && ready(run)) return run;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail(`Try it did not update for ${task.title}`);
+  }
+
+  assert.equal((await json(path(open), 'POST', { target: 'iPhone Duo', mode: 'full' })).status, 200);
+  await waitFor(open, run => Boolean(run.running_since));
+  const firstQueued = await json(path(earlier), 'POST', { target: 'iPhone Duo', mode: 'full' });
+  assert.equal(firstQueued.data.task.trying.waiting_for, open.id);
+  const second = await json(path(waiting), 'POST', { target: 'Another target', mode: 'full' });
+  assert.equal(second.status, 200);
+  assert.equal(second.data.task.trying.reason, 'Waiting for your open Try it of Develop on iPhone Duo. Stop it to start this one.');
+  assert.equal(second.data.task.trying.waiting_for, open.id);
+  assert.equal(second.data.task.trying.output, '');
+  assert.equal(await readFile(second.data.task.trying.log, 'utf8'), '');
+  assert.equal((await store.getTask(open.id)).trying?.running, true);
+  assert.equal((await json(path(open) + '/stop', 'POST', { next: waiting.id })).data.task.trying.running, false);
+  const run = await waitFor(waiting, run => run.exit === 0);
+  assert.match(run.output, /Second Try it started/);
+  await waitFor(earlier, run => Boolean(run.running_since));
+});
+
 test('Package metadata changes keep the fast path; dependency changes require a full build', async t => {
   const f = await repoFixture(t), { store, json, beforeClose } = await fixture(t);
   await writeFile(join(f.repo, 'package.json'), '{"name":"demo","dependencies":{"native-module":"1"}}');

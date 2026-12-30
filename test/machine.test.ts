@@ -569,6 +569,47 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
   assert.deepEqual(heavyLane(), { running: [], waiting: [] });
 });
 
+test('an open Try it lets unrelated checks start while a queued Try it keeps its priority', async t => {
+  const { store } = await fixture(t);
+  let cores = 0.5;
+  liveScheduler(store, async () => ({ cores, memory: 64 }));
+  setHeavyLaneStallMs(50);
+  t.after(() => setHeavyLaneStallMs());
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]);
+  const shadow = { store, project: 'trial', kind: 'test' as const };
+  const build = { shadow: { ...shadow, kind: 'build' as const }, kind: 'try-owner' as const, resource: 'shared-folder' };
+  const open = await acquireBuildSlot('trial-0100', signal, undefined, { ...build, tryTarget: { title: 'Develop', name: 'iPhone Duo' } });
+  const tryStart = reserveTryStart('trial-0101');
+  t.after(async () => { tryStart(); abort.abort(); await open(); });
+  await open.keepFolderOnly!();
+
+  const wait = Promise.withResolvers<string>();
+  const waiting = queueBuild('trial-0101', signal, undefined, { ...build, tryStart, onWait: wait.resolve });
+  void waiting.ready.then(release => t.after(release), wait.reject);
+  const reason = 'Waiting for your open Try it of Develop on iPhone Duo. Stop it to start this one.';
+  assert.equal(await Promise.race([wait.promise, waiting.ready]), reason);
+  assert.equal(machineJobs(store).find(job => job.task === 'trial-0101')?.reason, reason);
+
+  // Even an oversized check in another folder can start under the idle-lane rule.
+  const check = await acquireBuildSlot('trial-0102', signal, undefined, { shadow, resource: 'other-folder' });
+  await check();
+  cores = 16;
+  await open();
+  const nextWait = Promise.withResolvers<string>();
+  const nextCheck = queueBuild('trial-0103', signal, undefined, { shadow, resource: 'other-folder', onWait: nextWait.resolve });
+  const nextDone = nextCheck.ready.then(async release => {
+    nextWait.reject(new Error('The new check started ahead of Try it'));
+    await release();
+  });
+  void nextDone.catch(nextWait.reject);
+  const started = await waiting.ready;
+  assert.equal(await nextWait.promise, 'Waiting for Try it to start for trial-0101');
+  tryStart();
+  await started();
+  await nextDone;
+});
+
 test('two checks on an idle heavy lane take turns when neither fits the core budget', async t => {
   const { store } = await fixture(t);
   liveScheduler(store, async () => ({ cores: 0.5, memory: 16 }));

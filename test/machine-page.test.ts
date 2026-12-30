@@ -386,6 +386,19 @@ test('Machine links blocker titles and groups landing limits by project', () => 
   assert.match(html, /Waiting for a landing slot \(1\) for Atlas<\/h3>\s*<p class="hint">2 built tasks have yet to land\. The limit is 2 tasks\./);
 });
 
+test('Machine uses the full open Try it wait as a heading even when the title contains a task number', () => {
+  const reason = 'Waiting for your open Try it of Develop for guide-9999 on iPhone Duo. Stop it to start this one.';
+  const html = renderMachine({ now: 0, waiting: [{ id: 'waiting', task: 'guide-1000', project: 'guide', label: 'Try it',
+    kind: 'build', at: 0, waiting: true, reason }],
+    history: { from: 0, now: 0, points: [], changes: [], waiting: [], utilization: null } });
+  assert.ok(html.includes(`<h3 class="prose">${reason} (1)</h3>`));
+  assert.doesNotMatch(html, /Waiting for another task to finish|data-try-stop/);
+  const usage = { jobs: 0, server: 1, other: 4, total: 5 };
+  const history = historySummary([{ at: 0, logicalCores: 8, cores: usage, memory: usage,
+    allowed: { cores: 6, memoryBytes: 0 }, pressure: 'normal', freeDiskBytes: 0, ownerActive: true, waiting: [reason] }], minute);
+  assert.equal(history.points[0].waits[3], minute);
+});
+
 test('Machine shows warning trials and offers silence only for the three cache thresholds', async t => {
   const { store, json } = await fixture(t);
   let now = Date.UTC(2026, 10, 27, 12);

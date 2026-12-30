@@ -15,6 +15,7 @@ import { MachineStillBusy, machineBusyCause, readMachine, type HeavyKind } from 
 import type { SchedulerJob } from './scheduler.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
+type TryTarget = { title: string; name: string };
 
 export interface BuildOptions {
   shadow: JobNeeds;
@@ -25,6 +26,7 @@ export interface BuildOptions {
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   pauseForRelease?: (releaseToken: string) => void;
   resumeAfterRelease?: string;
+  tryTarget?: TryTarget; tryStart?: ReturnType<typeof reserveTryStart>;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
 }
 export type BuildRelease = (() => Promise<void>) & { token: string; ownerTryOverlap?: boolean; keepFolderOnly?: () => Promise<void> };
@@ -35,24 +37,27 @@ interface Job extends Marker {
   heavy?: string; landingTests?: boolean; testsGate?: boolean; launchCheck?: boolean; ownerTryOverlap?: boolean; serving?: boolean;
   checkId?: string; checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
+  tryTarget?: TryTarget; tryNext?: boolean;
 }
 interface State { holders: Job[]; pending: Job[] }
 interface Admission {
-  granted?: Job; paused?: boolean; orphan?: Job; testWait?: { reason: string; holder?: string };
+  granted?: Job; paused?: boolean; orphan?: Job; wait?: { reason: string; holder?: string };
 }
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
 const active = new Map<string, { base: string; job: Job; releasing: boolean; admissionId: string; pauseForRelease?: BuildOptions['pauseForRelease'] }>();
-const ownerStarts = new Set<{ id: string }>();
+const ownerStarts = new Set<{ id: string; token: string }>();
 const idleBudgetWait = 'Needs more of the Mac than is free; it starts anyway after 2 minutes if nothing else is building';
 let stallMs = 120_000;
 export function setHeavyLaneStallMs(ms = 120_000) { stallMs = ms; }
 export function reserveTryStart(id: string) {
-  const request = { id };
+  const request = { id, token: randomUUID() };
   ownerStarts.add(request);
-  return () => { ownerStarts.delete(request); };
+  return Object.assign(() => { ownerStarts.delete(request); }, { token: request.token });
 }
 const kind = (job: Job) => job.kind ?? 'task-check';
+const openTryHoldingFolder = (state: State, job: Job) => kind(job) === 'try-owner' && job.resource
+  ? state.holders.find(other => other.serving && kind(other) === 'try-owner' && other.resource === job.resource) : undefined;
 function rank(job: Job): SchedulerJob['rank'] {
   if (job.rank !== undefined) return job.rank;
   const jobKind = kind(job);
@@ -124,6 +129,17 @@ function update<T>(base: string, change: (state: State) => T, signal?: AbortSign
     }
     return result;
   }, signal);
+}
+
+export function startTryNext(openToken: string, waitingToken: string) {
+  return update(root(), state => {
+    const waiting = state.pending.find(job => job.token === waitingToken);
+    if (!waiting || openTryHoldingFolder(state, waiting)?.token !== openToken) return false;
+    const previous = state.pending.find(job => job.tryNext && job.resource === waiting.resource);
+    if (previous) delete previous.tryNext;
+    waiting.tryNext = true;
+    return true;
+  });
 }
 
 // Probe process identity and command ownership outside the mutex. Only act if
@@ -255,7 +271,12 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
   const ownerTry = kind(job) === 'try-owner';
   const startWaitMinutes = 60;
   let laneIdleSince: number | undefined, pressureSince: number | undefined;
-  const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
+  const ownerStarting = (state?: State) => {
+    if (job.build_pid || ownerTry || kind(job) === 'release' || !ownerStarts.size) return;
+    const queue = state ?? snapshot(base);
+    // Keep the reservation so it takes effect again as soon as the folder is free.
+    return ownerStarts.values().find(request => !queue.pending.some(other => other.token === request.token && openTryHoldingFolder(queue, other)));
+  };
   // Remember the overlap even if Try it finishes before the landing check does.
   const markOwnerTryOverlap = (state: State) => {
     if (ownerTry && job.heavy) for (const holder of state.holders) {
@@ -295,7 +316,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         recover(state, dead);
         state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
         const now = Date.now();
-        if (!state.holders.some(other => !other.serving) && !state.pending.some(other => !other.parked && byArrival(other, job) < 0)) {
+        if (!state.holders.some(other => !other.serving) && !state.pending.some(other => !other.parked && byArrival(other, job) < 0 && !openTryHoldingFolder(state, other))) {
           laneIdleSince ??= now;
         } else laneIdleSince = undefined;
         const adopted = job.build_pid && state.holders.find(other => other.build_pid === job.build_pid && dead.matches(other));
@@ -304,6 +325,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           adopted.owner_identity = job.owner_identity;
           adopted.started ??= Date.now();
           adopted.checkProject ??= job.checkProject;
+          adopted.tryTarget ??= job.tryTarget;
           if (!adopted.serving) adopted.heavy ??= job.heavy;
           if (!adopted.serving) markOwnerTryOverlap(state);
           state.pending = state.pending.filter(other => other.token !== job.token);
@@ -335,7 +357,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           pressureSince = undefined;
           const reason = `Waiting for ${tests.id}'s tests to finish`;
           scheduled.block(reason);
-          return { testWait: { reason, holder: tests.id } };
+          return { wait: { reason, holder: tests.id } };
         }
         if (pressure) {
           pressureSince ??= performance.now();
@@ -343,9 +365,15 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
             throw new MachineStillBusy(`The Mac stayed busy for ${startWaitMinutes} minutes (${pressure}). The tests did not start. Choose Try again when the Mac is quieter.`);
           const reason = `Waiting for the Mac to calm down before starting tests (${pressure})`;
           scheduled.block(reason);
-          return { testWait: { reason } };
+          return { wait: { reason } };
         }
         pressureSince = undefined;
+        const openTry = !job.build_pid && openTryHoldingFolder(state, job);
+        if (openTry) {
+          const reason = `Waiting for your open Try it of ${openTry.tryTarget?.title ?? openTry.id} on ${openTry.tryTarget?.name ?? 'its selected target'}. Stop it to start this one.`;
+          scheduled.block(reason);
+          return { wait: { reason, holder: openTry.id } };
+        }
         const heavy = job.landingTests && state.holders.find(other => other.heavy);
         const landing = !ownerTry && kind(job) !== 'release' && job.heavy
           && state.holders.find(other => other.landingTests);
@@ -355,12 +383,14 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           : tryHolder ? `Waiting for the test copy for ${tryHolder.id} to stop.`
           : heavy ? `Waiting for ${heavy.heavy} to finish.`
           : landing ? `Waiting for the landing tests for ${landing.id} to finish.` : pendingRelease ? 'Paused for a release' : undefined;
-        const request = ownerStarting();
+        const request = ownerStarting(state);
         scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : conflict ?? (holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined));
         // An earlier job may still be blocked in the scheduler until its next poll.
-        const earlier = !request && !holder && !conflict && !job.build_pid && job.resource && !scheduled.isFront() && state.pending.find(other =>
-          !other.parked && other.resource === job.resource && canLead(other, job)
-          && rank(other) <= rank(job) && byArrival(other, job) < 0);
+        const nextTry = job.resource && state.pending.find(other => other.resource === job.resource && other.tryNext);
+        const earlier = !request && !holder && !conflict && !job.build_pid && job.resource && (nextTry
+          ? nextTry.token !== job.token && nextTry
+          : !scheduled.isFront() && state.pending.find(other => !other.parked && other.resource === job.resource
+            && canLead(other, job) && rank(other) <= rank(job) && byArrival(other, job) < 0));
         if (earlier) { scheduled.block('Waiting its turn: ' + label(earlier) + ' is ahead for the shared build folder.'); return {}; }
         // A check that was ahead before a restart keeps its turn until it returns or its recovery time ends.
         const parked = !request && !holder && !conflict && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
@@ -423,8 +453,8 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         continue;
       }
-      if (step.testWait) {
-        const { holder, reason } = step.testWait;
+      if (step.wait) {
+        const { holder, reason } = step.wait;
         await notify(holder, reason, holder ? 'queue' : 'machine');
         await sleep(250, undefined, { signal });
         continue;
@@ -457,8 +487,9 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
   // A second manager can attach to this exact existing group in this process.
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
-  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, checkId: opts.checkScope ? currentCheck.getStore()?.id : undefined, recovery: opts.recovery,
+  const job: Job = { token: opts.tryStart?.token ?? randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, checkId: opts.checkScope ? currentCheck.getStore()?.id : undefined, recovery: opts.recovery,
     heavy: opts.heavy, landingTests: opts.landingTests, testsGate: opts.testsGate, launchCheck: opts.launchCheck,
+    tryTarget: opts.tryTarget,
     checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow.project ?? opts.project : undefined,
     queued_at: Date.now(), build_pid: recoveringPid };
   let reported: { holder?: string; reason: string } | undefined;

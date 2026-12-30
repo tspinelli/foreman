@@ -108,7 +108,7 @@ test('default demo keeps its two projects and the update option works after size
   const unknown = tasks.find(task => task.launch_check?.unknown_tree);
   assert.ok(unknown && unknown.launch_check?.target === 'iPhone');
   assert.equal(unknown.launch_check.unknown_tree, await currentLaunchTree(unknown));
-  assert.deepEqual(tasks.filter(task => task.trying?.running && task.trying.demo).map(task => task.state).sort(), ['checking', 'queued', 'ready']);
+  assert.deepEqual(tasks.filter(task => task.trying?.running && task.trying.demo).map(task => task.state).sort(), ['checking', 'queued', 'ready', 'ready']);
 });
 
 test('fresh demo starts with no projects or tasks', async t => {

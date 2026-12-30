@@ -291,6 +291,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   if (!visible(task)) return "";
   const local = session(task.id);
   const id = esc(task.id), run = local.install && task.trying?.since === local.install.previous ? local.install : task.trying?.target ? task.trying : local.run ?? task.trying;
+  const blockingTry = run?.running && run.queued && run.reason?.startsWith("Waiting for your open Try it of ") && run.waiting_for;
   const targets = (project?.try || []).filter(t => !t.full?.includes("{device}"));
   const statuses = new Map((local.targets || []).filter(t => !t.device && !t.android).map(target => [target.name, target]));
   const disabled = local.busy || pending ? "disabled" : "";
@@ -317,6 +318,8 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   return `<section id="try-it" data-try-task="${id}" class="stack">
     <h2>Try it</h2>
     ${launchWaitingCard(task.launch_waiting, esc)}
+    ${blockingTry ? `<div class="card"><p class="hint" role="status">${esc(run.reason)}</p>
+      <button class="quiet" type="button" data-try-stop="${esc(blockingTry)}" ${disabled}>Stop it and start this one</button></div>` : ""}
     ${task.feature_work?.action === "try" && task.base ? `<p class="hint">Branch commit <code>${esc(task.base.slice(0, 8))}</code></p>` : ""}
     ${local.copy?.behind ? `<div class="card"><strong>${esc(local.copy.branch)} has newer commits (${esc(local.copy.latest.slice(0, 8))}) than this Try it copy (${esc(local.copy.commit.slice(0, 8))}).</strong>
       <p class="hint">Refresh to open a Try it copy at the latest commit.</p><button class="quiet" data-try-refresh ${disabled}>Refresh the copy</button></div>` : ""}
@@ -367,6 +370,7 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
   } else {
     if (local.busy) { actionMessage(button, "Wait for the current Try it action to finish."); return true; }
     const stop = button.hasAttribute("data-try-stop");
+    const actionId = stop ? button.dataset.tryStop || id : id;
     const custom = button.hasAttribute("data-try-run");
     const command = custom && document.getElementById("try-cmd-" + id).value.trim();
     if (custom && !command) { local.error = "Enter a command to run in this task’s copy."; current.paint(); return true; }
@@ -381,7 +385,7 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     const phones = android ? (local.targets?.find(target => target.android && !target.phoneReason)?.phones || []).filter(phone => phone.state === "device" && local.phones.has(phone.serial)).map(phone => phone.serial) : [];
     if (android && !emulator && !phones.length) { local.error = "Pick a phone or an emulator before building."; current.paint(); return true; }
     const clean = button.dataset.tryInstall === "clean";
-    const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? {} : custom ? { command } : android ? { android: emulator, phones } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    const body = install ? { devices: button.dataset.tryOne ? [button.dataset.tryOne] : [...local.devices], ...(clean ? { clean } : {}) } : stop ? (actionId === id ? {} : { next: id }) : custom ? { command } : android ? { android: emulator, phones } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
     if (body.devices) local.install = {
       previous: task.trying?.since, since: new Date().toISOString(), running: true, step: "Installing…", clean,
       devices: body.devices.map(id => ({ id, name: local.targets?.find(d => d.id === id)?.name || id, status: "waiting" })),
@@ -393,10 +397,10 @@ export function handleTryClick(event, { api, current, refreshAll, act, go }) {
     local.busy = stop ? "Stopping Try it…" : refresh ? "Refreshing the copy…" : install ? "Installing…" : "Starting Try it…";
     delete local.error;
     current.paint();
-    void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body, action: { control: button, busy: local.busy, managed: true } })
+    void api(`/api/tasks/${encodeURIComponent(actionId)}/try${stop ? "/stop" : refresh ? "/refresh" : ""}`, { method: "POST", body, action: { control: button, busy: local.busy, managed: true } })
       .then(({ task: updated }) => {
         if (refresh) go("/t/" + encodeURIComponent(updated.id));
-        else if (updated && current.data?.task?.id === id) {
+        else if (actionId === id && updated && current.data?.task?.id === id) {
           current.data.task.trying = updated.trying;
           local.run = updated.trying;
         }
