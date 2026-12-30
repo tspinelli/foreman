@@ -1,6 +1,6 @@
 import { confirmAction } from "./confirm-dialog.js";
 import { suggestionList } from "./suggested-tasks.js";
-import { fitText, imagePreview } from "./ui-helpers.js";
+import { fallbackTitle, fitText, imagePreview } from "./ui-helpers.js";
 export { imagePreview } from "./ui-helpers.js";
 
 // Conversations with agents: on a task (steer it while it runs, or ask about a plan or result)
@@ -152,7 +152,10 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, canS
     return `<button type="button" class="quiet" ${attributes} ${state.applying ? 'disabled' : ''} data-start="${start}">${start ? "Add and start work" : "Add to this task"}</button>`;
   }
   const labels = { 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
+  const copyBlock = (label, value, empty) => !value ? `<p class="hint">${empty}</p>` : `<p>${label}</p><div class="prose"><pre class="log"><code>${esc(value)}</code></pre></div><button type="button" class="quiet" data-copy="${esc(value)}">Copy ${label.toLowerCase()}</button>`;
   function suggestionCard(s, message, index) {
+    if (s.type === "script-change") return `<div class="card stack"><p class="hint">Edit this file on your Mac. No task can change it.</p>${copyBlock("File path", s.file)}
+      <details class="adv" open><summary>Suggested change</summary>${copyBlock("Old lines", s.old, "Insert the new lines without removing anything.")}${copyBlock("New lines", s.new, "Remove the old lines without adding anything.")}</details></div>`;
     if (s.type === "amend") return `<div class="card"><p>${esc(s.text)}</p>${amendButton(s, `data-apply="${esc(message.id)}" data-index="${index}"`)}</div>`;
     const summary = s.title || s.text || s.name || JSON.stringify(s.changes);
     return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `<button type="button" class="quiet" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
@@ -203,11 +206,12 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, canS
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
           ${m.attachments?.length ? `<div class="attachments">${m.attachments.map(a => imagePreview(a.url, a.name)).join('')}</div>` : ''}
           ${receipt(m, replies)}
+          ${state.earlier ? (m.suggestions || []).filter(s => s.type === "script-change").map(suggestionCard).join("") : ""}
           ${state.earlier ? archivedSuggestions(m) : `
           ${(m.suggestions || []).map((s, i) => createsTask(s) ? "" : suggestionCard(s, m, i)).join('')}
           ${m.suggestions?.some(createsTask) ? suggestionList(scope === "task" ? "tasks" : "projects", id, "chat", m.id) : ""}
           ${m.role !== "you" && (scope !== "project" || (m.state !== "failed" && !/^\s*Could not answer\b/i.test(m.text))) ? `<div class="actions compact msg-acts">
-            <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button>
+            ${m.suggestions?.some(s => s.type === "script-change") ? "" : `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button>`}
             <button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>
             ${scope === 'task' ? amendButton(m, `data-message="${esc(m.id)}" data-work="amend"`) : ''}</div>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}`}
@@ -274,7 +278,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, canS
       } else {
         const message = state.messages.find(m => m.id === work.dataset.message);
         const p = project || id;
-        sessionStorage.setItem('foreman-new-task-draft-' + p, JSON.stringify({ title: message.text.split('\n')[0].slice(0, 100), request: message.text, kind: work.dataset.work }));
+        sessionStorage.setItem('foreman-new-task-draft-' + p, JSON.stringify({ title: fallbackTitle(message.text), request: message.text, kind: work.dataset.work }));
         location.href = `/p/${encodeURIComponent(p)}`;
       }
     } catch (e) { state.error = e.message; }

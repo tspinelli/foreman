@@ -888,7 +888,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/handoff$/)) && method === 'POST') {
       let child: Task | undefined;
       await store.updateTask(match[1], async task => {
-        if (!task.mismatch || task.mismatch.handoff || ['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task cannot be handed off.', 409);
+        if (!task.mismatch || task.mismatch.handoff || task.mismatch.data_file || ['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task cannot be handed off.', 409);
         await store.getProject(task.mismatch.project);
         child = await store.createTask(task.mismatch.project, { title: task.title, request: `${task.request}\n\nHanded off from ${task.project}/${task.id}: ${task.mismatch.reason}` });
         return { ...task, mismatch: { ...task.mismatch, handoff: child.id } };

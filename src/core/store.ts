@@ -49,6 +49,7 @@ import { dropStaleSnooze, storedSettings, settingsFile, projectFile, taskFile as
 const run = promisify(execFile);
 export const defaultSettings = { projects: [], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, budget: { minutes: 45, tokens: 2000000 } } satisfies Settings;
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
+const dataFileReason = 'Wrong project: this work belongs in Foreman’s data folder.';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
 async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
 
@@ -584,6 +585,14 @@ export class ForemanStore {
       const { header, body } = frontMatter(source);
       const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
       validateTask(task);
+      if (task.mismatch && !task.mismatch.handoff) {
+        const prefix = `(?:${RegExp.escape(this.root)}/|data/(?=projects/[a-z0-9]+(?:-[a-z0-9]+)*/))`;
+        const paths = new RegExp(`(?<![\\w./~-])(?:(["'\`])${prefix}(.*?)\\1|${prefix}([^\\s"'\`<>():]+))`, 'g');
+        const file = task.mismatch.reason.matchAll(paths).map(([, , quoted, bare]) => quoted ?? bare.replace(/[.,;\]]+$/, ''))
+          .find(path => path && !path.endsWith('/') && resolve(this.root, path).startsWith(this.root + '/'));
+        if (file) task.mismatch.data_file = resolve(this.root, file); else delete task.mismatch.data_file;
+        if (file && task.needs_you_reason.startsWith('Wrong project')) Object.assign(task, { needs_you_reason: dataFileReason, stop_advice: undefined });
+      }
       // Older stops predate event advice. Only the recorded rules apply on a read.
       if (needsStopAdvice(task) && task.stop_advice === undefined) task.stop_advice = recordedStopAdvice(task) ?? '';
       this.#taskRecordStamps.set(task, stamp);
@@ -1075,6 +1084,7 @@ export class ForemanStore {
           note = questions.map(question => `Question: ${question}`).join('\n') + `\nAnswer: ${note.trim()}`;
         }
       }
+      if (action === 'stuck' && task.mismatch?.data_file && note?.startsWith('Wrong project')) note = dataFileReason;
       let result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
       if (!result.ok) return result;
       // Older picture failures exhausted fix rounds before Foreman could update them.

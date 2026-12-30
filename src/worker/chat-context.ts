@@ -71,5 +71,5 @@ const suggestionFormat = 'Return STRICT JSON with reply and optional suggestions
 
 export async function chatSuggestionInstruction(store: ForemanStore) {
   const projects = (await store.listProjects()).map(({ id, name }) => ({ id, name }));
-  return suggestionFormat + '\nAvailable Foreman projects (ids and names): ' + JSON.stringify(projects);
+  return suggestionFormat + '\nFor a fix in a release or Try it script in Foreman’s data folder, suggest only {type:"script-change",file,old,new} with the full path and exact old and new lines. Use an empty string for old when inserting lines or new when deleting lines. Never suggest a task for it.\nAvailable Foreman projects (ids and names): ' + JSON.stringify(projects);
 }

@@ -35,7 +35,7 @@ export function taskSummary(t: Readonly<Task>) {
       ...(state === 'stuck' && { load_related, tests_result: tests_result && { busy: tests_result.busy } }),
       detail: state === 'stuck' && status === 'failed' ? detail?.slice(0, 1600) : detail?.startsWith("The check itself couldn't run:") && detail === needs_you_reason ? detail : undefined,
     })),
-    outcome, landing: Boolean(landing), mismatch: mismatch && { project: mismatch.project, handoff: Boolean(mismatch.handoff) },
+    outcome, landing: Boolean(landing), mismatch: mismatch && { project: mismatch.project, handoff: Boolean(mismatch.handoff), data_file: mismatch.data_file },
     worker: state === 'stuck' && worker?.environment ? { ...active.worker, landing_fix: worker.landing_fix, environment: { message: worker.environment.message } } : worker?.landing_fix ? { ...active.worker, landing_fix: { gate: worker.landing_fix.gate } } : active.worker,
     merge_review, secrets: t.secrets?.found && { found: t.secrets.found }, has_result: Boolean(t.result?.trim()),
   };

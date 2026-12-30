@@ -1,5 +1,12 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+/** @param {string} text */
+export function fallbackTitle(text) {
+  const first = text.trim().replace(/(["'`])\/[^\r\n]*?\1/g, path => path[0] + path.slice(path.lastIndexOf('/') + 1)).split(/\r?\n|(?<=[.!?])\s/u, 1)[0]
+    .replace(/(^|[\s(`"'\[])\/(?:[^\s/`"']+\/)*([^\s/`"']+)/g, '$1$2') || 'Untitled task';
+  return first.length <= 70 ? first : first.slice(0, 71).replace(/\s+\S*$/, '').slice(0, 70).trimEnd();
+}
+
 export function imagePreview(url, name) {
   return `<button type="button" class="image-preview" data-image-preview title="View at original size" aria-label="View ${esc(name)} at original size"><img loading="lazy" src="${esc(url)}" alt="${esc(name)}"></button>`;
 }

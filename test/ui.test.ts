@@ -5,6 +5,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './server-fixture.ts';
 import { taskSummary } from '../src/server/task-summary.ts';
+import { chatSuggestions } from '../src/server/chat-suggestions.ts';
 import { stageSummary, taskActivity } from '../src/server/task-stages.ts';
 import { testsBudgetStop } from '../src/core/stuck-reasons.ts';
 import type { Task, TaskEvent } from '../src/core/types.ts';
@@ -18,7 +19,7 @@ import { baseCutButton, acceptMoveNote, bindBaseTry, baseTrySection, taskFeature
 import * as stopActionsModule from '../src/ui/stop-actions.js';
 const { retryNote, stopAdvice } = stopActionsModule;
 import { bindBacklog } from '../src/ui/backlog-rows.js';
-import { boardMac, fitText } from '../src/ui/ui-helpers.js';
+import { boardMac, fallbackTitle, fitText } from '../src/ui/ui-helpers.js';
 import { projectTabs } from '../src/ui/project-tabs.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions, planFindings, planQuestion, planRiskActions } from '../src/ui/page-plan-approval.js';
@@ -1776,7 +1777,7 @@ test('cancel buttons resolve to a runnable action', async () => {
   assert.deepEqual(Array.from(actionsFor({ state: 'ready' }), (action: { key: string }) => action.key), ['accept', 'request-changes', 'cancel']);
   assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', result: 'Earlier checked work', gates: [{ status: 'passed', name: 'tests' }] }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'accept', 'cancel']);
   assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', gates: [{ status: 'passed', name: 'tests' }] }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'accept', 'cancel']);
-  assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', mismatch: { project: 'other', reason: 'Implementation lives there.' } }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'handoff', 'cancel']);
+  assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', mismatch: { project: 'other', reason: 'Implementation lives there.' } }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'cancel']);
   for (const state of ['ready', 'stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
     assert.equal(actionsFor({ state }).find((action: { key: string }) => action.key === 'cancel')?.action, 'cancel', state);
   }
@@ -2510,8 +2511,81 @@ async function loadChatInSandbox(globals: Record<string, unknown>) {
   const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
   const { suggestionList } = await import('../src/ui/suggested-tasks.js');
   const script = source.replace(/^(?:import |export \{).*\n/gm, '').replace(/^export (?=function )/gm, '');
-  return runInNewContext(script + '\nObject.assign(mountChat, { chatEvent })', { ...globals, fitText, imagePreview, suggestionList });
+  return runInNewContext(script + '\nObject.assign(mountChat, { chatEvent })', { ...globals, fallbackTitle, fitText, imagePreview, suggestionList });
 }
+
+test('script changes show copyable lines without a task or an apply action', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const change = { type: 'script-change', file: 'data/projects/ibird-react/release.sh', old: '  echo <old>', new: '  echo "new"\n  exit' };
+  const changes = [change, { ...change, new: '' }, { ...change, old: '' }];
+  const suggestions = chatSuggestions(changes, 'project');
+  assert.deepEqual(suggestions, changes);
+  assert.deepEqual(chatSuggestions([{ ...change, new: change.old }, { ...change, old: '', new: '' }], 'task'), []);
+  const message = await store.saveChat('project', 'ibird-react', { id: 'reply', t: new Date().toISOString(), role: 'agent', state: 'answered', text: 'Change these lines.', suggestions });
+  let click!: Function;
+  const host = { innerHTML: '', querySelector: () => null, addEventListener(name: string, fn: Function) { if (name === 'click') click = fn; } };
+  const mount = await loadChatInSandbox({ addEventListener() {} });
+  mount(host, { scope: 'project', id: 'ibird-react', api: async () => ({ messages: [message] }) });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const archived of [false, true]) {
+    if (archived) await click({ target: { closest: (s: string) => s === '[data-conversation]' && { dataset: { conversation: 'previous' } } } });
+    assert.equal(host.innerHTML.includes('Earlier conversation</h2>'), archived);
+    assert.match(host.innerHTML, /Edit this file on your Mac\. No task can change it\./);
+    assert.match(host.innerHTML, /Insert the new lines/);
+    assert.match(host.innerHTML, /Remove the old lines/);
+    for (const value of [change.file, change.old, change.new]) assert.ok(host.innerHTML.includes('data-copy="' + esc(value) + '"'));
+    assert.doesNotMatch(host.innerHTML, /New task from this|data-apply|data-copy=""|<old>/);
+  }
+  assert.equal((await json('/api/projects/ibird-react/chat/suggestions/reply/0', 'POST', {})).status, 409);
+});
+
+test('Wrong project blocks handoff only for files in Foreman data', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  await store.writeProject({ ...await store.getProject('ibird-react'), id: 'other', name: 'Other' });
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('function tryHtml(')) + '; actionsFor', { planRiskActions, retryNote });
+  for (const file of [store.root + '/settings.json', 'data/projects/ibird-react/release.sh', 'data/projects/ibird-react/Release Scripts/release.sh', store.root + '/Try it/run.sh', 'data/species.json', '/repo/data/projects/other/file']) {
+    const { id } = await store.createTask('ibird-react', { title: 'Fix release', request: 'Fix this file.' });
+    const reason = file.includes(' ') ? 'In ' + store.root + '/projects/ edit `' + file + '`.' : 'Edit ' + file + '.';
+    await store.updateTask(id, task => ({ ...task, mismatch: { project: 'other', reason } }));
+    assert.ok((await store.transition(id, 'stuck', 'Wrong project: this work belongs in other. Hand it off.')).ok);
+    const task = await store.getTask(id), actions = actionsFor(task);
+    const result = await json('/api/tasks/' + id + '/handoff', 'POST', {});
+    if (file.startsWith(store.root) || file.startsWith('data/projects/')) {
+      assert.ok(task.stop_advice?.includes(file.replace(/^data\//, store.root + '/')));
+      assert.doesNotMatch(task.needs_you_reason, /Hand it off/);
+      assert.ok(!actions.some((a: { key: string }) => a.key === 'handoff'));
+      assert.equal(result.status, 409);
+    } else {
+      assert.equal(actions[0].key, 'handoff');
+      assert.ok(actions[0].primary);
+      assert.equal(actions[1].label, 'Try again');
+      assert.ok(!actions[1].primary);
+      const later = actionsFor({ ...task, needs_you_reason: testsBudgetStop });
+      assert.equal(later[0].label, 'Give tests 45 more minutes');
+      assert.ok(later[0].primary);
+      assert.equal(result.status, 201);
+    }
+  }
+});
+
+test('chat drafts and converted conversations shorten paths before cutting titles', async t => {
+  const { store, json } = await fixture(t, undefined, { inMemory: true });
+  const text = 'Fix iOS/Android in /Users/' + 'long/'.repeat(15) + 'release.sh. More details.';
+  const title = 'Fix iOS/Android in release.sh.';
+  let draft, click!: Function;
+  const mount = await loadChatInSandbox({ addEventListener() {}, location: {}, sessionStorage: { setItem(_key: string, value: string) { draft = JSON.parse(value); } } });
+  const host = { innerHTML: '', querySelector: () => null, addEventListener(name: string, fn: Function) { if (name === 'click') click = fn; } };
+  mount(host, { scope: 'project', id: 'ibird-react', api: async () => ({ messages: [{ id: 'reply', role: 'agent', text }] }) });
+  await new Promise(resolve => setImmediate(resolve));
+  await click({ target: { closest: (s: string) => s === '[data-work]' && { dataset: { message: 'reply', work: 'task' } } } });
+  assert.deepEqual(draft, { title, request: text, kind: 'task' });
+  await store.saveChat('project', 'ibird-react', { id: 'question', t: new Date().toISOString(), role: 'you', state: 'answered', text });
+  assert.equal((await json('/api/projects/ibird-react/chat/task', 'POST', {})).data.task.title, title);
+  assert.equal(fallbackTitle('Fix "/Users/Anthony/My Project/release.sh"'), 'Fix "release.sh"');
+  assert.equal(fallbackTitle("Use '/Users/Me/My Project/Try it.sh' on iOS/Android"), "Use 'Try it.sh' on iOS/Android");
+  assert.ok(fallbackTitle('  \n').trim());
+});
 
 for (const state of ['ready', 'running', 'stuck'] as const) test(`task chat addition on ${state} saves once and explains the next step`, async t => {
   const { store, json } = await fixture(t, undefined, { inMemory: true });

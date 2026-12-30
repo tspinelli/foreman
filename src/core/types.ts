@@ -247,7 +247,7 @@ export interface Task {
   fixes_stuck_reason?: string;
   suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
   suggestion_links?: string[];
-  mismatch?: { project: string; reason: string; handoff?: string };
+  mismatch?: { project: string; reason: string; handoff?: string; data_file?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   snooze?: { state: State; reason: string; until?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string; stop_advice?: string; circling_warning?: string;
@@ -377,6 +377,7 @@ export interface Note { file: string; content: string; updated: string; first_sa
 export type ChatSuggestion = (
   | { type: 'task' | 'research'; title: string; request: string; project?: string; reason?: string; after?: number[]; alternative?: boolean; order_reason?: string; feature_name?: string; suggestion_note?: string }
   | { type: 'amend' | 'rule'; text: string }
+  | { type: 'script-change'; file: string; old: string; new: string }
   | { type: 'project-setting' | 'setting'; changes: Record<string, unknown> }
   | { type: 'skill' | 'agent'; name: string; content: string }
 ) & { done?: string; amended?: State | 'requested' };

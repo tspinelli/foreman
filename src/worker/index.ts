@@ -33,6 +33,7 @@ import { storyProject } from '../core/types.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
 import { dependencyState } from '../core/suggested-tasks.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
+import { fallbackTitle } from './intake.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass, WorkerRestart, finishWorkFor, pendingTaskChats } from './worker-pass.ts';
@@ -1911,7 +1912,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
       await store.writeChatSession(id, session);
     }
     const attachments = await Promise.all(messages.flatMap(m => m.attachments ?? []).map(async a => ({ name: a.name, base64: (await store.readChatAttachment('project', id, a.name)).toString('base64') })));
-    const task = await store.createTask(id, { attachments, title: title?.trim() || owner.text.slice(0, 100) || 'Chat images', request: messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
+    const task = await store.createTask(id, { attachments, title: title?.trim() || fallbackTitle(owner.text || 'Chat images'), request: messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
       ...task, state: 'checking', plan_version: PLAN_VERSION, steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
       plan: '## Done when\nThe requested change passes the project gates.',
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run checks. Review the diff.', learned: [], check_steps: [], watch_for: [] } },

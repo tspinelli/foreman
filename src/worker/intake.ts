@@ -5,12 +5,8 @@ import type { ForemanStore } from '../core/store.ts';
 import type { RunReceipt, Task } from '../core/types.ts';
 import { oneShotRule } from './providers.ts';
 import { runAgent } from './runner.ts';
-
-export function fallbackTitle(text: string) {
-  const first = text.trim().split(/\r?\n|(?<=[.!?])\s/u, 1)[0];
-  if (first.length <= 70) return first;
-  return first.slice(0, 71).replace(/\s+\S*$/, '').slice(0, 70).trimEnd();
-}
+import { fallbackTitle } from '../ui/ui-helpers.js';
+export { fallbackTitle };
 
 export async function inferIntake(store: ForemanStore, projectId: string, text: string, projects: { id: string; name: string }[] = []) {
   const settings = await store.readSettings(), project = await store.getProject(projectId);

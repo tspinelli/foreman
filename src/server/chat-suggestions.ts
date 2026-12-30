@@ -18,6 +18,7 @@ export function chatSuggestions(input: unknown, scope: 'task' | 'project'): Chat
     if (!s || typeof s !== 'object') return [];
     const str = (key: string, max: number) => typeof s[key] === 'string' && s[key].trim() && s[key].length <= max;
     positions.set(index, positions.size);
+    if (s.type === 'script-change' && str('file', 4096) && s.old !== s.new && [s.old, s.new].every(lines => typeof lines === 'string' && lines.length <= 30000)) return [{ type: s.type, file: s.file, old: s.old, new: s.new }];
     if (['task', 'research'].includes(s.type) && str('title', 100) && str('request', 30000)) {
       const after = earlierPositions(s.after, index).filter(n => positions.has(n)).map(n => positions.get(n)!);
       return [{ type: s.type, ...(after.length && s.alternative !== true ? { after } : {}),
@@ -39,6 +40,7 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
       ? message && { type: 'amend', text: message.text, done: message.amended }
       : message?.suggestions?.[index];
     if (!message || !suggestion) throw new ForemanError('That suggestion could not be found.', 404);
+    if (suggestion.type === 'script-change') throw new ForemanError('Edit this file on your Mac. No task can change it.', 409);
     if (suggestion.done) throw new ForemanError('This suggestion was already applied.', 409);
     const s = chatSuggestions([suggestion], scope)[0];
     if (!s) throw new ForemanError('Invalid suggestion.');

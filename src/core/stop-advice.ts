@@ -61,7 +61,8 @@ export function recordedStopAdvice(t: Task, fixed?: string) {
     const tests = t.gates?.find(g => g.key === 'tests');
     return press('Give tests 45 more minutes', tests?.tests_result?.busy || tests?.load_related ? 'the tests ran out of time while the Mac was busy' : 'the tests ran out of time');
   }
-  if (t.mismatch && !t.mismatch.handoff) return press('Hand off to ' + t.mismatch.project, 'the work belongs in that project');
+  if (reason.startsWith('Wrong project') && t.mismatch && !t.mismatch.handoff) return t.mismatch.data_file
+    ? `Edit ${t.mismatch.data_file} on your Mac. No task can change it.` : press('Hand off to ' + t.mismatch.project, 'the work belongs in that project');
   const retry = t.landing && reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again';
   if (fixed) return `Press ${reason.startsWith(checkSetupStop) ? 'Run checks again' : retry}. ${fixed}`;
   const build = reason.match(/^Foreman's check failed at Build: ([\s\S]+?) (?:Use the repair shown on this task or press|Press Restart the simulator service, then) Run check again\./)?.[1];

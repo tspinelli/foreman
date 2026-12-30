@@ -541,14 +541,14 @@ function actionsFor(t) {
       list.unshift({ key: "use-resolution", action: "use-resolution", label: failed ? "Approve anyway (fails its checks)" : t.check_merge ? "Accept" : "Accept and land", busy: "Applying…", primary: !failed },
         { key: "resolve-myself", action: "resolve-myself", label: "I'll resolve it myself", busy: "Saving…" });
     }
-    if (!push && /budget|time|token/i.test(reason)) list.unshift({ key: "more-budget", action: "more-budget", label: testsBudget ? "Give tests 45 more minutes" : "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
+    if (reason.startsWith("Wrong project") && t.mismatch && !t.mismatch.handoff && !t.mismatch.data_file) list.unshift({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…", primary: true }), (list[1].primary = false);
+    else if (!push && /budget|time|token/i.test(reason)) list.unshift({ key: "more-budget", action: "more-budget", label: testsBudget ? "Give tests 45 more minutes" : "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
     if (t.gates?.some(g => g.status === "failed" && (
       g.key === "layout" && reason.startsWith("Page layout fails:") ||
       (g.key === "launch" ? g.rounds >= 1 && reason.startsWith(`${g.name} still fails after one fix attempt:`) : g.rounds === 2 && reason.startsWith(`${g.name} still fails after two fix attempts:`)) ||
       reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || (g.detail || "").startsWith("The check itself couldn't run:") && reason === g.detail ||
       (t.landing || t.worker?.landing_fix?.gate === g.key) && reason.startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
     if (!t.kind && reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept and land" : "Accept", busy: "Accepting…", ...buildBox(t) });
-    if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return testsBudget ? list.filter(action => action.action !== "retry") : list;
   }
@@ -851,7 +851,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     const primary = list.find(a => a.primary) || list.find(a => a.key !== "cancel");
     for (const action of list) action.primary = action === primary;
   }
-  const { key, busy } = store.pending.get(t.id) || {}, recommended = (stop && list.find(a => a.key === stop.recommendation?.key));
+  const { key, busy } = store.pending.get(t.id) || {}, recommended = stop && (list.find(a => a.key === "handoff") || list.find(a => a.key === stop.recommendation?.key));
   const primary = areaNotes && stagePart === "main" ? recommended || list.find(a => a.primary) || list[0] : null;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
