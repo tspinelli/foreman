@@ -39,12 +39,12 @@ function projectPanels(project, branches, path, lfs) {
       <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>
       <div class="stack" data-isolation-list><p class="empty">Loading learned tests…</p></div><p class="hint" data-isolation-status role="status"></p></details>
       <details class="adv"><summary>Tests that failed under load</summary>
-      <p class="hint">These tests failed during landing checks and passed when their files ran alone.</p>
+      <p class="hint">These tests failed during landing checks or before a release and passed when the failed files ran again.</p>
       ${project.load_flaky?.length ? `<ul class="rows flat cols">${project.load_flaky.map(entry => `<li>
         <strong class="t">${esc(entry.test)}</strong>
-        <span>Passed alone ${entry.count} ${entry.count === 1 ? "time" : "times"}</span>
-        <span>Last seen on ${esc(new Date(entry.last).toLocaleDateString())} in <a href="/t/${encodeURIComponent(entry.task)}">${esc(entry.task)}</a>.</span>
-      </li>`).join("")}</ul>` : '<p class="empty">No landing tests have failed and then passed alone yet.</p>'}</details>${fields.build}
+        <span>Passed on repeat ${entry.count} ${entry.count === 1 ? "time" : "times"}</span>
+        <span>Last seen on ${esc(new Date(entry.last).toLocaleDateString())} ${entry.task ? `in <a href="/t/${encodeURIComponent(entry.task)}">${esc(entry.task)}</a>` : "before a release"}.</span>
+      </li>`).join("")}</ul>` : '<p class="empty">No tests have failed during landing or before a release and then passed on repeat yet.</p>'}</details>${fields.build}
       <details class="adv"><summary>Advanced</summary><div class="form">${fields.extraChecks}${fields.security}</div></details>`)),
     panel("release", card(`${fields.targets}${fields.releaseCommand}
       <div class="setting-row"><div><strong>Build number source</strong></div><div class="setting-control">Xcode project version, then the BUILD file<p class="hint">Foreman reads the number from the project’s base branch.</p></div></div>

@@ -469,13 +469,13 @@ export class ReleaseManager {
         throw new Error('Push the Android version commit before cutting another Android build.');
       }
       await git(copy, ['reset', '--hard', source], run.signal());
-      await this.#releaseSuite(project, source, slot);
+      const suiteNote = await this.#releaseSuite(project, source, slot, state);
       await runAndroidRelease(project, copy, source, state, setup!, connection!, {
         store: this.store, signal: run.controller.signal, gitSignal: () => run.signal(), slot,
         run: (command, cwd, env, output) => this.#releaseCommand(id, state, slot, command, cwd, env, output),
         record: () => this.#record(id, state), file: code => this.#androidFile(id, code),
         push: () => this.#push(project, copy, base),
-      });
+      }, suiteNote);
       return;
     }
     const onBranch = await buildNumber(copy, source, run.signal(), project.subdir);
@@ -502,13 +502,13 @@ export class ReleaseManager {
       state.tickets = [...tickets];
     }
     const checkedCommit = await git(copy, ['rev-parse', 'HEAD'], run.signal());
-    await this.#releaseSuite(project, checkedCommit, slot);
+    const suiteNote = await this.#releaseSuite(project, checkedCommit, slot, state);
     if (!state.feature) state.build = build;
     const notesFile = await this.#file(id, state.feature ? 'feature-release-notes.md' : 'release-notes.md');
     const heading = state.feature ? `Feature build: ${state.feature} (${base} at ${source.slice(0, 8)}), not yet in ${project.base}.` : '';
     await atomicWrite(notesFile, [heading, notes.trim()].filter(Boolean).join('\n\n') + '\n');
     await shareFiles(project, copy, undefined, false, this.store);
-    state.output = '';
+    state.output = suiteNote;
     run.checkStopped();
     const cwd = await workdir(copy, project.subdir); run.checkStopped();
     const commandNotesPath = notesPath ? relative(cwd, join(await realpath(copy), notesPath)) : undefined;
@@ -540,9 +540,9 @@ export class ReleaseManager {
       buffer = (buffer + chunk).slice(-262144);
       const lines = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300);
       if (state.pods_retry && !lines.includes(state.pods_retry)) lines.splice(0, lines.length === 300 ? 1 : 0, state.pods_retry);
-      state.output = lines.join('\n');
+      state.output = suiteNote ? [suiteNote, ...lines].join('\n') : lines.join('\n');
     };
-    const errorLine = () => state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.';
+    const errorLine = () => state.output.slice(suiteNote.length).split('\n').filter(Boolean).at(-1) ?? 'The release command failed.';
     let code: number | null = null, firstFailure: string | undefined;
     let notesContent = '';
     const entry = (number: string) => notesEntry(number, notes, new Date(state.since));
@@ -643,14 +643,22 @@ export class ReleaseManager {
     state.sent_build = this.#sentBuild(state)?.toString();
     state.result = [`Build ${state.build || '(number unknown)'} went out with ${shipped} task${shipped === 1 ? '' : 's'}; ${tickets} Jira ticket${tickets === 1 ? '' : 's'} updated.${state.build_note ?? ''}`, ...problems].join(' ');
   }
-  async #releaseSuite(project: Project, commit: string, slot: BuildRelease) {
+  async #releaseSuite(project: Project, commit: string, slot: BuildRelease, state: ReleaseState) {
     const checkSignal = this.#runs.get(project.id)!.controller.signal;
+    const initial = state.output;
+    let note = '';
     setReleasePhase(this.store, 'tests');
-    const failure = await checkSuite(this.store, project, commit, slot, checkSignal).finally(() => setReleasePhase(this.store, undefined));
+    const failure = await checkSuite(this.store, project, commit, slot, checkSignal, false, {
+      progress: message => { state.output = message; },
+      note: message => { state.output = note = message; },
+    }).finally(() => setReleasePhase(this.store, undefined));
     if (failure) {
+      state.output += '\n' + failure;
       await reportSuiteFailure(this.store, project, commit, failure, 'Pre-release', checkSignal);
       throw new Error('The full test suite failed before release. ' + failure);
     }
+    state.output = note || initial;
+    return note;
   }
   async #releaseCommand(id: string, state: ReleaseState, slot: BuildRelease, command: string, cwd: string,
     env: NodeJS.ProcessEnv, output: (chunk: string) => void) {

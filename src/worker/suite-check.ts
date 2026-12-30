@@ -1,19 +1,23 @@
+import { readFile } from 'node:fs/promises';
+import { relative } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { environmentFailure, noteEnvironment } from './environment.ts';
 import { isSelfRepo, postNotice, resolveNotices } from '../core/task-notices.ts';
 import type { TaskInput } from '../core/types.ts';
 import { checkEnvironment, environmentReport, namedFailures, ServerFailureOutput } from './busy-port.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
-import { atomicWrite, textFile } from '../core/files.ts';
+import { atomicWrite, safePath, textFile } from '../core/files.ts';
 import { guardReferences } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
 import type { BuildRelease } from './build-queue.ts';
-import { problemLines, cannotRun } from './checks.ts';
+import { quoteCommand } from './build-errors.ts';
+import { problemLines, cannotRun, fullSuitePassed } from './checks.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
-import { fullSuite } from './config.ts';
+import { fullSuite, gateScope } from './config.ts';
 import { git, resolveBase, workdir } from './git.ts';
 import { withHeavy } from './machine.ts';
 import { prepareCopy } from './preparation.ts';
-import { planTests } from './related-tests.ts';
+import { baselineCommand, cleanTree, failedTestFiles, nodeFailures, passedTree, planTests, type TestRun } from './related-tests.ts';
 import { checkJob, jobScope } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
@@ -41,9 +45,109 @@ function captureTapFailures(failures: string[], keepIdentities: boolean) {
   };
 }
 
-export async function checkSuite(store: ForemanStore, project: Project, commit: string, slot: BuildRelease, signal: AbortSignal, keepIdentities = false) {
+const unsafeRetryOutput = /^[ \t]*(?:Jest: (?:.*coverage threshold|Uncovered count .* exceeds .*threshold)|ERROR: Coverage .*threshold|No (?:tests|test files) found\b|# (?:tests 0|cancelled [1-9]\d*)\b|(?:[\u2500-\u257f]+ )?Unhandled Errors\b|(?:Killed|Terminated)(?:[ \t]*: ?\d+)?[ \t]*$)/im;
+const chained = /[;&|\r\n]/;
+
+function scopedCommand(command: string) {
+  const scope = gateScope(command + ' {files}');
+  return { folder: scope?.dir ?? '.', tool: scope?.tool.slice(0, -' {files}'.length) ?? command };
+}
+
+type NativeRunner = 'Jest' | 'Vitest';
+const jest = /^(?:npx )?(?:[\w./-]+\/)?jest(?: --(?:config[ =][\w./-]+|maxWorkers[ =][\d%]+|bail(?:[ =]\d+)?|ci|runInBand|coverage|passWithNoTests|silent|no-cache))*$/;
+const vitest = /^(?:npx )?(?:[\w./-]+\/)?vitest(?: run| --run)?(?: --(?:config[ =][\w./-]+|maxWorkers[ =]\d+|coverage|passWithNoTests|no-file-parallelism))*$/;
+
+async function releaseRepeat(run: TestRun, configured: string, cwd: string) {
+  const { folder, tool } = scopedCommand(configured);
+  if (folder !== (run.folder ?? '.') || folder.startsWith('/') || folder.split('/').includes('..') || chained.test(tool)) return;
+  const npm = /^npm\s+(?:run(?:-script)?\s+([\w:.-]+)|test)(?:\s+--[ \t]+(.+))?$/.exec(tool);
+  let script: string | undefined;
+  try {
+    if (npm) {
+      const name = npm[1] ?? 'test';
+      const { scripts } = JSON.parse(await readFile(await safePath(cwd, folder, 'package.json'), 'utf8'));
+      if (typeof scripts?.[name] !== 'string' || chained.test(scripts[name]) || scripts['pre' + name] || scripts['post' + name]) return;
+      script = scripts[name];
+    }
+  } catch { return; }
+
+  if (run.node?.retryFile) {
+    const repeatFile = run.node.retryFile;
+    return { commands: (files: string[]) => files.map(file => ({ command: repeatFile(file), files: [file] })) };
+  }
+  const executed = scopedCommand(run.command).tool;
+  const nativeTool = script === undefined ? executed : script.trim() + (npm?.[2] ? ' ' + npm[2] : '');
+  const runner: NativeRunner | undefined = jest.test(nativeTool.replace(/[ \t]+/g, ' ')) ? 'Jest' : vitest.test(nativeTool) ? 'Vitest' : undefined;
+  if (run.native && runner) {
+    // Append selection to the full-suite command, including its npm environment and runner options.
+    const forward = npm && !/\s--\s/.test(executed) ? ' --' : '';
+    const selector = runner === 'Jest' ? ' --runTestsByPath' : '';
+    const template = run.command + forward + selector + ' {files}';
+    const selection = { ...run, node: undefined, nativeTemplate: template };
+    return { runner, commands: (files: string[]) => [{ command: baselineCommand(selection, files, template)!, files }] };
+  }
+  if (run.node && /^(?:[\w./-]+\/)?node --test --test-reporter=tap(?: --test-concurrency[ =]\d+)?$/.test(executed)) {
+    return { commands: (files: string[]) => files.map(file => ({ command: run.command + ' -- ' + quoteCommand(relative(folder, file)), files: [file] })) };
+  }
+}
+
+function nativeSuiteTotals(output: string, runner: NativeRunner) {
+  const summaries = [...output.matchAll(runner === 'Jest' ? /^[ \t]*Test Suites:[ \t]+([^\r\n]+)$/gm : /^[ \t]*Test Files[ \t]+([^\r\n]+)$/gm)];
+  if (summaries.length !== 1) return;
+  const summary = runner === 'Jest' ? /^((?:\d+ (?:failed|passed|skipped), )+)(\d+)(?: of (\d+))? total\s*$/
+    : /^((?:\d+ (?:failed|passed|skipped)(?: \| )?)+)\s+\((\d+)\)\s*$/;
+  const complete = summary.exec(summaries[0][1]);
+  if (!complete) return;
+  const counts = Object.fromEntries([...complete[1].matchAll(/(\d+) (failed|passed|skipped)/g)].map(([, count, label]) => [label, Number(count)]));
+  const { failed = 0, passed = 0, skipped = 0 } = counts;
+  if (complete[3] !== undefined && failed + passed !== Number(complete[2])) return;
+  if (failed + passed + skipped === Number(complete[3] ?? complete[2])) return { failed, passed, skipped };
+}
+
+function completeFailedFiles(run: TestRun, output: string, cwd: string, truncated: boolean, runner?: NativeRunner) {
+  const files = failedTestFiles(run, output, cwd);
+  if (!files.length) return [];
+  if (runner) {
+    if (nativeSuiteTotals(output, runner)?.failed !== files.length) return [];
+    if (runner === 'Jest') {
+      const headings = new Set([...output.matchAll(/^[ \t]*FAIL[ \t]+([^\r\n]+)$/gm)]
+        .map(([, heading]) => heading.trim().replace(/ \(\d+(?:\.\d+)? s\)$/, '')));
+      if (headings.size !== files.length || files.some(file => !headings.has(relative(run.folder ?? '.', file)))) return [];
+    }
+    // Vitest treats a file argument as a substring filter.
+    if (runner === 'Vitest' && run.files.some(other => !files.includes(other) &&
+      files.some(file => other.includes(relative(run.folder ?? '.', file))))) return [];
+    return files;
+  }
+  // Node counts failed tests, not files. Require every failure to have a parsed identity.
+  const totals = [...output.matchAll(/^# fail (\d+)[ \t]*\r?$/gm)];
+  const count = totals.reduce((sum, match) => sum + Number(match[1]), 0);
+  return !truncated && count === nodeFailures(run, output, cwd).length ? files : [];
+}
+
+function suiteFailure(result: { exit: number; output: string; failures: string[] }, copy: string, cwd: string) {
+  const { output, failures } = result;
+  const problems = problemLines(output, [copy, cwd]).slice(0, 15);
+  const locations = [...output.matchAll(/^\s*(?:test at |location: ['"]?)(?:file:\/\/)?(.+?):\d+(?::\d+)?['"]?\s*$/gm)]
+    .map(match => match[1].replace(cwd + '/', ''));
+  const detail = [...new Set([...locations, ...problems])].slice(0, 20).join('\n') || 'Exited with status ' + result.exit + '.';
+  if (cannotRun(output) || [126, 127].includes(result.exit)) throw new Error('Could not run the full suite. ' + detail);
+  if (!failures.length) return detail;
+  let tap = failures.join('\n\n');
+  for (const root of [cwd, copy]) tap = tap.replaceAll('file://' + root + '/', '').replaceAll(root + '/', '');
+  return tap;
+}
+
+export async function checkSuite(store: ForemanStore, project: Project, commit: string, slot: BuildRelease, signal: AbortSignal, keepIdentities = false,
+  release?: { progress: (message: string) => void; note: (message: string) => void }) {
   const command = fullSuite(project);
   if (!command) return;
+  const receipt = 'release:' + commit;
+  const tree = release && await git(project.repo, ['rev-parse', commit + '^{tree}'], signal);
+  if (release && tree && await passedTree(store, project, tree, false, receipt)) {
+    release.note('The full test suite already passed on this commit, so it was not run again.');
+    return;
+  }
   const copy = await temporaryCopy(store, project, 'suite');
   try {
     await jobScope.run({ store, project: project.id, kind: 'prepare' }, () => git(project.repo, ['worktree', 'add', '--detach', copy, commit], signal));
@@ -51,33 +155,66 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
     await prepareCopy(store, project, copy, { slotHeld: true, slot, signal });
     const cwd = await workdir(copy, project.subdir);
     const full = await planTests(store, { ...project, gates: { ...project.gates, tests_full_at_landing: true } }, cwd, [], signal, true);
-    const failures: string[] = [];
-    const startup = new ServerFailureOutput();
-    const capture = () => {
-      const tap = captureTapFailures(failures, keepIdentities), detect = startup.stream();
-      return (chunk: string) => { tap(chunk); detect(chunk); };
-    };
-    const stdout = capture(), stderr = capture();
-    const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, stdout, stderr,
-      cleanup: { store, root: copy, log: line => store.changes.emit('warning', line) },
-      job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
-      env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } }));
-    if (result.exit) {
-      stdout('\n'); stderr('\n');
-      if (startup.failure) {
+    const run = async (testCommand: string) => {
+      const failures: string[] = [];
+      const startup = new ServerFailureOutput();
+      let unsafe = false, length = 0;
+      const capture = () => {
+        const tap = captureTapFailures(failures, keepIdentities), detect = startup.stream();
+        let pending = '';
+        return (chunk: string) => {
+          tap(chunk); detect(chunk);
+          if (!release || unsafe) return;
+          length += chunk.length;
+          const lines = (pending + chunk).split('\n');
+          pending = lines.pop()!.slice(0, 4096);
+          unsafe = unsafeRetryOutput.test(stripVTControlCharacters(lines.join('\n')));
+        };
+      };
+      const stdout = capture(), stderr = capture();
+      const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', testCommand], { cwd, signal, slot, background: true, stdout, stderr,
+        cleanup: { store, root: copy, log: line => store.changes.emit('warning', line) },
+        job: checkJob(store, project.id, testCommand, { parallelFiles: full?.node?.concurrency }),
+        env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } }));
+      if (result.exit || release) { stdout('\n'); stderr('\n'); }
+      if (result.exit && startup.failure) {
         const { message } = await checkEnvironment(store, startup.failure);
         throw new Error(environmentReport(message, namedFailures(result.output + '\n' + failures.join('\n'), [copy, cwd])));
       }
-      const problems = problemLines(result.output, [copy, cwd]).slice(0, 15);
-      const locations = [...result.output.matchAll(/^\s*(?:test at |location: ['"]?)(?:file:\/\/)?(.+?):\d+(?::\d+)?['"]?\s*$/gm)]
-        .map(match => match[1].replace(cwd + '/', ''));
-      const detail = [...new Set([...locations, ...problems])].slice(0, 20).join('\n') || 'Exited with status ' + result.exit + '.';
-      if (cannotRun(result.output) || [126, 127].includes(result.exit)) throw new Error('Could not run the full suite. ' + detail);
-      if (!failures.length) return detail;
-      let tap = failures.join('\n\n');
-      for (const root of [cwd, copy]) tap = tap.replaceAll('file://' + root + '/', '').replaceAll(root + '/', '');
-      return tap;
+      // The runner keeps the last 64 KiB of output.
+      return { ...result, failures, unsafe: unsafe || Boolean(startup.failure), truncated: length > 65536 };
+    };
+    release?.progress('Running the full test suite');
+    const result = await run(full?.command ?? command);
+    if (release) signal.throwIfAborted();
+    if (result.exit) {
+      const detail = suiteFailure(result, copy, cwd);
+      if (!release || !full || result.exit !== 1 || result.incomplete || result.unsafe) return detail;
+      const retry = await releaseRepeat(full, command, cwd);
+      if (!retry) return detail;
+      const files = completeFailedFiles(full, stripVTControlCharacters(result.output), cwd, result.truncated, retry.runner);
+      if (!files.length) return detail;
+      release.progress(`Repeating ${files.length} failed test file${files.length === 1 ? '' : 's'}`);
+      const repeatFailures: string[] = [];
+      for (const attempt of retry.commands(files)) {
+        const repeated = await run(attempt.command);
+        signal.throwIfAborted();
+        const output = stripVTControlCharacters(repeated.output);
+        // Node repeats one file per invocation, so a positive TAP count proves that file ran.
+        const totals = retry.runner && nativeSuiteTotals(output, retry.runner);
+        const allRan = retry.runner ? totals && totals.passed === attempt.files.length && !totals.failed && !totals.skipped
+          : /^# pass [1-9]\d*[ \t]*\r?$/m.test(output);
+        if (!allRan || repeated.incomplete || repeated.unsafe || !fullSuitePassed(repeated)) {
+          repeatFailures.push(`Repeating ${attempt.files.join(', ')} did not pass.\n` + (repeated.exit ? suiteFailure(repeated, copy, cwd) : detail));
+        }
+      }
+      if (repeatFailures.length) return repeatFailures.join('\n');
+      await store.recordLoadFlaky(project.id, files, '');
+      release.note(files.map(file => file + ' failed once and passed when repeated.').join('\n'));
+    } else if (!release || result.incomplete || result.unsafe || !fullSuitePassed(result)) {
+      return;
     }
+    if (tree && tree === await cleanTree(copy, signal)) await passedTree(store, project, tree, true, receipt);
   } finally { await removeCopy(store, project, { worktree: copy, force: true }); }
 }
 

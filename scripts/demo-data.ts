@@ -130,7 +130,8 @@ async function writeDemo(destination: string) {
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.',
       disabled_skills: ['check-offline-reading'],
-      load_flaky: [{ test: 'opens a saved guide', count: 3, last: Date.now(), task: 'field-guide-0001' }],
+      load_flaky: [{ test: 'opens a saved guide', count: 3, last: Date.now(), task: 'field-guide-0001' },
+        { test: 'test/sync.test.ts', count: 1, last: Date.now(), task: '' }],
       test_isolation: [{ file: 'test/offline.test.ts', at: Date.now(), task: 'field-guide-0001',
         test: 'opens a saved guide', failure: 'The temporary folder was already in use.', learned: true }] });
     const earlier = new Date(Date.now() - 86400000).toISOString();

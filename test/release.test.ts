@@ -80,6 +80,144 @@ async function fixture(t: test.TestContext, buildFile = 'app.pbxproj') {
   return { root, repo, store, releases, git, wait, copy: join(root, 'worktrees', 'trial', '_release') };
 }
 
+test('pre-release tests repeat only failed files and remember passes for the exact commit and command', async t => {
+  const f = await fixture(t);
+  const file = 'syncService.ui.test.ts', other = 'unrelated.test.ts', calls = join(f.root, 'suite-runs');
+  const ran = async () => (await readFile(calls, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean)
+    .map(line => JSON.parse(line) as { config: string; args: string[]; cwd: string });
+  const configure = async (mode: string, full?: string) => f.store.writeProject({
+    ...await f.store.getProject('trial'), release: 'echo Release command ran.',
+    gates: { tests: `./jest --config=${mode} --findRelatedTests {files} --passWithNoTests`, tests_full: full },
+  });
+  await writeFile(join(f.repo, 'jest'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const [config, ...args] = process.argv.slice(2);
+const repeat = args.includes('--runTestsByPath');
+const mode = config.slice('--config='.length);
+const calls = ${JSON.stringify(calls)};
+const file = ${JSON.stringify(file)};
+fs.appendFileSync(calls, JSON.stringify({ config, args, cwd: process.cwd() }) + '\\n');
+if (mode === 'flaky') {
+  const resume = calls + (repeat ? '-repeat' : '-full');
+  const until = Date.now() + 10000;
+  while (!fs.existsSync(resume) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  if (!fs.existsSync(resume)) process.exit(2);
+}
+if (mode === 'dirty') fs.writeFileSync('test-output', 'left behind');
+if (mode === 'empty' && repeat) console.log('No tests found, exiting with code 0');
+else if (mode === 'fail' || !repeat && ['flaky', 'skipped', 'missing', 'bail', 'coverage', 'uncovered', 'empty', 'chain'].includes(mode)) {
+  if (mode === 'coverage' || mode === 'uncovered') {
+    console.log(mode === 'coverage' ? 'Jest: "global" coverage threshold for lines (85%) not met: 84%'
+      : 'Jest: Uncovered count for statements (4) exceeds global threshold (3)');
+    console.log('x'.repeat(70000));
+  }
+  console.log('FAIL ' + file);
+  console.log('Test Suites: ' + (mode === 'missing' ? '2 failed, 2 total' : mode === 'bail' ? '1 failed, 1 of 240 total'
+    : mode === 'skipped' ? '1 failed, 1 skipped, 240 passed, 241 of 242 total'
+    : repeat ? '1 failed, 1 total' : '1 failed, 1 passed, 2 total'));
+  process.exitCode = 1;
+} else console.log('Test Suites: 1 passed, 1 total');
+`, { mode: 0o755 });
+  for (const name of [file, other]) await writeFile(join(f.repo, name), '');
+  await writeFile(join(f.repo, 'package.json'), JSON.stringify({ scripts: { test: './jest --config=fail' } }));
+  await mkdir(join(f.repo, 'nested'));
+  await writeFile(join(f.repo, 'nested', file), '');
+  f.git(f.repo, 'add', '.'); f.git(f.repo, 'commit', '-qm', 'Add suite'); f.git(f.repo, 'push', '-q', 'origin', 'main');
+  await configure('flaky');
+  await f.releases.start('trial');
+  const progress = async (runs: number) => {
+    await until(async () => !f.releases.alive || (await ran()).length === runs);
+    return (await f.releases.view('trial')).state?.output;
+  };
+  const fullProgress = await progress(1);
+  await writeFile(calls + '-full', '');
+  const repeatProgress = await progress(2);
+  await writeFile(calls + '-repeat', '');
+  const passed = await f.wait();
+  assert.equal(passed.ok, true, passed.result ?? 'Release failed');
+  assert.equal(fullProgress, 'Running the full test suite');
+  assert.equal(repeatProgress, 'Repeating 1 failed test file');
+  assert.equal(passed.output, file + ' failed once and passed when repeated.\nRelease command ran.\n');
+  const [full, repeat] = await ran();
+  assert.deepEqual(full.args, ['--passWithNoTests']);
+  assert.deepEqual(repeat, { config: '--config=flaky', args: ['--passWithNoTests', '--runTestsByPath', file], cwd: full.cwd });
+  assert.deepEqual(await f.store.listTasks('trial'), []);
+  assert.deepEqual((await f.store.getProject('trial')).load_flaky?.map(({ test, task, count }) => ({ test, task, count })),
+    [{ test: file, task: '', count: 1 }]);
+
+  const cut = async () => { await f.releases.start('trial'); return f.wait(); };
+  assert.match((await cut()).output, /^The full test suite already passed on this commit, so it was not run again\./);
+  assert.equal((await ran()).length, 2);
+  f.git(f.repo, 'commit', '--allow-empty', '-qm', 'New commit, same tree'); f.git(f.repo, 'push', '-q', 'origin', 'main');
+  assert.equal((await cut()).ok, true);
+  assert.equal((await ran()).length, 4);
+  await configure('pass');
+  assert.equal((await cut()).ok, true);
+  assert.equal((await ran()).length, 5);
+  await configure('dirty');
+  assert.equal((await cut()).ok, true);
+  assert.equal((await cut()).ok, true);
+  assert.equal((await ran()).length, 7);
+
+  await configure('skipped');
+  const skipped = await cut();
+  assert.deepEqual([skipped.ok, skipped.output], [true, passed.output]);
+
+  for (const [mode, expectedRuns] of [['fail', 2], ['missing', 1], ['bail', 1], ['coverage', 1], ['uncovered', 1], ['empty', 2], ['chain', 1]] as const) {
+    const before = (await ran()).length;
+    const command = mode === 'fail' ? 'npm test' : mode === 'chain' ? './jest --config=chain && false' : undefined;
+    await configure(mode === 'fail' ? 'pass' : mode, command);
+    const state = await cut();
+    assert.equal(state.ok, false, mode);
+    assert.match(state.result!, /^The full test suite failed before release\..*syncService\.ui\.test\.ts/s);
+    const attempts = (await ran()).slice(before);
+    assert.equal(attempts.length, expectedRuns, mode);
+    if (mode === 'fail') {
+      assert.match(state.result!, /Repeating syncService\.ui\.test\.ts did not pass/);
+      assert.deepEqual(attempts[1], { config: '--config=fail', args: ['--runTestsByPath', file], cwd: attempts[0].cwd });
+    }
+  }
+  const before = (await ran()).length;
+  await configure('pass', 'cd nested && ../jest --config=fail');
+  const differentFolder = await cut();
+  assert.equal(differentFolder.ok, false);
+  assert.match(differentFolder.result!, /^The full test suite failed before release\..*syncService\.ui\.test\.ts/s);
+  assert.equal((await ran()).length - before, 1);
+  assert.ok((await f.store.listTasks('trial')).some(task => task.title === 'Pre-release tests failed' && task.request.includes(file)));
+});
+
+test('pre-release Node retries require a passing test in every repeated file', async t => {
+  const f = await fixture(t);
+  const calls = join(f.root, 'tap-runs');
+  const files = ['empty.test.cjs', 'pass.test.cjs'];
+  for (const file of files) {
+    await writeFile(join(f.repo, file), `
+const test = require('node:test');
+const fs = require('node:fs');
+const marker = ${JSON.stringify(join(f.root, file + '.seen'))};
+const repeat = fs.existsSync(marker);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ file: ${JSON.stringify(file)}, cwd: process.cwd(), repeat }) + '\\n');
+if (repeat && ${file.startsWith('empty')}) test.suite('no cases on repeat', () => {});
+else test('sync under load', () => {
+  if (repeat) return;
+  fs.writeFileSync(marker, '');
+  throw new Error('Failed on the first run');
+});
+`);
+  }
+  f.git(f.repo, 'add', '.'); f.git(f.repo, 'commit', '-qm', 'Add Node tests'); f.git(f.repo, 'push', '-q', 'origin', 'main');
+  await f.store.saveProject({ gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.cjs' } }, 'trial');
+  await f.releases.start('trial');
+  const state = await f.wait();
+  assert.equal(state.ok, false);
+  assert.match(state.result!, /^The full test suite failed before release\. Repeating empty\.test\.cjs did not pass\./);
+  const attempts = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { file: string; cwd: string; repeat: boolean });
+  assert.deepEqual(attempts.filter(attempt => !attempt.repeat).map(attempt => attempt.file).sort(), files);
+  assert.deepEqual(attempts.filter(attempt => attempt.repeat).map(attempt => attempt.file).sort(), files);
+  assert.equal(new Set(attempts.map(attempt => attempt.cwd)).size, 1);
+  assert.deepEqual((await f.store.getProject('trial')).load_flaky ?? [], []);
+});
+
 const repoNotesPath = 'release-notes/builds.json';
 const bumpBuild = `printf '%s\\n' "$FOREMAN_BUILD" > BUILD; git commit -qm "Build $FOREMAN_BUILD" -- BUILD`;
 

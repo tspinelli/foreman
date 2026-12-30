@@ -175,7 +175,7 @@ interface AndroidReleaseHost {
 }
 
 export async function runAndroidRelease(project: Project, copy: string, source: string, state: ReleaseState,
-  setup: NonNullable<Awaited<ReturnType<typeof androidReleaseReadiness>>>, connection: AndroidReleaseConnection, host: AndroidReleaseHost) {
+  setup: NonNullable<Awaited<ReturnType<typeof androidReleaseReadiness>>>, connection: AndroidReleaseConnection, host: AndroidReleaseHost, suiteNote = '') {
   const android = state.android!, { store, signal, slot, gitSignal, record } = host;
   const target = await androidReleaseSource(project, source, android.code ?? 0, gitSignal());
   if (!target?.code || !target.realApp || target.app !== android.app || target.version !== android.version) {
@@ -199,9 +199,14 @@ export async function runAndroidRelease(project: Project, copy: string, source: 
   const env: NodeJS.ProcessEnv = { ...setup.tools.env, SENTRY_DISABLE_AUTO_UPLOAD: 'true', GIT_TERMINAL_PROMPT: '0' };
   delete env.FOREMAN_DATA;
   delete env.FOREMAN_CACHE;
+  let buffer = suiteNote ? '' : state.output;
   const gradleResult = await host.run('./gradlew --no-daemon bundleRelease', join(cwd, 'android'),
     env,
-    chunk => { state.output = stripVTControlCharacters((state.output + chunk).slice(-262144)).split('\n').slice(-300).join('\n'); });
+    chunk => {
+      buffer = (buffer + chunk).slice(-262144);
+      const lines = stripVTControlCharacters(buffer).split('\n').slice(-300);
+      state.output = suiteNote ? [suiteNote, ...lines].join('\n') : lines.join('\n');
+    });
   signal.throwIfAborted();
   const changed = await referenceFailure(references);
   if (changed) throw new Error(changed);
