@@ -302,6 +302,8 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | page-machine.js | Move to front | Reprioritize task | Moving to the front… | Updated queue |
 | page-project-new.js | Choose a folder | Open picker | Waiting for you to choose… | Repository check |
 | page-project-new.js | Check folder | Inspect repository | Checking… | Detected setup |
+| page-project-new.js | Download and check | Clone a Git repository into a new folder | Downloading… and Git progress | Folder checked |
+| page-project-new.js | Stop | Stop the project download | Stopping… | Partial download removed |
 | page-project-new.js | Matching folder choice | Check folder | Checking… | Detected setup |
 | page-project-new.js | Start a git repository in this folder | Initialize repository | Starting… | Repository rechecked |
 | page-project-new.js | Add project | Save project | Adding… | Project opens |

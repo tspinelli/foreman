@@ -11,7 +11,7 @@ const LIMIT = 200 * 1024, CHECKOUT_LIMIT = 50 * 1024 * 1024;
 export interface GitLink { repo: string; host: string; tail: string[]; raw?: boolean }
 export interface Origin { repo: string; ref: string; commit: string; path: string }
 export interface Candidate { id: string; kind: 'skill' | 'agent'; name: string; description: string; content: string; source: string; path: string; other_files: string[]; cautions: string[]; files?: SkillFile[]; installable?: boolean; origin?: Origin; needs_clone?: boolean }
-interface GitOptions { env: NodeJS.ProcessEnv; signal: AbortSignal }
+interface GitOptions { env: NodeJS.ProcessEnv; signal: AbortSignal; onOutput?: (chunk: string) => void }
 interface FetchOptions { allowLocal?: boolean; tempRoot?: string; git?: typeof runLinkGit }
 export function parseGitLink(input: string, allowLocal = false): GitLink {
   const value = String(input ?? '').trim();
@@ -37,16 +37,23 @@ export function parseGitLink(input: string, allowLocal = false): GitLink {
   }
   return { repo: url.href.replace(/\/$/, ''), host: url.hostname, tail: [], ...(/\.md$/i.test(parts.at(-1)!) ? { raw: true } : {}) };
 }
-/** No inherited output is returned to the owner: git stderr may include credential-helper details. */
+export function linkEnvironment(source: NodeJS.ProcessEnv, trust: 'yes' | 'accept-new'): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...source, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/true', SSH_ASKPASS: '/usr/bin/true',
+    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=' + trust };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_TRACE') || key === 'GIT_CURL_VERBOSE') delete env[key];
+  return env;
+}
+/** Keep output private: git stderr may include credential-helper details. */
 export async function runLinkGit(args: string[], options: GitOptions): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { env: options.env, signal: options.signal, stdio: ['ignore', 'pipe', 'ignore'], detached: process.platform !== 'win32' });
+    const child = spawn('git', args, { env: options.env, signal: options.signal, stdio: ['ignore', 'pipe', options.onOutput ? 'pipe' : 'ignore'], detached: process.platform !== 'win32' });
+    child.stderr?.on('data', chunk => options.onOutput?.(chunk.toString()));
     let output = '', settled = false, failure: Error | undefined;
     const stop = () => { try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch {} };
     const abort = () => stop(); options.signal.addEventListener('abort', abort, { once: true });
-    child.stdout.on('data', chunk => { output += chunk; if (output.length > 4 * 1024 * 1024) { failure = new Error('git output limit'); stop(); } });
+    child.stdout!.on('data', chunk => { if (options.onOutput) return options.onOutput(chunk.toString()); output += chunk; if (output.length > 4 * 1024 * 1024) { failure = new Error('git output limit'); stop(); } });
     const finish = (error?: Error) => { if (settled) return; settled = true; options.signal.removeEventListener('abort', abort); error ? reject(error) : resolve(output.trim()); };
-    child.on('error', () => { failure = new Error('git failed'); stop(); }); child.on('close', code => finish(failure ?? (code ? new Error('git failed') : undefined)));
+    child.on('error', () => { failure = new Error('git failed'); stop(); }); child.on('close', code => finish(failure ?? (code !== 0 ? new Error('git failed') : undefined)));
   });
 }
 const checks: [RegExp, string][] = [
@@ -101,8 +108,7 @@ export async function fetchCandidates(input: any, options: FetchOptions = {}): P
   if (link.raw) return rawCandidate(link);
   const dir = await mkdtemp(join(options.tempRoot ?? tmpdir(), 'foreman-link-')), tree = join(dir, 'repo');
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 60000);
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/true', SSH_ASKPASS: '/usr/bin/true', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new', GIT_LFS_SKIP_SMUDGE: '1' };
-  for (const key of Object.keys(env)) if (key.startsWith('GIT_TRACE') || key === 'GIT_CURL_VERBOSE') delete (env as NodeJS.ProcessEnv)[key];
+  const env = { ...linkEnvironment(process.env, 'accept-new'), GIT_LFS_SKIP_SMUDGE: '1' };
   const config = ['-c', 'credential.interactive=never', '-c', 'core.hooksPath=/dev/null', ...(options.allowLocal ? ['-c', 'protocol.file.allow=user'] : [])];
   const git = (...args: string[]) => (options.git ?? runLinkGit)([...config, ...args], { env, signal: controller.signal });
   let monitor: ReturnType<typeof setInterval> | undefined, monitoring: Promise<void> | undefined, capError: unknown;

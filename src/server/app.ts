@@ -76,6 +76,7 @@ import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck, pickFolder, repoInit, findFolder } from '../core/repositories.ts';
+import { ProjectDownload } from './project-download.ts';
 import { createProxySecret, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { ModelRecommendations } from './model-recommendations.ts';
 import { Models } from '../core/models.ts';
@@ -190,8 +191,10 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     () => stream.refreshOverview(), () => !cliMaintenance && !cliReserved);
   const models = new Models(store, options.models, recommendations);
   const selfUpdate = options.selfUpdate ?? new SelfUpdate(store, { enabled: false });
+  const download = new ProjectDownload(store);
+  selfUpdate.options.waitForDownload = () => download.finished;
   async function idle(allowUpgradePauses = false, recoveringUpgrade = false) {
-    if (trying.alive || releases.alive || !recoveringUpgrade && (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state) && !(allowUpgradePauses && task.worker?.pause?.kind === 'upgrade'))) return false;
+    if (download.running || trying.alive || releases.alive || !recoveringUpgrade && (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state) && !(allowUpgradePauses && task.worker?.pause?.kind === 'upgrade'))) return false;
     return options.worker ? options.worker.pauseWhenIdle() : true;
   }
   const storage = async (id: string) => { const project = await store.getProject(id); return { ...await releases.storage(id), prepared: await preparationStorage(store, project), builds: await buildStorage(store, project) }; };
@@ -230,6 +233,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     options.worker?.resume();
   };
   const restartBlocked = () => trying.alive ? 'Wait until Try it finishes before restarting.'
+    : download.running ? 'Wait until the project download finishes before restarting.'
     : releases.alive ? 'Wait until the release or make finishes before restarting.' : undefined;
   const holdsChecks = () => selfUpdate.holdsChecks();
   const restartWork = () => runningChecks(store.root);
@@ -287,6 +291,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const guard = remoteGuard(store), setup = setupRoutes(store, loginItem, models, {
     idle: async setup => !(setup && (activeRequests > 1 || restartBusy())) && await idle(),
     reserve() {
+      if (download.running) throw new ForemanError('Wait until the project download finishes before changing start at login or restarting.', 409);
       if (restartDraining) throw new ForemanError('Foreman is waiting to restart. Try again in a moment.', 409);
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
       changingLoginItem = true;
@@ -376,8 +381,23 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/pick-folder' && method === 'POST') return send(res, await pickFolder());
     if (path === '/api/repo-init' && method === 'POST') return send(res, await repoInit((await body(req)).path));
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
+    if (path === '/api/project-download' && method === 'GET') return send(res, download.view());
+    if (path === '/api/project-download' && method === 'POST') {
+      const input = await body(req);
+      if (changingLoginItem || selfUpdate.inProgress && !download.running) throw new ForemanError('Foreman is checking for updates. Try again shortly.', 409);
+      return send(res, download.start(input));
+    }
+    if (path === '/api/project-download/stop' && method === 'POST') {
+      const { id } = await body(req);
+      if (typeof id === 'number') await download.stop(id);
+      return send(res, download.view());
+    }
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
-    if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/projects' && method === 'POST') {
+      const project = await store.saveProject(await body(req));
+      download.clear();
+      return send(res, { project }, 201);
+    }
     if (path === '/api/machine/restart-helper' && method === 'POST') {
       return send(res, await machineIncidents.restart(await body(req)));
     }
@@ -1269,7 +1289,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     server.on('listening', checkModels);
     server.on('close', () => clearInterval(modelTimer));
   }
-  server.on('close', () => { nodeHealthCheck.stop(); proxy.close(); });
+  server.on('close', () => { void download.stop(); nodeHealthCheck.stop(); proxy.close(); });
   if (!process.env.NODE_TEST_CONTEXT) server.on('listening', () => nodeHealthCheck.start());
   server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
   server.on('close', () => { store.changes.off('scheduler-notice', onSchedulerNotice); if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });

@@ -103,7 +103,7 @@ export function setupHtml(status, result, job, error) {
       ${agents === 1 ? "<p>Foreman still works with one agent. Reviews use another model or a fresh session with that agent. When it hits a limit, work waits.</p>" : ""}
       <a class="btn ${agentSettingsStyle}" href="/settings?section=agents">Check agents in Settings</a>${!status.local ? localHint : ""}`],
     ["project", "First project", projects ? `${projects} ${projects === 1 ? "project" : "projects"} connected` : "No projects yet", projects > 0, "A project connects a local Git folder to the board. It gives your first task a place to run.",
-      `<a class="btn board-primary" href="/projects/new">Add a project</a><p class="hint">Review what Foreman finds in your folder, then save it. Return to this checklist from Settings.</p>`],
+      `<a class="btn board-primary" href="/projects/new">Add a project</a><p class="hint">Choose a folder or paste a git link to download the project. Review what Foreman finds, then save it. Return to this checklist from Settings.</p>`],
     ["defaults", "Recommended settings", defaultsReady ? "Settings in place" : "Some values are missing", defaultsReady,
       "These settings choose who plans, codes and reviews. Limits keep a task from using too much time or too much of your subscription.", recommendedBody(recommended, result)],
     ["copies", "Working copies", ({ excluded: "Excluded from Time Machine", included: "Time Machine backs up this folder", unknown: "Backup status unknown" })[copies.backup], copies.backup === "excluded", "Agents work in disposable copies so your own checkout stays untouched. Excluding these folders keeps them out of your backups.",

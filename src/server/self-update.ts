@@ -19,6 +19,7 @@ import type { RunningCheck } from '../worker/build-queue.ts';
 type Receipt = { previous: string; since: string; updates: number; tasks: { id: string; title: string }[] };
 type Update = { pending_since?: string; pending_latest?: string; pending_changes?: number; restart_requested?: boolean; restart_notice?: string; prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
 type Options = { smoke?: typeof smokeTest; machineBusy?: () => Promise<boolean>; root?: string; enabled?: boolean; exit?: (reexec?: boolean, node?: string) => void;
+  waitForDownload?: () => Promise<void> | undefined;
   reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; restartBlocked?: () => string | undefined; restartBusy?: () => boolean; restartWork?: () => RunningCheck[]; resume?: () => void; refreshUi?: () => void };
 const minute = 60000;
 const restartWait = 5 * minute;
@@ -117,7 +118,7 @@ export class SelfUpdate {
     } else if (pending && !s.recovery && !message?.includes('Restart Foreman to finish updating')) {
       const remaining = this.#restartDeadline(s) - Date.now();
       const blocked = this.#restartBlocked();
-      const timing = blocked ? `Foreman will restart after ${blocked.includes('Try it') ? 'Try it' : 'the release or make'} finishes`
+      const timing = blocked ? `Foreman will restart after ${blocked.includes('Try it') ? 'Try it' : blocked.includes('project download') ? 'the project download' : 'the release or make'} finishes`
         : !s.restart_requested && remaining > 0 ? `Restarting in about ${Math.ceil(remaining / minute)} min` : 'Restarting as soon as possible';
       const sooner = !blocked && !s.restart_requested && remaining > 0 ? ' Foreman can restart sooner between steps.' : '';
       message = `${timing} to pick up ${changes}.${sooner}` + (s.smoke ? ` ${s.message ?? ''}` : '');
@@ -206,6 +207,7 @@ export class SelfUpdate {
   }
   check(reason: string, force = false) { return this.#serial(async () => {
     if (!this.enabled) return this.view();
+    await this.options.waitForDownload?.();
     if (reason === 'smoke-retry' && (this.#smokeRetry.stopped || this.#state?.recovery || !['waiting', 'restart-pending'].includes(this.#state?.state ?? ''))) return this.view();
     this.#checkingRestart = reason === 'landed';
     const previousPending = this.#state?.state === 'restart-pending' ? this.#state : undefined;
@@ -437,6 +439,7 @@ export class SelfUpdate {
   restartNow() { return this.#serial(async () => { await this.#maybeRestart(true); return this.view(); }); }
   goBack() { return this.#serial(async () => {
     if (!this.enabled || !await this.#self() || !this.#state?.changed || !this.#state.previous) return this.view();
+    await this.options.waitForDownload?.();
     if (this.options.releasing?.()) throw new ForemanError('Wait until the release or make finishes before going back.', 409);
     if (await this.#git(['status', '--porcelain'])) throw new ForemanError('Save or commit uncommitted changes before going back.', 409);
     const previous = this.#state.previous, branch = `foreman-previous-${previous.slice(0, 7)}-${Date.now()}`;
