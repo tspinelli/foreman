@@ -250,6 +250,19 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   assert.ok(failed.notes.includes('Page check did not finish: these pages were not checked: birds. The deadline expired.'));
 });
 
+test('page check leaves no result, layout gate or message without a Try it port command', async t => {
+  const { store, git, repo } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Check usage', request: 'Check the page.' });
+  const input = { ...task, base: git('rev-parse', 'HEAD'), worktree: repo };
+  await writeFile(join(repo, 'usage.html'), '<h1>Usage</h1>');
+  git('add', 'usage.html');
+  const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo --local' }] };
+  const result = await checkPages(store, project, input, new AbortController().signal,
+    async () => assert.fail('Saved a page check'), async () => assert.fail('Posted a page check event'),
+    async () => assert.fail('Opened a demo'));
+  assert.deepEqual(result, { task: input, stop: undefined });
+});
+
 test('page check compares problems on both copies', async t => {
   const { store, git, repo } = await fixture(t);
   const task = await store.createTask('trial', { title: 'Check usage', request: 'Check the page.' });

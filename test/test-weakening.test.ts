@@ -314,6 +314,21 @@ test('a removal must match the plan or the deleted code used by that case', asyn
   assert.ok(risks.find(r => r.kind === 'Check command removed' && r.line.includes('sh scripts/check.sh'))?.blocking);
 });
 
+test('a task without a plan excuses a removed test named in its request', async t => {
+  const f = await fixture(t, 'Remove answer.test.js.');
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  f.git('switch', '-qc', 'task-copy');
+  await unlink(join(f.repo, 'answer.test.js'));
+  for (const plan of ['', 'Quick change: no separate plan. Make the smallest change the request asks for; ask with a decision if it is unclear.',
+    'Update answer.js.']) {
+    const risks = await testRisks({ ...f.task, worktree: f.repo, plan }, project, new AbortController().signal);
+    const removed = risks.find(r => r.kind === 'Test removed' && r.file === 'answer.test.js');
+    assert.ok(removed);
+    assert.equal(removed.blocking, plan === 'Update answer.js.');
+    assert.equal(removed.excused, plan === 'Update answer.js.' ? undefined : 'The request names this removal.');
+  }
+});
+
 test('a planned table deletion and its script cleanup clear all four findings', async t => {
   const f = await fixture(t);
   const project = { ...await f.store.getProject('trial'), base: 'main' };

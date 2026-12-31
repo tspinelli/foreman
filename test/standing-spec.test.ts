@@ -17,6 +17,16 @@ const proposal = (added: string[] = [], changed: { line: number; text: string }[
 const answer = (spec: object) => ({ plan_markdown: '## Steps\n\n1. Update search.', done_when: 'Run tests.', spec });
 const commit = 'a'.repeat(40);
 
+test('the first feature story accepts a design beside the standing spec', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Search by name', request: 'Support search' });
+  const design = 'Use a local index.';
+  const plan = { ...answer(proposal()), design };
+  const spec = await planSpec(store, { ...task, feature: 'feature/search' }, plan);
+  assert.equal(spec?.design, design);
+  assert.match(plan.plan_markdown, /Feature design: Use a local index\./);
+});
+
 test('landing updates cited requirements and stages only the feature design and specs for planning', async t => {
   const { store, repo } = await fixture(t);
   const project = await store.getProject('trial');

@@ -177,7 +177,7 @@ export async function planSpec(store: ForemanStore, task: Task, value: any, snap
     await withLock(path, async () => {
       const note = await textFile(path, '');
       if (approvedDesign(note)) return;
-      const description = value.spec?.design ?? designDescription(note);
+      const description = value.spec?.design ?? value.design ?? designDescription(note);
       if (typeof description !== 'string' || !description.trim()) {
         const reason = 'The first story needs a short feature design.';
         if (!omit) throw new InvalidSpec(reason);

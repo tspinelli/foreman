@@ -32,6 +32,46 @@ test('a Playwright failure that passed on the base is new', () => {
   assert.deepEqual(keys(withRegression).filter(key => !keys(base).includes(key)), ['FAIL ' + regression]);
 });
 
+test('db-0126 run 3 confirms only tests that failed twice', () => {
+  const history = '[desktop] › tests/history-layout.spec.js:287:1 › actual stuck HTTP read times out and retries without leaving History';
+  const help = '[mobile] › tests/help-page.spec.js:27:3 › Help search and Command-K jump to highlighted topics';
+  const first = keys('  1 failed\n    ' + history);
+  const retry = keys([
+    '  3 failed',
+    '    [mobile] › tests/database-health.spec.js:20:3 › database health shows skipped checks and refreshes at 390px',
+    '    ' + help + ' in light theme',
+    '    ' + help + ' in dark theme',
+  ].join('\n'));
+  assert.equal(retry.length, 3);
+  // On the base, replay the old confirmation rule so the case fails on its result.
+  const confirm = (problems: string[], baseline: string[] = [], initial = first) =>
+    checks.confirmRepeatedProblems?.(initial, initial.filter(line => !baseline.includes(line)), problems, baseline) ?? {
+      confirmed: problems.filter(line => !baseline.includes(line)),
+      flaky: initial.filter(line => !baseline.includes(line) && !problems.includes(line)),
+    };
+  assert.deepEqual(confirm(retry), { confirmed: [], flaky: first });
+  const repeated = keys('Error: different timeout\n  1 failed\n    ' + history.replace(':287:1', ':290:3'));
+  assert.deepEqual(confirm([...retry, ...repeated]), { confirmed: first, flaky: [] });
+  const outside = keys('  1 failed\n    ' + history + '\n  1 error was not a part of any test').slice(1);
+  assert.deepEqual(confirm([...retry, ...outside]), { confirmed: outside, flaky: first });
+  const compiler = keys('src/view.ts:2:3 - error TS2322: Type string is not assignable to number.');
+  assert.deepEqual(confirm(compiler, [], keys('src/view.ts:1:3 - error TS2304: Cannot find name.')).confirmed, compiler);
+  const crash = keys('Error: runner exited before reporting results');
+  assert.deepEqual(confirm(crash), { confirmed: crash, flaky: first });
+  const jest = (name: string) => keys('FAIL test/example.test.js\n  ● ' + name);
+  assert.deepEqual(confirm(jest('second case'), [], jest('first case')), { confirmed: [], flaky: ['FAIL test/example.test.js › first case'] });
+  const jestFailure = jest('first case');
+  for (const suiteCrash of [jest('Test suite failed to run'), keys('FAIL test/example.test.ts [ test/example.test.ts ]')]) {
+    assert.deepEqual(confirm(suiteCrash, [], jestFailure).confirmed, suiteCrash);
+    assert.deepEqual(confirm(jestFailure, [], suiteCrash).confirmed, jestFailure);
+    assert.deepEqual(confirm([...retry, ...suiteCrash]).confirmed, suiteCrash);
+  }
+  const pytestFirst = keys('FAILED tests/test_x.py::test_a - assert 1 == 2');
+  const pytestRetry = keys('FAILED tests/test_x.py::test_a - assert 3 == 2');
+  assert.notDeepEqual(pytestFirst, pytestRetry);
+  assert.deepEqual(confirm(pytestRetry, [], pytestFirst), { confirmed: pytestRetry, flaky: [] });
+});
+
 test('process cleanup messages leave non-test diagnostics unchanged', () => {
   const diagnostic = 'example.js:7:2 error Missing return type';
   const task = keys(diagnostic + '\nForeman force-killed /opt/bin/node (process 12345).');

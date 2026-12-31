@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ForemanStore } from '../src/core/index.ts';
@@ -188,24 +188,30 @@ class Element extends EventTarget {
   }
 }
 
-test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'foreman-ui-smoke-'));
-  let dispose = async () => {};
-  t.after(async () => { try { await dispose(); } finally { await rm(dir, { recursive: true, force: true }); } });
+let demoDir: string | undefined;
+// Allow 45 seconds for setup before the 15-second page test starts.
+before(async t => {
+  const dir = demoDir = await mkdtemp(join(tmpdir(), 'foreman-ui-smoke-'));
   await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../scripts/demo-data.ts', import.meta.url)), dir], {
-    env: { ...process.env, FOREMAN_DATA: dir, FOREMAN_CACHE: join(dir, 'cache'), FOREMAN_DEMO_SIZE: 'small', FOREMAN_WORKER: 'off' }, timeout: 5000,
+    env: { ...process.env, FOREMAN_DATA: dir, FOREMAN_CACHE: join(dir, 'cache'), FOREMAN_DEMO_SIZE: 'small', FOREMAN_WORKER: 'off' },
+    signal: AbortSignal.any([t.signal, AbortSignal.timeout(45_000)]),
   });
+});
+after(async () => { if (demoDir) await rm(demoDir, { recursive: true, force: true }); });
+
+test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
+  const dir = demoDir!;
   const store = await ForemanStore.open(dir, { watch: false });
   for (const project of await store.listProjects())
     await store.writeProject({ ...project, repo: join(dir, project.id), shared_rules: '' });
   const server = createServer(store, { workerEnabled: false, models: { codex: '/usr/bin/false', claude: '/usr/bin/false' },
     loginItem: { home: dir, checkout: dir, launchctl: '/usr/bin/false' } });
   const agent = memoryAgent(server);
-  dispose = async () => {
+  t.after(async () => {
     agent.destroy();
     await new Promise<void>(resolve => server.close(() => resolve()));
     store.close();
-  };
+  });
   const fetch = httpFetch(agent);
   const pending = new Set<Promise<Response>>();
   const requests: string[] = [];

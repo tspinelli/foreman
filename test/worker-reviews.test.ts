@@ -41,6 +41,20 @@ for (const gate of ['review', 'security']) test(`scenario: ${gate} can pass afte
   assert.match(prompt, /verify it against the code/);
 });
 
+test('scenario: a low-risk review fixes a blocking finding and checks again', async t => {
+  const f = await fixture(t, 'review-needed blocking-review. Add an owner-requested comment.');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
+  f.git('add', 'answer.js');
+  f.git('commit', '-qm', 'Set up a comment-only change');
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.review_risk?.level, 'low');
+  const reviews = await f.store.readReviews(ready.id);
+  assert.deepEqual(reviews.map(r => [r.gate, r.result]), [['review', 'failed'], ['review', 'passed']]);
+  assert.equal(ready.gates?.find((g: Gate) => g.key === 'review')?.rounds, 1);
+  assert.match(await readFile(join(ready.worktree!, 'answer.js'), 'utf8'), /Reviewed edge case/);
+});
+
 test('scenario: a code-changing review fix retires a waiting security explanation', async t => {
   const f = await fixture(t, 'review-needed blocking-review sensitive-order', true);
   const updateTask = f.store.updateTask.bind(f.store);

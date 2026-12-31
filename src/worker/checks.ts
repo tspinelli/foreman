@@ -56,6 +56,40 @@ export function problemLines(output: string, roots: string[]): string[] {
   // Unknown runners still keep diagnostic continuation lines, including assertion diffs.
   return [...new Set(failures.length ? failures : lines)];
 }
+
+export function confirmRepeatedProblems(first: string[], added: string[], problems: string[], baseline: string[]) {
+  const testName = (line: string) => {
+    if (!testFailure.test(line) || line === 'FAIL' || line === 'FAIL errors were not a part of any test' ||
+        /^FAIL \S+\.[cm]?[jt]sx?(?: \[\s*[^\]]+\s*\])?$/.test(line) ||
+        /^FAIL (?:.* › )?Test suite failed to run$/.test(line)) return;
+    return /^FAILED \S+\.py::/.test(line) ? line.split(' - ', 1)[0] : line;
+  };
+  const suiteHeaders = (lines: string[]) => new Set(lines.filter(line => /^FAIL \S+$/.test(line) &&
+    lines.some(test => test.startsWith(line + ' › '))));
+  const firstHeaders = suiteHeaders(first), retryHeaders = suiteHeaders(problems);
+  const names = (lines: string[], headers: Set<string>) =>
+    new Set(lines.filter(line => !headers.has(line)).map(testName).filter(name => name !== undefined));
+  const firstTests = names(first, firstHeaders), retryTests = names(problems, retryHeaders);
+  const compareTests = firstTests.size > 0 && retryTests.size > 0;
+  const repeats = (line: string) => {
+    const name = testName(line);
+    return name === undefined || firstTests.has(name);
+  };
+  const confirmed = problems.filter(line => {
+    if (baseline.includes(line)) return false;
+    if (!compareTests) return true;
+    if (retryHeaders.has(line))
+      return problems.some(test => test.startsWith(line + ' › ') && repeats(test) && !baseline.includes(test));
+    return repeats(line);
+  });
+  const flaky = added.filter(line => {
+    if (problems.includes(line)) return false;
+    if (!compareTests) return true;
+    const name = testName(line);
+    return !firstHeaders.has(line) && (name === undefined || !retryTests.has(name));
+  });
+  return { confirmed, flaky };
+}
 function failureMessages(clean: string): string[] {
   const failures: string[] = [];
   for (const block of clean.split(/(?=^[ \t]*(?:● |(?:not )?ok \d+\b|(?:PASS|FAIL) |(?:Test Suites|Tests):|# tests ))/m)) {

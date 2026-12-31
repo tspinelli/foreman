@@ -394,10 +394,8 @@ export async function verify(host: VerifyHost, ctx: Context, project: Project, c
               report: formatFindings(latest.findings), choices: reviewDecisionChoices(latest) };
             await host.save(ctx, current => ({ ...current, decision, agent_note: decision.report }));
             await host.move(ctx, 'decide');
-          } else {
-            await host.move(ctx, 'stuck', 'The low-risk review found a blocking issue: ' + firstLine(failure) + '. Raise the review risk or send a fix instruction before trying again.');
+            throw new Interrupted();
           }
-          throw new Interrupted();
         }
         if (reviewed && (gate.key === 'review' || gate.key === 'security')) {
           const key = gate.key;

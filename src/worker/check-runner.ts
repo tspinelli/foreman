@@ -21,7 +21,7 @@ import { rerunEnvironment, confirmNodeFailures, failedRetry, refreshQueuedTests,
 import { stageCommand, checkJob } from './stage-command.ts';
 import { checkSandbox } from './check-sandbox.ts';
 import { baselineCommand, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
-import { baseEnvironment, cannotRun, checkLogOutput, problemLines, retryLegacyCheck, sandboxOptOutWarning } from './checks.ts';
+import { baseEnvironment, cannotRun, checkLogOutput, confirmRepeatedProblems, problemLines, retryLegacyCheck, sandboxOptOutWarning } from './checks.ts';
 import { commandDir, gateCommand, gateScope } from './config.ts';
 import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
 import { git, workdir } from './git.ts';
@@ -341,10 +341,10 @@ export async function confirmProblems(host: CheckHost, ctx: Context, command: st
   if (environment) return environment;
   if (rerun.exit && cannotRun(rerun.output)) return { confirmed: [firstLine(rerun.output)], flaky: [], cannotRun: true };
   const problems = rerun.exit ? problemLines(rerun.output, roots) : [];
-  // Keep every re-run finding that is not on the baseline, including changed diagnostics.
-  const confirmed = problems.filter(line => !baseline.includes(line));
+  const { confirmed, flaky } = confirmRepeatedProblems(problemLines(output, roots), added, problems, baseline);
   if (rerun.exit && !problems.length) confirmed.push('Command exited with status ' + rerun.exit + '.');
-  return { output: rerun.output, confirmed, flaky: added.filter(line => !problems.includes(line)) };
+  const discarded = problems.some(line => !baseline.includes(line) && !confirmed.includes(line));
+  return { output: discarded ? confirmed.join('\n') : rerun.output, confirmed, flaky };
 }
 
 export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string):

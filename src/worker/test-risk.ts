@@ -65,8 +65,12 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
     for (const f of added) if (unrun.has(f.file)) Object.assign(f, scanFinding(f.file, unrunKind, f.line), { excused: unrunAdvice });
   }
   const removals = findings.filter(f => ['Test removed', 'Test file renamed out of test paths', 'Fewer assertions'].includes(f.kind));
-  const plan = task.plan.split('\n').filter(line => /\b(?:remove|delete|drop|retire)\b/i.test(line) && !/\b(?:not|never|don['’]t|keep)\b/i.test(line));
+  const removalLines = (text: string) => text.split('\n').filter(line => /\b(?:remove|delete|drop|retire)\b/i.test(line) && !/\b(?:not|never|don['’]t|keep)\b/i.test(line));
+  const plan = removalLines(task.plan);
   const planExcuse = 'The approved plan names this removal.';
+  const useRequest = !task.plan.trim() || task.plan.startsWith('Quick change: no separate plan.');
+  const testRemovalLines = useRequest ? removalLines(task.request) : plan;
+  const testRemovalExcuse = useRequest ? 'The request names this removal.' : planExcuse;
   const plannedScripts = new Set<string>();
   for (const f of findings) {
     if (f.script?.after !== undefined || !f.script?.name.includes(':')) continue;
@@ -94,7 +98,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
   for (const file of new Set(removals.map(f => f.file))) {
     const remaining = removals.filter(f => f.file === file);
     const wholeFile = deleted.has(file) || remaining.some(f => f.kind === 'Test file renamed out of test paths');
-    const planned = (sourceLine: string, name?: string) => plan.some(line => {
+    const planned = (sourceLine: string, name?: string) => testRemovalLines.some(line => {
       if (deleted.has(file) && line.includes('|')) {
         const cells = line.split('|').map(cell => cell.trim());
         const pathCell = (cell: string) => cell === file || cell === '`' + file + '`';
@@ -108,7 +112,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       const prefix = name && fixedPrefix(sourceLine, name);
       return Boolean(name && (named(action, name) || prefix && named(action, prefix, true))) || wholeFile && !location && named(action, file);
     });
-    for (const f of remaining) if (planned(f.line, f.test)) f.excused = planExcuse;
+    for (const f of remaining) if (planned(f.line, f.test)) f.excused = testRemovalExcuse;
     const losses = remaining.filter(f => f.kind === 'Fewer assertions');
     if (!readable(file) || (!losses.length && remaining.every(f => f.excused))) continue;
     if (!known) {
@@ -125,7 +129,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
           const cases = [...oldTests].filter(([, body]) => body.split('\n').some(line => line.trim() === f.line));
           if (cases.length === 1) {
             f.test = cases[0][0];
-            if (planned(f.line, f.test)) f.excused = planExcuse;
+            if (planned(f.line, f.test)) f.excused = testRemovalExcuse;
           }
         }
         const target = f.assertionTarget?.file ?? file;

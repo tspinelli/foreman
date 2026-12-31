@@ -249,6 +249,8 @@ function layoutRounds(task: Task) {
 }
 
 export async function runPageCheck(store: ForemanStore, project: Project, task: Task, taskSignal: AbortSignal, open: WithDemo = withDemo) {
+  const command = project.try?.find(target => target.full.includes('{port}'))?.full;
+  if (!command) return;
   const start = Date.now(), baseMs = 90_000, perPagePerCopyMs = 40_000, capMs = 480_000;
   const fixedNow = Math.floor(start / 60_000) * 60_000;
   const deadline = new AbortController();
@@ -270,7 +272,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     check.views = views;
     if (unreadable) check.notes.push(`Could not compare ${unreadable} screenshot ${unreadable === 1 ? 'pair' : 'pairs'} pixel by pixel.`);
   }
-  async function inspect() {
+  async function inspect(command: string) {
     signal.throwIfAborted();
     const files = await changedFilesFrom(task, task.base!, '', signal);
     if (!files.some(uiFile)) return;
@@ -293,8 +295,6 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     clearTimeout(timer);
     timer = setTimeout(expire, Math.max(0, end - Date.now())).unref();
     check.own_screen = await needsOwnScreen(task, files, table, signal);
-    const command = project.try?.find(target => target.full.includes('{port}'))?.full;
-    if (!command) throw new Error('This project needs a Try it command that serves pages on {port}.');
     const root = await store.path('cache', 'page-check', task.id);
     await mkdir(root, { recursive: true });
     const attempt = async () => {
@@ -346,7 +346,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
   try {
     // Preparation can be waiting on another job's cache lock. Its own finally
     // cleans up the checkout; Verify can return as soon as this budget expires.
-    return await Promise.race([inspect(), aborted(signal, check).then((): never => { throw signal.reason; })]);
+    return await Promise.race([inspect(command), aborted(signal, check).then((): never => { throw signal.reason; })]);
   } catch (error) {
     taskSignal.throwIfAborted();
     check.incomplete = true;
