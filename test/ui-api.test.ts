@@ -90,10 +90,6 @@ function uiRoutes(file: string, source: string, waiting: string) {
     samples['apply.dataset.index'] = ['0'];
   }
   if (file === 'page-project-chat.js') samples.base = assignments('base').flatMap(value => expand(value));
-  if (file === 'page-usage.js') {
-    samples.projectPath = assignments('projectPath').flatMap(value => expand(value));
-    samples.action = ['apply', 'undo', 'dismiss'];
-  }
   if (file === 'diff.js') samples['url || `/api/tasks/${encodeURIComponent(taskId)}/diff`'] = [taskPath + '/diff', projectPath + '/chat/diff'];
 
   return [...source.matchAll(/\bapi\s*\(/g)].flatMap(call => {
@@ -140,7 +136,6 @@ function uiRoutes(file: string, source: string, waiting: string) {
       routes = bound('base').flatMap(path => address === 'base' ? [path] : address === 'base + "/auto"' ? [path + '/auto']
         : ['apply', 'dismiss', 'undo'].map(action => path + '/' + action));
     else if (address === 'base' && samples.base) routes = samples.base;
-    else if (address === 'projectPath') routes = samples.projectPath;
     else if (file === 'decisions.js' && /^decisionsUrl\((?:project|task\.project)\)(?: \+ "\?task=" \+ encodeURIComponent\(task\.id\))?$/.test(address)) {
       routes = literals(source.match(/function decisionsUrl\(project\) \{\s*return (`[^`]+`);/)?.[1] ?? '');
     }

@@ -2,7 +2,7 @@ import { figure, short } from "./number-format.js";
 import { usageFigures, savings } from "./usage-tiles.js";
 import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum, knownTasks, MODELS } from "./app.js";
 import { esc, api, cacheUsage, dayLabel } from "./view-helpers.js";
-import { outcomeText, insightsHtml, stepName, suggestionsHtml, suggestionKey } from "./insights.js";
+import { outcomeText, insightsHtml, stepName } from "./insights.js";
 import { stageTimeBar } from "./stage-rail.js";
 import { loadLowRiskUsage } from "./low-risk.js";
 
@@ -168,32 +168,6 @@ function timeChart(stages) {
     : '<p class="empty">No tasks landed in this period. Choose a longer period to see earlier work.</p>'}</section>`;
 }
 
-function wireTuningCards(host, suggestions, states, paint, changed, agent = false) {
-  host.querySelectorAll("[data-tuning-action]").forEach((button) => bind(button, "click", async () => {
-    const s = suggestions[Number(button.closest("[data-tuning-card]").dataset.tuningCard)], key = suggestionKey(s);
-    const state = states.get(key) || {}; if (state.busy) return;
-    const action = button.dataset.tuningAction;
-    state.busy = true; state.action = action; state.error = ""; states.set(key, state); paint();
-    try {
-      const projectPath = `/api/projects/${encodeURIComponent(s.apply.project)}`;
-      let result;
-      if (s.review && s.apply.planCheck) {
-        result = await api(projectPath, { method: "PUT", body: { plan_critic: action === "apply" } });
-      } else if (s.review) {
-        result = action === "apply"
-          ? await api(`${projectPath}/review-rule`, { method: "POST", body: { key: s.apply.key } })
-          : await api(`/api/proposals/${encodeURIComponent(state.appliedId || s.apply.proposalId)}/reject`, { method: "POST", body: {} });
-      } else {
-        result = await api(`${projectPath}/tuning/${action}`, { method: "POST", body: action === "undo" ? { id: state.appliedId } : agent ? { changes: s.apply.changes } : { key: s.apply.key } });
-      }
-      if (action === "apply") { state.appliedId = result.proposal?.id || result.applied?.id || result.history?.at(-1)?.id || (s.review && s.apply.planCheck); state.undone = false; }
-      else if (action === "undo") { delete state.appliedId; state.undone = true; }
-      state.busy = false; await changed(s, result, action);
-    } catch (e) { state.error = e.message; }
-    finally { state.busy = false; paint(); }
-  }));
-}
-
 function reviewsHtml(report) {
   const labels = { fixed: "Fixed", overruled: "Overruled", "arbiter-overruled": "Overruled by arbiter", withdrawn: "Withdrawn", foreman: "Foreman-caused", accepted: "Accepted", unresolved: "Unresolved" };
   const tasks = n => `${figure(n)} task${n === 1 ? "" : "s"}`;
@@ -212,7 +186,7 @@ function reviewsHtml(report) {
 
 export const usage = {
     async load() {
-      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.breakdown = "step"; this.tuningStates = new Map(); this.appliedSuggestions = new Map();
+      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.breakdown = "step";
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">See how many new tokens Foreman used and where tasks spent their time.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
@@ -222,13 +196,13 @@ export const usage = {
           <div id="insights-body"></div><div id="usage-body"><p class="empty">Loading…</p></div>
         </section></div>`;
       document.title = "Usage — Foreman";
-      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); usage.refresh.call(this, true); });
+      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); usage.refresh.call(this, true); });
       view.querySelectorAll("[data-usage-period]").forEach(button => bind(button, "click", () => {
         const days = Number(button.dataset.usagePeriod);
         if (days === this.days) return;
         this.days = days;
         view.querySelectorAll("[data-usage-period]").forEach(option => option.setAttribute("aria-pressed", String(option === button)));
-        this.tuningStates.clear(); this.appliedSuggestions.clear(); usage.refresh.call(this, true);
+        usage.refresh.call(this, true);
       }));
       await this.refresh();
     },
@@ -291,17 +265,7 @@ export const usage = {
       update(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
       usage.paintBreakdown.call(this, immediate);
       update(document.getElementById("usage-time"), timeChart(headlines.stages));
-      const suggestions = [...this.insights.suggestions];
-      for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
-        const index = suggestions.findIndex((item) => suggestionKey(item) === key);
-        if (index >= 0) suggestions[index] = s; else suggestions.push(s);
-      }
-      const host = document.getElementById("insights-body");
-      const options = { flat: true, project: this.project, states: this.tuningStates, allowDismiss: true, quietApply: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" };
-      update(host, `<details class="adv" id="usage-suggestions" data-live>
-        <summary>Suggestions (${suggestions.filter(s => s.apply || (s.action?.href && s.action?.label)).length})</summary>
-        ${suggestionsHtml(suggestions, options)}</details>` + insightsHtml(this.insights, options));
-      wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, _, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
+      update(document.getElementById("insights-body"), insightsHtml(this.insights, { project: this.project }));
       const { days, models, biggest, totals, builds } = this.data;
       const testCell = (stats) => stats ? `${stats.running == null ? "—" : figure(stats.running) + " min"} running<br>${stats.waiting == null ? "—" : figure(stats.waiting) + " min"} waiting<br>${figure(stats.runs)} runs` : "—";
       const testTime = details("Test minutes per task", `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length

@@ -33,7 +33,7 @@ import { releaseStepper } from '../src/ui/release-stepper.js';
 import { picturesStep, picturesTask, taskStop } from '../src/ui/page-task-stop.js';
 import { ago, figure, short } from '../src/ui/number-format.js';
 import { usageFigures, savings } from '../src/ui/usage-tiles.js';
-import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
+import { insightsHtml, stepName } from '../src/ui/insights.js';
 import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
@@ -215,7 +215,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
     },
     by_step: [{ label: 'code', new_tokens: 68.7e6, share: 1 }],
     by_model: [{ label: 'codex default', new_tokens: 68.7e6, share: 1 }],
-    suggestions: [], totals: data.totals,
+    totals: data.totals,
     rework: { first_pass_share: 0.8, first_pass_tokens: 54.96e6, share: 0.2, new_tokens: 13.74e6 },
   };
   let focused = false;
@@ -257,7 +257,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
       if (node === slider) dayListeners.set(event, handler);
       else if ('click' in node && event === 'click') node.click = handler;
     },
-    stageTimeBar, insightsHtml, stepName, suggestionsHtml, figure, short, usageFigures, savings,
+    stageTimeBar, insightsHtml, stepName, figure, short, usageFigures, savings,
     esc: String, tnum: () => "", dayLabel: String, MODELS: {},
     section: (_title: string, _action: null, html: string) => html,
     allowanceSection: () => '', cacheUsage, projectName: (id: string) => id === 'guide' ? 'Field Guide' : 'Field Atlas',
@@ -270,7 +270,8 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.match(lowRiskCard.innerHTML, /Field Guide<\/strong>\s*<span>1 landed, 0 undone, 0 fixed again within 14 days, 0 unknown/);
   assert.equal(lowRiskCard.previousElementSibling.textContent, 'Low-risk landings (1 landed in this period)');
   assert.doesNotMatch(lowRiskCard.innerHTML, /<h2>Low-risk landings/);
-  assert.match(html('insights-body'), /<details class="adv" id="usage-suggestions" data-live>/);
+  assert.match(html('insights-body'), /<summary>First pass and rework/);
+  assert.doesNotMatch(html('insights-body'), /usage-suggestions|<summary>\s*Suggestions\b/);
   const headlines = html('usage-headlines'), time = html('usage-time'), details = html('usage-body');
   const rawDetails = nodes.get('usage-body')!.innerHTML;
   assert.match(rawDetails, /<summary>Run and cache readings \(median 5 runs per task\)<\/summary>/);

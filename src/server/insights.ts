@@ -1,5 +1,4 @@
 import { findingOutcomes, reviewReport, reviewSamples } from './reviews.ts';
-import { reviewSuggestions } from './review-suggestions.ts';
 import { reworkReport } from './rework.ts';
 import { contextLists, contextTrialReport, contextTrialState, type ContextSample } from '../core/context-trials.ts';
 import { projectMapSummary } from '../core/map-usage.ts';
@@ -114,7 +113,7 @@ export function* flaggedRuns<R extends RunReceipt>(runs: R[], events: TaskEvent[
       if (failedGate(e)) pending = e;
     }
     const fix = !!pending && (u.step === 'code' || u.step === 'chat' && u.chat_step === 'code');
-    yield { run: u, fix, owner, retry, gate: pending ? typeof pending.data.gate === 'string' ? pending.data.gate : 'Project checks' : undefined, failure: pending };
+    yield { run: u, fix, owner, retry, gate: pending ? typeof pending.data.gate === 'string' ? pending.data.gate : 'Project checks' : undefined };
     if (fix) pending = undefined;
   }
 }
@@ -240,10 +239,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     const events = history.get(task.id)?.events ?? await store.readEvents(task.id);
     const records = await store.readReviews(task.id);
     const runs = records.length ? history.get(task.id)?.runs ?? await store.readRuns(task.id) : [];
-    return { task, events, records, runs: usageByTask.get(task.id), reviews: reviewSamples(task, records, events, runs, since, until) };
+    return { task, events, runs: usageByTask.get(task.id), reviews: reviewSamples(task, records, events, runs, since, until) };
   }));
-  const recordsByTask = new Map(taskHistory.map(({ task, records }) => [task.id, records]));
-  const evidence = new Map<string, Parameters<typeof reviewSuggestions>[2]>();
   for (const id of allIds) {
     const own = usageByTask.get(id) ?? [];
     const { events, runs } = history.get(id)!;
@@ -251,25 +248,13 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     // Include earlier runs so a failure consumed before the date window is not attributed twice.
     const starts = new Map(runs.map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
     for (const u of [...previousByTask.get(id) ?? [], ...own]) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
-    for (const { run, fix, owner, retry, gate, failure } of flaggedRuns([...starts.values()], events)) {
+    for (const { run, fix, owner, retry, gate } of flaggedRuns([...starts.values()], events)) {
       if (!run.selected) continue;
       if (fix || owner) rework.add(run.selected);
       if (Date.parse(run.selected.started) < since) continue;
       flags.set(run.selected, { fix, owner, retry });
       if (!fix) continue;
       gates.set(gate!, (gates.get(gate!) ?? 0) + 1);
-      const { id: taskId, title, project } = byTask.get(id)!;
-      const group = evidence.get(project) ?? { total: 0, review: 0, findings: [] };
-      evidence.set(project, group);
-      group.total++;
-      if (gate !== 'review') continue;
-      group.review++;
-      const record = recordsByTask.get(id)?.findLast(r => r.gate === gate && r.at <= failure!.t);
-      const findings = record?.result === 'failed' ? record.findings.filter(f => !f.correction) : failure!.data.findings;
-      if (Array.isArray(findings)) for (const finding of findings) {
-        const text = typeof finding === 'string' ? finding : finding?.text;
-        if (typeof text === 'string') group.findings.push({ task: { id: taskId, title }, text });
-      }
     }
   }
   const reworkTokens = usage.reduce((n, u) => n + (flags.get(u)?.fix || flags.get(u)?.owner ? tokens(u) : 0), 0);
@@ -290,7 +275,6 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
       median_output: median(receipts.map(u => u.tokens.output)), median_turns: median(turns),
       success_rate: completed.length ? completed.filter(u => byTask.get(u.task)?.state === 'done' && !flags.get(u)?.fix && !flags.get(u)?.owner).length / completed.length : null };
   }).sort((a, b) => a.step.localeCompare(b.step) || b.runs - a.runs);
-  const suggestions = (await Promise.all(projects.map(p => evidence.has(p.id) ? reviewSuggestions(store, p, evidence.get(p.id)!) : []))).flat();
   const groups = new Map<string, Sample[]>();
   for (const id of ids) {
     const { events, runs } = history.get(id)!;
@@ -312,5 +296,5 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   return { headlines, project_test_minutes: projectTestMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, effort_outcomes,
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id, Boolean(filters.dashboard)),
-    rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions };
+    rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 } };
 }

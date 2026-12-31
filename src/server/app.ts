@@ -61,7 +61,6 @@ import { invalidateGraph, projectGraph } from './graph.ts';
 import { tuningState, applyTuning, undoTuning, dismissTuning, ContextTrials } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
-import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerQueueNotices } from '../worker/provider-levels.ts';
@@ -480,7 +479,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (typeof input.project !== 'string') throw new ForemanError('Choose a project for the rules review.');
       return send(res, await reviewRules(store, input.project));
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/review-rule$/)) && method === 'POST') return send(res, await proposeReviewRule(store, match[1], (await body(req)).key));
     if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|dismiss))?$/))) {
       const id = match[1], action = match[2];
       if (!action && method === 'GET') return send(res, await tuningState(store, id));

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Proposal } from '../src/core/proposals.ts';
+import { checkRequirements } from '../src/core/requirements.ts';
 import { detectAgentsUsed } from '../src/core/skill-usage.ts';
 import type { ForemanStore } from '../src/core/store.ts';
 import { checkSuggestion, flaggedRemoval, flaggedRemovals, measureSuggestion, suggestionHistory, type TaskSummary } from '../src/core/suggestions.ts';
@@ -218,4 +219,33 @@ test('project history uses finish events and associates Fix again notes with the
   assert.deepEqual(result.summary.map(task => task.id), ['one']);
   assert.equal(result.finishes.get('apply'), adoption);
   assert.deepEqual(result.summary[0].signals, [{ kind: 'send-back', text: defect }, { kind: 'Fix again', text: defect }]);
+});
+
+test('project history prefers uncorrected review findings to standard checklist lines', async () => {
+  const { blocking } = checkRequirements([{ note: 0, text: 'The approved plan covers the change (including retries)' }],
+    [{ id: 1, kind: 'behaviour', verdict: 'not met', evidence: 'The change is missing.' }]);
+  assert.equal(blocking.length, 2);
+  const findings = [...blocking, defect].map(text => ({ text }));
+  const detail = findings.map(f => f.text).join('; ');
+  const review = { gate: 'review', result: 'failed', findings, classified: { blocking: [...findings.slice(0, -1), { text: defect, file }] } };
+  const reviewWithCorrection = { ...review, findings: [...findings.slice(0, -1), { text: defect, correction: { kind: 'wrong' } }] };
+  const failedReview = { key: 'review', status: 'failed', rounds: 1, detail };
+  const source = ['mixed', 'checklist-only', 'legacy'].map(id => ({ id, title: id, state: 'done', category: 'logic',
+    request: '', plan: '', result: '', gates: [failedReview] }));
+  const store = { listTasks: async () => source, readUsage: async () => [],
+    readReviews: async (id: string) => id === 'legacy' ? [] : id === 'mixed' ? [review, review] : [reviewWithCorrection],
+    readEvents: async (id: string): Promise<TaskEvent[]> => [
+      { t: old, type: 'done', text: 'Done', data: {} },
+      ...(id === 'legacy' ? [{ t: old, type: 'gate-finished', text: detail, data: { gate: 'review', status: 'failed', findings } }] : []),
+      ...(id === 'checklist-only' ? [{ t: old, type: 'check-failed', text: detail, data: { gate: 'review' } }] : []),
+    ],
+  } as unknown as ForemanStore;
+
+  const { summary } = await suggestionHistory(store, 'sample', [], [], Date.parse(recent));
+  const signals = Object.fromEntries(summary.map(task => [task.id, task.signals]));
+  assert.deepEqual(signals, {
+    mixed: [{ kind: 'review', text: `${file}: ${defect}`, count: 2 }],
+    'checklist-only': blocking.map(text => ({ kind: 'review', text })),
+    legacy: [{ kind: 'review', text: defect }],
+  });
 });

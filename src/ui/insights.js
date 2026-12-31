@@ -13,23 +13,11 @@ export function outcomeText(group, format) {
 function bars(rows) {
   return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
 }
-export const suggestionKey = (s) => s.apply ? `${s.apply.project}:${s.review ? "review:" : ""}${s.apply.key}` : '';
 export function changeSentence(c) {
   const name = ({ plan: 'Planning', critic: 'Plan check', execute: 'Coding', review: 'Review' })[c.step] || c.step;
   const before = c.from || c.was || c.before, after = c.to || c.after;
   const label = (rule) => rule?.agent !== before?.agent || after?.agent !== before?.agent ? `${rule?.agent === 'codex' ? 'Codex' : 'Claude'} ${rule?.model || 'default'}` : rule?.model || "agent's default";
   return `${name}${c.scope === 'small' ? ' on small tasks' : ''}: ${before === 'inherited' ? 'inherited setting' : label(before)} to ${label(after)}`;
-}
-export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = false, quietApply = false, flat = false) {
-  if (s.hint) return `<article class="card prose" data-tuning-card="${index}">${chip}<p class="hint">${esc(s.title)}. ${esc(s.why)}</p></article>`;
-  const heading = s.review ? 'h4' : 'h3';
-  return `<article class="${flat ? 'usage-suggestion' : s.review ? 'prose' : 'card prose'}" data-tuning-card="${index}">${flat ? '<div>' : ''}${chip}<${heading}>${esc(s.title)}</${heading}><p>${esc(s.why)}</p>
-    ${s.review ? `<details class="adv"><summary>Two example tasks</summary><ul class="rows">${s.review.examples.map(t => `<li><a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a></li>`).join('')}</ul></details><p class="hint">${esc(s.apply.description)}</p>` : ''}
-    ${(s.apply?.changes || []).map(c => `<p>${esc(changeSentence(c))}</p>`).join('')}
-    ${flat ? "</div>" : ""}<div class="actions">${s.apply ?
-      (state.appliedId || s.apply.proposalId) ? `<span class="ok-line" role="status">${s.review && !s.apply.planCheck ? `Proposed. <a href="/p/${encodeURIComponent(s.project)}/context">Open Context to approve</a>.` : 'Applied.'}</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>`
-      : `<button type="button" class="${quietApply ? 'quiet' : 'primary'}" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss && !s.review ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">${esc(s.action.label)}</a>` : ''}</div>
-    ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ''}</article>`;
 }
 export function projectMapHtml(map) {
   if (!map) return '';
@@ -121,22 +109,6 @@ function contextTrialsHtml(trials, project) {
         ${t.groups.map(g => `<details class="adv"><summary>${esc(g.size)} tasks (${number(g.with.n)} with, ${number(g.without.n)} without)</summary>
           ${side('With the list', g.with)}${side('Without the list', g.without)}</details>`).join('')}</details>`;
     }).join('')}</details>`;
-}
-
-export function suggestionsHtml(suggestions, options) {
-  const cards = [], reviews = new Map();
-  suggestions.forEach((s, i) => {
-    if (!s.apply && !(s.action?.href && s.action?.label)) return;
-    const chip = options.projectChip?.(s) || '';
-    const card = suggestionHtml(s, i, options.states?.get(suggestionKey(s)), s.review && !options.flat ? '' : chip, options.allowDismiss, options.quietApply, options.flat);
-    if (options.flat || !s.review) { cards.push(card); return; }
-    if (!reviews.has(s.project)) reviews.set(s.project, { chip, review: s.review, cards: [] });
-    reviews.get(s.project).cards.push(card);
-  });
-  for (const { chip, review, cards: groups } of reviews.values()) {
-    cards.push(`<section class="card stack">${chip}<h3>What the review keeps finding</h3><p>The review prompted ${number(review.rounds)} of ${number(review.total)} fix rounds in this project.</p>${groups.join('')}</section>`);
-  }
-  return cards.length ? `<div class="${options.flat ? "stack" : "ins-suggestions"}">${cards.join('')}</div>` : '<p class="empty">No suggestions with a change you can make for this period. Try choosing a longer period.</p>';
 }
 
 export function insightsHtml(data, options = {}) {

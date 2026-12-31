@@ -155,6 +155,15 @@ export function checklist(task: Task, review: boolean) {
   return quick + '\nRequirements checklist:\n' + rows.join('\n') + '\n\n' + rule + '\n';
 }
 
+const requirementPrefix = 'Requirement #';
+const unmetRequirement = ' is not met.';
+const missingCoveringTest = ' needs a covering test. Add one and name it.';
+
+export function isStandardRequirementFinding(text: string) {
+  return text.startsWith(requirementPrefix) && [unmetRequirement, missingCoveringTest].some(suffix =>
+    text.endsWith(suffix) && /^\d+ \([\s\S]*\)$/.test(text.slice(requirementPrefix.length, -suffix.length)));
+}
+
 export function checkRequirements(items: Requirement[], answers: unknown, { task, project, tasks = [], findings = [] }: {
   project?: Pick<Project, 'checks' | 'gates'>;
   task?: Pick<Task, 'id' | 'project' | 'request' | 'plan'>;
@@ -173,7 +182,7 @@ export function checkRequirements(items: Requirement[], answers: unknown, { task
     const matches = Array.isArray(answers) ? answers.filter(a => a?.id === i + 1) : [];
     const answer = matches.length === 1 ? matches[0] : {};
     const { verdict, evidence, kind, test, task: owner } = answer;
-    const label = 'Requirement #' + (i + 1) + ' (' + item.text + ')';
+    const label = requirementPrefix + (i + 1) + ' (' + item.text + ')';
     const context = canBeContext(item) && kind === 'other' && verdict === 'context';
     const otherTask = verdict === 'other task' && task && typeof owner === 'string' && owner !== task.id
       && named.has(owner) && tasks.some(candidate => candidate.id === owner && candidate.project === task.project);
@@ -191,10 +200,10 @@ export function checkRequirements(items: Requirement[], answers: unknown, { task
     if (verdict === 'not met') {
       const reference = new RegExp('\\b(?:requirement\\s+#?|checklist item\\s+)' + (i + 1) + '\\b', 'i');
       const cited = findings.filter(f => f.file && /^[^\s:,]+:[1-9]\d*(?:[-–]\d+)?$/.test(f.file) && reference.test(f.text));
-      if (!cited.length) blocking.push(label + ' is not met.');
+      if (!cited.length) blocking.push(label + unmetRequirement);
       for (const finding of cited) covering.add(finding);
     }
-    if (requireTest && kind === 'behaviour' && !covered) blocking.push(label + ' needs a covering test. Add one and name it.');
+    if (requireTest && kind === 'behaviour' && !covered) blocking.push(label + missingCoveringTest);
     if (kind === 'visual' && verdict === 'cannot tell') visual.push(item.text);
   });
   return { blocking, visual, missing, covering: [...covering] };

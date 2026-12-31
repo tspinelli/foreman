@@ -1166,8 +1166,6 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .usage-day-bars button::before, .usage-day-bars li > span { width: 90%; height: var(--bar-size); background: var(--chart-1); }
 .usage-day-bars [data-selected] > span { min-height: 2px; background: var(--chart-3); }
 .usage-day-bars button:focus-visible { outline-offset: -2px; }
-.usage-suggestion { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s2); border-bottom: 1px solid var(--line); padding-block: var(--s2); }
-.usage-suggestion > div:first-child { flex: 1 1 24rem; min-width: 0; overflow-wrap: anywhere; }
 #usage-body :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
 .usage-chart-dates { display: grid; }
 .usage-day-bars button:is(:hover, :focus)::after { content: attr(aria-label); position: absolute; inset: 0 auto auto 0; background: var(--sheet); padding: var(--s1); }

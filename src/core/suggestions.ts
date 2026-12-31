@@ -1,6 +1,7 @@
 import { basename, dirname } from 'node:path';
 import { atomicWrite, frontMatter, textFile } from './files.ts';
 import type { Proposal } from './proposals.ts';
+import { isStandardRequirementFinding } from './requirements.ts';
 import { detectAgentsUsed } from './skill-usage.ts';
 import type { ForemanStore } from './store.ts';
 import { taskCategory, type Category } from './task-kinds.ts';
@@ -36,6 +37,11 @@ function reopenedTasks(tasks: Task[]) {
     return { id: reference?.split(/\s/, 1)[0], title: t.title.slice('Fix again: '.length), note, created: t.created };
   });
   return (task: Task, finished: string) => fixes.filter(f => f.created > finished && (f.id ? f.id === task.id : f.title === task.title));
+}
+
+function reviewEvidence(findings: { text: string; file?: string }[]) {
+  const specific = findings.filter(finding => !isStandardRequirementFinding(finding.text));
+  return specific.length ? specific : findings;
 }
 
 export async function suggestionHistory(store: ForemanStore, project: string, lessons: Lesson[], proposals: Proposal[], now = Date.now()) {
@@ -90,28 +96,33 @@ export async function suggestionHistory(store: ForemanStore, project: string, le
       else if (!repeated && signals.filter(s => s.kind === kind).length < 3) signals.push({ kind, text });
     };
     const reviews = await store.readReviews(task.id);
+    const reviewEvidenceGates = new Set(reviews.map(review => review.gate));
     for (const review of reviews.filter(r => !r.reused_from && r.result === 'failed').reverse()) {
-      const blocking = review.classified?.blocking;
-      for (const [index, finding] of (blocking ?? review.findings).entries()) {
-        if (!review.findings[index]?.correction) {
-          const file = blocking?.[index]?.file;
-          add('review', file && !finding.text.includes(file) ? `${file}: ${finding.text}` : finding.text);
-        }
+      const findings = (review.classified?.blocking ?? review.findings).filter((_, index) => !review.findings[index]?.correction);
+      for (const { text, file } of reviewEvidence(findings)) {
+        add('review', file && !text.includes(file) ? `${file}: ${text}` : text);
       }
     }
-    for (const e of events.slice().reverse()) {
-      if (!reviews.length && e.type === 'gate-finished' && e.data.status === 'failed' && Array.isArray(e.data.findings)) {
-        for (const finding of e.data.findings) add('review', finding?.text);
+    const recentEvents = events.slice().reverse();
+    if (!reviews.length) {
+      for (const e of recentEvents) {
+        if (e.type !== 'gate-finished' || e.data.status !== 'failed' || !Array.isArray(e.data.findings)) continue;
+        const findings = e.data.findings.filter(finding => typeof finding?.text === 'string' && finding.text.trim());
+        if (findings.length && typeof e.data.gate === 'string') reviewEvidenceGates.add(e.data.gate);
+        for (const finding of reviewEvidence(findings)) add('review', finding.text);
       }
+    }
+    for (const e of recentEvents) {
+      const gate = e.data.gate;
       if (sendBack(e)) add('send-back', e.data.note ?? e.text);
       if (planChange(e)) add('plan change', e.data.note ?? e.text);
       if (e.type === 'retried' || e.type === 'landing-retry') add('retry', e.data.note ?? e.text);
       if (e.type === 'stuck') add('stuck', e.data.note ?? e.text);
-      if (work.fix_rounds && e.type === 'check-failed' && (getRuns(task.id).some(r => r.fix_gate === e.data.gate)
-        || task.gates?.some(g => g.key === e.data.gate && g.rounds))) add('fix round', e.data.failure ?? e.text);
+      if (work.fix_rounds && e.type === 'check-failed' && !(typeof gate === 'string' && reviewEvidenceGates.has(gate))
+        && (getRuns(task.id).some(r => r.fix_gate === gate) || task.gates?.some(g => g.key === gate && g.rounds))) add('fix round', e.data.failure ?? e.text);
     }
     if (work.fix_rounds && !signals.some(s => s.kind === 'fix round')) {
-      for (const gate of task.gates ?? []) if (gate.rounds && gate.status === 'failed') add('fix round', gate.detail);
+      for (const gate of task.gates ?? []) if (gate.rounds && gate.status === 'failed' && !reviewEvidenceGates.has(gate.key)) add('fix round', gate.detail);
     }
     for (const fix of reopened(task, work.finished)) add('Fix again', fix.note);
     for (const lesson of lessons) if (lesson.task === task.id && lesson.kind === 'review-overruled') add('review overruled', lesson.finding);
