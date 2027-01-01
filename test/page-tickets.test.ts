@@ -113,10 +113,13 @@ test('Work on this only reads the Jira ticket and opens an editable request', as
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
     calls.push((options?.method || 'GET') + ' ' + url);
+    if (url.endsWith('/import')) return Response.json({ task: { id: 'demo-0002' } });
     return Response.json({ title: 'Scrolling', request: 'Steps\n\n## Comments\n\nSam: Fix it' });
   });
   let click!: () => Promise<void>, html = '';
-  const rows = { querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-import]' ? [{ dataset: { import: 'HELP-57' } }] : [] };
+  const form: any = { dataset: { jiraEdit: 'HELP-57' }, elements: [], querySelector: () => ({}) };
+  const rows = { querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-import]' ? [{ dataset: { import: 'HELP-57' } }]
+    : selector === '[data-jira-edit]' ? [form] : [] };
   const page: any = { ...tickets, p: 'demo', apiPath: '/api/projects/demo', tab: 'jira', query: '', picked: new Set(),
     tickets: [{ key: 'HELP-57', title: 'Scrolling' }], data: { project: { jira: { project: 'HELP' } } },
     importDrafts: {}, ticketData: { 'HELP-57': { title: 'Old', request: 'Old' } }, saveImports() {}, paint() { this.paintTickets(); },
@@ -127,6 +130,24 @@ test('Work on this only reads the Jira ticket and opens an editable request', as
   await click();
   assert.deepEqual(calls, ['GET /api/projects/demo/jira/tickets/HELP-57']);
   assert.match(html, /value="Scrolling"[\s\S]*Sam: Fix it[\s\S]*Your note[\s\S]*Start work[\s\S]*Cancel/);
+
+  page.importDrafts = {};
+  page.backlog = [];
+  page.ui.go = (path: string) => calls.push(path);
+  const ticket = page.tickets[0];
+  Object.assign(ticket, { task_id: 'demo-0001', task_state: 'done', status: 'Open', can_work_again: true });
+  page.paintTickets();
+  assert.match(html, /href="\/t\/demo-0001">Open task[\s\S]*Work on this again/);
+  assert.doesNotMatch(html, /data-tgroup|data-pick=/);
+  await click();
+  assert.match(html, /Sam: Fix it[\s\S]*Start work/);
+  assert.doesNotMatch(html, /already has a task/);
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(calls.slice(1), ['GET /api/projects/demo/jira/tickets/HELP-57', 'POST /api/projects/demo/jira/tickets/HELP-57/import', '/t/demo-0002']);
+  Object.assign(ticket, { task_id: 'demo-0002', task_state: 'inbox', can_work_again: false });
+  page.paintTickets();
+  assert.match(html, /href="\/t\/demo-0002">Open task/);
+  assert.doesNotMatch(html, /Work on this/);
 });
 
 test('Jira draft survives repaint and refresh, guards reload and remains recoverable until Cancel', t => {

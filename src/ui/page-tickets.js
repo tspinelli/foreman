@@ -95,6 +95,8 @@ function ticketView(project, d) {
 }
 
 
+const canImport = ticket => !ticket.task_id || ticket.can_work_again;
+
 function importPanel(key, draft, busy, blocked, conflict = "") {
   const disabled = busy ? "disabled" : "";
   const id = `jira-${esc(key)}`;
@@ -139,7 +141,7 @@ export const tickets = {
       else {
         const waiting = [], finished = new Map();
         for (const k of this.tickets.filter(matches)) {
-          if (k.task_state === "done" || doneStatuses.has(k.status?.toLowerCase())) {
+          if (!k.can_work_again && (k.task_state === "done" || doneStatuses.has(k.status?.toLowerCase()))) {
             const status = k.status || "Finished in Foreman";
             if (!finished.has(status)) finished.set(status, []);
             finished.get(status).push(k);
@@ -162,14 +164,15 @@ export const tickets = {
             ${this.openTicket === k.key ? `<div class="tk-view">${ticketView(this.p, this.ticketData[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}
           </details>
         </div>
-        <div class="actions queue-row-actions">${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : draft ? "" : `<button class="quiet" data-import="${esc(k.key)}" ${this.importing || this.busy ? "disabled" : ""}>${this.importing === k.key ? "Loading…" : "Work on this"}</button>`}
+        <div class="actions queue-row-actions">${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : ""}
+        ${!draft && canImport(k) ? `<button class="quiet" data-import="${esc(k.key)}" ${this.importing || this.busy ? "disabled" : ""}>${this.importing === k.key ? "Loading…" : k.can_work_again ? "Work on this again" : "Work on this"}</button>` : ""}
         <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a>
         ${hint?.update ? `<button type="button" class="quiet" data-jira-update="${esc(k.task_id)}" aria-label="Update Jira for ${esc(k.key)}" ${this.updatingJira ? "disabled" : ""}>${this.updatingJira === k.task_id ? "Updating Jira…" : "Update Jira"}</button>` : ""}</div>
         <div class="sub queue-meta hint"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.reporter || "Reporter unknown")}</span><span>${esc(jiraAge(k))}</span>
           <span>${esc(k.priority || "No priority")}</span><span>Size not estimated</span>
-          <span>${esc(k.task_state === "done" ? "Finished in Foreman" : k.status)}</span></div>
+          <span>${esc(k.task_state === "done" && !k.can_work_again ? "Finished in Foreman" : k.status)}</span></div>
         ${hint ? `<p class="sub hint">${esc(hint.text)}</p>` : ""}
-        ${draft ? importPanel(k.key, draft, this.importing === k.key, this.importing || this.busy, k.task_id ? "This ticket already has a task. Your draft was not applied." : "") : ""}
+        ${draft ? importPanel(k.key, draft, this.importing === k.key, this.importing || this.busy, canImport(k) ? "" : "This ticket already has a task. Your draft was not applied.") : ""}
         </li>`;
         };
         body = (waiting.length ? `<ul class="rows jira-rows">${waiting.map(row).join("")}</ul>` : `<p class="empty">${this.query ? "No Jira tickets match. Try another search." : "Nothing waiting for development."}</p>`) +
@@ -269,7 +272,7 @@ export const tickets = {
         };
         form.onsubmit = async event => {
           event.preventDefault();
-          if (this.importing || this.busy || this.ticketError || !this.tickets?.some(t => t.key === key && !t.task_id)) return;
+          if (this.importing || this.busy || this.ticketError || !this.tickets?.some(t => t.key === key && canImport(t))) return;
           const { title, request, note } = draft;
           // Enter can leave Title focused, so the repaint may skip its disabled attribute.
           for (const field of form.elements) field.disabled = true;

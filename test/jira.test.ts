@@ -376,6 +376,65 @@ test('task status returns the configured destination and caches the live Jira st
   assert.equal(reads, 1);
 });
 
+test('a reopened ticket starts another task from public comments since the last landing', async t => {
+  const project = 'ibird-react', key = 'HELP-93';
+  const fields = { summary: 'Scrolling', status: { name: 'Open', statusCategory: { key: 'new' } }, description: doc('Original steps'),
+    attachment: [{ id: '1', filename: 'screen.png', mimeType: 'image/png', content: 'https://jira.example/image' }] };
+  const comment = (created: string, text: string, jsdPublic = true) => ({ created, body: doc(text), jsdPublic, author: { displayName: 'Mitch' } });
+  const comments = [comment('2026-12-01T12:00:00Z', 'Earlier')];
+  const writes: string[] = [];
+  const { store } = await fixture(t, undefined, { inMemory: true });
+  const jira = new Jira(store, { fetch: async (url, options) => {
+    if ((options?.method ?? 'GET') !== 'GET') writes.push(url);
+    if (url.includes('/search/jql')) return Response.json({ issues: [{ key, fields }] });
+    if (url.endsWith('/transitions')) {
+      if (options?.method === 'POST') fields.status.name = 'Work in progress';
+      return Response.json({ transitions: [{ id: '11', to: { name: 'Work in progress' } }] });
+    }
+    if (url.includes('/comment?')) return Response.json({ comments });
+    if (url.endsWith('/image')) return new Response('png');
+    return Response.json({ key, fields });
+  } });
+  await store.writeProject({ ...await store.getProject(project), jira: { project: 'HELP', start_status: 'Work in progress', done_status: 'Pending on reporter' } });
+  await jira.connect(project, { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-only' });
+  const first = await jira.importTicket(project, key);
+  const cancelled = await store.createTask(project, { title: 'Later', request: '', jira_key: key }, task => ({ ...task, state: 'cancelled' }));
+  const row = async () => (await jira.tickets(project, '', true))[0];
+  assert.equal((await row()).can_work_again, false);
+  await assert.rejects(jira.importTicket(project, key, false, false, { note: 'Another tab' }), { status: 409 });
+  await store.updateTask(first.id, task => ({ ...task, state: 'done' }));
+  await store.appendEvent(first.id, { type: 'done', t: comments[0].created, data: { action: 'landed', to: 'done' }, text: 'Landed' });
+  assert.equal((await row()).task_id, cancelled.id);
+  fields.status.name = 'Work in progress';
+  assert.equal((await row()).can_work_again, false);
+  await assert.rejects(jira.importTicket(project, key, false, false, { request: first.request }), { status: 409 });
+  fields.status.name = 'Open';
+  assert.equal((await row()).can_work_again, true);
+  assert.equal((await jira.ticket(project, key)).request, first.request);
+  comments.push(comment('2026-12-01T08:00:00-0500', 'Still broken'), comment('2026-12-01T14:00:00Z', 'Newest'), comment('2026-12-01T15:00:00Z', 'Private', false));
+  const draft = await jira.ticket(project, key);
+  assert.equal(draft.request, 'New since the last fix\n\nMitch: Newest\n\nMitch: Still broken\n\nAlready done earlier\n\n' + first.request);
+  fields.status.name = 'Pending on reporter';
+  assert.equal((await row()).can_work_again, false);
+  fields.status = { name: 'Closed', statusCategory: { key: 'done' } };
+  await assert.rejects(jira.importTicket(project, key, false, false, { request: draft.request }), { status: 409 });
+  fields.status = { name: 'Reopened', statusCategory: { key: 'new' } };
+  const next = await jira.importTicket(project, key, false, false, { request: draft.request, note: 'Check both' });
+  assert.deepEqual([next.jira_key, next.request, next.owner_notes], [key, draft.request, 'Check both']);
+  assert.equal((await store.readAttachment(next.id, '1-screen.png')).toString(), 'png');
+  assert.equal((await row()).task_id, next.id);
+  assert.equal((await row()).can_work_again, false);
+  assert.equal((await jira.importTicket(project, key)).id, next.id);
+  assert.deepEqual(writes, []);
+
+  jira.start(); t.after(() => jira.stop());
+  for (const action of ['start-planning', 'plan-ready', 'approve', 'start'] as const) await store.transition(next.id, action);
+  await jira.idle();
+  await store.transition(next.id, 'cancel');
+  const [afterCancel] = await jira.tickets(project);
+  assert.deepEqual([afterCancel.task_state, afterCancel.status, afterCancel.can_work_again], ['cancelled', 'Work in progress', false]);
+});
+
 test('Jira import saves edits and the owner note before planning and sends only the start move to Jira', async t => {
   const writes: unknown[] = [];
   let visibleAtDownload = -1;

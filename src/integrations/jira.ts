@@ -51,6 +51,15 @@ type Flow = { project: string; start_status?: string; done_status?: string; done
 /** Every Jira project linked to a Foreman project; each has its own workflow choices. */
 const flows = (project: Project): Flow[] => project.jira?.project ? [project.jira, ...(project.jira.also ?? [])] : [];
 const flowFor = (project: Project, key: string): Flow | undefined => flows(project).find(flow => key.toUpperCase().startsWith(flow.project.toUpperCase() + '-'));
+const ticketTasks = (tasks: Task[], key: string) => tasks.filter(task => task.jira_key?.toUpperCase() === key)
+  .sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id));
+const unfinished = (task: Task) => task.state !== 'done' && task.state !== 'cancelled';
+function canWorkAgain(tasks: Task[], status: any, flow?: Flow) {
+  const name = status?.name?.toLowerCase();
+  return tasks.length > 0 && !tasks.some(unfinished) && Boolean(name) &&
+    name !== flow?.start_status?.toLowerCase() && name !== flow?.done_status?.toLowerCase() &&
+    (status.statusCategory?.key ?? status.statusCategory?.name ?? name).toLowerCase() !== 'done';
+}
 const ticketRecord = (credentials: Credentials, key: string) => createHash('sha256').update(credentials.site + '/' + key.toUpperCase()).digest('hex');
 type DoneRecord = { transition?: boolean; assignee?: boolean; note?: boolean | 'pending'; moved?: string };
 type DoneStep = { result: 'done' | 'already' | 'left' | 'failed'; status?: string; reason?: string; confirmed?: boolean };
@@ -163,11 +172,12 @@ export class Jira {
     }
     const tasks = await this.store.listTasks(projectId);
     return Promise.all(cached.issues.map(async issue => {
-      const task = tasks.find(task => task.jira_key === issue.key);
+      const linked = ticketTasks(tasks, issue.key);
+      const task = linked[0], flow = flowFor(project, issue.key);
       const facts = task?.state === 'done' && !task.feature && !task.undone && !task.reverts
         ? await this.#doneFacts(credentials, project, task, issue.key) : undefined;
       return { key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', created: issue.fields.created ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
-        done_status: flowFor(project, issue.key)?.done_status ?? '',
+        done_status: flow?.done_status ?? '', can_work_again: canWorkAgain(linked, issue.fields.status, flow),
         ...(task ? { task_id: task.id, task_state: task.state, task_build: task.build, task_pending: facts ? task.jira_pending?.reason : undefined, task_moved: facts?.moved, task_waiting: facts?.waiting } : {}) };
     }));
   }
@@ -188,7 +198,7 @@ export class Jira {
     }
     return { key, status: cached.status, done_status: flow.done_status ?? '', url: credentials.site + '/browse/' + encodeURIComponent(key), ...await this.#doneFacts(credentials, project, task, key) };
   }
-  async #ticketText(credentials: Credentials, key: string) {
+  async #ticketText(credentials: Credentials, key: string, linked: Task[], flow: Flow) {
     const path = '/rest/api/3/issue/' + encodeURIComponent(key);
     const issue = await this.#request(credentials, path);
     const comments: any[] = []; let start = 0;
@@ -198,15 +208,34 @@ export class Jira {
       if (!items.length || start >= (page.total ?? start)) break;
     }
     const visible = comments.filter(c => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
-    const request = [adfMarkdown(issue.fields.description), visible.length ? '## Comments\n\n' + visible.map(c => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`).join('\n\n') : ''].filter(Boolean).join('\n\n');
-    return { issue, visible, request };
+    const again = canWorkAgain(linked, issue.fields.status, flow);
+    let landed = 0;
+    if (again && visible.length) {
+      for (const task of linked) {
+        if (task.state !== 'done' || task.unlanded) continue;
+        // Release updates can change the task's timestamp long after the fix landed.
+        const done = (await this.store.readEvents(task.id)).findLast(e => e.type === 'done' || e.data.to === 'done');
+        if (done?.data.action && done.data.action !== 'landed') continue;
+        landed = Math.max(landed, Date.parse(done?.t ?? task.updated));
+      }
+    }
+    const recent = (c: any) => landed > 0 && Date.parse(c.created) > landed;
+    const newer = visible.filter(recent).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+    const earlier = visible.filter(c => !recent(c));
+    const render = (c: any) => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`;
+    const original = [adfMarkdown(issue.fields.description), earlier.length ? '## Comments\n\n' + earlier.map(render).join('\n\n') : ''].filter(Boolean).join('\n\n');
+    const request = newer.length ? `New since the last fix\n\n${newer.map(render).join('\n\n')}\n\nAlready done earlier\n\n${original}` : original;
+    return { issue, visible, request, again };
   }
   /** Read one ticket for viewing inside Foreman: description, customer-visible comments, image list. */
   async ticket(projectId: string, key: string) {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     const { credentials, project } = await this.#context(projectId);
-    if (!flowFor(project, key)) throw new ForemanError('Choose a ticket from this project.');
-    const { issue, visible, request } = await this.#ticketText(credentials, key.toUpperCase());
+    const flow = flowFor(project, key);
+    if (!flow) throw new ForemanError('Choose a ticket from this project.');
+    key = key.toUpperCase();
+    const linked = ticketTasks(await this.store.listTaskRecordsForDisplay(projectId), key);
+    const { issue, visible, request } = await this.#ticketText(credentials, key, linked, flow);
     return {
       request,
       key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '',
@@ -231,15 +260,18 @@ export class Jira {
     key = key.toUpperCase();
     return withLock(`${this.store.root}/jira-import/${projectId}/${key}`, async () => {
       const { credentials, project } = await this.#context(projectId);
-      if (!flowFor(project, key)) throw new ForemanError('Choose a ticket from this project.');
-      const existing = (await this.store.listTasks(projectId)).find(task => task.jira_key === key);
-      if (existing) {
+      const flow = flowFor(project, key);
+      if (!flow) throw new ForemanError('Choose a ticket from this project.');
+      const linked = ticketTasks(await this.store.listTasks(projectId), key);
+      const active = linked.find(unfinished);
+      const ticket = active ? undefined : await this.#ticketText(credentials, key, linked, flow);
+      if (!ticket || (linked.length && !ticket.again)) {
         if (edits.title !== undefined || edits.request !== undefined || edits.note !== undefined) {
           throw new ForemanError('This ticket already has a task. Your draft was not applied. Refresh Jira to see the task.', 409);
         }
-        return existing;
+        return active ?? linked[0];
       }
-      const { issue, request } = await this.#ticketText(credentials, key);
+      const { issue, request } = ticket;
       const attachments: { name: string; base64: string }[] = [];
       let failed = 0;
       for (const image of (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10)) {
@@ -425,6 +457,7 @@ export class Jira {
       const next = response.transitions?.find((item: any) => item.to?.name === status);
       if (!next) throw new Error('Status unavailable');
       await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
+      this.#cache.clear();
     });
   }
 }
