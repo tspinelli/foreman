@@ -106,7 +106,7 @@ async function writeDemo(destination: string) {
     git('update-ref', 'refs/heads/main', landed);
     await store.writeProject({ ...owner, id: 'ibird-react', standing_spec: true, name: 'iBird React', subdir: '', setup: 'npm ci --ignore-scripts',
       checks: ['npx tsc --noEmit'],
-      repo: ibird, base: 'main', release: 'true' });
+      repo: ibird, base: 'main', release: 'true', jira: { project: 'DEMO' } });
     const speciesFeature = 'feature/species-navigation';
     const finishFeatures = [
       { name: 'iCloud fixes', branch: 'feature/icloud-fixes' },
@@ -215,7 +215,10 @@ async function writeDemo(destination: string) {
     for (const [index, state] of states.entries()) {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
       const [title, request] = examples[index];
-      const task = await store.createTask(project, { title, request, feature: project === 'ibird-react' && ['plan-ready', 'ready'].includes(state) ? speciesFeature : undefined, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
+      const jira_key = project === 'ibird-react' && ['ready', 'done'].includes(state) ? 'DEMO-1' : undefined;
+      const task = await store.createTask(project, { title, request, jira_key,
+        feature: project === 'ibird-react' && ['plan-ready', 'ready'].includes(state) ? speciesFeature : undefined,
+        attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
       const changes = state === 'ready' ? await demoChanges(store.root, task.id) : undefined;
       await store.updateTask(task.id, current => ({ ...current, ...changes,
         ...(state === 'ready' ? { check_steps: ['Open a species page.', 'Read the label for the photo with VoiceOver.'],

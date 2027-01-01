@@ -1518,7 +1518,7 @@ async function paintJiraFlow(p, jira) {
     const st = o.statuses.map((x) => ({ value: x.name, name: x.name })), people = o.assignees.map((x) => ({ value: x.accountId, name: x.name }));
     el.innerHTML = `<div class="two">${sel("pf-jstart-" + K, "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
       ${sel("pf-jdone-" + K, "When you accept, move the ticket to", "Applied after the merge and push succeed, or when the release is cut if this project has a release command.", st, jira.done_status, "Leave it alone")}</div>
-      ${sel("pf-jdone-who-" + K, "And assign it to", "Foreman also adds one internal note with the build number you give when you choose Accept and land. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
+      ${sel("pf-jdone-who-" + K, "And assign it to", "Foreman adds an internal build note when it has a build number. On a linked task, you can keep its ticket open or send a separate Jira note.", people, jira.done_assignee, "Leave the assignee")}`;
   } catch (e) { el.innerHTML = `<p class="hint">Ticket workflow choices appear here once Jira is connected. ${esc(e.message)}</p>`; }
 }
 function readProjectFields(prepare) {

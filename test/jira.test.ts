@@ -278,6 +278,145 @@ test('done-sync serializes by ticket and persists each build step across calls a
   } });
 });
 
+test('keeping Jira open is per task and each build comment is posted once in either order', async t => {
+  const writes: string[] = [], comments: any[] = [];
+  let jira!: Jira, status = 'Open', assignee: string | undefined;
+  const { store, json } = await fixture(t, store => {
+    jira = new Jira(store, { fetch: async (url, init) => {
+      const path = new URL(url).pathname;
+      if (init?.method === 'POST' || init?.method === 'PUT') {
+        writes.push(path.split('/').at(-1)!);
+        if (path.endsWith('/transitions')) status = 'Done';
+        if (path.endsWith('/assignee')) assignee = JSON.parse(String(init.body)).accountId;
+        if (path.endsWith('/comment')) comments.push(JSON.parse(String(init.body)));
+      }
+      if (url.includes('?fields=')) return Response.json({ fields: { status: { name: status }, assignee: { accountId: assignee } } });
+      if (path.endsWith('/search/jql')) return Response.json({ issues: [{ key: 'HELP-2', fields: { status: { name: status } } }] });
+      if (url.includes('/comment?')) return Response.json({ comments });
+      return Response.json({ transitions: [{ id: '1', to: { name: 'Done' } }] });
+    } });
+    return { jira };
+  }, { inMemory: true });
+  const project = { ...await store.getProject('ibird-react'), release: 'true', jira: { project: 'HELP', done_status: 'Done', done_assignee: 'owner' } };
+  await store.writeProject(project);
+  await jira.connect(project.id, { site: 'https://fixture.invalid', email: 'test@example.invalid', token: 'fake-only' });
+  const create = async () => {
+    const task = await store.createTask(project.id, { title: 'Same ticket', request: '', jira_key: 'HELP-2' });
+    return store.updateTask(task.id, t => ({ ...t, state: 'done' }));
+  };
+  for (const build of ['7', '8']) {
+    const close = await create(), keep = await create();
+    const path = `/api/tasks/${keep.id}/jira/keep-open`;
+    assert.equal((await json(path, 'PUT', { keep_open: true })).data.task.jira_keep_open, true);
+    assert.equal((await jira.tickets(project.id))[0].task_keep_open, true);
+    writes.length = 0; status = 'Open'; assignee = undefined;
+    if (build === '8') await jira.syncDone(close.id, build);
+    const beforeKeep = { status, assignee };
+    await jira.syncDone(keep.id, build);
+    await jira.syncDone(keep.id);
+    assert.deepEqual({ status, assignee }, beforeKeep);
+    if (build === '7') {
+      assert.deepEqual(writes, ['comment']);
+      await jira.syncDone(close.id, build);
+    }
+    await jira.syncDone(close.id);
+    assert.equal(status, 'Done');
+    assert.equal(assignee, 'owner');
+    assert.equal(writes.filter(write => write === 'comment').length, 2);
+    assert.ok(comments.slice(-2).every(comment => comment.properties[0].value.internal === true));
+    const content = comments.slice(-2).map(comment => adfMarkdown(comment.body));
+    const open = `Included in build ${build}. The ticket stays open.`, resolved = `Resolved in build ${build}.`;
+    assert.deepEqual(content, build === '7' ? [open, resolved] : [resolved, open]);
+    assert.equal((await json(path, 'PUT', { keep_open: false })).status, 409);
+    assert.equal((await store.getTask(keep.id)).build, build);
+    assert.match((await store.readEvents(keep.id)).findLast(event => event.type === 'jira-updated')!.text, /Kept HELP-2 open/);
+  }
+  const noNumber = await create(), noNumberPath = `/api/tasks/${noNumber.id}/jira/keep-open`;
+  assert.equal((await json(noNumberPath, 'PUT', { keep_open: true })).status, 200);
+  writes.length = 0;
+  assert.equal((await jira.syncDone(noNumber.id, '')).build, undefined);
+  assert.deepEqual(writes, []);
+  assert.equal((await json(noNumberPath, 'PUT', { keep_open: false })).status, 409);
+  const normal = await create();
+  await jira.syncDone(normal.id, '');
+  assert.equal((await jira.status(normal.id)).waiting, true);
+  assert.equal((await jira.tickets(project.id))[0].task_waiting, true);
+  assert.equal((await json(`/api/tasks/${normal.id}/jira/keep-open`, 'PUT', { keep_open: true })).status, 409);
+
+  // A project without a release command uses the saved choice as soon as the task lands.
+  await store.writeProject({ ...project, release: undefined });
+  const local = await store.createTask(project.id, { title: 'Lands without a release', request: '', jira_key: 'HELP-3' });
+  await store.updateTask(local.id, task => ({ ...task, state: 'landing' }));
+  const path = `/api/tasks/${local.id}/jira/keep-open`;
+  assert.equal((await json(path, 'PUT', { keep_open: true })).status, 200);
+  writes.length = 0;
+  jira.start();
+  assert.equal((await store.transition(local.id, 'landed')).ok, true);
+  await jira.idle();
+  assert.deepEqual(writes, []);
+  assert.match((await store.readEvents(local.id)).findLast(event => event.type === 'jira-updated')!.text, /Kept HELP-3 open/);
+  assert.equal((await json(path, 'PUT', { keep_open: false })).status, 409);
+});
+
+test('a Jira note keeps line breaks and visibility and reports and records send failures', async t => {
+  const writes: string[] = [], comments: any[] = [];
+  let assignmentFails = false, loseNote = false, rejectNote = false;
+  const { store, json } = await fixture(t, store => ({ jira: new Jira(store, { fetch: async (url, init) => {
+    if (init?.method === 'PUT') {
+      writes.push(JSON.parse(String(init.body)).accountId);
+      if (assignmentFails) return Response.json({}, { status: 403 });
+    }
+    if (init?.method === 'POST') {
+      writes.push('comment');
+      if (rejectNote) return Response.json({}, { status: 403 });
+      comments.push(JSON.parse(String(init.body)));
+      if (loseNote) throw new Error('Response lost');
+    }
+    return Response.json({ fields: { status: { name: 'Open' } } });
+  } }) }), { inMemory: true });
+  const project = 'ibird-react';
+  const configured = { ...await store.getProject(project), jira: { project: 'HELP', done_assignee: 'owner', done_assignee_name: 'Mitch' } };
+  await store.writeProject(configured);
+  await json(`/api/projects/${project}/jira/connection`, 'PUT', { site: 'https://fixture.invalid', email: 'test@example.invalid', token: 'fake-only' });
+  const task = await store.createTask(project, { title: 'Write a note', request: '', jira_key: 'HELP-2' });
+  const path = `/api/tasks/${task.id}/jira`, text = 'First line\n\nSecond line.';
+  const { data: preview } = await json(path + '/status');
+  assert.equal(preview.done_assignee_name, 'Mitch');
+  const assign = { accountId: preview.done_assignee, name: preview.done_assignee_name };
+  assert.deepEqual(writes, []);
+  assert.equal((await json(path + '/note', 'POST', { text })).status, 200);
+  assert.equal((await json(path + '/note', 'POST', { text, public: true, assign })).status, 200);
+  assert.deepEqual(writes, ['comment', 'owner', 'comment']);
+  assert.deepEqual(comments.map(note => note.properties[0].value.internal), [true, false]);
+  assert.deepEqual(comments.map(note => adfMarkdown(note.body)), [text, text]);
+
+  await store.writeProject({ ...configured, jira: { ...configured.jira, done_assignee: 'someone-else' } });
+  const stale = await json(path + '/note', 'POST', { text, assign });
+  assert.equal(stale.status, 409);
+  assert.match(stale.data.error, /Review the refreshed Jira preview/);
+  assert.deepEqual(writes, ['comment', 'owner', 'comment']);
+  await store.writeProject(configured);
+
+  assignmentFails = true;
+  const assignment = await json(path + '/note', 'POST', { text, assign });
+  assert.equal(assignment.status, 502);
+  assert.match(assignment.data.error, /Could not assign HELP-2 to Mitch.*No note was sent/);
+  assert.equal(comments.length, 2);
+  assignmentFails = false; rejectNote = true;
+  const rejected = await json(path + '/note', 'POST', { text, assign });
+  assert.match(rejected.data.error, /Assigned HELP-2 to Mitch\. Jira rejected the note/);
+  rejectNote = false; loseNote = true;
+  const lost = await json(path + '/note', 'POST', { text, assign });
+  assert.equal(lost.status, 502);
+  assert.match(lost.data.error, /Assigned HELP-2 to Mitch\. The note may have arrived.*Check HELP-2 in Jira before sending again/);
+  assert.equal(comments.length, 3);
+  const events = (await store.readEvents(task.id)).filter(event => event.type.startsWith('jira-note-'));
+  assert.deepEqual(events.map(event => event.type), [
+    'jira-note-sent', 'jira-note-sent', 'jira-note-error', 'jira-note-error', 'jira-note-error', 'jira-note-error',
+  ]);
+  assert.ok(events.every(event => event.data.note === text));
+});
+
 test('owner Jira update re-checks the live ticket; automatic update leaves a reopened ticket alone', async t => {
   const project = 'ibird-react', key = 'HELP-52', build = '9', site = 'https://fixture.invalid';
   const writes: string[] = [];

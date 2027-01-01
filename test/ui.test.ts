@@ -14,6 +14,7 @@ import { imagePreview } from '../src/ui/chat.js';
 import { taskDecisions } from '../src/ui/decisions.js';
 import { taskRequirements } from '../src/ui/task-requirements.js';
 import { researchPage, wireTeamChoice } from '../src/ui/page-research.js';
+import { jiraNoteForm, jiraTaskState } from '../src/ui/page-task-jira.js';
 import { projectTeamField } from '../src/ui/team.js';
 import { baseCutButton, acceptMoveNote, bindBaseTry, baseTrySection, taskFeatureName, taskFeatureStatus, taskFeatureControls, bindTaskFeature, loadFeatureNotes } from '../src/ui/features.js';
 import * as stopActionsModule from '../src/ui/stop-actions.js';
@@ -1166,7 +1167,7 @@ test('page modules are imported by the shell and use exported helpers', async ()
         const source = await readFile(new URL(owner, ui), 'utf8');
         assert.match(source, /import\(["']\.\/page-models\.js["']\)/, `${owner} must import ${file} on demand`);
       }
-    } else if (['page-task-stop.js', 'page-task-waiting.js', 'page-check-verdicts.js', 'page-check-speed.js', 'page-check-compare.js'].includes(file)) {
+    } else if (['page-task-stop.js', 'page-task-waiting.js', 'page-task-jira.js', 'page-check-verdicts.js', 'page-check-speed.js', 'page-check-compare.js'].includes(file)) {
       const taskPage = await readFile(new URL('page-task.js', ui), 'utf8');
       assert.ok(imports.includes('page-task.js'), 'app.js must import page-task.js on demand');
       assert.ok(taskPage.split('\n').some(line => line.startsWith('import ') && line.endsWith(` from "./${file}";`)), `page-task.js must import ${file}`);
@@ -2401,9 +2402,11 @@ test('research page uses task styling, live history and usage without note metad
   const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
   const start = source.indexOf('    paint(immediate', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
+  let boundJiraTask: string | undefined;
   const paint = runInNewContext(source.slice(source.indexOf('function reviewDetail'), source.indexOf('function reviewNotes'))
     + source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
     bind() {}, api() {}, taskRequirements, researchModule: { researchPage, wireTeamChoice }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    jiraNoteForm, bindTaskJira: (_root: unknown, _changes: unknown, task: Task) => { boundJiraTask = task.id; },
     tnum: (id: string) => id + ' ', remember() {}, friendlyTime, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     taskWaiting, bindTaskWaiting, loadOverview() {},
     LIVE: new Set(['running']), store: { overview: { running: [] }, activity: new Map([['r', 'Reading official docs']]) },
@@ -2433,6 +2436,11 @@ test('research page uses task styling, live history and usage without note metad
   assert.match(elements.task.innerHTML, /<span>Can also read: Other project<\/span>/);
   assert.match(elements['task-rest'].innerHTML, /Reading official docs/);
   assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
+
+  Object.assign(page.data.task, { jira_key: 'HELP-95' });
+  paint.call({ ...page, taskJira: jiraTaskState('r'), jira: { done_assignee: 'owner', done_assignee_name: 'Mitch' } });
+  assert.match(elements.task.innerHTML, /Add a note to Jira[\s\S]*Assign to Mitch[\s\S]*Add note to Jira/);
+  assert.equal(boundJiraTask, 'r');
 
   paint.call({ data: { task: { id: 'b', kind: 'batch', project: 'trial', state: 'ready', batch: { order: [] } }, events: [], runs: [] } });
   assert.deepEqual(elements.task.innerHTML.match(/<button class="primary"[^>]*>[^<]*/g), ['<button class="primary" id="approve-batch">Approve batch']);

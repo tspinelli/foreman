@@ -317,6 +317,8 @@ export interface Task {
   reverts?: { task: string; commit: string };
   undone?: { by: string; commit: string };
   landed_commit?: string;
+  jira_keep_open?: boolean;
+  jira_released?: boolean;
   jira_pending?: { build: string; reason: string };
   check_merge?: boolean;
   base_check_priority?: string;

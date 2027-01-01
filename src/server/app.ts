@@ -675,6 +675,12 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') { await releases.removeCopy(match[1]); return send(res, await storage(match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(match[1]); return send(res, {}); }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/status$/)) && method === 'GET') return send(res, await jira.status(match[1]));
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/keep-open$/)) && method === 'PUT') {
+      return send(res, { task: await jira.setKeepOpen(match[1], (await body(req)).keep_open) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/note$/)) && method === 'POST') {
+      return send(res, await jira.addNote(match[1], await body(req)));
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build, true) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/images\/([^/]+)$/)) && method === 'GET') {

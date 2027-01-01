@@ -166,7 +166,9 @@ When a Jira ticket is open again and all its tasks are done or cancelled, **Work
 
 - On first start, Foreman attempts the configured start transition if Jira offers it.
 - On a successful base **Cut**, for each included, eligible linked task, Foreman moves the issue to the configured done status, sets the configured assignee, and adds the internal comment `Resolved in build <build>.` when it has a build number. It only applies the status and assignment you configured for that Jira project.
-- If the project has no release command, Foreman applies the configured completion status and assignee when the task becomes done. A build comment requires a recorded build number. When Jira cannot apply a completion update, the task shows the problem and can retry it.
+- If the project has no release command, Foreman applies the configured completion status and assignee when the task lands. A build comment requires a recorded build number. When Jira cannot apply a completion update, the task shows the problem and can retry it.
+- Turn on **Keep the Jira ticket open** beside **Accept and land**, or on the landed task before release. Projects without a release command require this choice before landing. Foreman leaves the status and assignee alone and adds the internal comment `Included in build <build>. The ticket stays open.` when it has a build number. The choice applies to that task only.
+- In a linked task's **Add a note to Jira** section, preview an internal note or a reply the reporter can see. You can also choose the configured final assignee, which Foreman sets before posting the note. **Add note to Jira** sends the note, and the draft stays in the browser tab until the send succeeds. Check the task's history for the result.
 
 ### Telegram
 

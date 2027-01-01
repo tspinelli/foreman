@@ -19,6 +19,12 @@ test('jiraDoneHint words waiting, failed, reopened and unconfirmed tickets', () 
     text: 'HELP-52 shows Open in Jira, not Pending on reporter. Foreman has no confirmed move for this ticket.', update: true,
   });
   assert.equal(jiraDoneHint({ ...ticket, status: 'Pending on reporter' }), null);
+  assert.deepEqual(jiraDoneHint({ ...ticket, waiting: true, keep_open: true }), {
+    text: 'Foreman leaves HELP-52 open for this task.', update: false,
+  });
+  assert.deepEqual(jiraDoneHint({ ...ticket, status: ticket.done_status, keep_open: true, pending: 'Check the connection.' }), {
+    text: 'Foreman leaves HELP-52 open for this task. Jira build note failed: Check the connection.', update: true,
+  });
 });
 
 test('the work tabs and shared selection bar show counts, modes and destinations', () => {

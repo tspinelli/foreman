@@ -12,8 +12,9 @@ import { checkList, taskTop, stageRail, bindStageRail, unverifiedNote } from "./
 import { acceptRows, launchCheckCard, changeActionsBelowDiff, landingPriorityControl, mountSinceAccepted, sinceAcceptedCard } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
+import { bindTaskJira, jiraCompletion, jiraNoteForm, jiraNoteHistory, jiraTaskState, keepJiraOpen } from "./page-task-jira.js";
 import { suggestionList } from "./suggested-tasks.js";
-import { esc, api, clock, friendlyTime, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
+import { esc, api, clock, friendlyTime, cacheUsage, section, tokens, md, folderPath } from "./view-helpers.js";
 import { readTaskDecisions, taskDecisions } from "./decisions.js";
 
 function reviewDetail(detail, records, data = {}) {
@@ -221,8 +222,11 @@ export const task = {
     },
     async load({ id }) {
       this.front = undefined; this.id = id;
+      this.taskJira = jiraTaskState(id);
       this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><div id="task-rest" class="stack"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
-    landingPriorityControl(task, disabled) { return task.id === this.id ? landingPriorityControl(task, disabled) : ""; },
+    landingPriorityControl(task, disabled) {
+      return task.id === this.id ? landingPriorityControl(task, disabled) + keepJiraOpen(task, this.taskJira, disabled) : "";
+    },
     async refresh(taskOnly = false, tabOnly = false, immediate = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
       const request = this.detailRequest = api(`/api/tasks/${encodeURIComponent(this.id)}?view=${tab}`);
@@ -243,7 +247,7 @@ export const task = {
       }
       if (tabOnly) { this.paint(); return; }
       const t = this.data?.task;
-      if (t?.jira_key && t.kind !== "research" && t.id === this.id) {
+      if (t?.jira_key && t.id === this.id) {
         const request = this.jiraRequest = api(`/api/tasks/${encodeURIComponent(t.id)}/jira/status`);
         request.then(jira => {
           if (this.jiraRequest === request) { this.jira = jira; this.jiraError = null; this.paint(); }
@@ -295,6 +299,13 @@ export const task = {
       if (!this.data) return;
       const keepY = typeof scrollY === "number" ? scrollY : 0; // a repaint must not move a diff the owner is reading
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
+      const jiraState = this.taskJira;
+      const bindJira = changes => bindTaskJira(root, changes, t, jiraState, {
+        bind, paint: () => this.paint(true),
+        active: () => current === this && this.taskJira === jiraState,
+        saved: keep => { this.data.task.jira_keep_open = keep; void this.refresh(false, false, true); },
+        refresh: () => this.refresh(false, false, true),
+      });
       const categoryControls = this.data.category_info ? `<div class="meta-line task-category"><label for="task-category">Kind of task</label><select id="task-category" ${this.data.category_info.source === "guess" ? 'aria-describedby="category-hint"' : ""} ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint" id="category-hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
       const trialBadge = t.trial_arm ? `<span class="state">Model comparison (${t.trial_arm.arm ? "candidate" : "control"}): ${esc(insightsModule.ruleText(t.trial_arm.rule))}</span>` : "";
       const waiting = taskWaiting(t, store.overview, this.front);
@@ -329,7 +340,8 @@ export const task = {
           }).join("")}</details>` : leftOut.length
           ? `<details class="adv"><summary>Temporary files moved</summary><p class="source-text">${esc(leftOut.join("\n"))}</p></details>` : "";
         const message = reviewHistoryEvent(e, this.data.reviews) || md(text, true);
-        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(friendlyTime(e.t))}</time><div class="prose">${message}${details}</div></li>`;
+        const note = ["jira-note-sent", "jira-note-error"].includes(e.type) ? jiraNoteHistory(e) : "";
+        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(friendlyTime(e.t))}</time><div class="prose">${message}${details}${note}</div></li>`;
       }).reverse();
       const liveRow = live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "";
       const log = liveRow + eventRows.slice(0, 10).join("");
@@ -415,9 +427,10 @@ export const task = {
           esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
           agentNote, actionsHtml, stop, howTo: waiting + howTo,
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord, activity: live, live: running,
-        }) + (running ? consoleDetail : ""), undefined, immediate);
+        }) + (running ? consoleDetail : "") + (t.jira_key ? jiraNoteForm(t, this.jira, this.jiraError, jiraState) : ""), undefined, immediate);
         bindStageRail(root, this);
         wireTaskControls();
+        if (t.jira_key) bindJira();
         patch(document.getElementById("task-rest"), history);
         if (running) bindConversation(false);
         else document.getElementById("conversation").hidden = true;
@@ -485,12 +498,10 @@ export const task = {
       const missingShareHint = missingShares.size ? `<p class="hint" role="status">Your checkout is missing shared files (${[...missingShares].map(esc).join(", ")}). Checks may fail until you restore them or remove them from Local files each task needs in Project settings.</p>` : "";
       const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       const mergeActions = (task, options) => actionsHtml(task, { ...options,
-        stop: this.data.recommendation?.key === "use-resolution" ? taskStop(task, this.data.recommendation, statusSentence(task)) : {} });
-      const jiraHint = this.jira && jiraDoneHint({ ...this.jira, build: t.build, pending: t.jira_pending?.reason });
-      const jiraHintHtml = jiraHint ? `<p class="hint" role="status">${esc(jiraHint.text)}</p>` : "";
+        stop: this.data.recommendation?.key === "use-resolution" ? taskStop(task, this.data.recommendation, statusSentence(task)) : {} }) +
+        (task.jira_key && actionsFor(task).some(action => action.key === "use-resolution") ? keepJiraOpen(task, jiraState, store.pending.has(task.id)) : "");
       const findings = `${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
         ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}`;
-      const waitingRelease = !t.build && !t.jira_pending && (this.jira?.waiting || this.project?.release);
       patch(root, `
         ${finish}
         ${finishOverview && !finished ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
@@ -501,8 +512,8 @@ export const task = {
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview && !finished ? "</details>" : ""}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
-        ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
-          <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
+        ${jiraCompletion(t, this.jira, this.project, this.nextBuild, jiraState)}
+        ${jiraNoteForm(t, this.jira, this.jiraError, jiraState)}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${launchCheckCard(t, this.data.launch_check, esc, this.project)}
         ${showingChanges || featureTry ? "" : finishOverview && trySection ? `<details class="adv card" id="feature-try-panel" data-live><summary>Try it</summary>${trySection}</details>` : trySection}
@@ -632,6 +643,7 @@ export const task = {
         : "";
       changesActions.hidden = !controls;
       patch(changesActions, controls, undefined, immediate);
+      if (t.jira_key) bindJira(changesActions);
       // The diff lives outside the repainted region so comments and scroll survive live updates.
       const review = mergeReviewModule.syncMergeReview(document.getElementById("merge-diff-host"), t, api, mountDiff);
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);

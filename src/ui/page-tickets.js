@@ -154,7 +154,7 @@ export const tickets = {
           const picks = backlogItem ? this.batchPicks : this.picked;
           const hint = k.task_state === "done" && k.task_waiting !== undefined && jiraDoneHint({
             key: k.key, status: k.status, done_status: k.done_status,
-            build: k.task_build, moved: k.task_moved, pending: k.task_pending, waiting: k.task_waiting,
+            build: k.task_build, moved: k.task_moved, pending: k.task_pending, waiting: k.task_waiting, keep_open: k.task_keep_open,
           });
           return `<li data-key="${esc(k.key)}">
         <div class="queue-item">
