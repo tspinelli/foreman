@@ -192,12 +192,11 @@ export class MorningSummary {
     const path = await this.store.path('waiting-notices.json');
     await withLock(path, async () => {
       let complete = true;
-      const hidden = new Set<string>();
-      const items = await waitingItems(this.store, undefined, now, { hidden, onError() { complete = false; } });
+      const items = await waitingItems(this.store, undefined, now, { onError() { complete = false; } });
       const sent: SentNotices = JSON.parse(await textFile(path, '{}'));
       if (complete) {
         const active = new Set(items.map(item => item.id));
-        const gone = Object.keys(sent).filter(id => !active.has(id) && !hidden.has(id));
+        const gone = Object.keys(sent).filter(id => !active.has(id) && !id.startsWith('map:'));
         for (const id of gone) delete sent[id];
         if (gone.length) await atomicWrite(path, JSON.stringify(sent));
       }

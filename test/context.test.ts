@@ -239,8 +239,11 @@ for (const symlinkContext of [false, true]) test(`task context uses ignored work
   const note = '# Build notes\nUse the project check.\n', bytes = Buffer.from([0, 1, 2, 255]);
   await f.store.writeNote('trial', 'build.md', note);
   await f.store.writeNote('trial', 'research/detail.md', note);
+  const map = await f.store.path('projects', 'trial', 'notes', 'map', 'layout.md');
+  await mkdir(dirname(map), { recursive: true });
+  await writeFile(map, note);
   const created = await f.store.createTask('trial', { title: 'Read context', request: 'approval-needed for project check', attachments: [{ name: 'screen.png', base64: bytes.toString('base64') }] });
-  const task = await f.store.updateTask(created.id, current => ({ ...current, context_trial: { notes: 'with' } }));
+  const task = await f.store.updateTask(created.id, current => ({ ...current, context_trial: { notes: 'without' } }));
   const tree = join(f.root, 'tree'); f.git('worktree', 'add', '-q', '-b', 'trial-context', tree, 'main');
   task.worktree = tree;
   await prepareTaskContext(f.store, project, task, tree);
@@ -248,12 +251,14 @@ for (const symlinkContext of [false, true]) test(`task context uses ignored work
   assert.deepEqual(await readFile(join(dir, 'attachments', 'screen.png')), bytes);
   assert.equal(await readFile(join(dir, 'notes', 'build.md'), 'utf8'), note);
   assert.equal(await readFile(join(dir, 'notes', 'research/detail.md'), 'utf8'), note);
+  await assert.rejects(readFile(join(dir, 'notes', 'map', 'layout.md')), { code: 'ENOENT' });
   await writeFile(join(dir, 'stale.txt'), 'old');
   await prepareTaskContext(f.store, project, task, tree);
   await assert.rejects(readFile(join(dir, 'stale.txt')), /ENOENT/);
   const prompt = await promptFor(f.store, project, task, 'plan');
   assert.ok(prompt.includes(join(dir, 'attachments', 'screen.png')));
   assert.ok(prompt.includes(join(dir, 'notes', 'build.md')));
+  assert.ok((await promptFor(f.store, project, task, 'code')).includes(join(dir, 'notes', 'build.md')));
   assert.ok(!prompt.includes(f.store.root));
   assert.equal(execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '');
   assert.equal(execFileSync('git', ['-C', tree, 'add', '--all', '--dry-run'], { encoding: 'utf8' }), '');
@@ -298,8 +303,7 @@ test('task files select relevant notes and reviews only list notes named in the 
   await store.writeNote('trial', 'expired.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
   const past = new Date(Date.now() - 61 * 86400000);
   await utimes(await store.path('projects', 'trial', 'notes', 'expired.md'), past, past);
-  const created = await store.createTask('trial', { title: 'Fix the regression', request: '' });
-  const task = await store.updateTask(created.id, current => ({ ...current, context_trial: { notes: 'with' } }));
+  const task = await store.createTask('trial', { title: 'Fix the regression', request: '' });
   task.files = ['src/ui/scroll-memory.js'];
   const code = await promptFor(store, project, task, 'code');
   const transcript = JSON.stringify({ message: { content: [
@@ -334,48 +338,4 @@ test('editing an unopened note does not postpone retirement after 60 days', asyn
   assert.equal((await projectContext(store, 'trial')).note_activity.find(note => note.file === file)?.retired, true);
   assert.deepEqual(await selectNotes(store, await store.getProject('trial'), 'named',
     { title: '', request: '', plan: `Read notes/${file}`, owner_notes: '', files: [] }), []);
-});
-
-test('planning and coding offer a checked map of the task base even after the checkout moves', async t => {
-  const { store, repo, git } = await fixture(t);
-  const project = { ...await store.getProject('trial'), project_map: true };
-  await store.writeProject(project);
-  await mkdir(join(repo, 'src/ui'), { recursive: true });
-  await writeFile(join(repo, 'src/ui/app.js'), '');
-  git('add', '.');
-  git('commit', '-qm', 'Add the UI');
-  const base = git('rev-parse', 'HEAD');
-  await writeFile(join(repo, 'src/ui/new.js'), '');
-  git('add', '.');
-  git('commit', '-qm', 'Add another UI file');
-  const note = '---\ndescription: Layout\nsources: [src/ui/app.js, src/ui/removed.js]\n---\n# Layout\n- Start with src/ui/app.js. The former entry was `src/ui/removed.js`.\n';
-  const workNote = '---\ndescription: How to work here\n---\n- Open `app.js` and run `node src/ui/app.js`.\n';
-  await store.writeNote('trial', 'map/layout.md', note);
-  await store.writeNote('trial', 'map/how-to-work.md', workNote);
-  const created = await store.createTask('trial', { title: 'Check the layout', request: '' });
-  const task = { ...created, worktree: repo, base, context_trial: { notes: 'without' as const, map: 'with' as const } };
-  await prepareTaskContext(store, project, task, repo);
-  const copy = join(repo, '.foreman/context/notes/map/layout.md');
-  assert.match(await readFile(copy, 'utf8'), /Start with src\/ui\/app\.js/);
-  assert.doesNotMatch(await readFile(copy, 'utf8'), /removed\.js/);
-  assert.equal(await readFile(join(repo, '.foreman/context/notes/map/how-to-work.md'), 'utf8'), workNote);
-  assert.equal((await store.readNote('trial', 'map/layout.md')).content, note);
-
-  for (const [i, step] of (['plan', 'code'] as const).entries()) {
-    const prompt = await promptFor(store, project, task, step);
-    assert.doesNotMatch(prompt, /^Project map index \(at the task base\):/m);
-    assert.match(prompt, /^map\/layout\.md: Layout/m);
-    const holdout = await promptFor(store, project, { ...task, context_trial: { map: 'without' } }, step);
-    assert.doesNotMatch(holdout, /Project map index|^map\//m);
-    assert.ok(prompt.includes(copy));
-    assert.doesNotMatch(prompt, /removed\.js|new\.js/);
-    const run = i + 1;
-    await store.recordRun(task.id, { run, agent: 'codex', model: '', step, started: task.created, ended: task.created,
-      exit: 0, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' }, { prompt });
-    assert.equal((await store.readRunReceipt(task.id, run)).map_index, /^map\//m.test(prompt));
-  }
-  const context = await projectContext(store, 'trial');
-  assert.doesNotMatch(context.notesIndex, /^map\/layout\.md:/m);
-  assert.match(context.map_stale[0].reason, /src\/ui\/removed\.js/);
-  assert.deepEqual(context.map_stale.map(note => note.file), ['map/layout.md']);
 });

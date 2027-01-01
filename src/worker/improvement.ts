@@ -1,6 +1,5 @@
 import { taskNote } from '../core/topic-notes.ts';
-import { isMovedRuleNote, noteSettings, noteSettingsPath } from '../core/note-usage.ts';
-import { recordMapUsage } from '../core/map-usage.ts';
+import { isMovedRuleNote, noteSettings, noteSettingsPath, recordNoteUsage } from '../core/note-usage.ts';
 import type { BuildRelease } from './build-queue.ts';
 import { withHeavy, weight } from './machine.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -130,7 +129,7 @@ Use the plan model to review project context READ ONLY. Smallest change that wor
 "name":"skill name or agent filename without .md, when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id"],"after":"new rule line, revised managed rules for rule removal, SKILL.md or agent file, or null for skill/agent removal or promotion",
 "expected":"what should change","procedure":"short procedure name for skill-new","defect_class":"one sentence for agent-new","look_at":["file, folder or symbol for agent-new"]}]}
 Merge single-task facts into one top-level note per topic, up to 15 task notes. Supply the full merged topic note and name it in merge_into on each task note deletion.
-Check facts against the code and newer notes; remove contradicted facts. Leave pinned notes, map notes, sources and rules-<proposal-id>.md alone. Propose at most five rule, skill or agent changes.
+Check facts against the code and newer notes; remove contradicted facts. Leave pinned notes, sources and rules-<proposal-id>.md alone. Propose at most five rule, skill or agent changes.
 For each new rule, skill or reviewer, cite finished tasks from the summary below that back its exact subject. Fill expected. Repeat a rejected suggestion only with newer supporting finished work. Omit role or expertise claims, including language and seniority personas.
 For rule-add, cite at least three finished tasks with a correction or blocking review signal about the same convention. Send just the new instruction in after.
 Supply check (one enforcing command) if possible, otherwise no_check (why a check cannot enforce it). Prefer an existing read-only check. Never propose a command that needs network, installs, writes, credentials or a running app.
@@ -153,7 +152,7 @@ ${index}
 Project AGENTS.md:
 ${rulesSource}
 Saved notes: ${JSON.stringify(notes.map(note => note.file))}
-Notes to leave alone: ${JSON.stringify(Object.keys(pins))}
+Notes to leave alone: ${JSON.stringify(Object.keys(pins).filter(file => !file.startsWith('map/')))}
 
 Skill checks: ${JSON.stringify(skills.map(s => ({ name: s.name, scope: s.scope, problems: s.problems })))}
 Agents: ${JSON.stringify(agents.map(({ id, name, description, path }) => ({ id, name, description, path })))}. You may propose editing or removing an agent file when repeated lessons support it. Preserve valid name and description front matter when editing.
@@ -172,7 +171,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
       const budgetController = new AbortController();
       const result = await runAgent({ ...rule, costStore: store, costProject: project.id, background: weight('improvement').background, slot, withheld: withheldPaths(project), readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
       const transcript = await textFile(join(runDir, 'transcript.jsonl'), '');
-      const receipt: RunReceipt = { ...recordMapUsage({ prompt, transcript }), context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(transcript) };
+      const receipt: RunReceipt = { ...recordNoteUsage({ prompt, transcript }), context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(transcript) };
       await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
       await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });
       if (signal.aborted || budgetController.signal.aborted) throw new Error('Improvement pass reached its budget or was stopped.');

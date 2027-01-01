@@ -9,7 +9,7 @@ export async function showKnowledge(host, q, project, { api, esc, projectName })
     const { groups } = await api("/api/knowledge?" + params);
     if (host.dataset.query !== params.toString()) return;
     const count = Object.values(groups).reduce((sum, items) => sum + items.length, 0);
-    const rows = items => `<ul class="rows">${items.map(item => `<li><div><a href="${esc(item.href)}">${esc(item.heading)}</a> <span class="soft">${esc(({ note: "Note", map: "Project map", research: "Research", task: "Finished task" })[item.kind])}, ${esc(item.doc)}</span><p>${esc(item.snippet)}</p></div></li>`).join("")}</ul>`;
+    const rows = items => `<ul class="rows">${items.map(item => `<li><div><a href="${esc(item.href)}">${esc(item.heading)}</a> <span class="soft">${esc(({ note: "Note", research: "Research", task: "Finished task" })[item.kind])}, ${esc(item.doc)}</span><p>${esc(item.snippet)}</p></div></li>`).join("")}</ul>`;
     host.innerHTML = count ? `<p class="hint">${count} matching passage${count === 1 ? "" : "s"} shown.</p>` + Object.entries(groups).map(([id, items]) =>
       (project ? "" : `<h2>${esc(projectName(id))}</h2>`) + rows(items.slice(0, 5)) +
       (items.length > 5 ? `<details class="adv"><summary>Show ${items.length - 5} more passages</summary>${rows(items.slice(5))}</details>` : "")).join("")
@@ -49,7 +49,7 @@ export function searchResults(items, { esc, projectName, pdot }) {
     const title = item.kind === "task" ? item.doc.slice(5) + " " + item.title : item.title;
     const number = item.kind === "task" ? `<span>${esc(item.doc.slice(5))}</span> ` : "";
     const pill = item.kind === "task" ? stageStatePill(item.state)
-      : `<span class="state">${{ note: "Note", map: "Project map", research: "Research" }[item.kind]}</span>`;
+      : `<span class="state">${{ note: "Note", research: "Research" }[item.kind]}</span>`;
     return `<li><div><a class="result-title" href="${esc(item.href)}" title="${esc(title)}">${number}${esc(item.title)}</a>
       <div class="meta">${pdot(item.project)} ${esc(projectName(item.project))}</div></div>
       ${pill}${snippets(passages.slice(0, 2))}

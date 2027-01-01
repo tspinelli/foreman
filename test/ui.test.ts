@@ -204,11 +204,8 @@ test('Usage loads demo totals through the router and switches the token breakdow
       runs: { median: 5, p90: 16, above15: [{ task: 'guide-0001', project: 'guide', runs: 16 }] },
     },
     context_usage: [
-      { project: 'guide', notes: { offered: 5, opened: 3 }, map: { offered: 5, opened: 2 }, offered: 15, withheld: 15,
-        difference: { reads: -3, searches: 1, tokens: -100 },
-        trial: { offered: 15, withheld: 15, difference: { reads: -2, searches: 1, tokens: -200, minutes: -1, fixes: 0 } } },
-      { project: 'atlas', notes: { offered: 1, opened: 1 }, map: { offered: 0, opened: 0 }, offered: 1, withheld: 0,
-        trial: { offered: 0, withheld: 0, difference: null } },
+      { project: 'guide', notes: { offered: 5, opened: 3 } },
+      { project: 'atlas', notes: { offered: 1, opened: 1 } },
     ],
   };
   const insights = {
@@ -309,14 +306,14 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.equal(readout.textContent, bars[1].dataset.dayValue);
   assert.equal(slider.valueText, readout.textContent);
   assert.equal((headlines.match(/<dt>/g) || []).length, 10);
-  assert.match(details, /id="usage-saved"><summary>Cache, notes and map/);
+  assert.match(details, /id="usage-saved"><summary>Cache and notes/);
   assert.match(details, /Share of input cached<\/dt><dd>2\.86%/);
   assert.match(details, /Estimated API cache price difference<\/dt><dd>\$7\.1/);
   assert.match(details, /Cached input by day<\/summary>[\s\S]*?2M cached input tokens/);
-  assert.match(details, /Field Guide<\/strong>\. Runs offered notes or map used fewer new tokens<\/summary>\s*<p>Notes in the selected period: offered in 5 runs, opened in 3 runs\. Map: offered in 5 runs, opened in 2 runs/);
-  assert.match(details, /-3 file reads, \+1 search, -100 new tokens/);
-  assert.match(details, /-2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
-  assert.match(details, /Field Atlas<\/strong>\. Too few comparable runs to tell<\/summary>/);
+  assert.match(details, /Field Guide<\/strong><span class="soft">offered in 5 runs, opened in 3 runs/);
+  assert.match(details, /Field Atlas<\/strong><span class="soft">offered in 1 run, opened in 1 run/);
+  assert.doesNotMatch(details, /Map trial|Runs offered notes or map|Too few comparable runs to tell/);
+  assert.doesNotMatch(html('insights-body'), /Notes and map trials|Mapping cost and estimated savings/);
   assert.match(details, /Cache hit rate by provider and step.*Below recent average \(90%\).*60%/s);
   assert.match(details, /Cache on new sessions.*Codex reports only whole-run totals.*Claude, Coding.*40%.*Codex, Coding.*Not available/s);
   assert.match(details, /Median<\/dt><dd>5<\/dd>.*90th percentile<\/dt><dd>16<\/dd>/s);
@@ -836,7 +833,7 @@ test('Project settings give every existing field one home across six sections', 
     release: ['pf-try', 'pf-release', 'pf-release-checks', 'pf-release-style', 'pf-exports'],
     connections: ['pf-jira-connection', 'pf-jira', 'pf-tg-connection'],
     agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'pf-research-team', 'project-model-table', 'project-tuning', 'kind-models'],
-    preparation: ['pf-setup-review', 'pf-packages', 'pf-share', 'pf-rules', 'pf-map'],
+    preparation: ['pf-setup-review', 'pf-packages', 'pf-share', 'pf-rules'],
   };
   const nav = settingsNav(render.sections, 'Project settings sections');
   for (const [section, fields] of Object.entries(expected)) {
@@ -953,12 +950,11 @@ test('Project settings save the base and quick lane separately, and Undo only th
 
 test('Context switches between four flat lists and updates the waiting count and prompt skills', async t => {
   const source = await readFile(new URL('../src/ui/page-context.js', import.meta.url), 'utf8');
-  const receives = ['Project rules', 'Shared rules', 'Notes index', 'Map index', 'Skills index'].map(label => ({
+  const receives = ['Project rules', 'Shared rules', 'Notes index', 'Skills index'].map(label => ({
     label, path: label, bytes: label === "Project rules" ? 8193 : 40, lines: 1,
   }));
   const data = {
     rules: { managed: '', whole: '', path: 'AGENTS.md', whole_lines: 0 }, receives, rule_budget_kb: { shared: 8, project: 8 }, scorecard: [],
-    map_trial_off: { with: 15, without: 16 }, map_on: false,
     context_trend: { now: { rules: 7987, notes: 20, spec: 2048 }, before: undefined as object | undefined, results: null as (number | null)[][] | null },
     note_activity: [{ file: 'offline.md', count: 2, retiring_soon: true }],
     note_metrics: {
@@ -1058,13 +1054,13 @@ test('Context switches between four flat lists and updates the waiting count and
 
   handlers.get('keydown')!({ target: tabTarget('waiting'), key: 'ArrowRight', preventDefault() {} });
   assert.equal(focused, 'context-tab-rules');
-  for (const label of ['Project rules', 'Shared rules', 'Notes list', 'Map list', 'Skills list', 'Hand-off files blocked']) assert.ok(active('rules').includes(label));
+  for (const label of ['Project rules', 'Shared rules', 'Notes list', 'Skills list', 'Hand-off files blocked']) assert.ok(active('rules').includes(label));
   assert.match(active('rules'), /About 10 tokens/);
   assert.match(active('rules'), /Project rules<.*8 KB budget[\s\S]*Over budget/);
   assert.equal(active('rules').match(/Over budget/g)?.length, 1);
   assert.match(active('rules'), /No skills are enabled/);
-  assert.match(active('rules'), /turned the map off.*no benefit with 15 tasks with the map and 16 without/);
-  data.map_on = true;
+  assert.doesNotMatch(active('rules'), /<strong>Map list<\/strong>|Project map and refresh dates/);
+  assert.match(active('rules'), /Preview frequently opened notes[\s\S]*Planning and coding can still receive notes matched to the task/);
 
   handlers.get('click')!({ target: tabTarget('notes') });
   assert.match(active('notes'), /<p class="hint">The notes list averaged 80 characters per prompt and about 20 tokens per day\. Agents opened a note in 50% of runs \(2 of 4\)\.<\/p>\s*<ul class="rows flat context-rows">/);
@@ -1075,9 +1071,11 @@ test('Context switches between four flat lists and updates the waiting count and
   assert.match(active('skills'), /role="switch" aria-checked="false"[^>]*disabled>Saving…</);
   await enabling;
   assert.match(active('skills'), /role="switch" aria-checked="true"[^>]*>On</);
+  Object.assign(data, { notesIndex: 'offline.md: Offline reading', map_trial_off: { with: 15, without: 16 }, map_on: true });
   context.selectTab('rules');
   assert.match(active('rules'), /Enabled skills: offline-reading/);
-  assert.match(active('rules'), /The map is back on and will stay on/);
+  assert.match(active('rules'), /Preview frequently opened notes[\s\S]*offline\.md: Offline reading/);
+  assert.doesNotMatch(active('rules'), /turned the map off|The map is back on/);
   assert.match(html, /<h2 id="context-review-title">Review this project<\/h2>[\s\S]*Last review finished[\s\S]*next automatic review is due now[\s\S]*<\/section>$/);
 
   Object.assign(data, { receives: [], note_activity: [], skills: [] });
@@ -1304,8 +1302,8 @@ test('board and project render statuses, actions and backlog from task summaries
   const cli_updates = { enabled: true, agents: { claude: { state: 'failed', at: task.created, rollback: 'claude install 2.1.348' } } };
   const update = taskSummary({ ...task, id: 'demo-0005', title: 'Update Species navigation', state: 'stuck', updated: '2026-11-22',
     needs_you_reason: 'Update checks failed.', feature_work: { action: 'sync', branch: 'species-navigation' } });
-  const map = { id: 'map:demo', project: 'demo', title: 'Review the map', href: '/p/demo/settings#project-map',
-    blocked: 'Agents are not using it yet.', since: task.created };
+  const waitingUpdate = { id: 'self-update:abc123', kind: 'self-update', project: 'demo', title: 'A Foreman update is ready.', href: '/settings',
+    blocked: 'Foreman is still running the old version.', since: task.created };
   for (const row of [needs, backlog, done]) {
     for (const key of ['request', 'plan', 'result', 'owner_notes']) assert.ok(!(key in row));
   }
@@ -1324,7 +1322,7 @@ test('board and project render statuses, actions and backlog from task summaries
     part('function actionsFor(', '// Jira tasks ask'),
     part('function actionsHtml(', 'function backlogWaits('),
     part('function backlogWaits(', 'async function rememberDependencies('),
-    part('// Running work keeps', 'function waitingRow('),
+    part('// Running work keeps', '// Where you are, as a trail'),
     boardSource.slice(boardSource.indexOf('function boardBacklogs'), boardSource.indexOf('const duration')).replace('export ', ''),
     projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
@@ -1336,7 +1334,7 @@ test('board and project render statuses, actions and backlog from task summaries
   ].join('\n'), {
     stopAdvice,
     store: { overview: { projects: [{ id: 'other', name: 'Other', counts: {} }, { id: 'demo', name: 'Demo', counts: { running: 1, checking: 1, queued: 1 } }],
-      waiting: [map], running: [], needs_you: [needs, stuck, update, sleeping], recent: [done], cli_updates, notices: [{ kind: 'battery', text: 'Low battery' }] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+      waiting: [waitingUpdate], running: [], needs_you: [needs, stuck, update, sleeping], recent: [done], cli_updates, notices: [{ kind: 'battery', text: 'Low battery' }] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     projectTabs, clearTimeout, snoozed, boardWaiting, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, trial, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     bind(control: unknown, event: string, handler: () => void) { if (control === edit && event === 'click') edit.click = handler; },
     pc: () => '', api() {}, installSuggestionLists() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
@@ -1375,7 +1373,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.doesNotMatch(grouped, />Empty</);
   assert.match(grouped, /class="board-projects".*>Work<.*project-demo.*project-last.*>Apps<.*project-other.*>Other projects<.*project-loose.*Add a project.*>Edit<\/button>/s);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
-  assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
+  assert.match(nodes.get('p-body')!.innerHTML, /Foreman is still running the old version\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for A Foreman update is ready/);
   const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
   assert.match(awakeRows, /<h2>Needs you<\/h2><span class="n">3<\/span>[\s\S]*Expired snooze[\s\S]*data-snooze="day"/);
   assert.doesNotMatch(awakeRows, /Snoozed plan/);

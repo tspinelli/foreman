@@ -30,7 +30,6 @@
 
   --font-ui: system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --body: var(--font-ui); /* Also read by the project map. */
 
   --fs-1: 0.75rem; --fs-2: 0.8125rem; --fs-3: 0.9375rem;
   --fs-4: 1.125rem; --fs-5: 1.5rem; --fs-6: 1.875rem;

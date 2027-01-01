@@ -661,13 +661,6 @@ async function prepare(store: ForemanStore, project: Project, tree: string, opti
       }
       const remaining = await missingFiles(root, info);
       if (remaining.length) throw new PreparationError(remaining.join('\n'));
-      if (info.pods.length && options.taskId) {
-        const facts = await Promise.all(info.pods.map(async folder => {
-          const { digest, model, unknown } = await readPodFacts(await inside(root, folder), await inside(root, podPackage(folder, info.packages)));
-          return { path: join(folder, 'Podfile.lock'), digest, model, unknown };
-        }));
-        await atomicWrite(join(dirname(logFile), 'pod-facts.json'), JSON.stringify(facts));
-      }
       if (!ready) {
         const staging = join(cacheRoot, `${key}.tmp`);
         await rm(staging, folderRemovalOptions); await mkdir(staging, { recursive: true });

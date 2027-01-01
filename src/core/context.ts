@@ -1,8 +1,7 @@
 import { specSummary } from './standing-spec.ts';
 import { readdir, stat, rm, readFile, chmod, lstat, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve, isAbsolute, dirname } from 'node:path';
-import { contextList, contextTrialState, type ContextAssignment } from './context-trials.ts';
-import { ForemanError, mapOn } from './types.ts';
+import { ForemanError } from './types.ts';
 import type { Project, Task, TaskEvent } from './types.ts';
 import type { ForemanStore } from './store.ts';
 import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, withLock, missing } from './files.ts';
@@ -15,7 +14,6 @@ import { noteRetiringSoon, noteSettings, noteUsage, retiredNote } from './note-u
 import { taskNote } from './topic-notes.ts';
 import { searchKnowledge } from './knowledge.ts';
 import { skillUsage } from './skill-usage.ts';
-import { isMapNote, lintMap } from './map-context.ts';
 import { readSuggestionImpact } from './suggestions.ts';
 import { isCodeTask } from './decision.ts';
 import { readAreas } from './spec-clean.ts';
@@ -122,9 +120,8 @@ export async function listAgents(project: Project, root?: string) {
   }
   return result;
 }
-export function enabledNote(project: Project, note: { file: string; content: string }) {
+export function enabledNote(note: { file: string; content: string }) {
   if (note.file.startsWith('sources/')) return frontMatter(note.content).header.agents === true;
-  if (note.file.startsWith('map/')) return mapOn(project) && note.file !== 'map/assets.md' && note.content.length <= 6000;
   return true;
 }
 function activeNote(note: Parameters<typeof retiredNote>[0], history: Awaited<ReturnType<typeof noteUsage>>, pins: Awaited<ReturnType<typeof noteSettings>>['pins']) {
@@ -132,8 +129,7 @@ function activeNote(note: Parameters<typeof retiredNote>[0], history: Awaited<Re
   return !(pin && 'folded' in pin) && (history.pending || !retiredNote(note, history.opened.get(note.file)?.last ?? null, pin));
 }
 export async function selectNotes(store: ForemanStore, project: Project, mode: 'task' | 'named', task?: Pick<Task, 'title' | 'request' | 'plan' | 'owner_notes' | 'files'>) {
-  const trials = await contextTrialState(store, project.id);
-  const notes = (await store.listNotes(project.id)).filter(n => enabledNote(project, n) && trials[contextList(n.file)]?.phase !== 'off');
+  const notes = (await store.listNotes(project.id)).filter(n => enabledNote(n));
   const [history, { pins }] = await Promise.all([noteUsage(store, project.id), noteSettings(store, project.id)]);
   const active = notes.filter(n => activeNote(n, history, pins));
   if (mode === 'named') {
@@ -157,7 +153,7 @@ export async function selectNotes(store: ForemanStore, project: Project, mode: '
   return [...general.slice(0, 2), ...restored, ...matches.map(match => candidates.get(match.doc)!), ...general.slice(2)];
 }
 
-export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>, notesDir: string, assignment?: ContextAssignment) {
+export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>, notesDir: string) {
   const description = (content: string, file: string) => {
     try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
     return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
@@ -170,23 +166,15 @@ export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>,
     const line = `${n.file}: ${description(n.content, n.file).slice(0, 120)} — ${join(notesDir, n.file)}`;
     if (length + line.length + 1 >= 2000) continue;
     length += line.length + 1;
-    if (assignment?.[contextList(n.file)] !== 'without') entries.push(line);
+    entries.push(line);
   }
   return entries.length ? heading + (entries.some(line => line.startsWith('sources/')) ? warning : '') + entries.join('\n') : '';
 }
 
-export async function taskNoteIndex(store: ForemanStore, project: Project, notesDir: string, notes: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment, base?: { root?: string; commit?: string; index?: boolean }) {
-  const candidates = base && base.index !== false && mapOn(project) ? (await store.listNotes(project.id, false)).filter(isMapNote) : notes.filter(isMapNote);
-  const map = await lintMap(project, candidates, base?.root, base?.commit);
-  const byFile = new Map(map.notes.map(n => [n.file, n]));
-  const selected = notes.flatMap(n => isMapNote(n) ? byFile.get(n.file) ?? [] : n);
-  return { index: renderNotesIndex(selected, notesDir, assignment), stale: map.stale };
-}
-
-export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes'), includeSources = true, selected?: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment, base?: { root?: string; commit?: string; index?: boolean }) {
+export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes'), includeSources = true, selected?: Awaited<ReturnType<typeof selectNotes>>) {
   const rules = await rulesInfo(project, root), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const notes = (selected ?? await selectNotes(store, project, 'task')).filter(n => includeSources || !n.file.startsWith('sources/'));
-  const index = renderListsIndex((await taskNoteIndex(store, project, notesDir, notes, assignment, base)).index, skills);
+  const index = renderListsIndex(renderNotesIndex(notes, notesDir), skills);
   return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}${index}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
 }
 function renderListsIndex(noteIndex: string, skills: Awaited<ReturnType<typeof listSkills>>) {
@@ -201,10 +189,10 @@ export async function prepareTaskContext(store: ForemanStore, project: Project, 
   for (const attachment of includeAttachments ? task.attachments : []) {
     await writeFile(await safePath(dir, 'attachments', attachment.name), await store.readAttachment(task.id, attachment.name));
   }
-  const notes = (namedNotes ?? await store.listNotes(project.id)).filter(note => enabledNote(project, note));
+  const notes = (namedNotes ?? await store.listNotes(project.id)).filter(note => enabledNote(note));
   const decisions = await decisionLogNote(store, project.id, namedNotes);
   if (decisions) notes.push(decisions);
-  for (const note of (await lintMap(project, notes, tree, task.base)).notes) {
+  for (const note of notes) {
     const path = await safePath(dir, 'notes', note.file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, note.content);
@@ -293,25 +281,23 @@ export async function improvementStatus(store: ForemanStore, id: string) {
 }
 function indexParts(index: string) {
   const notesIndex = index.split('Notes index (read files when relevant):\n')[1]?.split('\n\n')[0] ?? '';
-  const skillsIndex = index.split('Skills index (read SKILL.md when relevant):\n')[1]?.split('\n\nAgents index')[0] ?? '';
-  const lines = notesIndex.split('\n');
-  return { notesIndex, notes_index: lines.filter(line => !line.startsWith('map/')).join('\n'),
-    map_index: lines.filter(line => line.startsWith('map/')).join('\n'), skills_index: skillsIndex };
+  const skills_index = index.split('Skills index (read SKILL.md when relevant):\n')[1]?.split('\n\nAgents index')[0] ?? '';
+  return { notesIndex, skills_index };
 }
 
 export function contextSizes(shared: string, projectRules: string[], index: string) {
-  const { notes_index, map_index, skills_index } = indexParts(index);
+  const { notesIndex, skills_index } = indexParts(index);
   return { shared_rules: Buffer.byteLength(shared), project_rules: projectRules.reduce((sum, rule) => sum + Buffer.byteLength(rule), 0),
-    notes_index: Buffer.byteLength(notes_index), map_index: Buffer.byteLength(map_index), skills_index: Buffer.byteLength(skills_index) };
+    notes_index: Buffer.byteLength(notesIndex), skills_index: Buffer.byteLength(skills_index) };
 }
 
 export async function contextSizeReading(store: ForemanStore, project: Project, files?: Awaited<ReturnType<typeof repositoryRules>>) {
   const id = project.id;
-  const [rules, notes, history, { pins }, trials, spec] = await Promise.all([
+  const [rules, notes, history, { pins }, spec] = await Promise.all([
     files ?? repositoryRules(project), store.listNotes(id), noteUsage(store, id, false), noteSettings(store, id),
-    contextTrialState(store, id), readAreas(await store.path('projects', id, 'specs')).catch(() => new Map<string, string>()),
+    readAreas(await store.path('projects', id, 'specs')).catch(() => new Map<string, string>()),
   ]);
-  const inUse = notes.filter(n => enabledNote(project, n) && trials[contextList(n.file)]?.phase !== 'off'
+  const inUse = notes.filter(n => enabledNote(n)
     && (!taskNote(n.file) || Object.hasOwn(pins, n.file)) && activeNote(n, history, pins));
   return {
     rules: Buffer.byteLength(project.rules) + rules.filter(file => file.included).reduce((sum, file) => sum + Buffer.byteLength(file.content), 0),
@@ -365,9 +351,8 @@ export async function projectContext(store: ForemanStore, id: string) {
   const files = await repositoryRules(project), shared = files[0].included ? files[0] : null;
   const notes = await selectNotes(store, project, 'task');
   const notesDir = join(store.root, 'projects', id, 'notes');
-  const { index: noteIndex, stale: map_stale } = await taskNoteIndex(store, project, notesDir, notes, undefined, {});
-  const index = renderListsIndex(noteIndex, skills);
-  const { notesIndex, notes_index, map_index, skills_index } = indexParts(index);
+  const index = renderListsIndex(renderNotesIndex(notes, notesDir), skills);
+  const { notesIndex, skills_index } = indexParts(index);
   const rules = [...files.slice(1).filter(file => file.included).map(file => file.content), project.rules];
   const sizes = contextSizes(shared?.content ?? '', rules, index);
   const cutoff = Date.now() - 30 * 86400000;
@@ -393,8 +378,7 @@ export async function projectContext(store: ForemanStore, id: string) {
   const receives = [
     row('shared_rules', 'Shared rules', ruleLines(shared?.content ?? ''), files[0].path, files[0].note),
     row('project_rules', 'Project rules', rules.reduce((sum, rule) => sum + ruleLines(rule), 0), 'Repository files and Your Foreman rules', 'Includes repository rules and the rules you entered in Foreman.'),
-    row('notes_index', 'Notes index', ruleLines(notes_index), join(store.root, 'projects', id, 'notes'), 'Names, descriptions and paths. Agents open notes when relevant.'),
-    row('map_index', 'Map index', ruleLines(map_index), 'Project map notes', 'Planning and coding get a short guide built from the files at the task’s base commit.'),
+    row('notes_index', 'Notes index', ruleLines(notesIndex), join(store.root, 'projects', id, 'notes'), 'Names, descriptions and paths. Agents open notes when relevant.'),
     row('skills_index', 'Skills index', ruleLines(skills_index), 'Project and Foreman skill folders', 'Enabled skill names, descriptions and paths.')];
   const shared_rules = shared ? { path: shared.path, content: shared.content, lines: ruleLines(shared.content), projects: (await sharedProjects(await store.listProjects(), shared.path)).map(({ id, name }) => ({ id, name })) } : null;
   const rules_review = JSON.parse(await textFile(await rulesReviewPath(store, shared?.path ?? `project:${id}`), 'null'));
@@ -406,15 +390,9 @@ export async function projectContext(store: ForemanStore, id: string) {
       retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n, last, pin, now),
       retiring_soon: !noteHistory.pending && noteRetiringSoon(n, last, pin, now) };
   });
-  const map_refreshes = mapOn(project) ? allNotes.filter(n => isMapNote(n) && enabledNote(project, n)).map(note => {
-    let header: Record<string, any> = {};
-    try { header = frontMatter(note.content).header; } catch { /* Older notes can be plain Markdown. */ }
-    return { file: note.file, title: header.description || note.file, refreshed: header.refreshed ?? note.updated,
-      reason: header.reason, description_stale: header.description_stale === true };
-  }) : [];
   const suggestion_impact = await readSuggestionImpact(store, id, await listProposals(store, id));
-  return { standing_spec: project.standing_spec ? await specSummary(store, id, 'status') : undefined, map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
-    receives, context_trend, map_trial_off: project.map_trial_off, map_on: mapOn(project),
+  return { standing_spec: project.standing_spec ? await specSummary(store, id, 'status') : undefined, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
+    receives, context_trend,
     rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
     skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length,
     lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard, suggestion_impact };

@@ -1,5 +1,5 @@
 import { view, store, patch, trail, projectNav, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
-import { api, esc, folderPath, when, md } from "./view-helpers.js";
+import { api, esc, folderPath } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
@@ -15,7 +15,7 @@ const sections = {
   preparation: "Preparation and shared files",
 };
 
-const anchors = { "#pf-setup-review": "preparation", "#pf-adv": "preparation", "#project-map": "preparation", "#release-launch": "checks" };
+const anchors = { "#pf-setup-review": "preparation", "#pf-adv": "preparation", "#release-launch": "checks" };
 
 function panel(id, body) {
   return `<section class="stack settings-panel" id="settings-${id}" aria-labelledby="settings-title-${id}" hidden>
@@ -61,8 +61,7 @@ function projectPanels(project, branches, path, lfs) {
           <details class="adv"><summary>More about reference folders</summary><p class="hint">Use large folders or files git ignores, such as databases, sounds and images. Foreman links them read-only into every task copy at the same place and never copies them.
             Foreman stops a step that changes a file's size or modified time. A task that needs to change them stops and says so. Folders can't contain links or secret files.</p></details></div></div>
         ${setupModule.retentionField(project)}</div></details>
-      <details class="adv"><summary><h3>Rules and shared instructions</h3></summary><div class="form">${fields.rules}</div></details>
-      <details class="adv"><summary><h3>Project map</h3></summary><div class="form"><label><input id="pf-map" role="switch" type="checkbox" ${(project.project_map ?? ["ibird-react", "db-manager"].includes(project.id)) ? "checked" : ""}> Keep a project map</label><p class="hint">Let agents use a guide to the project’s structure after you review it.</p><div id="project-map"></div></div></details></div>`),
+      <details class="adv"><summary><h3>Rules and shared instructions</h3></summary><div class="form">${fields.rules}</div></details></div>`),
   ].join("");
 }
 
@@ -102,31 +101,6 @@ export const projectSettings = {
       renderPatterns();
       layoutSettingRows(form);
       mountTestIsolation(form.querySelector("#learned-isolation"), url + "/test-isolation");
-      const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
-      let enabled = document.getElementById("pf-map").checked;
-      this.mapRefresh = async () => {
-        try {
-          const state = await api(mapUrl);
-          const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here", native: "Native dependencies" };
-          const draft = state.status === "review" && state.finished ? `data-finished="${esc(state.finished)}"` : "";
-          patch(mapPanel, `<button type="button" data-map="" ${draft} ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
-            <p class="hint">${!enabled ? "Turn on Keep a project map to enable mapping."
-              : state.status === "running" ? "Mapping is running in the background. You can leave this page. Come back here to review the map when it finishes."
-              : state.status === "review" ? "Open each section below to read it, then choose Use this map so agents can use it."
-              : "The first map needs your approval. After that, Foreman refreshes it in the background when the base branch changes."}</p>
-            ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
-            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? `, ${esc(when(note.refreshed))}, <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
-            ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}
-            ${state.status === "review" && enabled ? `<button type="button" class="primary" data-map="/approve" ${draft}>Use this map</button>` : ""}`);
-        } catch (e) { patch(mapPanel, `<p class="inline-error" role="alert">${esc(e.message)} Reload the page to try again.</p>`); }
-      };
-      mapPanel.onclick = async e => {
-        const button = e.target.closest("button[data-map]"); if (!button) return;
-        button.disabled = true;
-        try { await api(mapUrl + button.dataset.map, { method: "POST", body: { draft_finished: button.dataset.finished } }); await this.mapRefresh(); }
-        catch (err) { button.disabled = false; mapPanel.append(err.message); }
-      };
-      void this.mapRefresh();
       setupModule.mountSetup(document.getElementById("project-setup"), { api, mountDiff, folder: path, project: p });
       if (Object.hasOwn(anchors, location.hash)) {
         const anchor = document.getElementById(location.hash.slice(1));
@@ -135,7 +109,7 @@ export const projectSettings = {
       }
       const tuning = mountProjectTuning(project);
       this.refreshSettings = async () => {
-        await Promise.all([paintProjectConnections(p, layoutSettingRows), this.mapRefresh(), (await tuning)?.()]);
+        await Promise.all([paintProjectConnections(p, layoutSettingRows), (await tuning)?.()]);
       };
       const workflow = async jira => {
         await paintJiraOptions(p, jira);
@@ -148,7 +122,7 @@ export const projectSettings = {
         })).filter(row => row.files.length);
         fields.gates.landing_limit = Number(form.querySelector("#pf-landing-limit").value);
         const reference = form.querySelector("#pf-reference").value.split("\n").map(path => path.trim()).filter(Boolean);
-        return { ...fields, reference, jira: fields.jira ?? null, share_agents: fields.share_agents ?? {}, standing_spec: form.querySelector("#pf-standing-spec").checked, project_map: form.querySelector("#pf-map").checked };
+        return { ...fields, reference, jira: fields.jira ?? null, share_agents: fields.share_agents ?? {}, standing_spec: form.querySelector("#pf-standing-spec").checked };
       };
       let savedJira = project.jira;
       const write = async (body, undo = false) => {
@@ -157,10 +131,6 @@ export const projectSettings = {
         project.check_files = updated.check_files;
         if (!root.isConnected) return;
         setupModule.showTrySuggestion(form, result);
-        if (Object.hasOwn(body, "project_map")) {
-          enabled = updated.project_map;
-          void this.mapRefresh();
-        }
         if (Object.hasOwn(body, "jira")) {
           const keys = jira => [jira?.project, ...(jira?.also || []).map(flow => flow.project)].filter(Boolean).join(",");
           if (undo || keys(savedJira) !== keys(updated.jira)) void workflow(updated.jira);

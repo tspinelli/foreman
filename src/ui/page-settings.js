@@ -84,7 +84,7 @@ const sections = {
   agents: "Agents and models",
   remote: "Remote access",
   updates: "Updates",
-  data: "Health and map drafts",
+  data: "Health",
 };
 
 const checked = on => on ? "checked" : "";
@@ -258,11 +258,7 @@ export const settings = {
           ${settingRow("self-update-auto", "Update Foreman automatically", "Update after this project’s tasks land.", toggle("self-update-auto", d.self_update_auto !== false))}
           ${settingRow("check-update", "Foreman version", "See whether a newer Foreman is available.", '<button type="button" id="check-update" aria-describedby="check-update-help" data-self-update="check">Check now</button>')}
           <div id="settings-cli">${cliUpdatesCard(d.cli_updates)}</div></div><div id="settings-update-state">${selfUpdateCard(d.self_update)}</div>`)}
-        ${panel("data", `${healthCard(d.health)}
-          <section class="card form"><h3>Project map drafts</h3>
-            ${limit("map-stale-commits", "Commits behind the base", "Offer to refresh a map draft after this many new commits.", [20, 50, 100, 200], d.map_stale_commits ?? 50)}
-            ${limit("map-stale-days", "Days behind the base", "Offer to refresh a map draft when the base has moved and this many days have passed.", [7, 14, 30], d.map_stale_days ?? 14)}
-          </section>`)}
+        ${panel("data", healthCard(d.health))}
       </div></div>`;
     this.root = view.querySelector("#settings-layout");
     const root = this.root;
@@ -376,8 +372,6 @@ export const settings = {
       field("deep-review-" + key, "agents", next => put({ deep_review_budget: { ...this.data.deep_review_budget, [key]: next } }), number);
     }
     value("terminal-app", "mac", "terminal_app");
-    value("map-stale-commits", "data", "map_stale_commits", number);
-    value("map-stale-days", "data", "map_stale_days", number);
     value("self-update-auto", "updates", "self_update_auto");
 
     const login = this.data.login_item;

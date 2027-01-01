@@ -110,7 +110,6 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.cores_share_while_active === undefined || validCoresShare(value.cores_share_while_active), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
-  validFile(['map_stale_commits', 'map_stale_days'].every(key => value?.[key] === undefined || Number.isSafeInteger(value[key]) && value[key] > 0), 'settings');
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
   validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule, catalog) && steps.includes(rule.step)) : modelRules(value.model_rules, catalog)) && (value.limits === undefined || object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0) && (value.landing_batch_size === undefined || Number.isInteger(value.landing_batch_size) && value.landing_batch_size >= 1 && value.landing_batch_size <= 10) && (value.test_files_at_once === undefined || testFileConcurrency(value.test_files_at_once)) && (value.related_tests_migrated === undefined || typeof value.related_tests_migrated === 'boolean') && budget(value.budget), 'settings');
   validFile(categoryRules(value.model_rules_by_category, catalog), 'category model rules');
@@ -202,7 +201,6 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.xcode_cache === undefined || typeof value.xcode_cache === 'boolean', 'Xcode compilation cache');
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
-  validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');
   validFile(value.approve_plans_automatically === undefined || typeof value.approve_plans_automatically === 'boolean', 'automatic plan approval setting');
   validFile(value.standing_spec === undefined || typeof value.standing_spec === 'boolean', 'standing spec setting');
   validFile(value.plan_critic === undefined || typeof value.plan_critic === 'boolean', 'plan check setting');
@@ -287,8 +285,6 @@ export function taskFile(value: any): asserts value is Task {
   validFile(copied === undefined || object(copied) && safeBranch(copied.branch) && typeof copied.head === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(copied.head) && Number.isSafeInteger(copied.commits) && copied.commits >= 0, 'copied branch');
   validFile(value.category === undefined || isCategory(value.category), 'task category');
   validFile(value.category_source === undefined || ['plan', 'owner'].includes(value.category_source), 'category source');
-  validFile(value.context_trial === undefined || object(value.context_trial) && Object.entries(value.context_trial).every(
-    ([key, side]) => ['notes', 'map'].includes(key) && ['with', 'without'].includes(side as string)), 'context trial assignment');
   const arm = value.trial_arm;
   validFile(arm === undefined || object(arm) && typeof arm.trial === 'string' && ['plan','code','review'].includes(arm.step) && [0,1].includes(arm.arm) && modelRule(arm.rule), 'trial arm');
   validFile(value.revert_applied === undefined || typeof value.revert_applied === 'boolean', 'applied undo');
@@ -393,7 +389,6 @@ export function receiptFile(value: any): asserts value is RunReceipt {
     && (value?.effort_reported == null || typeof value.effort_reported === 'string'), 'run effort');
   validFile(value?.context_bytes === undefined || object(value.context_bytes) && Object.values(value.context_bytes).every(n => Number.isSafeInteger(n) && count(n)), 'run context sizes');
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches) && (value.exploration.edited === undefined || typeof value.exploration.edited === 'boolean'), 'run exploration');
-  validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile((value?.notes_opened === undefined || strings(value.notes_opened)) && (value?.notes_index_chars === undefined || count(value.notes_index_chars)), 'run note usage');
   validFile(independence(value?.independence), 'run independence');
   validFile(value?.probe_files === undefined || strings(value.probe_files), 'run probe files');

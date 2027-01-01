@@ -1154,22 +1154,6 @@ document.addEventListener("click", async (e) => {
   if (send) { sendAnswers(send.dataset.answerSend, send); return; }
   const close = e.target.closest("[data-close-note]");
   if (close) { store.drafts.delete(close.dataset.closeNote); store.errors.delete(close.dataset.closeNote); current.paint(); return; }
-  const refreshMap = e.target.closest("[data-refresh-map]");
-  if (refreshMap) {
-    const item = store.overview.waiting?.find(row => row.id === refreshMap.dataset.refreshMap);
-    if (!item?.action) { actionMessage(refreshMap, "Open the review to see the latest map draft."); return; }
-    const page = current;
-    refreshMap.disabled = true;
-    try {
-      await api(item.action.post, { method: "POST", body: { draft_finished: item.since }, action: { control: refreshMap, busy: "Refreshing the map…", error: refreshMap.parentElement.querySelector('[role="alert"]') } });
-      if (current === page) go(item.href);
-      await loadOverview();
-    } catch (error) {
-      refreshMap.disabled = false;
-      if (refreshMap.isConnected) refreshMap.parentElement.querySelector('[role="alert"]').textContent = error.message + " Open the review link to see the latest draft.";
-    }
-    return;
-  }
   const link = e.target.closest("a[href]");
   if (link && link.origin === location.origin && !link.target && !e.metaKey && !e.ctrlKey && !link.pathname.startsWith("/api/")) { e.preventDefault(); go(link.pathname + link.search + link.hash); }
 });
@@ -1227,10 +1211,6 @@ function finishedRow(t, { where = true } = {}) {
 function recentRows(items, render, cls, id, limit = 5, label) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;
   return list(items.slice(0, limit)) + (items.length > limit ? `<details class="adv" id="${id}"><summary>${label || `Show ${items.length - limit} more`}</summary>${list(items.slice(limit))}</details>` : "");
-}
-function waitingRow(item, onProject) {
-  return `<li data-key="${esc(item.id)}"><div class="prose"><a href="${esc(item.href)}">${esc(item.title)}</a>${onProject ? "" : ` <span class="soft">(${esc(projectName(item.project))})</span>`} ${esc(item.blocked)} <span class="soft">${esc(item.wait)}</span>
-    ${onProject && item.stale ? `<p class="hint">This draft is out of date. Its source is ${item.stale.behind} ${item.stale.behind === 1 ? "commit" : "commits"} and ${item.stale.days} ${item.stale.days === 1 ? "day" : "days"} behind the base. Refresh it to prepare a new draft for your approval.</p><button type="button" class="quiet" data-refresh-map="${esc(item.id)}">${esc(item.action.label)}</button><span class="inline-error" role="alert"></span>` : ""}</div></li>`;
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join("")}</nav>`;
@@ -2010,6 +1990,6 @@ const started = start();
 export {
   stopStaleUpdates, boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, projectNav, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
   alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles,
-  loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateList, overviewError, remember, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
+  loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateList, overviewError, remember, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
   chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsFor, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render,
 };

@@ -10,7 +10,7 @@ import { earlierAttempts, fixAgainCodePrompt, fixAgainCriticPrompt, fixAgainPlan
 import { approvedDecisionReply } from './approved-decision.ts';
 import { dirname, join } from 'node:path';
 import { repositoryRules, repositoryRulesPrompt } from '../core/rules.ts';
-import { contextIndex, contextSizes, taskNoteIndex, selectNotes } from '../core/context.ts';
+import { contextIndex, contextSizes, renderNotesIndex, selectNotes } from '../core/context.ts';
 import { decisionsIndex } from '../core/decision-log.ts';
 import { secondOpinionPrompt } from './second-opinion.ts';
 import type { ForemanStore, Independence, Project, Task } from '../core/index.ts';
@@ -34,10 +34,10 @@ export function troubleshootingPrompt(paths: string[]): string {
 
 import { isManaged, managedPathsPrompt } from './managed-paths.ts';
 
-export async function promptContext(store: ForemanStore, project: Project, root: string, notesDir?: string, notes: Awaited<ReturnType<typeof selectNotes>> = [], assignment?: Task['context_trial'], base?: { root?: string; commit?: string; index?: boolean }) {
+export async function promptContext(store: ForemanStore, project: Project, root: string, notesDir?: string, notes: Awaited<ReturnType<typeof selectNotes>> = []) {
   const entries = await repositoryRules(project, undefined, true);
   const rulePrefix = await repositoryRulesPrompt(project, root, entries);
-  const index = await contextIndex(store, project, root, false, notesDir, true, notes, assignment, base);
+  const index = await contextIndex(store, project, root, false, notesDir, true, notes);
   const bytes = contextSizes(entries[0].content, [...entries.slice(1).filter(f => f.included).map(f => f.content), project.rules], index);
   return { rulePrefix, index, bytes };
 }
@@ -113,7 +113,7 @@ If the sandbox refuses a test run (for example EPERM on rename or rmdir of a tem
     const entries = await repositoryRules(project, undefined, true);
     const rules = await repositoryRulesPrompt(project, project.repo, entries);
     const notesDir = task.worktree ? join(task.worktree, '.foreman', 'context', 'notes') : join(store.root, 'projects', project.id, 'notes');
-    const { index } = await taskNoteIndex(store, project, notesDir, notes, undefined, { root: task.worktree, commit: task.base, index: false });
+    const index = renderNotesIndex(notes, notesDir);
     if (sizes) Object.assign(sizes, contextSizes(entries[0].content, [...entries.slice(1).filter(f => f.included).map(f => f.content), project.rules], index));
     const report = step === 'review' && task.decision && task.state === 'running';
     const instruction = step === 'critic' ? 'Check the proposed plan against the request for contradictions, forbidden actions and missed dependencies. ' + planCheckRule + ' Return {"findings":[{"problem":"...","suggestion":"..."}]}. Return an empty findings array if there are no issues.'
@@ -139,7 +139,7 @@ ${index && index + '\n'}
 ${boundaries}\n${agentBuildBoundary}${pageCheck}`;
   }
   const local = task.worktree && step !== 'research' ? join(task.worktree, '.foreman', 'context') : undefined;
-  const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined, notes, builds ? task.context_trial : undefined, { root: task.worktree, commit: task.base, index: builds });
+  const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined, notes);
   if (sizes) Object.assign(sizes, bytes);
   if (step === 'arbiter') return `FOREMAN_STEP: arbiter
 ${rulePrefix}

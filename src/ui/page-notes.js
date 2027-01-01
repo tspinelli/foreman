@@ -5,7 +5,7 @@ import { showKnowledge } from "./page-search.js";
 import { bindDecisions, decisionsSection } from "./decisions.js";
 
 const filters = [["All", "all"], ["Topics", "Topic"], ["Task facts", "Task facts"], ["Research", "Research"], ["Retiring soon", "soon"]];
-const title = note => note.source?.title || note.content.match(/^# ([^\r\n]+)/m)?.[1].trim() || note.file.replace(/^(research|map)\//, "").replace(/\.md$/, "");
+const title = note => note.source?.title || note.content.match(/^# ([^\r\n]+)/m)?.[1].trim() || note.file.replace(/^research\//, "").replace(/\.md$/, "");
 const date = iso => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
 export function withoutTitle(content, heading) {
@@ -49,7 +49,7 @@ export const notes = {
       <details class="adv card"><summary>Search project knowledge</summary>
       <form id="knowledge-notes" class="form" role="search" aria-label="Project knowledge">
         <label for="notes-query">Search notes and finished tasks</label><input type="search" id="notes-query" name="q" required aria-describedby="notes-search-hint">
-        <p class="hint" id="notes-search-hint">Enter words or a quoted phrase to find notes, research, project map entries and finished tasks in this project.</p><button>Search notes</button>
+        <p class="hint" id="notes-search-hint">Enter words or a quoted phrase to find notes, research and finished tasks in this project.</p><button>Search notes</button>
       </form><div id="notes-results" class="knowledge-results" aria-live="polite"></div></details>
       <details class="adv card"><summary>Add to knowledge</summary>
       <form class="form" id="source-add"><label>Choose or drop files <input type="file" multiple id="source-files"></label>

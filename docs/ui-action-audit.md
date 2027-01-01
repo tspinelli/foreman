@@ -103,7 +103,6 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | app.js | Open in Terminal | Open directory | Working… | Opened confirmation |
 | app.js | Update the Jira ticket | Sync ticket | Updating Jira… | Refreshed task |
 | app.js | Try the Jira update again | Retry sync | Updating Jira… | Sync result |
-| app.js | Refresh and review | Refresh map | Refreshing the map… | Updated overview |
 | app.js | Draft a rule | Request help | Thinking… | Draft or question |
 | app.js | Add to rules | Apply draft | Saving… | Saved rules |
 | app.js | Connect Jira | Save connection | Saving… | Workflow choices |
@@ -359,14 +358,11 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | page-models.js | Apply all | Apply suggestions | Saving… | Updated recommendations |
 | page-models.js | Dismiss | Remove suggestion | Saving… | Updated list |
 | page-models.js | Undo | Restore model choice | Saving… | Updated history |
-| page-project-settings.js | Map this project | Generate map | Working… then Mapping… | Draft or progress |
-| page-project-settings.js | Use this map | Approve map | Working… | Updated map |
 | page-project-settings.js | Undo learned isolation | Restore scheduling | Undoing learned isolation… | Updated test list |
 | page-project-settings.js | Learned tests that run alone | Open section and fetch learned tests | Loading learned tests… | Learned tests, empty explanation or error with how to retry |
 | page-project-settings.js | Tasks on their way to landing | Save limit | Saving… | Saved and Undo |
 | page-project-settings.js | Keep a standing spec | Save preference | Saving… | Saved and Undo |
 | page-project-settings.js | Reference folders and files | Save paths | Saving… | Saved and Undo |
-| page-project-settings.js | Keep a project map | Save preference | Saving… | Map controls |
 | project-fields.js | Name | Save project name | Saving… | Saved and Undo |
 | project-fields.js | Start new work from | Save branch | Saving… | Saved and Undo |
 | project-fields.js | Task number prefix | Save prefix | Saving… | Saved and Undo |

@@ -16,9 +16,8 @@ import { deepReviewConfig, fullSuite } from '../worker/config.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals, type Proposal } from './proposals.ts';
-import { assignContextLists, contextList, contextTrialState, startMapTrial } from './context-trials.ts';
-import { appendLesson, enabledNote, eventLesson } from './context.ts';
-import { recordMapUsage } from './map-usage.ts';
+import { appendLesson, eventLesson } from './context.ts';
+import { recordNoteUsage } from './note-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
 import { isRepeatedCleanupEvent } from './cleanup-events.ts';
 import { openCache } from './cache-storage.ts';
@@ -42,7 +41,7 @@ import { needsStopAdvice, recordedStopAdvice } from './stop-advice.ts';
 import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { landingCheckStop, landingNetworkRecovered, taskStop } from './task-stop.ts';
-import { PROJECT_COLORS, ForemanError, mapOn, states } from './types.ts';
+import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskInput, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { dropStaleSnooze, storedSettings, settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
@@ -91,7 +90,7 @@ function freezeTaskRecord(record: object) {
 // Attachments and the created event expose a folder before its first task.md exists.
 const creatingTasks = new Set<string>();
 const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
-  'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
+  'cli-updates.json', 'self-update.json', 'build-speed.json']);
 
 type SchedulerRead = { scheduler: true; unreadable?: Set<string>; include?: Iterable<string>; finished?: Set<string>; pending?: Set<string>; startupFinished?: ReadonlySet<string> };
 type OverviewDisplay = { records: Promise<Readonly<Task>[]>; proposals(project: string): Promise<Proposal[]> };
@@ -467,12 +466,6 @@ export class ForemanStore {
       if (!project.checks.includes(command)) await this.writeProject({ ...project, checks: [...project.checks, command] });
     });
   }
-  async disableProjectMapAfterTrial(id: string, counts: NonNullable<Project['map_trial_off']>) {
-    return withLock(join(this.root, 'project-input'), async () => {
-      const project = await this.getProject(id);
-      if (mapOn(project) && !project.map_trial_off) await this.writeProject({ ...project, project_map: false, map_trial_off: counts });
-    });
-  }
   async saveProject(input: any, id?: string): Promise<Project> {
     if (!object(input)) throw new ForemanError('Send project details as an object.');
     return withLock(join(this.root, 'project-input'), async () => {
@@ -480,7 +473,7 @@ export class ForemanStore {
       const previousTargets = candidate.try ?? [];
       const previousCheckSandbox = candidate.gates?.sandbox;
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'check_files', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'rule_budget_kb', 'jira', 'gates', 'reference', 'share', 'share_agents', 'try', 'android_command', 'release_target', 'release_launch_command', 'release_launch_check',
-        'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'project_map', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
+        'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'release_notes_file', 'exports', 'color', 'standing_spec', 'plan_critic', 'approve_plans_automatically', 'research_web', 'research_team', 'research_budget', 'xcode_cache', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.screen_proof !== undefined) candidate.screen_proof = input.screen_proof;
@@ -488,7 +481,6 @@ export class ForemanStore {
       if (candidate.rule_budget_kb !== undefined && ![candidate.rule_budget_kb?.shared, candidate.rule_budget_kb?.project].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1024)) throw new ForemanError("Enter both rule budgets as whole numbers from 1 to 1024 KB.");
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
       if (candidate.standing_spec !== undefined && typeof candidate.standing_spec !== 'boolean') throw new ForemanError('Choose whether to keep a standing spec.');
-      if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Enter gate commands as text and test files as project-relative paths.');
@@ -799,12 +791,6 @@ export class ForemanStore {
           task.steps = ['code', 'check'];
           task.plan = 'Quick change: no separate plan. Make the smallest change the request asks for; ask with a decision if it is unclear.';
         }
-      }
-      if (!task.kind && !task.reverts && !proposalId) {
-        const available = new Set((await this.listNotes(project)).filter(note => enabledNote(p, note)).map(note => contextList(note.file)));
-        if (available.has('map')) await startMapTrial(this, project, now);
-        const assignment = assignContextLists(await contextTrialState(this, project), available);
-        if (Object.keys(assignment).length) task.context_trial = assignment;
       }
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       creatingTasks.add(dir);
@@ -1487,11 +1473,10 @@ export class ForemanStore {
     if (receipt.ended) {
       const saved = { ...await this.readRunFiles(id, receipt.run), ...files };
       receipt.skills_used ??= detectSkillsUsed(saved.transcript);
-      const evidence = recordMapUsage(saved);
+      const evidence = recordNoteUsage(saved);
       receipt.notes_index_chars = evidence.notes_index_chars;
       if (saved.transcript.trim()) receipt.notes_opened = evidence.notes_opened;
       if (receipt.step !== 'research' && (receipt.step !== 'chat' || receipt.budget_epoch && (receipt.chat_step === 'plan' || receipt.chat_step === 'code'))) {
-        receipt.map_index = evidence.map_index;
         if (saved.transcript.trim()) Object.assign(receipt, evidence);
       }
     }
@@ -1575,7 +1560,7 @@ export class ForemanStore {
     const usage = this.#usageRecords(await textFile(await this.path('usage.jsonl'), ''));
     return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
   }
-  #noteName(file: string) { component(file.replace(/^(?:research|map|sources)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
+  #noteName(file: string) { component(file.replace(/^(?:research|sources)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
   async readNote(project: string, file: string): Promise<Note> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     const content = await textFile(path), updated = (await stat(path)).mtime.toISOString();
@@ -1585,7 +1570,7 @@ export class ForemanStore {
   async listNotes(project: string, includeSources = true): Promise<Note[]> {
     await this.getProject(project); const dir = await this.path('projects', project, 'notes');
     const names = (await entries(dir)).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => e.name);
-    for (const folder of ['research', 'map', ...(includeSources ? ['sources'] : [])]) names.push(...(await entries(join(dir, folder))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `${folder}/${e.name}`));
+    for (const folder of ['research', ...(includeSources ? ['sources'] : [])]) names.push(...(await entries(join(dir, folder))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `${folder}/${e.name}`));
     return Promise.all(names.sort().map(name => this.readNote(project, name)));
   }
   #noteAuthorPath(path: string) {

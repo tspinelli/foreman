@@ -16,7 +16,7 @@ test('plan, code and fix get existing task record paths and times without copyin
   const chat = join(dir, 'chat.jsonl'), log = join(dir, 'try.log');
   const steps = ['plan', 'code', 'fix'] as const;
   assert.deepEqual(await recordContext(store, project, task, 'chat'), {
-    prompt: ['Sources (read relevant files that exist):', ...['project.md', 'map.json', 'notes/'].map(file => join(root, file)),
+    prompt: ['Sources (read relevant files that exist):', ...['project.md', 'notes/'].map(file => join(root, file)),
       ...['task.md', 'events.jsonl', 'chat.jsonl', 'preparation.log', 'try.log', 'landing.log', 'runs/'].map(file => join(dir, file))].join('\n'),
     readDirectories: [root],
   });

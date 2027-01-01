@@ -352,7 +352,7 @@ export async function runProcess(command: string, args: string[], options: {
   }).finally(() => { activeCommands--; git?.untrack(); });
 }
 
-// Count direct Settings and project-map runs as well as worker-owned runs.
+// Count direct Settings runs as well as worker-owned runs.
 let activeRuns = 0;
 export const agentRunsActive = () => activeRuns > 0;
 export const cliAdmission: { check?: (agent: Agent) => Promise<void> } = {};

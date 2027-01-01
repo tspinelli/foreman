@@ -1,7 +1,58 @@
 import { atomicWrite, textFile, withLock } from './files.ts';
-import { recordMapUsage } from './map-usage.ts';
 import type { ForemanStore } from './store.ts';
-import { ForemanError, type Note, type Usage } from './types.ts';
+import { ForemanError, type Note, type RunFiles, type Usage } from './types.ts';
+
+export function recordNoteUsage({ prompt, transcript }: RunFiles) {
+  const noteIndex = /^Notes index \(read files when relevant\):\n([\s\S]*?)(?=\n\n|(?![\s\S]))/m.exec(prompt)?.[1] ?? '';
+  const index = noteIndex.split('\n').filter(line => !line.startsWith('map/')).join('\n');
+  const opened = new Set<string>(), failed = new Set<string>();
+  const actions: { id?: string; kind: string; input: string }[] = [];
+  for (const line of transcript.split('\n')) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    for (const b of Array.isArray(e?.message?.content) ? e.message.content : []) {
+      if (!b) continue;
+      if (b.type === 'tool_result' && b.is_error) failed.add(b.tool_use_id);
+      if (b.type === 'tool_use') actions.push({ id: b.id, kind: b.name, input: String(b.input?.command ?? b.input?.file_path ?? b.input?.path ?? '') });
+    }
+    if (e?.type !== 'item.completed') continue;
+    const item = e.item;
+    if (['command_execution', 'commandExecution'].includes(item?.type) && (item.exit_code ?? item.exitCode) === 0) actions.push({ kind: 'Bash', input: String(item.command ?? '') });
+    if (['mcp_tool_call', 'mcpToolCall'].includes(item?.type) && item.status === 'completed' && item.server === 'research_files' && item.tool === 'read_file' && !(item.result?.isError ?? item.result?.is_error)) actions.push({ kind: 'Read', input: String(item.arguments?.path ?? '') });
+    if (['file_change', 'fileChange', 'apply_patch'].includes(item?.type) && item.status !== 'failed') actions.push({ kind: 'Edit', input: '' });
+  }
+  let reads = 0, searches = 0, edited = false;
+  function notePaths(path: string, direct = false) {
+    const note = /(?:^|\/)notes\/((?:(?:research|sources)\/)?[^/\r\n]+\.md)$/.exec(path.trim());
+    if (direct && note) opened.add(note[1]);
+    for (const quoted of path.matchAll(/(['"])([^'"\r\n]+)\1/g)) {
+      const note = /(?:^|\/)notes\/((?:(?:research|sources)\/)?[^/\r\n]+\.md)$/.exec(quoted[2]);
+      if (note) opened.add(note[1]);
+    }
+    for (const m of path.matchAll(/(?:^|[\s'"\x60/])notes\/((?:(?:research|sources)\/)?[^/\s'"\x60]+\.md)(?=$|[\s'"\x60])/g)) opened.add(m[1]);
+  }
+  for (const { id, kind, input } of actions) {
+    if (id && failed.has(id)) continue;
+    if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(kind)) edited = true;
+    if (kind === 'Read' || kind === 'mcp__research_files__read_file') { if (!edited) reads++; notePaths(input, true); }
+    if (!edited && ['Grep', 'Glob', 'LS'].includes(kind)) searches++;
+    if (kind !== 'Bash') continue;
+    const wrapper = input.trim().match(/^(?:\S*\/)?(?:bash|zsh|sh)\s+-[lc]+\s+(['"])([\s\S]*)\1$/);
+    const shell = wrapper?.[2] ?? input;
+    // Keep quoted patterns and scripts together when recognizing command boundaries.
+    for (const part of shell.match(/(?:[^;&|\n'"]+|'[^']*'|"[^"]*")+/g) ?? []) {
+      const cmd = part.trim().replace(/^(?:\/[^\s]+\/)/, '');
+      if (/^apply_patch\b/.test(cmd)) { edited = true; if (cmd.includes('<<')) break; }
+      if (/^(?:cat|head|tail)\s|^sed\s+-n\b/.test(cmd)) {
+        if (!edited) reads++;
+        notePaths(cmd);
+      }
+      if (/^(?:rg|grep)\s/.test(cmd) && !/(?:^|\s)(?:-l|-L|--files\S*|--count\S*|-c)(?:\s|$)/.test(cmd)) notePaths(cmd);
+      if (!edited && /^(?:rg|grep|find|ls|fd)(?:\s|$|['"]$)/.test(cmd)) searches++;
+    }
+  }
+  return { exploration: { reads, searches, edited }, notes_opened: [...opened].sort(), notes_index_chars: index.length };
+}
 
 const day = 86400000;
 const jobs = new Set<string>();
@@ -53,7 +104,7 @@ export async function noteUsage(store: ForemanStore, project: string, backfill =
             throw error;
           });
           if (!files?.transcript.trim()) { cache[key(run)] = null; continue; }
-          const { notes_opened, notes_index_chars } = recordMapUsage(files);
+          const { notes_opened, notes_index_chars } = recordNoteUsage(files);
           cache[key(run)] = { notes_opened, notes_index_chars };
         }
         await atomicWrite(path, JSON.stringify(cache));
@@ -66,7 +117,7 @@ export async function noteUsage(store: ForemanStore, project: string, backfill =
   const before: { at: string; chars: number; read: boolean }[] = [], after: typeof before = [];
   for (const run of runs) {
     const legacy = cache[key(run)];
-    const ids = run.notes_opened ?? legacy?.notes_opened ?? run.map_notes_opened;
+    const ids = (run.notes_opened ?? legacy?.notes_opened)?.filter(file => !file.startsWith('map/'));
     const chars = run.notes_index_chars ?? legacy?.notes_index_chars;
     if (ids && chars !== undefined && taskRun(run)) (run.notes_index_chars === undefined ? before : after).push({ at: run.started, chars, read: ids.length > 0 });
     for (const file of new Set(ids)) {

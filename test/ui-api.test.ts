@@ -64,7 +64,7 @@ function expand(template: string, samples: Record<string, string[]> = {}): strin
   }
 }
 
-function uiRoutes(file: string, source: string, waiting: string) {
+function uiRoutes(file: string, source: string) {
   const assignments = (name: string, from = source) => {
     const definitions = [...from.matchAll(new RegExp('(?:^|\\s)' + name + ' = ([^;\\n]+)', 'gm'))];
     assert.ok(definitions.length, file + ' needs a source binding for ' + name);
@@ -120,18 +120,14 @@ function uiRoutes(file: string, source: string, waiting: string) {
       routes = bound('base').flatMap(base => address === 'base + path'
         ? [...source.matchAll(/save\(e\.target, "(\/[^"]+)"/g)].map(match => base + match[1])
         : [base + (literals(address)[0] ?? '')]);
-    } else if (address === 'item.action.post') routes = [...waiting.matchAll(/post: `([^`]+)`/g)].flatMap(match => expand(match[1], { id: [project] }));
-    else if (address === 'button.dataset.url') routes = [...source.matchAll(/this\.companionFiles\([^\n]*?, (`\/api[^\n]+?`)/g)]
+    } else if (address === 'button.dataset.url') routes = [...source.matchAll(/this\.companionFiles\([^\n]*?, (`\/api[^\n]+?`)/g)]
       .flatMap(match => expand(match[1].slice(1, -1)));
     else if (file === 'page-project-settings.js' && /^url(?: \+ "\?[^"]*")?$/.test(address)) {
       const suffix = prefix.includes('function mountTestIsolation')
         ? source.match(/mountTestIsolation\(.*?, url \+ "([^"]+)"\)/)?.[1] : '';
       assert.notEqual(suffix, undefined, 'resolve the isolation panel URL from its caller');
       routes = bound('url').map(path => path + suffix);
-    } else if (address === 'mapUrl' || address === 'mapUrl + button.dataset.map')
-      routes = bound('mapUrl').flatMap(path => address === 'mapUrl' ? [path]
-        : [...source.matchAll(/data-map="([^"]*)"/g)].map(match => path + match[1]));
-    else if (address === 'routingUrl') routes = bound('routingUrl');
+    } else if (address === 'routingUrl') routes = bound('routingUrl');
     else if (file === 'page-models.js' && address.startsWith('base'))
       routes = bound('base').flatMap(path => address === 'base' ? [path] : address === 'base + "/auto"' ? [path + '/auto']
         : ['apply', 'dismiss', 'undo'].map(action => path + '/' + action));
@@ -200,12 +196,12 @@ function serverRoutes(source: string, handlers: Record<string, string>) {
 }
 
 test('every UI api call matches a server route and HTTP method', async () => {
-  const [app, waiting, decisions] = await Promise.all(['app.ts', 'waiting.ts', 'decisions.ts'].map(file =>
+  const [app, decisions] = await Promise.all(['app.ts', 'decisions.ts'].map(file =>
     readFile(new URL('../src/server/' + file, import.meta.url), 'utf8')));
   const matches = serverRoutes(app, { decisionRoutes: decisions });
   const missing = new Set<string>();
   for (const file of (await readdir(ui)).filter(file => file.endsWith('.js'))) {
-    for (const { method, path } of uiRoutes(file, await readFile(new URL(file, ui), 'utf8'), waiting)) {
+    for (const { method, path } of uiRoutes(file, await readFile(new URL(file, ui), 'utf8'))) {
       if (!path.startsWith('/api/') || !matches.some(route => route(decodeURIComponent(path), method)))
         missing.add(`${file}: ${method} ${path}`);
     }

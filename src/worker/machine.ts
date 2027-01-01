@@ -9,9 +9,9 @@ import { machineProcesses, type ProcessReading } from './machine-processes.ts';
 import { runProcess } from './runner.ts';
 import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts';
 
-export type HeavyKind = 'try-owner' | 'release' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare' | 'map' | 'improvement' | 'health' | 'maintenance';
+export type HeavyKind = 'try-owner' | 'release' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare' | 'improvement' | 'health' | 'maintenance';
 export type LightKind = 'agent' | 'review' | 'plan' | 'chat' | 'git' | 'try';
-const backgroundJobs = new Set<HeavyKind | LightKind>(['map', 'improvement', 'health', 'maintenance']);
+const backgroundJobs = new Set<HeavyKind | LightKind>(['improvement', 'health', 'maintenance']);
 export function weight(kind: HeavyKind | LightKind) {
   return { background: backgroundJobs.has(kind) };
 }

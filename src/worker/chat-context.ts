@@ -40,7 +40,7 @@ const taskSources = [
 
 export async function chatSources(store: ForemanStore, project: Project, task?: Task) {
   const projectDir = join(store.root, 'projects', project.id);
-  const paths = ['project.md', 'map.json', 'notes/'].map(file => join(projectDir, file));
+  const paths = ['project.md', 'notes/'].map(file => join(projectDir, file));
   if (task) {
     const dir = dirname(await store.taskFile(task.id));
     paths.push(...taskSources.map(({ file }) => join(dir, file)));

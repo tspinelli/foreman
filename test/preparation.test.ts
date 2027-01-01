@@ -281,8 +281,8 @@ test('preparation uses the incoming Podfile.lock and stages its regenerated resu
   await f.store.writeProject(project);
   const task = await f.store.createTask(project.id, { title: 'Prepare conflicted CocoaPods lockfile', request: '' });
   await prepareCopy(f.store, project, tree, { taskId: task.id });
-  const facts = JSON.parse(await readFile(join(dirname(await f.store.taskFile(task.id)), 'pod-facts.json'), 'utf8'));
-  assert.equal(facts[0].path, lock);
+  const snapshot = join(dirname(await f.store.taskFile(task.id)), 'pod-facts.json');
+  await assert.rejects(readFile(snapshot, 'utf8'), { code: 'ENOENT' });
   assert.equal(git('show', ':' + lock), 'regenerated');
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(git('rev-parse', 'MERGE_HEAD'), incoming);

@@ -4,7 +4,7 @@ import { atomicWrite, missing, withLock } from './files.ts';
 import type { Task } from './types.ts';
 import type { ForemanStore } from './store.ts';
 
-type Kind = 'note' | 'research' | 'map' | 'task';
+type Kind = 'note' | 'research' | 'task';
 type SearchState = Extract<Task['state'], 'done' | 'stuck'>;
 type Doc = { state?: SearchState; group?: string; doc: string; kind: Kind; title: string; content: string; updated: string };
 type Passage = { title: string; state?: SearchState; group?: string; doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
@@ -16,7 +16,7 @@ const documentFingerprint = ({ updated: _updated, ...doc }: Doc) => createHash('
 async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]> {
   const [notes, tasks] = await Promise.all([store.listNotes(project), store.listTaskRecordsForDisplay(project)]);
   const docs: Doc[] = notes.map(n => ({
-    doc: n.file, kind: n.file.startsWith('map/') ? 'map' : n.file.startsWith('research/') ? 'research' : 'note',
+    doc: n.file, kind: n.file.startsWith('research/') ? 'research' : 'note',
     title: /^#\s+(.+)$/m.exec(n.content)?.[1] || n.file.replace(/\.md$/, ''), content: n.content, updated: n.updated,
   }));
   const noteFiles = new Set(notes.map(n => n.file));

@@ -1,15 +1,12 @@
 import { reviewerUpholdShares } from './reviews.ts';
 import { randomUUID } from 'node:crypto';
 import type { ForemanStore, ModelRule, Project, Settings } from '../core/index.ts';
-import { enabledNote } from '../core/context.ts';
-import { ForemanError, mapOn } from '../core/index.ts';
+import { ForemanError } from '../core/index.ts';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
 import { modelRule as validRule, object, supportedRule } from '../core/validation.ts';
 import { modelCatalog } from '../core/models.ts';
 import type { ModelCatalog } from '../core/models.ts';
 import { modelRule } from '../worker/config.ts';
-import { advanceContextTrial, startMapTrial } from '../core/context-trials.ts';
-import { contextTrialReports } from './insights.ts';
 import { modelChoices, sameRule as equal } from './model-choice.ts';
 import { TASK_CATEGORIES, type Category } from '../core/task-kinds.ts';
 import type { TuningChange } from './insights.ts';
@@ -242,31 +239,4 @@ export async function undoTuning(store: ForemanStore, id: string | undefined, in
 export function tuningLines(name: string, entry: Entry) {
   if (entry.trial) return [`${name}: ${entry.title} ${entry.why}`];
   return entry.changes.map(c => `${name}: ${{ plan: 'planning', execute: 'coding', review: 'review' }[c.step]}${c.category ? ' for ' + TASK_CATEGORIES[c.category] : c.scope === 'small' ? ' on small tasks' : ''} now uses ${c.after.model || c.after.agent + "'s default"}${c.was || c.before !== 'inherited' ? ` (was ${(c.was ?? c.before as ModelRule).model || (c.was ?? c.before as ModelRule).agent + "'s default"})` : ''}. Undo in Project settings.`);
-}
-
-export class ContextTrials {
-  store: ForemanStore;
-  #timer?: ReturnType<typeof setInterval>;
-  #busy = false;
-  #contextChecked?: number;
-  constructor(store: ForemanStore) { this.store = store; }
-  start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
-  stop() { clearInterval(this.#timer); this.#timer = undefined; }
-  async tick(now = new Date()) {
-    if (this.#busy) return; this.#busy = true;
-    try {
-      const projects = await this.store.listProjects();
-      if (this.#contextChecked === undefined || now.getTime() - this.#contextChecked >= 3600000) {
-        for (const project of projects) {
-          try {
-            if (mapOn(project) && (await this.store.listNotes(project.id, false)).some(note => note.file.startsWith('map/') && enabledNote(project, note))) {
-              await startMapTrial(this.store, project.id, now.toISOString());
-            }
-            for (const report of await contextTrialReports(this.store, project.id)) await advanceContextTrial(this.store, project.id, report.list, report);
-          } catch (error) { this.store.changes.emit('warning', String(error)); }
-        }
-        this.#contextChecked = now.getTime();
-      }
-    } finally { this.#busy = false; }
-  }
 }

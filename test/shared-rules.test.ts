@@ -57,7 +57,7 @@ test('prompts load workspace then worktree rules, skip CLAUDE imports, and retai
   await assert.rejects(f.store.saveProject({ rule_budget_kb: { shared: 0, project: 4 } }, 'trial'), /rule budgets/);
   assert.deepEqual((await projectContext(f.store, 'trial')).rule_budget_kb, { shared: 2, project: 4 });
   assert.equal(context.receives[0].avg_bytes_30d, bytes.shared_rules);
-  assert.deepEqual(context.receives.map((r: any) => r.label), ['Shared rules', 'Project rules', 'Notes index', 'Map index', 'Skills index']);
+  assert.deepEqual(context.receives.map((r: any) => r.label), ['Shared rules', 'Project rules', 'Notes index', 'Skills index']);
   assert.match(context.rule_files[1].note, /Not included.*imports AGENTS/);
   assert.equal(context.shared_rules?.path, await realpath(join(f.root, 'AGENTS.md')));
 });
@@ -115,8 +115,7 @@ test('an approved move creates a note that is still loaded after 31 days with no
   await decideProposal(f.store, proposal.id, true);
   const file = `rules-${proposal.id}.md`, past = new Date(Date.now() - 31 * 86400000);
   await utimes(await f.store.path('projects', 'trial', 'notes', file), past, past);
-  const task = { ...await f.store.createTask('trial', { title: 'Special workflow', request: 'Use the special workflow.' }),
-    context_trial: { notes: 'with' as const } };
+  const task = await f.store.createTask('trial', { title: 'Special workflow', request: 'Use the special workflow.' });
   assert.ok((await promptFor(f.store, project, task, 'code')).includes(file + ':'));
   const activity = (await projectContext(f.store, 'trial')).note_activity.find(note => note.file === file);
   assert.deepEqual(activity, { file, count: 0, last: null, retired: false, retiring_soon: false });

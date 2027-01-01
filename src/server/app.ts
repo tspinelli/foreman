@@ -36,7 +36,6 @@ import { createWithTeamChoice, saveTaskTeam } from './team.ts';
 import { checkProvider, providerLines, providerNotices, providerView, researchOptions } from './providers.ts';
 import { providerState } from '../worker/providers.ts';
 import { useLearnedRules } from '../worker/learned-rules.ts';
-import { mapReviewState } from '../core/map-usage.ts';
 import { waitingItems } from './waiting.ts';
 import { Alerts, schedulerAlerts } from './alerts.ts';
 import { CacheHealth } from './cache-health.ts';
@@ -57,8 +56,7 @@ import { selectionAfter, selectionFeature, suggestedTasks } from './suggested-ta
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { invalidateGraph, projectGraph } from './graph.ts';
-import { tuningState, applyTuning, undoTuning, dismissTuning, ContextTrials } from './tuning.ts';
-import { mapState, startMap, approveMap } from '../worker/project-map.ts';
+import { tuningState, applyTuning, undoTuning, dismissTuning } from './tuning.ts';
 import { usageInsights } from './insights.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
@@ -151,7 +149,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (live?.paused) return 'Waiting because the worker is paused.';
   });
   const cleanup = new CleanupSweep(store);
-  const tuning = new ContextTrials(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   let ui = uiSnapshot(uiDir);
   const uiVersions = new Map([[ui.version, ui.files]]);
@@ -311,7 +308,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
-      const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:(?:research|map|sources)\/)?[^/]+\.md$/.test(path);
+      const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:(?:research|sources)\/)?[^/]+\.md$/.test(path);
       const asset = /^\/assets\/([a-f0-9]{12})\/([a-z][a-z0-9-]*\.(?:js|css))$/.exec(path);
       const version = asset?.[1] ?? ui.version;
       const files = uiVersions.get(version);
@@ -1177,20 +1174,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(match[2])}` });
       return res.end(bytes);
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/map(\/approve)?$/))) {
-      const project = await store.getProject(match[1]);
-      if (method === 'POST') {
-        const { draft_finished } = await body(req), approve = Boolean(match[2]);
-        return send(res, await withLock('map-action:' + project.id, async () => {
-          if (draft_finished !== undefined) {
-            const state = await mapReviewState(store, project.id);
-            if (state.status !== 'review' || state.finished !== draft_finished) throw new ForemanError('The map changed. Open the project map to review its current state.', 409);
-          }
-          return approve ? approveMap(store, project) : startMap(store, project);
-        }));
-      }
-      if (method === 'GET' && !match[2]) return send(res, await mapState(store, project));
-    }
     const sourceRoute = path.match(/^\/api\/projects\/([^/]+)\/sources(?:\/([^/]+)(?:\/(original|refresh|summarise))?)?$/);
     if (sourceRoute) {
       const [, id, slug, action] = sourceRoute, project = await store.getProject(id);
@@ -1216,7 +1199,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         const end = retirementDate(n, last, pin);
         const retired = Boolean(pin && 'folded' in pin) || !pending && retiredNote(n, last, pin, now);
         const kind = taskNote(n.file) ? 'Task facts' : n.file.startsWith('research/') ? 'Research'
-          : n.file.startsWith('map/') ? 'Project map' : n.file.startsWith('sources/') ? 'Source' : 'Topic';
+          : n.file.startsWith('sources/') ? 'Source' : 'Topic';
         const note = { ...n, kind, updated_by: await store.noteUpdater(id, n),
           runs: usage?.count ?? 0, tasks: [...(usage?.tasks ?? [])], retired,
           retiring_on: !pending && !retired && end <= now + 7 * 86400000 ? new Date(end).toISOString() : null };
@@ -1225,14 +1208,13 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         return { ...note, content: text, source: sourceStatus(store.root, id, n.file.slice(8, -3), header) };
       })) });
     }
-    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:(?:research|map|sources)\/)?[^/]+)$/))) {
+    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:(?:research|sources)\/)?[^/]+)$/))) {
       if (method === 'GET') return send(res, await store.readNote(match[1], match[2]));
       if (method === 'PUT') {
         if (match[2].startsWith('sources/')) {
           await sourceAction(store, await store.getProject(match[1]), match[2].slice(8, -3), 'update', await body(req));
           return send(res, await store.readNote(match[1], match[2]));
         }
-        if (match[2].startsWith('map/')) await store.readNote(match[1], match[2]);
         const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content, undefined, 'You'));
       }
     }
@@ -1293,7 +1275,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   }
   server.on('close', () => { void download.stop(); nodeHealthCheck.stop(); proxy.close(); });
   if (!process.env.NODE_TEST_CONTEXT) server.on('listening', () => nodeHealthCheck.start());
-  server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { store.changes.off('scheduler-notice', onSchedulerNotice); if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { store.changes.off('scheduler-notice', onSchedulerNotice); if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

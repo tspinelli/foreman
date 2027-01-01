@@ -222,7 +222,7 @@ export const context = {
           const { proposal } = await api(`/api/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST", action: feedback, body: {} });
           if (this.pageToken !== token) return;
           this.closeChange(id);
-          this.notice = action === "reject" ? "Rejected. This change will not be applied." : proposal.status === "applying" ? "Approved. Follow the file change below as it lands." : proposal.kind === "context-list-off" ? "Approved. Future prompts leave out this list. The notes are still available in Foreman." : proposal.kind === "project-check" ? "Approved. The command was added to project checks." : proposal.kind === "shared-rules-file" ? "Approved. Shared rules are saved in place." : "Approved. The shared skill change is saved.";
+          this.notice = action === "reject" ? "Rejected. This change will not be applied." : proposal.status === "applying" ? "Approved. Follow the file change below as it lands." : proposal.kind === "project-check" ? "Approved. The command was added to project checks." : proposal.kind === "shared-rules-file" ? "Approved. Shared rules are saved in place." : "Approved. The shared skill change is saved.";
         }
       } catch (e) { this.error = e.message; }
       if (current !== this || this.pageToken !== token) return;
@@ -309,14 +309,14 @@ export const context = {
         ${adoptedSuggestions(this.proposals, this.data.suggestion_impact)}${history}`;
     },
     proposalRow(p, canPick, first) {
-      const check = p.kind === "project-check", listOff = p.kind === "context-list-off", rule = p.kind.startsWith("rule-"), disabled = this.busy ? "disabled" : "";
+      const check = p.kind === "project-check", rule = p.kind.startsWith("rule-"), disabled = this.busy ? "disabled" : "";
       const approve = p.refresh_of ? "Approve refreshed edit" : "Approve";
       return `<li data-key="proposal-${esc(p.id)}">
         <div><strong>${esc(p.title)}</strong><p>${esc(p.why)}</p>${p.resolution ? `<p class="hint">${esc(p.resolution)}</p>` : ""}</div>
         ${check ? `<div class="context-row-detail"><p class="hint">Foreman will run this command with the project's other checks. Review the command before approving it on its own.</p><div class="source-text"><code>${esc(p.after)}</code></div></div>` : ""}
         ${suggestionEvidence(p)}
         ${check && (p.evidence_tasks?.length || !p.evidence?.length) ? "" : `<details class="adv context-row-detail" id="proposal-diff-${esc(p.id)}" data-proposal-change="${esc(p.id)}"><summary aria-label="View ${check ? "evidence" : "change"} for ${esc(p.title)}">${check ? "View evidence" : "View change"}</summary>
-          ${check ? "" : listOff ? '<p>This change removes a list from future prompts. You can still find its entries in Foreman.</p>' : `<p>File <code>${esc(p.path)}</code></p>
+          ${check ? "" : `<p>File <code>${esc(p.path)}</code></p>
             <p class="hint">The diff marks added and removed lines with + and −.</p>
             ${rule ? '<p class="hint">This change merges into your current rules when it lands, keeping other approved rules.</p>' : ""}
             ${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}
@@ -358,7 +358,6 @@ export const context = {
         "Project rules": projectDetails,
         "Shared rules": sharedDetails,
         "Notes index": `<details class="adv context-row-detail" id="context-notes-preview"><summary>Preview frequently opened notes</summary><div class="source-text">${esc(this.data.notesIndex || "No frequently opened notes yet. Planning and coding can still receive notes matched to the task.")}</div></details>`,
-        "Map index": this.mapDetails(),
         "Skills index": enabledSkills,
       };
       return `${receives.length ? "" : '<p class="empty">Prompt costs are unavailable. Refresh Context to try again.</p>'}
@@ -413,18 +412,6 @@ export const context = {
     },
     scorecard(scorecard) {
       return scorecard.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="Weekly project scores"><table><thead><tr><th>Week starting</th><th class="num">Finished tasks</th><th class="num">Tokens per task, median</th><th class="num">Retries per task</th><th class="num">Sent back</th><th class="num">Got stuck</th></tr></thead><tbody>${scorecard.map(w => `<tr><td>${esc(w.week)}</td><td class="num">${esc(w.tasks)}</td><td class="num">${tokens(w.tokens_per_task)}</td><td class="num">${esc(w.retries_per_task.toFixed(1))}</td><td class="num">${Math.round(w.sent_back * 100)}%</td><td class="num">${Math.round(w.stuck * 100)}%</td></tr>`).join("")}</tbody></table></div><p class="hint">Weeks start on Monday in UTC. Each row follows tasks created that week. Tokens and retries use finished tasks. Percentages use all tasks in that week.</p>` : '<p class="empty">The scorecard will appear after this project has tasks.</p>';
-    },
-    mapDetails() {
-      const { mapIndex, map_refreshes = [], map_stale = [], map_trial_off, map_on } = this.data;
-      const saved = map_refreshes.map(note => `<li class="source-text">${esc(note.title)} refreshed ${esc(ago(note.refreshed))}. ${esc(note.reason ? note.reason + "." : "Reason unavailable.")}${note.description_stale ? " Description may be old." : ""}</li>`).join("");
-      const stale = map_stale.map(note => `<li><strong>${esc(note.file)}</strong><span class="sub source-text">${esc(note.reason)}</span></li>`).join("");
-      return `<details class="adv context-row-detail" id="context-map-preview"><summary>Project map and refresh dates</summary>
-        ${map_trial_off ? `<p class="hint">Foreman turned the map off after its trial found no benefit with ${esc(map_trial_off.with)} tasks with the map and ${esc(map_trial_off.without)} without.
-          ${map_on ? "The map is back on and will stay on." : "Turn it back on in Project settings to use it again."}</p>` : ""}
-        ${mapIndex ? `<div class="source-text">${esc(mapIndex)}</div>` : '<p class="empty">No map preview. To make the first map, open Project settings and expand Project map.</p>'}
-        ${saved ? `<ul class="rows flat">${saved}</ul>` : ""}
-        ${stale ? `<p class="hint">Foreman hides missing paths from the copy agents see. Saved map notes refresh in the background when the base branch changes.</p><ul class="rows flat">${stale}</ul>` : ""}
-      </details>`;
     },
     companionFiles(files, key, url) {
       if (!files?.length) return "";

@@ -82,7 +82,7 @@ function bindDayChart(slider, readout) {
   selectDay();
 }
 
-function savedDetails(data, cache, project) {
+function savedDetails(data, cache) {
   const cacheActivity = (data.cache ?? []).filter(row => row.tokens.cached || row.tokens.written);
   const dollars = savings(data.cache);
   const cantTell = "Can't tell yet";
@@ -93,24 +93,9 @@ function savedDetails(data, cache, project) {
     : cacheActivity.length ? "Foreman has no list prices for the models with cache activity in this period."
     : "No cache hits or writes were recorded. Choose a longer period to see earlier work.";
   const activity = group => `offered in ${figure(group.offered)} ${group.offered === 1 ? "run" : "runs"}, opened in ${figure(group.opened)} ${group.opened === 1 ? "run" : "runs"}`;
-  const labels = { reads: ["file read", "file reads"], searches: ["search", "searches"], tokens: ["new token", "new tokens"], minutes: ["minute", "minutes"], fixes: ["fix round", "fix rounds"] };
-  const comparison = group => {
-    const differences = Object.entries(group.difference ?? {}).filter(([, value]) => value !== null);
-    const counts = `${figure(group.offered)} with, ${figure(group.withheld)} without`;
-    if (!differences.length) return `can't tell yet (${counts})`;
-    const values = differences.map(([key, value]) => `${value > 0 ? "+" : ""}${figure(value)} ${labels[key][Math.abs(value) === 1 ? 0 : 1]}`);
-    const missing = Object.keys(group.difference).filter(key => group.difference[key] === null).map(key => labels[key][1]);
-    return `${values.join(", ")} (${counts}${missing.length ? `, can't tell yet for ${missing.join(" and ")}` : ""})`;
-  };
   const projects = (data.context_usage ?? []).map(row => ({ ...row, name: projectName(row.project) }));
   projects.sort((a, b) => a.name.localeCompare(b.name));
-  const verdict = row => {
-    const tokens = row.difference?.tokens;
-    if (row.offered < 15 || row.withheld < 15 || !Number.isFinite(tokens)) return "Too few comparable runs to tell";
-    if (!tokens) return "Comparable runs used the same number of new tokens";
-    return `Runs offered notes or map used ${tokens > 0 ? "more" : "fewer"} new tokens`;
-  };
-  return `<details class="adv" id="usage-saved"><summary>Cache, notes and map (${projects.length} projects)</summary>
+  return `<details class="adv" id="usage-saved"><summary>Cache and notes</summary>
     <section><h3 class="sec-head">AI cache</h3>
       <dl class="totals usage-figures">
         <div><dt>Cached input tokens</dt><dd>${data.totals.input ? figure(cache.read) : cantTell}</dd></div>
@@ -120,14 +105,9 @@ function savedDetails(data, cache, project) {
       <p class="hint">${cacheHint}</p>
       ${cache.read > 0 ? dayChart(data.days, true) : ""}
     </section>
-    <section><h3>Notes and map</h3>
-      ${project ? "" : '<p class="hint">Choose a project to see whether its notes and map help.</p>'}
-      <p class="hint">Offers and openings count only recorded first coding runs in the selected dates. The map trial includes finished tasks across all dates. Each comparison matches tasks by size, with changes shown for the group that received the list.
-        The numbers for first runs need at least 5 matched runs on each side. A project summary needs at least 15 recorded runs on each side. The map trial needs 15 matched tasks on each side.</p>
-      ${projects.map(row => `<details class="adv"><summary><strong>${esc(row.name)}</strong>. ${verdict(row)}</summary>
-        <p>Notes in the selected period: ${activity(row.notes)}. Map: ${activity(row.map)}.</p>
-        <p>First coding runs: ${comparison(row)}.</p>
-        <p>Map trial across all dates: ${row.trial ? comparison(row.trial) : cantTell}.</p></details>`).join("")}
+    <section><h3 class="sec-head">Notes</h3>
+      <p class="hint">Offers and openings count only recorded first coding runs in the selected dates.</p>
+      ${projects.length ? `<ul class="rows flat">${projects.map(row => `<li><strong>${esc(row.name)}</strong><span class="soft">${activity(row.notes)}</span></li>`).join("")}</ul>` : ""}
       ${projects.length ? "" : `<p class="empty">${cantTell}. Add a project and finish a coding run to see activity here.</p>`}
     </section>
   </details>`;
@@ -262,7 +242,7 @@ export const usage = {
       update(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
       usage.paintBreakdown.call(this, immediate);
       update(document.getElementById("usage-time"), timeChart(headlines.stages));
-      update(document.getElementById("insights-body"), insightsHtml(this.insights, { project: this.project }));
+      update(document.getElementById("insights-body"), insightsHtml(this.insights));
       const { days, models, biggest, totals, builds } = this.data;
       const testCell = (stats) => stats ? `${stats.running == null ? "—" : figure(stats.running) + " min"} running<br>${stats.waiting == null ? "—" : figure(stats.waiting) + " min"} waiting<br>${figure(stats.runs)} runs` : "—";
       const testTime = details("Test minutes per task", `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length
@@ -276,7 +256,7 @@ export const usage = {
       const stepModels = this.insights.by_step_model || [];
       const estimatedCost = (n) => n == null ? "—" : `≈ ${figure(n, "money")}`;
       const table = (head, rows, label) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">Input tokens</th><th class="num">Cached tokens</th><th class="num">Output tokens</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${figure(g.runs)}</td><td class="num">${figure(g.i)}</td><td class="num">${figure(g.c)}</td><td class="num">${figure(g.o)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No runs recorded. Choose a longer period to see earlier work.</p>';
-      update(body, savedDetails(this.data, cache, this.project) + usageReadings(this.data) +
+      update(body, savedDetails(this.data, cache) + usageReadings(this.data) +
         details(`Detailed totals (${short(totals.runs)} runs)`, `
         ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
         ${details("Token and cache totals", `<dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${figure(totals.runs)}</dd></div><div class="tone-info"><dt>Uncached input tokens</dt><dd>${figure(cache.input)}</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${figure(totals.output)}</dd></div><div class="tone-info"><dt>Cache write tokens</dt><dd>${figure(cache.write)}</dd></div></dl>`)}

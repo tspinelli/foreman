@@ -21,11 +21,8 @@ export interface Allowance {
   percent?: number; resets_at?: number; window_minutes?: number; checked: number;
   source: 'probe' | 'run'; executable?: string; error?: string;
 }
-export const mapStaleDefaults = { map_stale_commits: 50, map_stale_days: 14 };
 export interface Settings {
   coding_default_pending?: boolean;
-  map_stale_commits?: number;
-  map_stale_days?: number;
   providers?: Partial<Record<Agent, { off?: boolean }>>;
   escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };
   ceilings?: Partial<Record<Agent, number | null>>;
@@ -83,11 +80,8 @@ export interface ReviewRecord {
   generated_paths?: string[]; reused_from?: string; previous_id?: string; resolved?: number[]; withdrawn?: number[];
 }
 export interface TryTarget { name: string; full: string; fast?: string; native?: string[]; clean_flag?: string }
-export const mapOn = (project: Project) => project.project_map ?? ['ibird-react', 'db-manager'].includes(project.id);
 export interface Project {
   fast_lane?: { off?: boolean; lines?: number; files?: number };
-  project_map?: boolean;
-  map_trial_off?: { with: number; without: number };
   xcode_cache?: boolean;
   keep_release_cache?: boolean;
   keep_finished_days?: number;
@@ -252,7 +246,6 @@ export interface Task {
   snooze?: { state: State; reason: string; until?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string; stop_advice?: string; circling_warning?: string;
   category?: Category; category_source?: 'plan' | 'owner';
-  context_trial?: import('./context-trials.ts').ContextAssignment;
   trial_arm?: { trial: string; step: 'plan' | 'code' | 'review'; arm: 0 | 1; rule: ModelRule };
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];
   agent: Agent; model: string; budget: Budget; created: string; updated: string;
@@ -368,7 +361,6 @@ export interface RunReceipt {
   budget_epoch?: string; chat_step?: Step;
   exploration?: { reads: number; searches: number; edited?: boolean };
   notes_opened?: string[]; notes_index_chars?: number;
-  map_notes_opened?: string[]; map_index?: boolean;
   skills_used?: string[];
   usage?: AgentUsage;
 }

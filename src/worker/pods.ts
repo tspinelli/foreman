@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
@@ -7,7 +6,6 @@ type Requirement = { name: string; range?: string };
 type Spec = { name: string; owner: string; dependencies: Requirement[]; minimum?: string; minimumOnly?: boolean };
 const rootPod = (name: string) => name.split('/')[0];
 export const validPod = (name: string) => /^[A-Za-z0-9_+.-]+$/.test(name) && !name.startsWith('-');
-export const lockDigest = (text: string) => createHash('sha256').update(text.trim()).digest('hex');
 function requirement(text: string): Requirement {
   const match = /^([^ ]+)(?: \((.+)\))?$/.exec(text);
   return { name: match?.[1] ?? text, range: match ? match[2] ?? 'any' : undefined };
@@ -195,9 +193,8 @@ export async function readPodFacts(podRoot: string, packageRoot: string) {
   const helpers = await podText(packageRoot, 'node_modules/react-native/scripts/cocoapods/helpers.rb');
   const podfile = parsePodfile(await podText(podRoot, 'Podfile'), rn + '\n' + helpers);
   const specs = await readPodspecs(podRoot, packageRoot);
-  return { lock, model: podModel({ lock, podfile, specs }), target: podfile.target, unknown: podfile.unknown, specs, digest: lockDigest(text) };
+  return { model: podModel({ lock, podfile, specs }), target: podfile.target, specs };
 }
-export const podLine = (pod: PodRow) => [`${pod.name} ${pod.version ?? '(no locked version)'}`, ...pod.requiredBy.map(r => `${r.owner} requires ${r.range}`), ...pod.unknown.map(owner => `${owner} range unknown`), ...(pod.lockOnly ? ['pinned only by Podfile.lock'] : [])].join(' · ');
 
 export type PodChange = { pod: string; from?: string; to?: string; why?: string; path?: string };
 export function podChanges(oldText: string, newText: string): PodChange[] {

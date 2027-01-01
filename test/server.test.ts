@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, symlink, utimes, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveTarget, terminalFolderAllowed } from '../src/server/folders.ts';
 import { execFile } from 'node:child_process';
@@ -43,42 +43,51 @@ test('running the base again stops Try it before queuing checks', async t => {
 });
 
 test('Usage compares offers on first coding runs of the same size', async t => {
-  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
-  const project = 'ibird-react';
-  const started = '2026-01-02T12:00:00Z';
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }), { inMemory: true });
+  const project = 'ibird-react', started = '2026-01-02T12:00:00Z';
+  const task = async (title: string) => (await store.createTask(project, { title, request: '' })).id;
   const base = { project, run: 1, agent: 'codex' as const, model: '', step: 'code' as const,
-    started, ended: started, exit: 0, tokens: { input: 100, cached: 25, output: 5 }, commits: [], session_id: '',
-    notes_index_chars: 30, map_index: false, notes_opened: [] as string[], exploration: { reads: 2, searches: 4 } };
-  const withheld = { ...base, notes_index_chars: 0, tokens: { input: 150, cached: 10, output: 10 }, exploration: { reads: 5, searches: 3 } };
-  for (let i = 0; i < 11; i++) {
-    const task = await store.createTask(project, { title: 'Compare context use', request: '', lane: i === 10 ? 'full' : 'fast' });
-    const run = { ...(i < 5 ? base : withheld), task: task.id };
-    if (i === 0) await store.appendUsage({ ...run, notes_index_chars: 0, map_index: true, map_notes_opened: ['map/layout.md'] });
-    else await store.appendUsage(run);
-    if (i === 1) await store.appendUsage(run);
-    if (i === 10) await store.appendUsage({ ...base, task: task.id, run: 2 });
-  }
-  const earlier = await store.createTask(project, { title: 'Outside the window', request: '' });
-  await store.appendUsage({ ...base, task: earlier.id, started: '2026-01-01T12:00:00Z', ended: '2026-01-01T12:01:00Z' });
-  await store.appendUsage({ ...base, task: earlier.id, run: 2, notes_opened: ['patterns.md'] });
+    started, ended: started, exit: 0, tokens: { input: 100, cached: 25, output: 5 }, commits: [], session_id: '' };
+  const current = { ...base, context_bytes: { notes_index: 30 }, notes_opened: ['patterns.md'] };
+  const taskId = await task('Current notes');
+  await store.appendUsage({ ...current, task: taskId, ended: null });
+  await store.appendUsage({ ...current, task: taskId });
+  const legacyNotes = { ...base, notes_index_chars: 30, map_index: false };
+  await store.appendUsage({ ...legacyNotes, task: await task('Legacy notes') });
+  const legacyMap = { ...base, notes_index_chars: 30, map_index: true, notes_opened: ['map/layout.md'] };
+  await store.appendUsage({ ...legacyMap, task: await task('Legacy map') });
+  const earlier = await task('Outside the window');
+  await store.appendUsage({ ...current, task: earlier, started: '2026-01-01T12:00:00Z', ended: '2026-01-01T12:01:00Z' });
+  await store.appendUsage({ ...current, task: earlier, run: 2 });
   await store.appendUsage({ ...base, task: `map:${project}:layout`, step: 'mapping' });
 
   const { status, data } = await json(`/api/usage?from=2026-01-02&project=${project}`);
   assert.equal(status, 200);
-  assert.deepEqual(data.context_usage, [{
-    project, notes: { offered: 4, opened: 0 }, map: { offered: 1, opened: 1 },
-    offered: 5, withheld: 6, difference: { reads: -3, searches: 1, tokens: -70 },
-  }]);
+  assert.deepEqual(data.context_usage, [{ project, notes: { offered: 2, opened: 1 } }]);
+  assert.equal(data.titles[`map:${project}:layout`], 'Project map (mapping)');
+  assert.deepEqual(data.biggest.find((row: { k: string }) => row.k === `map:${project}:layout`),
+    { k: `map:${project}:layout`, project, runs: 1, i: 100, c: 25, o: 5 });
+});
 
-  await store.writeNote(project, 'map/layout.md', '# Project layout');
-  const trialTask = await store.createTask(project, { title: 'Map trial task', request: '' });
-  await store.updateTask(trialTask.id, task => ({ ...task, state: 'done', context_trial: { map: 'without' } }));
-  await store.appendUsage({ ...withheld, task: trialTask.id, started: trialTask.created, ended: trialTask.created });
-  const { data: trial } = await json(`/api/usage?to=2026-01-01&project=${project}`);
-  assert.equal(trial.context_usage[0].withheld, 0);
-  assert.deepEqual(trial.context_usage[0].trial, {
-    offered: 0, withheld: 1, difference: { reads: null, searches: null, tokens: null, minutes: null, fixes: null },
-  });
+test('a project with legacy map settings and a trial task still opens', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }), { inMemory: true });
+  const id = 'ibird-react';
+  const project = { ...await store.getProject(id), project_map: true, map_trial_off: { with: 15, without: 15 } };
+  await store.writeProject(project);
+  const task = await store.createTask(id, { title: 'Legacy context', request: '' });
+  await store.updateTask(task.id, current => ({ ...current, context_trial: { notes: 'without', map: 'with' } }));
+  const note = await store.path('projects', id, 'notes', 'map', 'layout.md');
+  await mkdir(dirname(note), { recursive: true });
+  await writeFile(note, '# Project layout');
+
+  assert.equal((await json(`/api/projects/${id}`)).data.project.name, project.name);
+  assert.equal((await json(`/api/tasks/${task.id}`)).data.task.title, task.title);
+  assert.deepEqual((await json(`/api/notes/${id}`)).data.notes, []);
+  assert.equal((await json(`/api/notes/${id}/map%2Flayout.md`)).status, 404);
+  assert.deepEqual((await json(`/api/knowledge?project=${id}&q=layout`)).data.groups, {});
+  const { data: graph } = await json(`/api/projects/${id}/graph`);
+  assert.deepEqual(graph.nodes.filter((node: { kind: string }) => node.kind === 'note'), []);
+  assert.equal(await readFile(note, 'utf8'), '# Project layout');
 });
 
 test('terminal folders and conflict files stay in their allowed directories', async t => {

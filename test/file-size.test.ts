@@ -64,7 +64,6 @@ const lineLimits: Record<string, [count: number, longest: number, limit?: number
   'src/worker/improvement.ts': [4, 1040],
   'src/worker/index.ts': [11, 1098],
   'src/worker/preparation.ts': [2, 468],
-  'src/worker/project-map.ts': [2, 742],
   'src/worker/prompts.ts': [20, 4191],
   'src/worker/release.ts': [3, 665],
   'src/worker/research-files.ts': [2, 654],

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -183,7 +184,7 @@ test('the Foreman import graph narrows createTask edits and sends local renames 
   const { store, repo, git } = await fixture(t);
   const original = fileURLToPath(new URL('../', import.meta.url));
   const paths = execFileSync('git', ['-C', original, 'ls-files', '-z', '--', 'src', 'test'], { encoding: 'utf8' })
-    .split('\0').filter(file => /\.(?:ts|js)$/.test(file));
+    .split('\0').filter(file => /\.(?:ts|js)$/.test(file) && existsSync(join(original, file)));
   for (const file of paths) {
     await mkdir(join(repo, dirname(file)), { recursive: true });
     await copyFile(join(original, file), join(repo, file));
@@ -200,7 +201,7 @@ test('the Foreman import graph narrows createTask edits and sends local renames 
   await writeFile(join(repo, file), edit);
   const related = await select();
   assert.ok(related.files.length < suite.length / 3);
-  assert.ok(related.files.includes('test/project-map.test.ts'));
+  assert.ok(related.files.includes('test/server.test.ts'));
   assert.match(related.reason!, /createTask is used by more than a third of tests/);
   const rename = source.replace(/\bcounter\b/g, 'taskNumber');
   assert.notEqual(rename, source);

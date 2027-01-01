@@ -1,4 +1,3 @@
-import { contextLists, turnOffContextList } from './context-trials.ts';
 import { randomUUID } from 'node:crypto';
 import { readdir, rm, open, lstat, readFile, chmod } from 'node:fs/promises';
 import { join, relative, dirname, resolve } from 'node:path';
@@ -17,7 +16,7 @@ import { checkSuggestion, type ProposalInput, type TaskSummary } from './suggest
 import type { Project } from './types.ts';
 
 export interface Proposal {
-  id: string; project: string; kind: 'context-list-off' | 'project-check' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
+  id: string; project: string; kind: 'project-check' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
   status: 'open' | 'applying' | 'approved' | 'rejected' | 'closed'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
   moved_rules?: string;
@@ -35,7 +34,7 @@ async function ownProposals(store: ForemanStore, project: string): Promise<Propo
   await store.getProject(project); const dir = await store.path('projects', project, 'proposals');
   let names: string[]; try { names = await readdir(dir); } catch (e) { if (missing(e)) return []; throw e; }
   const proposals = await Promise.all(names.filter(n => /^[a-f0-9-]+\.json$/.test(n)).map(async n => JSON.parse(await textFile(await store.path('projects', project, 'proposals', n))) as Proposal));
-  return proposals.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
+  return proposals.filter(p => (p.kind as string) !== 'context-list-off').sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
 }
 export async function listProposals(store: ForemanStore, project: string,
   readOwn = (id: string) => ownProposals(store, id)): Promise<Proposal[]> {
@@ -285,12 +284,6 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
       await store.addProjectCheck(proposal.project, proposal.after);
       return saveProposal(store, { ...proposal, status: 'approved' });
     }
-    if (proposal.kind === 'context-list-off') {
-      const list = contextLists.find(list => list === proposal.path);
-      if (!list) throw new ForemanError('This proposal has an unknown context list.', 409);
-      await turnOffContextList(store, proposal.project, list, proposal.id);
-      return saveProposal(store, { ...proposal, status: 'approved' });
-    }
     if (proposal.kind === 'shared-rules-file') {
       return withLock(store.root + '/shared-rules/' + proposal.path, async () => {
         try { await applySharedRules(store, proposal); }
@@ -334,7 +327,7 @@ export async function approveProposals(store: ForemanStore, project: string, ids
   for (const id of selected) {
     const p = visible.get(id)!;
     if (p.status !== 'open') continue;
-    if (p.kind === 'context-list-off' || p.kind === 'shared-rules-file' || p.scope === 'shared' || p.kind === 'skill-promote') {
+    if (p.kind === 'shared-rules-file' || p.scope === 'shared' || p.kind === 'skill-promote') {
       if (sharedPaths.has(p.path)) { left_open.push(p.title); continue; }
       proposals.push(await decideProposal(store, id, true));
       sharedPaths.add(p.path);
