@@ -1,7 +1,7 @@
 import { waitingForBase } from '../src/core/features.ts';
 import { createFeature } from '../src/server/features.ts';
 import { releaseChecks } from '../src/server/preflight.ts';
-import './process-fixture.ts';
+import { profileUnavailable } from './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, stat } from 'node:fs/promises';
@@ -10,6 +10,9 @@ import { homedir, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore, type Task } from '../src/core/index.ts';
 import { buildHold } from '../src/worker/build-hold.ts';
+import { withHeavy } from '../src/worker/machine.ts';
+import { checkSuite } from '../src/worker/suite-check.ts';
+import { BlockedLoginRead } from '../src/worker/check-sandbox.ts';
 import { heldCommand, stopCommand } from '../src/worker/command.ts';
 import { observedCommand } from '../src/worker/release-output.ts';
 import { processGroupAlive, subscriptionEnvironment } from '../src/worker/runner.ts';
@@ -79,6 +82,21 @@ async function fixture(t: test.TestContext, buildFile = 'app.pbxproj') {
   };
   return { root, repo, store, releases, git, wait, copy: join(root, 'worktrees', 'trial', '_release') };
 }
+
+test('full suites protect saved logins and respect the project opt-out', async t => {
+  const f = await fixture(t), project = await f.store.getProject('trial');
+  const original = { CODEX_HOME: process.env.CODEX_HOME, FOREMAN_CHECK_SANDBOXED: process.env.FOREMAN_CHECK_SANDBOXED };
+  process.env.CODEX_HOME = f.root;
+  delete process.env.FOREMAN_CHECK_SANDBOXED;
+  t.after(() => { for (const [name, value] of Object.entries(original)) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  await writeFile(join(f.root, 'auth.json'), 'dummy\n');
+  const commit = f.git(f.repo, 'rev-parse', 'HEAD'), signal = AbortSignal.timeout(15000);
+  const run = (sandbox?: boolean) => withHeavy(f.store, 'maintenance', 'suite protection', signal, slot =>
+    checkSuite(f.store, { ...project, gates: { tests: 'cat "$CODEX_HOME/auth.json" {files}', sandbox } }, commit, slot, signal));
+  // Inside another profile macOS refuses this one, which still proves that the suite asked for it.
+  if (process.platform === 'darwin') await assert.rejects(run(), profileUnavailable() ? /could not start macOS check protection/ : BlockedLoginRead);
+  assert.equal(await run(false), undefined);
+});
 
 test('pre-release tests repeat only failed files and remember passes for the exact commit and command', async t => {
   const f = await fixture(t);

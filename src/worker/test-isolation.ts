@@ -38,7 +38,7 @@ export function refreshQueuedTests(tests: TestRun | undefined, command: string, 
 export async function confirmNodeFailures(
   store: ForemanStore, project: string, task: string, tests: TestRun, output: string, cwd: string,
   roots: string[], added: string[], baseline: string[], parallelBusy: boolean,
-  run: (command: string, index: number) => Promise<{ exit: number; output: string; busy: boolean }>,
+  run: (command: string, index: number) => Promise<{ exit: number; output: string; busy: boolean; environment?: string }>,
 ): Promise<Confirmation> {
   const node = tests.node!;
   const failures = nodeFailures(tests, output, cwd);
@@ -80,7 +80,8 @@ export async function confirmNodeFailures(
   return { confirmed, flaky: passed, learned: inEffect ? learned : [], busy };
 }
 
-export async function rerunEnvironment(store: ForemanStore, result: { exit: number; output: string }, roots: string[], baseline: string[]): Promise<Confirmation | undefined> {
+export async function rerunEnvironment(store: ForemanStore, result: { exit: number; output: string; environment?: string }, roots: string[], baseline: string[]): Promise<Confirmation | undefined> {
+  if (result.environment) return { environment: result.environment, cannotRun: true, confirmed: [], flaky: [] };
   const startup = result.exit && serverFailure(result.output);
   if (!startup) return;
   const { message } = await checkEnvironment(store, startup);

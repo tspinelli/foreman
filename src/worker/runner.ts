@@ -1,6 +1,6 @@
 import { Environment, preflight, environmentFailure, requirements, signature, verifyToolFailure } from './environment.ts';
 import { playwrightTimeout } from './busy-port.ts';
-import { sandboxCommand, type CheckSandbox } from './check-sandbox.ts';
+import { BlockedLoginRead, refusedLoginRead, sandboxCommand, type CheckSandbox } from './check-sandbox.ts';
 import { nodeExecutable, NodeRuntimeRemoved, removedNodeHelper } from '../core/node-runtime.ts';
 import { sandboxReport } from '../core/decision.ts';
 import type { ForemanStore } from '../core/index.ts';
@@ -13,7 +13,7 @@ import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
 import { agentReferenceAccess, ReferenceError, referenceFailure, within } from './references.ts';
 import type { Project } from '../core/types.ts';
-import { looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
+import { loginFiles, looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
 import { trackJob, type Job } from './job-needs.ts';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -260,9 +260,9 @@ export async function runProcess(command: string, args: string[], options: {
     let output = ''; let spawnError: Error | undefined;
     const supplied = [command, invocation.command];
     let issue: ReturnType<typeof signature>;
-    let timedOut = false;
+    let timedOut = false, loginRefusal: string | undefined;
     const capture = (write?: (chunk: string) => void) => {
-      let partial = '';
+      let partial = '', loginPartial = '';
       return (chunk: string) => {
         output = (output + chunk).slice(-65536);
         if (script && !issue) {
@@ -273,6 +273,11 @@ export async function runProcess(command: string, args: string[], options: {
             issue = signature(text, supplied, options.cwd);
             timedOut ||= playwrightTimeout.test(text);
           }
+        }
+        if (options.sandbox && !loginRefusal) {
+          const lines = (loginPartial + chunk).split('\n');
+          loginPartial = lines.pop()!.slice(-4096);
+          loginRefusal = refusedLoginRead(options.sandbox, lines.join('\n'));
         }
         write?.(chunk);
       };
@@ -331,6 +336,10 @@ export async function runProcess(command: string, args: string[], options: {
         if (spawnError) return reject(spawnError);
         if (options.sandbox && code !== 0 && /^sandbox-exec:/m.test(output)) {
           return reject(new Error('Foreman could not start macOS check protection. ' + output.trim()));
+        }
+        if (options.sandbox && code !== 0) {
+          loginRefusal ??= refusedLoginRead(options.sandbox, output);
+          if (loginRefusal) return reject(new BlockedLoginRead(loginRefusal));
         }
         if (script && code !== 0 && !options.signal.aborted) {
           const failure = await environmentFailure(output, supplied, options.cwd, issue);
@@ -509,11 +518,11 @@ async function executeAgent(options: {
     ...alsoRead.flatMap(entry => entry.withheld.map(path => join(entry.folder, path))),
   ] : [];
   const scopedPatterns = scopedWithheld.flatMap(path => [path, path + '/**']);
-  const patterns = [...privatePaths, '.npmrc', '.git-credentials', '.aws', '.aws/**', '.ssh', '.ssh/**'];
+  const patterns = [...privatePaths, '.npmrc', '.git-credentials', '.aws', '.aws/**', loginFiles.ssh, loginFiles.ssh + '/**'];
   if (options.readonly) patterns.push('*credentials*');
   if (probes || readOnlyShell) {
-    patterns.push('.pypirc', 'docs/agent-handoff.md', 'auth.json', 'hosts.yml', 'token.json', 'tokens.json');
-    for (const dir of ['.config/gh', '.docker']) patterns.push(dir, dir + '/**');
+    patterns.push('.pypirc', 'docs/agent-handoff.md', loginFiles.codex, 'hosts.yml', 'token.json', 'tokens.json');
+    for (const dir of [loginFiles.github, '.docker']) patterns.push(dir, dir + '/**');
   }
   const restrictHistory = shell && !readOnlyShell && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
   let prompt = options.prompt;
@@ -642,8 +651,8 @@ async function executeAgent(options: {
     '-c', `mcp_servers.foreman_git.command=${JSON.stringify(reportGit.command)}`,
     '-c', `mcp_servers.foreman_git.args=${JSON.stringify(reportGit.args)}`);
   if (research && options.agent === 'claude') {
-    const privateFiles = ['//**/secrets.json', '**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc',
-      '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'];
+    const privateFiles = ['//**/' + loginFiles.foreman, '**/.env', '**/.env.*', '**/.envrc', '**/' + loginFiles.netrc, '**/.npmrc', '**/.pypirc',
+      '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/' + loginFiles.ssh + '/**', '**/.git/**', '**/docs/agent-handoff.md'];
     const deniedTools = ['Read', 'Glob', 'Grep'].flatMap(tool => privateFiles.map(path => `${tool}(${path})`));
     deniedTools.push('Glob(**/node_modules/**)', 'Grep(**/node_modules/**)', 'Glob(**/Pods/**)', 'Grep(**/Pods/**)');
     args.push('--disallowedTools', deniedTools.join(','));

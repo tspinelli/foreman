@@ -108,10 +108,10 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       await fail();
       ctx.controller.signal.throwIfAborted();
       const startup = serverFailure(result.output);
-      if (startup) {
+      if (result.environment || startup) {
         projectProblem = true;
         environment = true;
-        detail = failure = environmentReport((await checkEnvironment(host.store, startup)).message, namedFailures(result.output, [cwd]));
+        detail = failure = result.environment || environmentReport((await checkEnvironment(host.store, startup!)).message, namedFailures(result.output, [cwd]));
       } else {
         const { errors, diagnoses } = buildProblems(result.output, command);
         const cause = diagnoses.find(d => ['pods', 'podfile-lock', 'pod-pinned', 'pods-not-installed', 'dependencies', 'leftover', 'disk', 'simulator', 'offline', 'locale', 'path'].includes(d.id));

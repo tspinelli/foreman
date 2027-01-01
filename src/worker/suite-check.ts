@@ -11,6 +11,7 @@ import { guardReferences } from './references.ts';
 import { shareFiles } from '../core/shared.ts';
 import type { BuildRelease } from './build-queue.ts';
 import { quoteCommand } from './build-errors.ts';
+import { checkSandbox } from './check-sandbox.ts';
 import { problemLines, cannotRun, fullSuitePassed } from './checks.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { fullSuite, gateScope } from './config.ts';
@@ -155,6 +156,7 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
     await prepareCopy(store, project, copy, { slotHeld: true, slot, signal });
     const cwd = await workdir(copy, project.subdir);
     const full = await planTests(store, { ...project, gates: { ...project.gates, tests_full_at_landing: true } }, cwd, [], signal, true);
+    const sandbox = await checkSandbox(store.root, Number(process.env.FOREMAN_PORT ?? 4317), project.gates?.sandbox);
     const run = async (testCommand: string) => {
       const failures: string[] = [];
       const startup = new ServerFailureOutput();
@@ -172,7 +174,7 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
         };
       };
       const stdout = capture(), stderr = capture();
-      const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', testCommand], { cwd, signal, slot, background: true, stdout, stderr,
+      const result = await guardReferences(project, () => runProcess('/bin/sh', ['-c', testCommand], { cwd, signal, slot, background: true, stdout, stderr, sandbox,
         cleanup: { store, root: copy, log: line => store.changes.emit('warning', line) },
         job: checkJob(store, project.id, testCommand, { parallelFiles: full?.node?.concurrency }),
         env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } }));

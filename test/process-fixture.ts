@@ -20,6 +20,13 @@ setSchedulerMachineReader(idleSchedulerReading);
 after(() => { setMachineReader(); setSchedulerMachineReader(); });
 after(() => rm(buildLock, { recursive: true, force: true }));
 
+// macOS refuses a profile inside another one, so live profile tests cannot run inside a protected check.
+export function profileUnavailable() {
+  if (process.platform !== 'darwin') return 'macOS check protection requires sandbox-exec';
+  const probe = childProcess.spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1) (allow default)', '/usr/bin/true'], { encoding: 'utf8', timeout: 2000 });
+  return probe.stderr?.includes('sandbox_apply: Operation not permitted') && 'macOS refused to apply the profile inside this sandbox';
+}
+
 // The managed test sandbox denies ps. Stub only that OS lookup; commands and signals stay real.
 if (!await processIdentity(process.pid)) {
   const original = childProcess.execFile, execute = promisify(original), spawn = childProcess.spawn;

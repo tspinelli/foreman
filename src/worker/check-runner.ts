@@ -19,7 +19,7 @@ import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
 import { subscriptionEnvironment, processIdentity } from './runner.ts';
 import { rerunEnvironment, confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
-import { checkSandbox } from './check-sandbox.ts';
+import { BlockedLoginRead, checkSandbox } from './check-sandbox.ts';
 import { baselineCommand, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
 import { baseEnvironment, cannotRun, checkLogOutput, confirmRepeatedProblems, problemLines, retryLegacyCheck, sandboxOptOutWarning } from './checks.ts';
 import { commandDir, gateCommand, gateScope } from './config.ts';
@@ -58,7 +58,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
   let charged = 0;
   const parent = ctx.parallelParent ?? ctx;
   const field = testsGate && origin === 'task-check' ? 'testsSpent' : 'spent';
-  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string; incomplete?: boolean } | undefined;
+  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string; setupFailure?: string; incomplete?: boolean; environment?: string } | undefined;
   const task = await host.task(ctx), project = await host.store.getProject(task.project);
   const proof = tests?.proof;
   const budgetedTests = testsGate && origin === 'task-check' && !proof;
@@ -221,7 +221,8 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
       }
       if (error instanceof MachineStillBusy) throw error;
       const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
-      result = { exit: 1, output: outputText, busy: false, incomplete: true, ...(afterBuild ? { setupFailure: outputText } : {}) };
+      result = { exit: 1, output: outputText, busy: false, incomplete: true, ...(afterBuild ? { setupFailure: outputText } : {}),
+        ...(error instanceof BlockedLoginRead ? { environment: "The check itself couldn't run: " + outputText } : {}) };
     }
   } finally {
     try {
@@ -269,7 +270,7 @@ async function shellAttempt(host: CheckHost, ctx: Context, command: string, cwd:
   };
   // Callers normalize diagnostics against the task roots; keep subdirectory paths intact.
   return {
-    ...result!, releaseInterrupted: false as const, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text,
+    ...result!, releaseInterrupted: false as const, output: result!.environment ? result!.output : copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text,
     proofMs: proofStarted === undefined ? undefined : Math.max(0, commandEnded - proofStarted), baseProofTimedOut: baseTimeout?.aborted,
   };
 }
@@ -310,6 +311,7 @@ export async function runCheck(host: CheckHost, ctx: Context, command: string, c
         if (error instanceof TestsTimeout && firstFailure) return { ...firstFailure, load_related: undefined };
         throw error;
       });
+    if ('environment' in result && result.environment) return { ...result, detail: '' };
     const startup = result.exit && serverFailure(result.output);
     if (startup) return { ...result, detail: '', environment: tests?.proof
       ? startup.busy ? 'A port needed by the tests is already in use.' : 'The web server needed by the tests could not start.'
@@ -381,7 +383,7 @@ export async function baselineProblems(host: CheckHost, ctx: Context, project: P
       }));
       return baseCheckKey([project.id, project.repo, commit.trim(), command, dir, preparationKey, ...(proof ? [proof.blobs, proof.names] : []),
         gate.key === 'tests', shared, process.version, process.platform, process.arch,
-        process.platform === 'darwin' && project.gates?.sandbox !== false ? ['check-sandbox', host.store.root, Number(process.env.FOREMAN_PORT ?? 4317)] : false,
+        process.platform === 'darwin' && project.gates?.sandbox !== false ? ['check-sandbox-login-files', host.store.root, Number(process.env.FOREMAN_PORT ?? 4317)] : false,
         process.env.PATH, process.env.LANG, process.env.LC_ALL, process.env.TZ, process.env.PLAYWRIGHT_BROWSERS_PATH,
         project.gates?.test_files_at_once ?? (await host.store.readSettings()).test_files_at_once]);
     })().catch(() => undefined) : undefined;

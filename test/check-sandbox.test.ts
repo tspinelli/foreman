@@ -6,15 +6,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { checkSandbox, sandboxCommand } from '../src/worker/check-sandbox.ts';
+import { profileUnavailable } from './process-fixture.ts';
+import { BlockedLoginRead, checkSandbox, refusedLoginRead, sandboxCommand } from '../src/worker/check-sandbox.ts';
 import { cannotRun, checkLogOutput, problemLines, sandboxOptOutWarning } from '../src/worker/checks.ts';
 import { runProcess } from '../src/worker/runner.ts';
+import { rerunEnvironment } from '../src/worker/test-isolation.ts';
 
 test('macOS check protection startup failures are check setup failures', () => {
   const diagnostic = 'Foreman could not start macOS check protection. sandbox-exec: sandbox_apply: Operation not permitted';
   assert.equal(cannotRun(diagnostic), true);
   assert.equal(cannotRun('Preparing check\n' + diagnostic), true);
   assert.equal(cannotRun('ok 1 - ' + diagnostic), false);
+});
+
+test('a refused login read names the file and stops a confirmation run as a check that could not run', async () => {
+  const sandbox = { root: '/tmp/home/board', port: 49152, logins: ['/tmp/home/.config/gh', '/private/tmp/home/.config/gh', '~/.config/gh'] };
+  for (const path of sandbox.logins) {
+    const message = refusedLoginRead(sandbox, `FAIL example.test.ts\nopen '${path}/hosts.yml': operation not permitted`);
+    assert.ok(message?.startsWith(`Foreman blocked reading a login file (${path}/hosts.yml)`), message ?? 'no message');
+  }
+  assert.equal(refusedLoginRead(sandbox, 'EPERM: /tmp/home/.config/gh-fixture/hosts.yml'), undefined);
+  assert.equal(refusedLoginRead(sandbox, '/tmp/home/.config/gh/hosts.yml\nEPERM'), undefined);
+  const environment = 'Foreman blocked reading a login file (~/.netrc).';
+  assert.deepEqual(await rerunEnvironment({} as Parameters<typeof rerunEnvironment>[0], { exit: 1, output: 'FAIL example.test.ts', environment }, [], []),
+    { environment, cannotRun: true, confirmed: [], flaky: [] });
 });
 
 test('the macOS check protection opt-out warning is excluded from failure comparison', () => {
@@ -44,7 +59,7 @@ test('macOS check protection resolves the data folder, supports opt-out and reje
     delete process.env.FOREMAN_CHECK_SANDBOXED;
     t.after(() => { process.env.FOREMAN_CHECK_SANDBOXED = '1'; });
   }
-  assert.deepEqual(await checkSandbox(alias, 49152), { root: await realpath(data), port: 49152 });
+  assert.partialDeepStrictEqual(await checkSandbox(alias, 49152), { root: await realpath(data), port: 49152 });
   assert.equal(await checkSandbox(alias, 49152, false), undefined);
   await assert.rejects(checkSandbox(alias, 0), /listening port is invalid/);
   await assert.rejects(checkSandbox(join(scratch, 'missing'), 49152), /could not resolve its data folder/);
@@ -77,7 +92,7 @@ test('macOS check protection blocks the board port and data writes in checks and
   await exec(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { checkSandbox } from ${JSON.stringify(moduleUrl)};
-    assert.deepEqual(await checkSandbox(process.argv[1], 49152), { root: process.argv[2], port: 49152 });
+    assert.partialDeepStrictEqual(await checkSandbox(process.argv[1], 49152), { root: process.argv[2], port: 49152 });
   `, data, await realpath(data)], { env: { ...process.env, FOREMAN_CHECK_SANDBOXED: '1' }, timeout: 5000 });
 
   async function listen() {
@@ -128,4 +143,20 @@ test('macOS check protection blocks the board port and data writes in checks and
   await exec(command.command, command.args, { timeout: 5000 });
   assert.equal(await readFile(original, 'utf8'), 'keep');
   assert.equal(await readFile(outside, 'utf8'), 'ok');
+});
+
+test('protected macOS checks refuse saved logins and leave ordinary files readable', { skip: profileUnavailable() }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'foreman-check-logins-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') };
+  for (const dir of ['board', '.ssh', '.config/gh', 'codex', 'claude']) await mkdir(join(home, dir), { recursive: true });
+  const denied = ['board/secrets.json', '.config/gh/hosts.yml', '.netrc', '.ssh/id_test', '.ssh/work', 'codex/auth.json', 'claude/.credentials.json'];
+  const allowed = ['ordinary.txt', '.env', '.ssh/config', '.ssh/known_hosts', '.ssh/work.pub', '.ssh/signing.pem'];
+  for (const file of [...denied, ...allowed]) await writeFile(join(home, file), 'dummy\n');
+  const sandbox = await checkSandbox(join(home, 'board'), 49152, undefined, env);
+  const cat = (files: string[]) => runProcess('/bin/cat', files.map(file => join(home, file)), { cwd: home, sandbox, signal: AbortSignal.timeout(5000) });
+  for (const file of denied) {
+    await assert.rejects(cat([file]), error => error instanceof BlockedLoginRead && error.message.includes('(' + join(home, file) + ')'));
+  }
+  assert.deepEqual(await cat(allowed), { exit: 0, output: 'dummy\n'.repeat(allowed.length) });
 });

@@ -23,7 +23,7 @@ import { resolveCommand } from './try-simulator.ts';
 type LaunchCommand = { command: string; configuration: string; derivedData: string; reason?: never }
   | { command?: never; configuration?: never; derivedData?: never; reason: string };
 export type LaunchShell = (...args: Parameters<typeof shell> extends [unknown, ...infer Rest] ? Rest : never) => Promise<{
-  exit: number; output: string; releaseInterrupted: boolean; ms?: number; at?: string; commit?: string; setupFailure?: string;
+  exit: number; output: string; releaseInterrupted: boolean; ms?: number; at?: string; commit?: string; setupFailure?: string; environment?: string;
 }>;
 type LaunchHost = { store: ForemanStore; simulator: SimulatorRunner; shell: LaunchShell };
 

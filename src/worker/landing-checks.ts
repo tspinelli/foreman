@@ -90,7 +90,7 @@ export async function landingChecks(host: LandingCheckHost, ctx: Context, projec
     const tree = tests && await cleanTree(cwd, signal);
     const logPath = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log);
     const result = gate.key === 'build'
-      ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', environment: undefined, load_related: undefined }
+      ? { ...await host.shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', load_related: undefined }
       : await host.runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work, undefined, gate.key === 'tests', gate.key === 'types');
     command = tests?.command ?? command;
     let incomplete = result.incomplete || result.exit === 124 || (result.exit > 128 && result.exit <= 192)
