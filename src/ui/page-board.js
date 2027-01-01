@@ -125,7 +125,7 @@ export const home = {
             `<button class="quiet" data-delete-folder="${esc(f.name)}" ${folderDisabled}>Delete folder</button>` : ""}</div>${f.projects.length ? `<ul class="rows">${o.projects.filter((p) => f.projects.includes(p.id)).map(p =>
             `<li class="action-row"><span>${esc(p.name)}</span><button data-unfolder="${esc(p.id)}" ${folderDisabled} aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></li>`).join("")}</ul>` : ""}</details><div class="grid">${
             o.projects.filter((p) => f.projects.includes(p.id)).map(card).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}
-          <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group") : `<nav class="board-projects" aria-label="Projects">
+          <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder or git link here</span></small></span></a></div>`, "section-group") : `<nav class="board-projects" aria-label="Projects">
         ${folders.map(f => {
           const members = o.projects.filter(p => f.projects.includes(p.id));
           return members.length ? `<h2>${esc(f.name)}</h2>${members.map(projectButton).join("")}` : "";

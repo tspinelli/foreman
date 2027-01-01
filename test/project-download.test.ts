@@ -38,8 +38,13 @@ test('Add a project suggests the repository name, resumes without another start 
     return status;
   });
   const form = await open(), input = form['pf-path'];
+  assert.equal(form['pf-check'].textContent, 'Continue');
+  await form['pf-check'].click();
+  assert.equal(form['pf-check-msg'].textContent, 'Paste a git link or choose a folder.');
   input.value = '~/Development/local'; input.input();
   assert.equal(form['pf-check'].textContent, 'Check folder');
+  input.value = ''; input.input();
+  assert.equal(form['pf-check'].textContent, 'Continue');
   input.value = 'https://code.example/team/project/.git/'; input.input();
   assert.equal(form['pf-to'].value, '~/Development/project');
   input.value = 'ssh://git@code.example/.git'; input.input();
@@ -54,6 +59,55 @@ test('Add a project suggests the repository name, resumes without another start 
   const done = await open();
   assert.equal(done['pf-check-msg'].textContent, 'Checked ~/Development/custom');
   assert.deepEqual(calls, ['GET /api/project-download', 'POST /api/project-download', 'GET /api/project-download', 'GET /api/project-download', 'POST /api/repo-check']);
+});
+
+test('dropping a git link on the board or form fills the form without downloading, even with Files', async () => {
+  const calls: string[] = [];
+  const form = await projectForm((url, options) => { calls.push((options?.method || 'GET') + ' ' + url); });
+  form['pf-path'].dispatchEvent = (event: Event) => form['pf-path'][event.type]();
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const handlers: Record<string, Function> = {}, location = { pathname: '/' };
+  const msg = { dataset: {}, setAttribute() {}, textContent: '' };
+  let dragging = true;
+  const attached: unknown[] = [], note = { dataset: { draft: 'note' } };
+  const card = { querySelector: () => msg, classList: { contains: () => false, add() {} } };
+  const document = {
+    addEventListener(type: string, fn: Function) { handlers[type] = fn; },
+    getElementById: (id: string) => form[id], querySelector: (selector: string) =>
+      selector === ".proj.dragging" ? dragging && card : selector === "textarea[data-draft]" ? note : card, querySelectorAll: () => [],
+  };
+  runInNewContext(source.slice(source.indexOf('let folderDropRequest'), source.indexOf('document.addEventListener("click"', source.indexOf('let folderDropRequest'))),
+    { document, location, Event, addNoteFiles(_: string, files: unknown[]) { attached.push(...files); }, go(path: string) { location.pathname = path; } });
+  const move = { target: { closest: () => card }, dataTransfer: { types: ['text/plain'], dropEffect: 'move' },
+    preventDefault() { assert.fail('Project moves belong to the board'); } };
+  handlers.dragover(move);
+  handlers.drop(move);
+  assert.equal(move.dataTransfer.dropEffect, 'move');
+  dragging = false;
+  const image = { kind: 'file', type: 'image/png' };
+  let prevented = 0;
+  const webImage = { target: { closest: (selector: string) => selector.includes('textarea') ? note : null },
+    dataTransfer: { types: ['Files', 'text/uri-list'], items: [image], files: [image] }, preventDefault() { prevented++; } };
+  handlers.dragover(webImage);
+  handlers.drop(webImage);
+  assert.equal(prevented, 2);
+  assert.deepEqual(attached, [image]);
+  for (const files of [false, true]) {
+    const data: Record<string, string> = files ? { Files: '', 'text/plain': 'git@code.example:team/app.git' }
+      : { 'text/uri-list': '# comment\r\n' + link + '\r\nhttps://example.org/second', 'text/plain': 'other' };
+    const event = {
+      target: { closest: (selector: string) => selector.startsWith('.proj.add') ? card : null }, preventDefault() {},
+      dataTransfer: { types: Object.keys(data), getData: (type: string) => data[type] },
+    };
+    handlers.dragover(event);
+    if (!files) assert.equal(msg.textContent, 'Drop to use this link');
+    await handlers.drop(event);
+    assert.equal(location.pathname, '/projects/new');
+    assert.equal(form['pf-path'].value, files ? data['text/plain'] : link);
+    assert.equal(form['pf-destination'].hidden, false);
+    assert.equal(form['pf-check'].textContent, 'Download and check');
+  }
+  assert.deepEqual(calls, ['GET /api/project-download']);
 });
 
 test('cancelling the chooser preserves the pending check and choosing a folder supersedes it', async () => {

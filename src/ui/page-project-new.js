@@ -8,9 +8,9 @@ export const projectNew = {
       view.innerHTML = `<div class="page-head">${trail()}<h1>Add a project</h1>
         <p class="lede">Choose a folder on this Mac or paste an HTTPS or SSH git link. Foreman works in its own copies and leaves your checkout alone.</p></div>
         <form class="form project-form" id="pf" autocomplete="off">
-          <div class="card form"><h2>Project folder</h2><div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" class="primary" id="pf-check">Check folder</button></div>
+          <div class="card form"><div><label for="pf-path">Folder or git link</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app or https://github.com/you/my-app.git" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" class="primary" id="pf-check">Continue</button></div>
             <div id="pf-destination" class="prose" hidden><label for="pf-to">Save it in</label><div class="field-row"><input class="path" id="pf-to" type="text" disabled required></div></div>
-            <div class="prose"><p class="hint" id="pf-check-msg" role="status">Drop a folder here, choose one, or make a new one with the chooser's New Folder button. Then press Check folder.</p>
+            <div class="prose"><p class="hint" id="pf-check-msg" role="status">Paste or drop a git link to download a project, or choose or drop a folder already on this Mac.</p>
             <button type="button" id="pf-stop" hidden>Stop</button></div><div id="pf-init"></div></div></div>
           <div id="pf-rest"></div>
         </form>`;
@@ -19,6 +19,7 @@ export const projectNew = {
       const folderHint = msg.textContent;
       let suggested = "", revision = 0, job = null, timer;
       const isLink = () => /^(?:-|[a-z][\w+.-]*:|git@)/i.test(input.value.trim());
+      const checkLabel = () => isLink() ? "Download and check" : input.value.trim() ? "Check folder" : "Continue";
       const update = () => {
         revision++;
         this.check = null;
@@ -39,13 +40,14 @@ export const projectNew = {
         if (btn.parentElement !== row) row.append(btn);
         btn.classList.add("primary");
         btn.disabled = false;
-        btn.textContent = link ? "Download and check" : "Check folder";
+        btn.textContent = checkLabel();
         msg.className = "hint";
         msg.textContent = link ? "Choose a new folder outside other repositories. Foreman uses the git login saved on this Mac." : folderHint;
       };
       input.addEventListener("input", update);
       const check = async () => {
         update();
+        if (!input.value.trim()) { msg.className = "inline-error"; msg.textContent = "Paste a git link or choose a folder."; return; }
         const request = revision;
         btn.disabled = true; btn.textContent = "Checking…";
         try {
@@ -67,7 +69,7 @@ export const projectNew = {
         } catch (e) { if (!input.isConnected || request !== revision) return; msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
         finally { if (request === revision) btn.disabled = false; }
         btn.classList.toggle("primary", !this.check);
-        btn.textContent = "Check folder";
+        btn.textContent = checkLabel();
         document.getElementById("pf-rest").innerHTML = this.check ? `<section class="card form" id="pf-found"></section>` + projectFields(setupModule.setupProject(this.check), this.check.branches) + `<div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div>` : "";
         if (this.check) setupModule.mountSetup(document.getElementById("pf-found"), { api, mountDiff, folder: () => this.check.repo + (this.check.subdir ? "/" + this.check.subdir : ""), initial: this.check.suggestion, adding: true });
       };
@@ -75,7 +77,7 @@ export const projectNew = {
         input.disabled = picker.disabled = btn.disabled = running;
         target.disabled = running || destination.hidden;
         stop.hidden = !running;
-        btn.textContent = running ? "Downloading…" : isLink() ? "Download and check" : "Check folder";
+        btn.textContent = running ? "Downloading…" : checkLabel();
       };
       const download = async action => {
         clearTimeout(timer);
@@ -88,10 +90,10 @@ export const projectNew = {
             : await api("/api/project-download");
           if (!input.isConnected || request !== revision) return;
           job = result;
+          if (job && job.state !== "done" && !isLink()) input.value = job.state === "running" ? job.path : "";
           busy(job?.state === "running");
           if (!job) return;
           if (job.state === "done") { input.value = job.path; return check(); }
-          if (!isLink()) input.value = job.state === "running" ? job.path : "";
           msg.className = job.state === "failed" ? "inline-error" : "hint";
           msg.textContent = job.message + (job.state === "running" ? " Stop removes the partial download." : !input.value ? " Paste the link again to retry." : "");
         } catch (error) {

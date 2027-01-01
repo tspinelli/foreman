@@ -602,10 +602,24 @@ async function droppedFolder(e) {
   const request = ++folderDropRequest, control = e.target.closest?.(".proj.add, #pf-path");
   const entry = [...(e.dataTransfer?.items || [])].map((i) => i.webkitGetAsEntry?.()).find((x) => x?.isDirectory);
   const msg = location.pathname === "/projects/new" ? document.getElementById("pf-check-msg") : e.target.closest?.(".proj.add")?.querySelector("[data-folder-drop-msg]");
+  if (!entry) {
+    for (const type of ["text/uri-list", "text/plain"]) {
+      const text = e.dataTransfer.getData?.(type)?.trim() || "";
+      const link = type === "text/plain" ? text : text.split(/\r?\n/).find(line => line && !line.startsWith("#"))?.trim();
+      if (!link || !/^(?:(?:https|ssh):\/\/[^/\s]+\/|git@[^\s]+:)\S+$/i.test(link)) continue;
+      if (location.pathname !== "/projects/new") await go("/projects/new");
+      const input = document.getElementById("pf-path");
+      if (input && !input.disabled && request === folderDropRequest) {
+        input.value = link;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return true;
+    }
+  }
   if (msg) {
     msg.setAttribute("role", "status");
     msg.setAttribute("aria-busy", String(!!entry));
-    msg.textContent = entry ? `Looking for ${entry.name} on this Mac…` : "Drop a folder, not a file.";
+    msg.textContent = entry ? `Looking for ${entry.name} on this Mac…` : "Drop a folder or a git link.";
   }
   if (!entry) return false;
   const children = await new Promise((ok) => { try { entry.createReader().readEntries((list) => ok(list.map((x) => x.name)), () => ok([])); } catch { ok([]); } });
@@ -623,7 +637,15 @@ async function droppedFolder(e) {
 }
 // A file dragged onto Foreman must never replace the page; dropped images go to the open note.
 const dragsFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-function folderDropReady(target = null) {
+const nativeTextDrop = e => e.target.closest?.("input:not(#pf-path), textarea, [contenteditable]") &&
+  [...(e.dataTransfer?.types || [])].some(type => type === "text/uri-list" || type === "text/plain");
+function projectDropTarget(e) {
+  if (document.querySelector(".proj.dragging")) return null;
+  if (location.pathname !== "/projects/new") return e.target.closest?.(".proj.add");
+  if (nativeTextDrop(e)) return null;
+  return document.querySelector("#pf .card");
+}
+function folderDropReady(target = null, files = false) {
   document.querySelectorAll(".drop-ready").forEach((card) => {
     if (card === target) return;
     card.classList.remove("drop-ready");
@@ -633,13 +655,15 @@ function folderDropReady(target = null) {
   if (!target || target.classList.contains("drop-ready")) return;
   target.classList.add("drop-ready");
   const msg = target.querySelector("[data-folder-drop-msg], #pf-check-msg");
-  if (msg) { msg.dataset.dropPrevious = msg.textContent; msg.textContent = "Drop to add this folder"; }
+  if (msg) { msg.dataset.dropPrevious = msg.textContent; msg.textContent = files ? "Drop to add this folder" : "Drop to use this link"; }
 }
 document.addEventListener("dragover", (e) => {
-  if (!dragsFiles(e)) return;
+  const target = projectDropTarget(e), files = dragsFiles(e);
+  folderDropReady(target, files);
+  if (!target && !files) return;
+  if (!target && nativeTextDrop(e) && !(e.target.closest?.("textarea[data-draft]") &&
+      [...(e.dataTransfer.items || [])].some(i => i.kind === "file" && i.type.startsWith("image/")))) return;
   e.preventDefault();
-  const target = location.pathname === "/projects/new" ? document.querySelector("#pf .card") : e.target.closest?.(".proj.add");
-  folderDropReady(target);
   if (target) e.dataTransfer.dropEffect = "copy";
   else if (location.pathname === "/") e.dataTransfer.dropEffect = "none";
 });
@@ -650,10 +674,11 @@ document.addEventListener("dragleave", (e) => {
 document.addEventListener("dragend", () => folderDropReady());
 document.addEventListener("drop", (e) => {
   folderDropReady();
+  if (projectDropTarget(e)) { e.preventDefault(); droppedFolder(e); return; }
   if (!dragsFiles(e) || e.target.closest?.(".chat-form")) return;
-  e.preventDefault();
-  if (e.target.closest?.(".proj.add") || location.pathname === "/projects/new") { droppedFolder(e); return; }
   const box = document.querySelector("textarea[data-draft]"), images = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+  if (!(box && images.length) && nativeTextDrop(e)) return;
+  e.preventDefault();
   if (box && images.length) addNoteFiles(box.dataset.draft, images);
 });
 document.addEventListener("click", (e) => {
@@ -1603,7 +1628,7 @@ async function render() {
 }
 function go(url) {
   if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url);
-  render().then(() => {
+  return render().then(() => {
     if (document.activeElement?.id && location.hash === "#" + document.activeElement.id) return;
     (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true });
     const anchor = location.hash && document.getElementById(location.hash.slice(1));
