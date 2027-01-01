@@ -178,18 +178,14 @@ export function installMotion({ view, nav }) {
       }
     }
 
-    const figures = view.querySelector(".usage-figures");
-    if (figures) {
-      const period = figures.dataset.period, last = remember("period", period);
-      figures.querySelectorAll(".card").forEach(card => {
-        const key = card.querySelector("dt").textContent;
-        const value = card.querySelector("dd"), path = card.querySelector("path"), d = path?.getAttribute("d");
-        const old = remember(key, value.textContent), trend = remember(key + ":trend", d);
-        if (last !== undefined) {
-          show(value, "tile", old, value.textContent, period !== last);
-          show(path, "trend", trend, d);
-        }
-      });
+    const figures = view.querySelectorAll("#usage-headlines .usage-figures");
+    if (figures.length) {
+      const period = figures[0].dataset.period, last = remember("period", period);
+      for (const group of figures) for (const card of group.querySelectorAll(".card")) {
+        const key = group.closest("section").dataset.key + ":" + card.querySelector("dt").textContent;
+        const value = card.querySelector("dd"), old = remember(key, value.textContent);
+        if (last !== undefined) show(value, "tile", old, value.textContent, period !== last);
+      }
       for (const bar of view.querySelectorAll(".usage-day-bars li > span, #usage-results .ins-track > span")) {
         const size = bar.getAttribute("style"), old = remember(bar, size);
         if (last !== undefined && (old === undefined || period !== last)) show(bar, "bar", old, size);

@@ -579,9 +579,9 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       }
       if (url.pathname !== '/api/insights') return fetchPage(path, options);
       return fetchPage(path, options).then(async response => {
-        const data = await response.json() as { headlines: { previous: { rework_share: number }; rework_share: number } };
+        const data = await response.json() as { headlines: { groups: { current: { fixed: { value: number; tasks: number } } }[] } };
         const share = url.searchParams.has('project') ? 0.3 : url.searchParams.get('days') === '7' ? 0.2 : 0.1;
-        Object.assign(data.headlines, { rework_share: share, previous: { ...data.headlines.previous, rework_share: 0.1 } });
+        data.headlines.groups[0].current.fixed = { value: share, tasks: 10 };
         return Response.json(data);
       });
     });
@@ -594,7 +594,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       assert.match(view.querySelector('[data-key="runs-per-task"]')!.textContent, new RegExp(`Median${runs}.*90th percentile${runs}`, 's'));
     };
     readings(5);
-    assert.match(rework.textContent, /10%.*previous 14 days/s);
+    assert.match(rework.textContent, /Fixed again.*10%.*previous 14 days/s);
     subtest.mock.method(globals.window, 'getSelection', () => ({
       rangeCount: 1, isCollapsed: false,
       getRangeAt: () => ({ commonAncestorContainer: rework, intersectsNode: (node: Element) => node.contains(rework) }),

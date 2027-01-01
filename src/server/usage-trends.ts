@@ -1,8 +1,6 @@
-import { ForemanError, type Usage, type RunReceipt } from '../core/types.ts';
+import type { Task, TaskEvent, Usage, RunReceipt } from '../core/types.ts';
 
 export const newTokens = (run: RunReceipt) => run.tokens.input - run.tokens.cached + run.tokens.output;
-export type Landing = { id: string; at: string; stages: { name: string; working_ms: number; waiting_ms: number }[] };
-
 export function cacheByModel(runs: Usage[]) {
   const cache = new Map<string, { model: string; tokens: { input: number; cached: number; written: number } }>();
   for (const run of runs) {
@@ -16,45 +14,96 @@ export function cacheByModel(runs: Usage[]) {
   return [...cache.values()];
 }
 
-export function periodFigures(runs: Usage[], landings: Landing[], rework: Set<Usage>) {
-  const ids = new Set(landings.map(landing => landing.id));
-  let total = 0, fixes = 0, landed = 0;
-  for (const run of runs) {
-    const count = newTokens(run);
-    total += count;
-    if (rework.has(run)) fixes += count;
-    if (ids.has(run.task)) landed += count;
+export const median = (values: number[]) => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+
+export type TaskHistory = { task: Task; events: TaskEvent[] };
+export type Period = { since: number; until: number; previousSince: number };
+
+function waitingTime(ready: number, decision: number) {
+  let total = 0;
+  const day = new Date(ready);
+  while (+day < decision) {
+    const start = day.setHours(7, 0, 0, 0);
+    const end = day.setHours(24, 0, 0, 0);
+    total += Math.max(0, Math.min(end, decision) - Math.max(start, ready));
   }
-  const times = landings.map(landing => landing.stages.reduce((total, stage) => ({
-    working_ms: total.working_ms + stage.working_ms,
-    waiting_ms: total.waiting_ms + stage.waiting_ms,
-  }), { working_ms: 0, waiting_ms: 0 }));
-  const median = (key: 'working_ms' | 'waiting_ms') => {
-    const values = times.map(time => time[key]).sort((a, b) => a - b);
-    return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
-  };
+  return total;
+}
+
+function samples() {
+  return { finished: 0, first: 0, waits: [] as number[], waitingTasks: new Set<string>(),
+    mature: 0, fixed: 0, landed: 0, tokens: 0 };
+}
+
+function figures(row: ReturnType<typeof samples>) {
+  const average = (sum: number, tasks: number) => ({ value: tasks ? sum / tasks : null, tasks });
   return {
-    new_tokens: total, tokens_per_landed: ids.size ? landed / ids.size : null, rework_share: total ? fixes / total : null,
-    median_time: times.length ? { working_ms: median('working_ms'), waiting_ms: median('waiting_ms') } : null,
-    cache: cacheByModel(runs),
+    accepted: average(row.first, row.finished),
+    waiting: { value: median(row.waits), tasks: row.waitingTasks.size },
+    fixed: average(row.fixed, row.mature),
+    tokens_per_landed: average(row.tokens, row.landed),
   };
 }
 
-export function trendDays(runs: Usage[], landings: Landing[], rework: Set<Usage>, period: { since: number; until: number; tz?: string }) {
-  let calendar: Intl.DateTimeFormat;
-  try { calendar = new Intl.DateTimeFormat('sv-SE', { timeZone: period.tz, year: 'numeric', month: '2-digit', day: '2-digit' }); }
-  catch { throw new ForemanError('Choose a valid time zone for usage.'); }
-  const dayOf = (at: string | number) => calendar.format(new Date(at));
-  const end = Date.parse(dayOf(period.until));
-  const day = 86400000;
-  let start = end - 29 * day;
-  if (Number.isFinite(period.since)) start = Math.max(start, Date.parse(dayOf(period.since)));
-  const dailyRuns = Map.groupBy(runs.filter(run => Date.parse(run.started) >= start - day), run => dayOf(run.started));
-  const dailyLandings = Map.groupBy(landings, landing => dayOf(landing.at));
-  const series = [];
-  for (let at = start; at <= end; at += day) {
-    const date = new Date(at).toISOString().slice(0, 10);
-    series.push({ date, ...periodFigures(dailyRuns.get(date) ?? [], dailyLandings.get(date) ?? [], rework) });
+export function periodFigures(history: TaskHistory[], tokens: Map<string, number>, period: Period) {
+  const current = samples(), previous = samples();
+  const bucket = (at: number) => at >= period.since && at <= period.until ? current
+    : at >= period.previousSince && at < period.since ? previous : undefined;
+  const mentions = new Map<string, number[]>();
+  for (const { task } of history) {
+    if (/^Systemic fix:/i.test(task.title)) continue;
+    const ids = (task.title + '\n' + task.request).toLowerCase().match(/(?<![a-z0-9_-])[a-z0-9]+-\d{4}(?![a-z0-9_-])/g);
+    for (const id of new Set(ids)) {
+      const key = task.project + '/' + id;
+      const times = mentions.get(key) ?? [];
+      times.push(Date.parse(task.created));
+      mentions.set(key, times);
+    }
   }
-  return series;
+
+  for (const { task, events } of history) {
+    const automatic = events.some(e => e.type === 'low-risk-landing');
+    let ready: number | undefined, accepted = false, sentBack = false;
+    for (const event of events) {
+      const { action, from, to, auto } = event.data;
+      const at = Date.parse(event.t);
+      if (to === 'ready') ready = at;
+      if (from === 'ready' && to !== 'ready') {
+        const row = bucket(at);
+        if (row && ready !== undefined && at >= ready && !auto && !(automatic && to === 'landing') &&
+            ['landing', 'queued', 'running', 'done', 'cancelled'].includes(String(to))) {
+          row.waits.push(waitingTime(ready, at));
+          row.waitingTasks.add(task.id);
+        }
+        ready = undefined;
+      }
+      if (action === 'request-changes' || action === 'follow-up' || from === 'ready' && (to === 'queued' || to === 'running')) sentBack = true;
+      if (!auto && !automatic && (action === 'accept' || action === 'accept-anyway' || from === 'ready' && to === 'landing')) accepted = true;
+      if (to !== 'done') continue;
+      const row = bucket(at);
+      const landed = action === 'landed' && !task.kind;
+      if (row && (landed && accepted || task.kind === 'research' && action === 'finish')) {
+        row.finished++;
+        if (!sentBack) row.first++;
+      }
+      if (!landed) continue;
+      if (row) {
+        row.landed++;
+        row.tokens += tokens.get(task.id) ?? 0;
+      }
+      // Date each landing by the end of its full 14 local days of follow-up.
+      const date = new Date(at);
+      const deadline = date.setDate(date.getDate() + 14);
+      const mature = bucket(deadline);
+      if (mature) {
+        mature.mature++;
+        if (mentions.get(task.project + '/' + task.id)?.some(t => t > at && t <= deadline)) mature.fixed++;
+      }
+    }
+  }
+  return { current: figures(current), previous: figures(previous) };
 }

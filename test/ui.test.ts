@@ -174,17 +174,32 @@ test('Usage formats counts, money and elapsed time with an exact hover value', (
   assert.match(figure(194000123), /title="194000123">194M</);
 });
 
+const usageGroup = {
+  foreman: false,
+  current: { accepted: { value: 0.8, tasks: 10 }, waiting: { value: 10800000, tasks: 10 },
+    fixed: { value: 0.2, tasks: 20 }, tokens_per_landed: { value: 68.7e6, tasks: 10 } },
+  previous: { accepted: { value: 0.7, tasks: 10 }, waiting: { value: 12000000, tasks: 10 },
+    fixed: { value: 0.25, tasks: 20 }, tokens_per_landed: { value: 68.7e6 / 1.25, tasks: 10 } },
+};
+
 test('Usage headlines judge directional changes and explain rework share', () => {
-  const html = usageFigures({
-    new_tokens: 1000, tokens_per_landed: 125, rework_share: 0.2,
-    median_time: { working_ms: 60000, waiting_ms: 0 },
-    previous: { new_tokens: 800, tokens_per_landed: 100, rework_share: 0.4,
-      median_time: { working_ms: 60000, waiting_ms: 0 } },
-  }, 14).replace(/<span title="[^"]*">([^<]*)<\/span>/g, '$1');
-  assert.match(html, /25% higher than the previous 14 days\. Total new tokens depend on how much work ran/);
-  assert.match(html, /Worse\. 25% higher than the previous 14 days\. More new tokens went to each completed task/);
-  assert.match(html, /Better\. 50% lower than the previous 14 days\. Less of the new tokens went to redoing work/);
-  assert.match(html, /Unchanged\. Same as the previous 14 days\. This measures active working time/);
+  const render = (group: typeof usageGroup, days = 14) => usageFigures([group], days).replace(/<[^>]+>/g, ' ');
+  const group = structuredClone(usageGroup);
+  const html = render(group);
+  assert.match(html, /Accepted first time\s+80%\s+Better.*70%\s+in the previous 14 days/s);
+  assert.match(html, /Waiting for me\s+3 h\s+Better/);
+  assert.match(html, /Fixed again\s+20%\s+About the same.*14 extra days/s);
+  assert.match(html, /New tokens per landed task\s+68\.7M\s+Worse/);
+  group.current.accepted.tasks = 9;
+  group.previous.waiting.tasks = 9;
+  group.previous.fixed.value = 0.3;
+  group.current.tokens_per_landed.value = group.previous.tokens_per_landed.value * 1.09;
+  const few = render(group);
+  assert.equal(few.match(/Too few to compare/g)?.length, 2);
+  assert.match(few, /80%\s+Too few to compare\s+\(9 tasks\)/);
+  assert.match(few, /Fixed again\s+20%\s+Better/);
+  assert.match(few, /New tokens per landed task.*About the same/s);
+  assert.equal(render(group, 0).match(/No previous period/g)?.length, 4);
 });
 
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {
@@ -210,8 +225,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
   };
   const insights = {
     headlines: {
-      new_tokens: 68.7e6, tokens_per_landed: 68.7e6, previous: { tokens_per_landed: 68.7e6 / 1.25 }, series: [{ new_tokens: 100 }], rework_share: 0.2,
-      median_time: { working_ms: 120250, waiting_ms: 10800000 },
+      groups: [usageGroup, { ...usageGroup, foreman: true }],
       stages: [
         { name: 'Plan', working_ms: 250, waiting_ms: 0 },
         { name: 'Build', working_ms: 120000, waiting_ms: 10800000 },
@@ -282,13 +296,13 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.match(rawDetails, /<summary>Run and cache readings \(median 5 runs per task\)<\/summary>/);
   assert.match(rawDetails, /<summary>Detailed totals \(2 runs\)<\/summary>/);
   assert.match(rawDetails, /<summary>Build and check times \(3 app builds\)<\/summary>/);
-  assert.match(headlines, /New tokens<\/dt><dd>68\.7M/);
-  assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
-  assert.match(headlines, /Rework share<\/dt><dd>20%/);
-  assert.match(headlines, /Working time per landed task<\/dt><dd>2 min<\/dd>[\s\S]*?Median waiting time: 3 h/);
-  assert.doesNotMatch(headlines, /\$7\.1/);
+  assert.match(headlines, /Your apps.*Accepted first time<\/dt><dd>80%.*Foreman.*Accepted first time/s);
+  assert.match(headlines, /Waiting for me<\/dt><dd>3 h/);
+  assert.match(headlines, /Fixed again<\/dt><dd>20%/);
+  assert.match(headlines, /New tokens per landed task<\/dt><dd>68\.7M/);
+  assert.doesNotMatch(headlines, /Rework share|Working time per landed task|Cached input tokens|<dt>New tokens<|\$7\.1/);
+  assert.doesNotMatch(headlines, /What these mean|popover/);
   assert.doesNotMatch(headlines, /role="img" aria-label="Daily values range from/);
-  assert.match(headlines, /What these mean[\s\S]*?popover/);
   assert.match(headlines, /<input type="range" id="usage-day-slider"[^>]*max="1"[^>]*value="1" aria-valuetext="Nov 25: 68,700,000 new tokens">/s);
   assert.match(headlines, /<li data-selected data-day-value="Nov 25: 68,700,000 new tokens"><span/);
   assert.match(headlines, /id="usage-day-value">Nov 25: 68,700,000 new tokens<\/p>/);
@@ -305,7 +319,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
   dayListeners.get('input')!();
   assert.equal(readout.textContent, bars[1].dataset.dayValue);
   assert.equal(slider.valueText, readout.textContent);
-  assert.equal((headlines.match(/<dt>/g) || []).length, 10);
+  assert.equal((headlines.match(/<dt>/g) || []).length, 8);
   assert.match(details, /id="usage-saved"><summary>Cache and notes/);
   assert.match(details, /Share of input cached<\/dt><dd>2\.86%/);
   assert.match(details, /Estimated API cache price difference<\/dt><dd>\$7\.1/);

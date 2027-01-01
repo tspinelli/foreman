@@ -1,8 +1,8 @@
-import { ForemanError, type RunReceipt, type Task, type TaskEvent, type Usage } from '../core/types.ts';
-import { cacheByModel, trendDays, periodFigures, type Landing } from './usage-trends.ts';
+import { ForemanError, type RunReceipt, type Usage } from '../core/types.ts';
+import { cacheByModel, newTokens, periodFigures, type Period, type TaskHistory } from './usage-trends.ts';
 import { completedStageTimes } from './task-stages.ts';
 
-export { newTokens } from './usage-trends.ts';
+export { newTokens };
 
 type Group = { k: string; runs: number; i: number; c: number; o: number };
 
@@ -44,44 +44,33 @@ export function summarizeUsage(usage: Usage[], timeZone: string | undefined) {
   };
 }
 
-type TaskHistory = { task: Task; events: TaskEvent[] };
-
 export async function usageHeadlines(
-  history: TaskHistory[], usage: Usage[], previous: Usage[],
-  period: { since: number; until: number; previousSince: number; tz?: string }, rework: Set<Usage>,
+  history: TaskHistory[], usage: Usage[], period: Period, projects: { id: string; foreman: boolean }[],
   readRuns: (id: string) => Promise<RunReceipt[]>,
 ) {
-  const currentLandings: Landing[] = [], previousLandings: Landing[] = [];
+  const tokens = new Map<string, number>();
+  for (const run of usage) tokens.set(run.task, (tokens.get(run.task) ?? 0) + newTokens(run));
+  const groups = [false, true].flatMap(foreman => {
+    const ids = new Set(projects.filter(p => p.foreman === foreman).map(p => p.id));
+    if (!ids.size) return [];
+    const tasks = history.filter(({ task }) => ids.has(task.project));
+    return [{ foreman, ...periodFigures(tasks, tokens, period) }];
+  });
+
+  const measured: ReturnType<typeof completedStageTimes>[] = [];
   await Promise.all(history.map(async ({ task, events }) => {
-    if (task.kind === 'research') return;
-    const landed = (event: TaskEvent) => event.data.to === 'done' && event.data.action === 'landed';
-    const current = events.findLastIndex(event => landed(event) && Date.parse(event.t) >= period.since && Date.parse(event.t) <= period.until);
-    const prior = events.findLastIndex(event => landed(event) && Date.parse(event.t) >= period.previousSince && Date.parse(event.t) < period.since);
-    if (current < 0 && prior < 0) return;
-    const runs = await readRuns(task.id);
-    function measure(index: number) {
-      const at = events[index].t;
-      const stages = completedStageTimes({ ...task, state: 'done', updated: at }, events.slice(0, index + 1),
-        runs.filter(run => Date.parse(run.started) <= Date.parse(at)));
-      return { id: task.id, at, stages };
-    }
-    if (current >= 0) currentLandings.push(measure(current));
-    if (prior >= 0) previousLandings.push(measure(prior));
+    if (task.kind) return;
+    const index = events.findLastIndex(event => event.data.to === 'done' && event.data.action === 'landed'
+      && Date.parse(event.t) >= period.since && Date.parse(event.t) <= period.until);
+    if (index < 0) return;
+    const at = events[index].t, runs = await readRuns(task.id);
+    measured.push(completedStageTimes({ ...task, state: 'done', updated: at }, events.slice(0, index + 1),
+      runs.filter(run => Date.parse(run.started) <= Date.parse(at))));
   }));
-  const measured = currentLandings.map(landing => landing.stages);
   const stages = measured[0]?.map(({ name }, index) => measured.reduce((sum, row) => ({
     name, working_ms: sum.working_ms + row[index].working_ms, waiting_ms: sum.waiting_ms + row[index].waiting_ms,
   }), { name, working_ms: 0, waiting_ms: 0 })) ?? [];
-  const current = periodFigures(usage, currentLandings, rework);
-  const prior = periodFigures(previous, previousLandings, rework);
-  const perTask = current.tokens_per_landed, before = prior.tokens_per_landed;
-  return {
-    ...current, previous: prior,
-    series: trendDays(usage, currentLandings, rework, period),
-    previous_tokens_per_landed: before,
-    change: perTask !== null && before !== null && before > 0 ? (perTask - before) / before : null,
-    landed: currentLandings.length, stages,
-  };
+  return { groups, stages };
 }
 
 export function usageReadings(current: Usage[], history: Usage[], from: number, taskIds: Set<string>) {

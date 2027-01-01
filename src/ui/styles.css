@@ -1168,7 +1168,8 @@ a.board-row > strong { color: var(--accent); }
 .stage-button[data-stage-stop] .stage-label, .stage-stop-detail, .stage-detail section > p { overflow-wrap: anywhere; }
 
 .usage-figures, .machine-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
-#usage-saved .hint { max-width: var(--prose); }
+#usage-headlines .usage-figures { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+#usage-period-label, #usage-saved .hint { max-width: var(--prose); }
 #usage-saved summary { overflow-wrap: anywhere; }
 .usage-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s1); }
 .usage-axis { display: flex; flex-direction: column; justify-content: space-between; }
@@ -1187,7 +1188,6 @@ a.board-row > strong { color: var(--accent); }
 .usage-day-bars button:is(:hover, :focus)::after { content: attr(aria-label); position: absolute; inset: 0 auto auto 0; background: var(--sheet); padding: var(--s1); }
 .release-steps { padding: 0; list-style: none; gap: 0; }
 .release-steps li { border-top: 2px solid var(--line); padding: var(--s2); }
-#usage-definitions { max-width: min(90vw, var(--prose)); margin: auto; color: var(--ink); }
 .stage-time-track { display: flex; }
 .stage-time-track > span { border-radius: 0; }
 .stage-time-track > [data-stage-state="wait"] { background: var(--chart-4); }

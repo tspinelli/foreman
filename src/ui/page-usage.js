@@ -166,7 +166,7 @@ function reviewsHtml(report) {
 export const usage = {
     async load() {
       this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.breakdown = "step";
-      view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">See how many new tokens Foreman used and where tasks spent their time.</p></div>
+      view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Choose a project and period to see how Foreman’s results compare.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
         <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-results" class="stack"><p id="usage-period-label" class="hint"></p><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
@@ -236,10 +236,12 @@ export const usage = {
         return update(body, `<p class="inline-error" role="alert">${esc(this.error)} Choose another filter or reload Usage to try again.</p>`);
       }
       const periodLabel = document.getElementById("usage-period-label");
-      if (periodLabel) periodLabel.textContent = this.days ? `Figures cover the last ${this.days} calendar days, including today, unless stated otherwise.` : "Figures cover all recorded usage unless stated otherwise.";
+      if (periodLabel) periodLabel.textContent = this.days
+        ? `Last ${this.days} days including today. Comparisons need 10 tasks in each period. Changes under 10 percentage points for shares or 10% for time and tokens count as About the same.`
+        : "Figures cover all recorded usage unless stated otherwise.";
       const { headlines } = this.insights;
       const cache = cacheUsage(this.data.cache ?? []);
-      update(document.getElementById("usage-headlines"), usageFigures({ ...headlines, cache: this.data.cache }, this.days) + dayChart(this.data.days));
+      update(document.getElementById("usage-headlines"), usageFigures(headlines.groups, this.days) + dayChart(this.data.days));
       usage.paintBreakdown.call(this, immediate);
       update(document.getElementById("usage-time"), timeChart(headlines.stages));
       update(document.getElementById("insights-body"), insightsHtml(this.insights));

@@ -1,4 +1,6 @@
 import { findingOutcomes, reviewReport, reviewSamples } from './reviews.ts';
+import { isSelfRepo } from '../core/task-notices.ts';
+import { median } from './usage-trends.ts';
 import { reworkReport } from './rework.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 import type { Category } from '../core/task-kinds.ts';
@@ -7,12 +9,8 @@ import { newTokens as tokens, usageHeadlines } from './usage-summary.ts';
 import type { ModelRule, RunReceipt, Task, TaskEvent, ReviewRecord, Usage } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
 
+export { median };
 export type TuningChange = { category?: Category; scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
-export const median = (values: number[]) => {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-};
 export function projectTestMinutes(history: { task: Pick<Task, 'project'>; events: TaskEvent[] }[], since: number, until: number) {
   type Sample = { running: number; waiting: number; runs: number; timed: number };
   const sample = (): Sample => ({ running: 0, waiting: 0, runs: 0, timed: 0 });
@@ -168,12 +166,11 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   const until = window?.to === undefined || window.to === Infinity ? Date.now() : window.to, localStart = new Date(until);
   localStart.setHours(0, 0, 0, 0); localStart.setDate(localStart.getDate() - days + 1);
   const since = window?.from ?? (days ? +localStart : -Infinity);
-  const usage = await store.readUsage({ project: filters.project, ...(Number.isFinite(since) ? { from: new Date(since).toISOString() } : {}), to: new Date(until).toISOString() });
+  const allUsage = await store.readUsage({ project: filters.project, to: new Date(until).toISOString() });
+  const usage = allUsage.filter(run => Date.parse(run.started) >= since);
   const previousFrom = filters.dashboard?.previousFrom
     ? usagePeriod({ from: filters.dashboard.previousFrom }).from : since;
   const previousSince = Number.isFinite(since) && previousFrom < since ? previousFrom : since;
-  const previous = Number.isFinite(previousSince) && previousSince < since
-    ? await store.readUsage({ project: filters.project, from: new Date(previousSince).toISOString(), to: new Date(since - 1).toISOString() }) : [];
   const tasks = await store.listTasks(filters.project), projects = await store.listProjects();
   const byTask = new Map(tasks.map(t => [t.id, t])), names = new Map(projects.map(p => [p.id, p.name]));
   const total = usage.reduce((n, u) => n + tokens(u), 0), input = usage.reduce((n, u) => n + u.tokens.input, 0), cached = usage.reduce((n, u) => n + u.tokens.cached, 0);
@@ -189,27 +186,22 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     own.push(u); usageByTask.set(u.task, own);
   }
   const ids = [...usageByTask.keys()].filter(id => byTask.has(id));
-  const previousByTask = Map.groupBy(previous, run => run.task);
-  const rework = new Set<Usage>();
-  const allIds = [...new Set([...ids, ...previousByTask.keys()])].filter(id => byTask.has(id));
-  const history = new Map(await Promise.all(allIds.map(async id => [id, { events: await store.readEvents(id), runs: await store.readRuns(id) }] as const)));
+  const history = new Map(await Promise.all(ids.map(async id => [id, { events: await store.readEvents(id), runs: await store.readRuns(id) }] as const)));
   const taskHistory = await Promise.all(tasks.map(async task => {
     const events = history.get(task.id)?.events ?? await store.readEvents(task.id);
     const records = await store.readReviews(task.id);
     const runs = records.length ? history.get(task.id)?.runs ?? await store.readRuns(task.id) : [];
     return { task, events, runs: usageByTask.get(task.id), reviews: reviewSamples(task, records, events, runs, since, until) };
   }));
-  for (const id of allIds) {
+  for (const id of ids) {
     const own = usageByTask.get(id) ?? [];
     const { events, runs } = history.get(id)!;
 
     // Include earlier runs so a failure consumed before the date window is not attributed twice.
     const starts = new Map(runs.map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
-    for (const u of [...previousByTask.get(id) ?? [], ...own]) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
+    for (const u of own) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
     for (const { run, fix, owner, retry, gate } of flaggedRuns([...starts.values()], events)) {
       if (!run.selected) continue;
-      if (fix || owner) rework.add(run.selected);
-      if (Date.parse(run.selected.started) < since) continue;
       flags.set(run.selected, { fix, owner, retry });
       if (!fix) continue;
       gates.set(gate!, (gates.get(gate!) ?? 0) + 1);
@@ -248,8 +240,10 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     const { size, step, agent, model, effort } = group[0];
     return { size, step, agent, model, effort, ...metrics(group) };
   });
-  const headlines = filters.dashboard ? await usageHeadlines(taskHistory, usage, previous,
-    { since, until, previousSince, tz: filters.dashboard.tz }, rework, async id => history.get(id)?.runs ?? store.readRuns(id)) : undefined;
+  const headlines = filters.dashboard ? await usageHeadlines(taskHistory, allUsage, { since, until, previousSince },
+    await Promise.all(projects.filter(p => !filters.project || p.id === filters.project)
+      .map(async p => ({ id: p.id, foreman: await isSelfRepo(p.repo) }))),
+    async id => history.get(id)?.runs ?? store.readRuns(id)) : undefined;
   return { headlines, project_test_minutes: projectTestMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, effort_outcomes,
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id, Boolean(filters.dashboard)),

@@ -4,7 +4,7 @@ import type { ForemanStore } from '../src/core/store.ts';
 import type { Project, RunReceipt, Task, TaskEvent, Usage } from '../src/core/types.ts';
 import { completedStageTimes, estimates, stageHistory, stageSummary, taskStages, TaskStages } from '../src/server/task-stages.ts';
 import { periodFigures } from '../src/server/usage-trends.ts';
-import { usageHeadlines } from '../src/server/usage-summary.ts';
+import { summarizeUsage, usageHeadlines } from '../src/server/usage-summary.ts';
 import { taskWaiting } from '../src/ui/page-task-waiting.js';
 import { boardWaiting, boardRow } from '../src/ui/needs-row.js';
 import { watchAdmission } from '../src/worker/machine-jobs.ts';
@@ -304,20 +304,30 @@ test('usage figures share the token basis and aggregate stage working and waitin
   });
   const currentRun = run(current.task.id, 10, 210);
   const prior = run(previous.task.id, 0, 110), chat = run('chat:trial', 10, 60);
-  const summary = await usageHeadlines([current, previous], [currentRun, chat],
-    [prior], { since: 11 * minute, until: 25 * minute, previousSince: 0, tz: 'UTC' }, new Set([chat, prior]),
-    async id => [id === current.task.id ? currentRun : prior]);
-  assert.equal(summary.previous.new_tokens, 100);
-  assert.equal(summary.previous.rework_share, 1);
-  assert.deepEqual(summary.previous.median_time, summary.median_time);
-  assert.deepEqual(summary.series.map(day => [day.date, day.new_tokens, day.tokens_per_landed, day.rework_share]), [['1970-01-01', 250, 200, 0.2]]);
-  assert.equal(summary.series[0].cache[0].tokens.cached, 40);
-  assert.equal(summary.new_tokens, 250);
-  assert.equal(summary.tokens_per_landed, 200);
-  assert.equal(summary.previous_tokens_per_landed, 100);
-  assert.equal(summary.change, 1);
-  assert.equal(summary.rework_share, 0.2);
-  assert.deepEqual(summary.median_time, { working_ms: 3 * minute, waiting_ms: 7 * minute });
+  const early = { ...run(current.task.id, 8, 90), run: 2 };
+  const daily = summarizeUsage([currentRun, chat], 'UTC');
+  assert.deepEqual(daily.days.map(day => [day.k, day.i - day.c + day.o]), [['1970-01-01', 250]]);
+  assert.equal(daily.cache[0].tokens.cached, 40);
+  const internal = landed('self-0001', 0);
+  internal.task.project = 'self';
+  internal.events.unshift(move(0, 'ready', 'queued'));
+  const selfRun = { ...run(internal.task.id, 0, 510), project: 'self' };
+  const period = { since: 11 * minute, until: 25 * minute, previousSince: 0 };
+  const foreman = { id: 'self', foreman: true };
+  const summary = await usageHeadlines([current, previous, internal], [currentRun, chat, early, prior, selfRun],
+    period, [foreman, { id: task.project, foreman: false }],
+    async id => id === current.task.id ? [currentRun] : [prior]);
+  assert.deepEqual(summary.groups.map(group => group.foreman), [false, true]);
+  const [apps, self] = summary.groups;
+  assert.deepEqual(apps.current.tokens_per_landed, { value: 280, tasks: 1 });
+  assert.deepEqual(apps.previous.tokens_per_landed, { value: 100, tasks: 1 });
+  assert.deepEqual(self.current.tokens_per_landed, { value: null, tasks: 0 });
+  assert.deepEqual(self.previous.tokens_per_landed, { value: 500, tasks: 1 });
+  assert.deepEqual(apps.current.accepted, { value: 1, tasks: 1 });
+  assert.deepEqual(apps.previous.accepted, { value: 1, tasks: 1 });
+  assert.deepEqual(self.previous.accepted, { value: 0, tasks: 1 });
+  const filtered = await usageHeadlines([internal], [selfRun], period, [foreman], async () => [selfRun]);
+  assert.deepEqual(filtered.groups, [self]);
   assert.deepEqual(summary.stages.map(stage => [stage.name, stage.working_ms / minute, stage.waiting_ms / minute]),
     [['Waiting to start', 0, 1], ['Plan', 0, 0], ['Build', 3, 1], ['Verify', 0, 0], ['You', 0, 4], ['Ship', 0, 1]]);
 });
@@ -345,9 +355,46 @@ test('usage excludes parked time, separates the queue and uses medians across la
   const ship = view.stages.find(stage => stage.name === 'Ship');
   assert.equal(ship?.landing_attempts, 2);
   assert.equal(ship?.landed_at, at(110));
-  const landings = [1, 2, 100].map(n => ({ id: String(n), at: at(110),
-    stages: [{ name: 'Build', working_ms: n * minute, waiting_ms: n * 2 * minute }] }));
-  assert.deepEqual(periodFigures([], landings, new Set()).median_time, { working_ms: 2 * minute, waiting_ms: 4 * minute });
+  const night = +new Date(2026, 11, 24, 23, 30) / minute;
+  const answer = night + 9 * 60;
+  const history = [
+    { task: row, events: [move(night, 'checking', 'ready'), move(answer, 'ready', 'queued'),
+      move(answer + 1, 'checking', 'ready'), move(answer + 6, 'ready', 'landing'),
+      event(answer + 7, 'done', { action: 'landed', to: 'done' })] },
+    { task: { ...row, id: 'trial-0002', kind: 'research' as const }, events: [
+      move(answer, 'running', 'ready'), event(answer + 30, 'research-started', { from: 'ready', to: 'running', action: 'follow-up' }),
+      move(answer + 31, 'running', 'ready'), event(answer + 36, 'done', { from: 'ready', to: 'done', action: 'finish' })] },
+    { task: { ...row, id: 'trial-0003', kind: 'research' as const },
+      events: [move(answer, 'running', 'ready'), event(answer + 180, 'done', { from: 'ready', to: 'done', action: 'finish' })] },
+    { task: { ...row, id: 'trial-0004', kind: 'batch' as const }, events: [move(answer, 'running', 'ready'), move(answer + 240, 'ready', 'done')] },
+    { task: { ...row, id: 'trial-0005' }, events: [move(answer, 'checking', 'ready'), event(answer, 'low-risk-landing'),
+      move(answer, 'ready', 'landing'), event(answer + 1, 'done', { action: 'landed', to: 'done' })] },
+  ];
+  const { current } = periodFigures(history, new Map(), { since: answer * minute, until: (answer + 240) * minute, previousSince: 0 });
+  assert.deepEqual(current.accepted, { value: 1 / 3, tasks: 3 });
+  // The overnight decision contributes 120 minutes. Sorted waits are 5, 5, 30, 120, 180 and 240.
+  assert.deepEqual(current.waiting, { value: 75 * minute, tasks: 4 });
+});
+
+test('Fixed again counts each named landing once after its full 14 days', () => {
+  const day = 24 * 60;
+  let next = 1000;
+  const landing = (id: string, when: number) => ({ task: { ...task, id },
+    events: [event(when, 'done', { action: 'landed', to: 'done' })] });
+  const mention = (title: string, when: number, request = '', project = task.project) => ({
+    task: { ...task, id: 'trial-' + next++, project, title, request, created: at(when) }, events: [],
+  });
+  const history = [
+    landing('trial-0001', day), landing('trial-0002', day), landing('trial-0003', day),
+    landing('trial-0004', 0), landing('trial-0005', 3 * day),
+    mention('Fix again: Stage example', 2 * day, 'Still broken.\n\nThis came back after trial-0001 ("Stage example") was done.'),
+    mention('Also see trial-0002', 15 * day), mention('Duplicate trial-0002', 15 * day),
+    mention('Systemic fix: trial-0003', 2 * day), mention('trial-0003', day - 1),
+    mention('trial-0003', 15 * day + 1), mention('trial-0003', 2 * day, '', 'other'),
+  ];
+  const { current, previous } = periodFigures(history, new Map(), { previousSince: 13 * day * minute, since: 15 * day * minute, until: 16 * day * minute });
+  assert.deepEqual(current.fixed, { value: 2 / 3, tasks: 3 });
+  assert.deepEqual(previous.fixed, { value: 0, tasks: 1 });
 });
 
 test('Ship counts batch attempts that fall back to individual landing', () => {
