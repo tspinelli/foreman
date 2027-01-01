@@ -8,8 +8,9 @@ export const projectNew = {
       view.innerHTML = `<div class="page-head">${trail()}<h1>Add a project</h1>
         <p class="lede">Choose a folder on this Mac or paste an HTTPS or SSH git link. Foreman works in its own copies and leaves your checkout alone.</p></div>
         <form class="form project-form" id="pf" autocomplete="off">
-          <div class="card form"><div><label for="pf-path">Folder or git link</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app or https://github.com/you/my-app.git" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" class="primary" id="pf-check">Continue</button></div>
-            <div id="pf-destination" class="prose" hidden><label for="pf-to">Save it in</label><div class="field-row"><input class="path" id="pf-to" type="text" disabled required></div></div>
+          <div class="card form"><div><label for="pf-path">Folder or git link</label><div class="field-row"><input class="path" spellcheck="false" id="pf-path" type="text" placeholder="~/Development/my-app or https://github.com/you/my-app.git" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" class="primary" id="pf-check">Continue</button></div>
+            <div id="pf-destination" class="prose" hidden><label for="pf-to">Save it in</label><div class="field-row"><input class="path" spellcheck="false" id="pf-to" type="text" disabled required aria-describedby="pf-to-hint"><button type="button" id="pf-to-pick" aria-label="Choose a folder to hold the download">Choose a folder…</button></div>
+              <p class="hint" id="pf-to-hint"></p></div>
             <div class="prose"><p class="hint" id="pf-check-msg" role="status">Paste or drop a git link to download a project, or choose or drop a folder already on this Mac.</p>
             <button type="button" id="pf-stop" hidden>Stop</button></div><div id="pf-init"></div></div></div>
           <div id="pf-rest"></div>
@@ -17,7 +18,14 @@ export const projectNew = {
       const input = document.getElementById("pf-path"), target = document.getElementById("pf-to"), destination = document.getElementById("pf-destination");
       const msg = document.getElementById("pf-check-msg"), btn = document.getElementById("pf-check"), picker = document.getElementById("pf-pick"), stop = document.getElementById("pf-stop");
       const folderHint = msg.textContent;
-      let suggested = "", revision = 0, job = null, timer;
+      const choose = document.getElementById("pf-to-pick"), hint = document.getElementById("pf-to-hint");
+      let custom = false, repoName = "", choosing = false;
+      const showTarget = () => {
+        const name = target.value.trim().split("/").filter(Boolean).pop();
+        hint.textContent = name ? "Foreman creates " + name + " inside the folder you choose." : "Enter a new folder path for the download.";
+      };
+      target.addEventListener("input", () => { custom = !!target.value; showTarget(); });
+      let revision = 0, job = null, timer;
       const isLink = () => /^(?:-|[a-z][\w+.-]*:|git@)/i.test(input.value.trim());
       const checkLabel = () => isLink() ? "Download and check" : input.value.trim() ? "Check folder" : "Continue";
       const update = () => {
@@ -32,9 +40,10 @@ export const projectNew = {
           const parts = path.split("/").filter(Boolean);
           const last = parts.pop() || "";
           const name = /^\.git$/i.test(last) ? parts.pop() : last.replace(/\.git$/i, "");
-          const next = name && name !== "." && name !== ".." ? "~/Development/" + name : "";
-          if (!target.value || target.value === suggested) target.value = next;
-          suggested = next;
+          repoName = name && name !== "." && name !== ".." ? name : "";
+          choose.disabled = choosing || !repoName;
+          if (!custom) target.value = repoName ? "~/Development/" + repoName : "";
+          showTarget();
         }
         const row = (link ? target : input).parentElement;
         if (btn.parentElement !== row) row.append(btn);
@@ -75,6 +84,7 @@ export const projectNew = {
       };
       const busy = running => {
         input.disabled = picker.disabled = btn.disabled = running;
+        choose.disabled = running || choosing || !repoName;
         target.disabled = running || destination.hidden;
         stop.hidden = !running;
         btn.textContent = running ? "Downloading…" : checkLabel();
@@ -95,7 +105,7 @@ export const projectNew = {
           if (!job) return;
           if (job.state === "done") { input.value = job.path; return check(); }
           msg.className = job.state === "failed" ? "inline-error" : "hint";
-          msg.textContent = job.message + (job.state === "running" ? " Stop removes the partial download." : !input.value ? " Paste the link again to retry." : "");
+          msg.textContent = job.message.replace(/%$/, "%.") + (job.state === "running" ? " Stop removes the partial download." : !input.value ? " Paste the link again to retry." : "");
         } catch (error) {
           if (!input.isConnected || request !== revision) return;
           busy(job?.state === "running");
@@ -125,11 +135,23 @@ export const projectNew = {
           init.querySelectorAll("[data-folder-choice]").forEach((b) => b.addEventListener("click", () => { input.value = b.dataset.folderChoice; run(); }));
         } else { msg.className = "inline-error"; msg.textContent = `Foreman couldn't find a folder called ${dropped.name} under your home folder. Use Choose a folder, or type its path.`; }
       } else download();
-      picker.addEventListener("click", async (e) => {
+      for (const control of [picker, choose]) control.addEventListener("click", async (e) => {
         const b = e.target, msg = document.getElementById("pf-check-msg"); b.disabled = true; b.textContent = "Waiting for you to choose…";
-        try { const r = await api("/api/pick-folder", { method: "POST", action: { control: b, managed: true } }); if (r.path && input.isConnected && !input.disabled) { input.value = r.path; check(); } }
+        if (b === choose) choosing = true;
+        try {
+          const r = await api("/api/pick-folder", { method: "POST", action: { control: b, managed: true } });
+          if (r.path && input.isConnected && !input.disabled) {
+            if (b === picker) { input.value = r.path; check(); }
+            else if (isLink() && repoName) {
+              target.value = (r.displayPath || r.path).replace(/\/$/, "") + "/" + repoName;
+              custom = true;
+              showTarget();
+            }
+          }
+        }
         catch (ex) { msg.className = "inline-error"; msg.textContent = ex.message; }
-        b.disabled = false; b.textContent = "Choose a folder…";
+        if (b === choose) choosing = false;
+        b.disabled = input.disabled || (b === choose && !repoName); b.textContent = "Choose a folder…";
       });
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); if (!this.check) return run();

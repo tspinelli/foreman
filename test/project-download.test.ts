@@ -61,6 +61,33 @@ test('Add a project suggests the repository name, resumes without another start 
   assert.deepEqual(calls, ['GET /api/project-download', 'POST /api/project-download', 'GET /api/project-download', 'GET /api/project-download', 'POST /api/repo-check']);
 });
 
+test('Save it in appends the repository name and preserves picked and typed paths', async () => {
+  let cancel = false;
+  const form = await projectForm((url, options) => {
+    if (url === '/api/pick-folder') return cancel ? { cancelled: true } : { path: '/Users/me/Development', displayPath: '~/Development' };
+    if (options) return { state: 'running', message: 'Downloading… Resolving deltas 100%' };
+    return null;
+  });
+  const input = form['pf-path'], target = form['pf-to'], picker = form['pf-to-pick'];
+  input.value = link; input.input();
+  target.value = '~/custom'; target.input();
+  const picking = picker.click({ target: picker });
+  assert.equal(picker.disabled, true);
+  await picking;
+  assert.equal(picker.disabled, false);
+  input.value = 'git@code.example:team/app.git'; input.input();
+  assert.equal(target.value, '~/Development/blob');
+  assert.match(form['pf-to-hint'].textContent, /creates blob /);
+  target.value = '~/Development/app'; target.input();
+  input.value = link; input.input();
+  cancel = true;
+  await picker.click({ target: picker });
+  assert.equal(target.value, '~/Development/app');
+  await form['pf-check'].click();
+  assert.equal(picker.disabled, true);
+  assert.equal(form['pf-check-msg'].textContent, 'Downloading… Resolving deltas 100%. Stop removes the partial download.');
+});
+
 test('dropping a git link on the board or form fills the form without downloading, even with Files', async () => {
   const calls: string[] = [];
   const form = await projectForm((url, options) => { calls.push((options?.method || 'GET') + ' ' + url); });

@@ -64,11 +64,12 @@ export async function findFolder(input: any): Promise<{ matches: string[] }> {
   return { matches: (clear ? [best] : scored).slice(0, 6).map(item => item.path) };
 }
 /** The Mac's own folder chooser (it has a New Folder button). Shown on this Mac's screen; resolves when the owner picks or cancels. */
-export async function pickFolder(): Promise<{ path?: string; cancelled?: boolean }> {
+export async function pickFolder(): Promise<{ path?: string; displayPath?: string; cancelled?: boolean }> {
   if (process.platform !== 'darwin') throw new ForemanError('Choosing a folder this way works only on a Mac. Type the path instead.', 501);
   try {
     const { stdout } = await run('/usr/bin/osascript', ['-e', 'tell me to activate', '-e', 'POSIX path of (choose folder with prompt "Choose the project folder for Foreman. Use New Folder to create one.")'], { timeout: 10 * 60 * 1000 });
-    return { path: stdout.trim().replace(/\/$/, '') };
+    const path = stdout.trim().replace(/\/$/, '') || '/', home = homedir();
+    return { path, displayPath: path === home || path.startsWith(home + '/') ? '~' + path.slice(home.length) : path };
   } catch (error: any) {
     if (/-128|User canceled/i.test(String(error?.stderr ?? error?.message))) return { cancelled: true };
     throw new ForemanError('The folder chooser could not be opened on this Mac. Type the path instead.', 500);
