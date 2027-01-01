@@ -97,11 +97,6 @@ export function statusTaskItem(task: Task, url: string, project: string | undefi
   return taskItem(task, url, context + state + ', ' + age);
 }
 
-export function lowRiskTaskItem(item: Pick<Task, 'title'> & { change: string; why: string; undone?: string }, url: string) {
-  const action = item.undone ? 'Undone by ' + item.undone + '.' : 'Undo on the task page.';
-  return taskItem(item, url, [telegramLine(redactAgentText(item.change), 100), telegramLine(redactAgentText(item.why), 240), action].join(' '));
-}
-
 export function workingTaskItem(task: Pick<Task, 'title'>, url: string, waitingReason: string | undefined, remainingMs: number) {
   const estimate = waitingReason ? telegramLine(agesInText(redactAgentText(waitingReason)), 80)
     : remainingMs > 0 ? `about ${telegramAge(Math.max(60000, remainingMs))} left` : 'No time estimate yet';

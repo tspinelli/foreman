@@ -74,14 +74,7 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
   assert.ok((await store.transition(stuck.id, 'stuck', 'Checks failed.')).ok);
   await store.appendEvent(stuck.id, { t: at(10), type: 'stuck', text: 'Checks failed.', data: { from: 'checking', to: 'stuck' } });
   const task = await store.createTask('ibird-react', { title: 'Accepted change', request: '' });
-  const change = 'Updated the photo viewer '.repeat(8).trim() + '.';
-  const why = 'Only a small checked file change.';
-  const undoTask = 'ibird-0088';
-  await store.updateTask(task.id, record => ({ ...record, state: 'done', landed_commit: 'abcdef1',
-    low_risk: { at: at(60), files: 1, lines: 1, fixed: false, why },
-    undone: { by: undoTask, commit: 'a'.repeat(40) },
-    change_report: { plain_words: change, file_reasons: [], tests_added: 0, outside_request: '' },
-  }));
+  await store.updateTask(task.id, record => ({ ...record, state: 'done', landed_commit: 'abcdef1' }));
   await store.appendEvent(task.id, { t: at(60), type: 'done', text: 'Landed.', data: { from: 'landing', to: 'done', action: 'landed' } });
   const report = await store.createTask('ibird-react', { title: 'Finished report', request: '', kind: 'research' });
   await store.updateTask(report.id, task => ({ ...task, state: 'done' }));
@@ -143,7 +136,6 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
     ['<b>In motion (2)</b>', row(active, 'No time estimate yet'), row(estimating, 'about 12 min left')].join('\n'),
     '<b>Landed yesterday (1)</b>\n' + row(task),
     '<b>Builds that went out (2)</b>\nâ€¢ Build 239 is out\nâ€¢ Build 240 is out',
-    '<b>Landed without waiting for you (1)</b>\n' + row(task, `Updated the photo viewer Updated the photo viewer Updated the photo viewer Updated the photo viewerâ€¦ ${why} Undone by ${undoTask}.`),
     'Yesterday: 1 task, 500 tokens, 7 min of work',
   ].join('\n\n'));
   await t.test('the morning digest shows about 12 min left beside a linked working task', () => {

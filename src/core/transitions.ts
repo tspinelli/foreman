@@ -234,16 +234,14 @@ export function transition(task: Task, action: Action, note?: string, input: { w
       },
     } : {}),
     ...(action === 'ready' ? { carry_acceptance: undefined } : {}),
-    ...(task.low_risk && action === 'landed' ? { low_risk: { ...task.low_risk, at: now } } : {}),
-    ...(task.low_risk && action === 'ready' && !carried ? { low_risk: undefined, accepted_change: undefined } : {}),
-    ...(action === 'accept' ? { accepted_change: task.reviewed_change, since_accepted: undefined, low_risk: undefined } : {}),
+    ...(action === 'accept' ? { accepted_change: task.reviewed_change, since_accepted: undefined } : {}),
     ...(changedAfterReview && task.feature_work ? {
       landing: { checks_pending: true },
       feature_work: { ...task.feature_work, reviewed_base: undefined, reviewed_tree: undefined, checks: undefined, checked_at: undefined },
     } : {}),
     ...(closeReport || changedAfterReview || retryPackagePlan || (secretsStopped && action === 'retry') ||
       ['request-changes', 'replan', 'package-replan', 'plan-wrong', 'accept-anyway', 'stop-here', 'finish-unlanded', 'land'].includes(action) ? {
-      reviewed_change: undefined, accepted_change: undefined, carry_acceptance: undefined, since_accepted: undefined, low_risk: undefined,
+      reviewed_change: undefined, accepted_change: undefined, carry_acceptance: undefined, since_accepted: undefined,
     } : {}),
     ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
@@ -275,8 +273,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const accepted = action === 'accept-anyway' && !secretsStopped
     ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.`
     : copy['accept-anyway'];
-  if (carried) return { ok: true, task: updated, event: { t: now, type: task.low_risk ? 'low-risk-landing' : 'acceptance-kept',
-    text: task.low_risk ? 'Landing without waiting for you: low risk.' : acceptanceKept, data: { action, from: task.state, to: state, carried: true } } };
+  if (carried) return { ok: true, task: updated, event: { t: now, type: 'acceptance-kept',
+    text: acceptanceKept, data: { action, from: task.state, to: state, carried: true } } };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const queuedPlan = action === 'plan-ready' && state === 'queued' && task.plan_auto_approved
     ? 'Plan approved automatically: ' + (input.planEstimate ?? task.plan_risk) + ' risk'

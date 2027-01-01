@@ -722,7 +722,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             if (feature || !resolved.length) return;
             const docs = task.landing?.docs_resolved ?? [];
             const prior = task.landing?.resolved_files ?? [];
-            const docs_resolved = !continuing && !task.low_risk && task.accepted_change &&
+            const docs_resolved = !continuing && task.accepted_change &&
               files.every(file => landingDoc(project, file)) && prior.every(file => docs.includes(file))
               ? [...new Set([...docs, ...files])] : undefined;
             const docs_resolution_tree = docs_resolved ? await run(['write-tree']) : undefined;

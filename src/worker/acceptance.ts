@@ -5,14 +5,13 @@ import { atomicWrite, missing, safePath } from '../core/files.ts';
 import { acceptanceKept, canCarryAcceptance } from '../core/transitions.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { git, streamGit } from './git.ts';
-import { lowRiskCheck, readSwitch } from './low-risk.ts';
 import type { Context } from './index.ts';
 
 type Hunk = { key: string; lines: string[] };
 type FileChange = { file: string; oldPath?: string; status: string; oldMode: string; newMode: string; binary?: string; hunks: Hunk[] };
 type Snapshot = NonNullable<Task['reviewed_change']> & { files: FileChange[] };
 type Host = {
-  store: Pick<ForemanStore, 'taskFile' | 'path' | 'getProject' | 'readEvents'>;
+  store: Pick<ForemanStore, 'taskFile' | 'readEvents'>;
   task(ctx: Context): Promise<Task>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready', note?: string): Promise<Task>;
@@ -160,7 +159,7 @@ async function reviewChange(host: Host, ctx: Context, base?: string, docs?: stri
   signal.throwIfAborted();
   if (snapshot && canCarryAcceptance(task)) {
     if (!docs?.length && task.accepted_change?.id === snapshot.id) return { kept: true, snapshot };
-    if (docs?.length && !task.low_risk && task.worktree && task.accepted_change) try {
+    if (docs?.length && task.worktree && task.accepted_change) try {
       const { worktree, accepted_change } = task;
       const path = await safePath(dirname(await host.store.taskFile(ctx.id)), 'reviewed-change.json');
       const before = await acceptedSnapshot(path, accepted_change.id);
@@ -192,20 +191,8 @@ async function reviewChange(host: Host, ctx: Context, base?: string, docs?: stri
 export async function carry(host: Host, ctx: Context, stop?: string) {
   if (stop) { await host.move(ctx, 'stuck', stop); return; }
   const { kept, snapshot } = await reviewChange(host, ctx);
-  const task = await host.task(ctx);
-  if (kept && snapshot && !task.low_risk) await host.save(ctx, task => ({ ...task,
+  if (kept && snapshot) await host.save(ctx, task => ({ ...task,
     reviewed_change: { id: snapshot.id, head: snapshot.head }, carry_acceptance: true }));
-  else {
-    const settings = await readSwitch(host.store, task.project).catch(() => undefined);
-    const result = !settings ? { stop: 'Foreman could not read the low-risk settings.' } : settings.on
-      ? await lowRiskCheck(await host.store.getProject(task.project), task, settings, snapshot, ctx.controller.signal) : undefined;
-    if (result && 'stop' in result) await host.event(ctx.id, 'low-risk-stopped', 'Waiting for you: ' + result.stop);
-    else if (result && snapshot) {
-      const accepted_change = { id: snapshot.id, head: snapshot.head };
-      await host.save(ctx, task => ({ ...task, low_risk: result, accepted_change, reviewed_change: accepted_change, carry_acceptance: true }));
-    }
-    if (task.low_risk && (!result || 'stop' in result)) await host.save(ctx, task => ({ ...task, carry_acceptance: undefined }));
-  }
   await host.move(ctx, 'ready');
 }
 

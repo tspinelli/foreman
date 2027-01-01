@@ -176,8 +176,6 @@ function serverRoutes(source: string, handlers: Record<string, string>) {
   for (const [, dispatch, name] of source.matchAll(/^    if \((path\.endsWith\('[^']+'\)) && await (\w+Routes)\(store, req, res, path, url\.searchParams\)\) return;/gm)) {
     const handler = handlers[name];
     if (!handler) continue;
-    for (const [, path, denied] of handler.matchAll(/if \((path === '[^']+')\) \{\s*if \(req\.(method !== '[A-Z]+')\) throw /g))
-      add(`${dispatch} && ${path}`, `!(${denied})`);
     const projectRoute = /const match = (\/[^\n]+\/)\.exec\(path\);/.exec(handler);
     if (!projectRoute) continue;
     for (const [, guard] of handler.slice(projectRoute.index).matchAll(/\bif \(req\.(method === '[A-Z]+')\)/g))
@@ -202,9 +200,9 @@ function serverRoutes(source: string, handlers: Record<string, string>) {
 }
 
 test('every UI api call matches a server route and HTTP method', async () => {
-  const [app, waiting, decisions, lowRisk] = await Promise.all(['app.ts', 'waiting.ts', 'decisions.ts', 'low-risk.ts'].map(file =>
+  const [app, waiting, decisions] = await Promise.all(['app.ts', 'waiting.ts', 'decisions.ts'].map(file =>
     readFile(new URL('../src/server/' + file, import.meta.url), 'utf8')));
-  const matches = serverRoutes(app, { decisionRoutes: decisions, lowRiskRoutes: lowRisk });
+  const matches = serverRoutes(app, { decisionRoutes: decisions });
   const missing = new Set<string>();
   for (const file of (await readdir(ui)).filter(file => file.endsWith('.js'))) {
     for (const { method, path } of uiRoutes(file, await readFile(new URL(file, ui), 'utf8'), waiting)) {

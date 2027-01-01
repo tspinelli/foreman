@@ -27,9 +27,6 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | model-recommendation.js | Not now | Snooze recommendation | Working… | Updated cards |
 | model-recommendation.js | Dismiss | Remove recommendation | Working… | Updated cards |
 | upgrade-notice.js | Test again | Test subscription | Checking subscription access… | Notice removed or result |
-| low-risk.js | Undo | Preview and confirm revert | Checking eligibility then starting undo | Undo task opens |
-| low-risk.js | Land low-risk changes without waiting | Set policy | Saving low-risk settings… | Saved policy |
-| low-risk.js | Folder checkbox | Set scope | Saving low-risk settings… | Saved folders |
 | app.js | Drop folder | Find path | Looking for folder… | Setup or path choices |
 | app.js | Undo this change disclosure | Preview revert | Checking the landing commit… | Diff or refusal |
 | app.js | Undo the feature disclosure | Preview revert | Checking the landing commit… | Diff or refusal |

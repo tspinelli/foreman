@@ -504,6 +504,25 @@ test('queued review follow-ups wait for the reviewed task', async t => {
   }
 });
 
+test('an old task with removed low-risk fields and events still opens', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }), { inMemory: true });
+  const task = await store.createTask('ibird-react', { title: 'Old landing', request: '' }, task => ({
+    ...task, state: 'done', low_risk: { at: task.created, files: 1, lines: 2, fixed: false, why: 'Checks passed.' },
+  }));
+  const events = [
+    { type: 'low-risk-stopped', text: 'Waiting for you: Too many lines.' },
+    { type: 'low-risk-landing', text: 'Landing without waiting for you: low risk.' },
+  ];
+  for (const event of events) await store.appendEvent(task.id, { ...event, t: task.created, data: {} });
+  for (const view of ['overview', 'history']) {
+    const { status, data } = await json(`/api/tasks/${task.id}?view=${view}`);
+    assert.equal(status, 200);
+    assert.equal(data.task.state, 'done');
+    const shown = view === 'overview' ? data.latest_events : data.events;
+    for (const event of events) assert.ok(shown.some((item: typeof event) => item.text === event.text));
+  }
+});
+
 test('task overview reuses stage receipts and leaves review files for Checks or History', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
   store.close();

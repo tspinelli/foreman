@@ -12,11 +12,10 @@ import { textFile } from '../core/files.ts';
 import { boardOrigin, projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import type { Telegram } from '../integrations/telegram.ts';
-import { agesInText, bullet, fitSections, heading, lowRiskTaskItem, messageBody, openLine, ownerSections, sections, taskItem, taskURL, telegramAge, telegramBuild, telegramLine, waitStarted, workingTaskItem } from '../integrations/telegram-presentation.ts';
+import { agesInText, bullet, fitSections, heading, messageBody, openLine, ownerSections, sections, taskItem, taskURL, telegramAge, telegramBuild, telegramLine, waitStarted, workingTaskItem } from '../integrations/telegram-presentation.ts';
 import type { ReleaseState } from '../worker/release.ts';
 import { TaskStages } from './task-stages.ts';
 import { isSnoozed } from './snooze.ts';
-import { lowRiskDigest } from './low-risk.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
@@ -134,7 +133,6 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
   const needs: { age: number; state: Task['state']; text: string }[] = [], motion: string[] = [];
   const landedYesterday: string[] = [], landedToday: string[] = [];
   const origin = boardOrigin(await store.readSettings());
-  const lowRisk = lowRiskDigest(tasks, now).yesterday.map(item => lowRiskTaskItem(item, taskURL(origin, item.id)));
   for (const task of tasks) {
     const { history, events } = await stages.history(task);
     const completion = events.findLast(event => event.data.to === 'done' || event.type === 'done');
@@ -161,14 +159,13 @@ async function morningMessage(store: ForemanStore, stages: TaskStages, project: 
     working += time;
     if (time) worked.add(task.id);
   }
-  if (!needs.length && !landedYesterday.length && !landedToday.length && !builds.length && !lowRisk.length && !motion.length && !worked.size) return '';
+  if (!needs.length && !landedYesterday.length && !landedToday.length && !builds.length && !motion.length && !worked.size) return '';
   const count = needs.length === 1 ? '1 thing needs you' : needs.length ? `${needs.length} things need you` : 'Nothing needs you';
   const owner = ownerSections(needs.sort((a, b) => b.age - a.age), item => item.text);
   const name = heading(`${telegramLine(project.name, 80)}: ${count}`);
   const totals = `Yesterday: ${worked.size} ${worked.size === 1 ? 'task' : 'tasks'}, ${tokens.toLocaleString('en-US')} tokens, ${telegramAge(working)} of work`;
   return fitSections(name, [...owner, ['In motion', motion], ['Landed yesterday', landedYesterday],
-    ['Landed today', landedToday], ['Builds that went out', builds.map(build => bullet(messageBody(build)))],
-    ['Landed without waiting for you', lowRisk]], totals);
+    ['Landed today', landedToday], ['Builds that went out', builds.map(build => bullet(messageBody(build)))]], totals);
 }
 
 interface Digest { projects: Record<string, { day: string; at: string }> }

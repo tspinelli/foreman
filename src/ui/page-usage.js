@@ -4,7 +4,6 @@ import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum
 import { esc, api, cacheUsage, dayLabel } from "./view-helpers.js";
 import { outcomeText, insightsHtml, stepName } from "./insights.js";
 import { stageTimeBar } from "./stage-rail.js";
-import { loadLowRiskUsage } from "./low-risk.js";
 
 const periods = [[7, "7 days"], [14, "14 days"], [30, "30 days"], [0, "All time"]];
 const breakdowns = [["step", "By step"], ["model", "By model"], ["project", "By project"]];
@@ -192,7 +191,6 @@ export const usage = {
         <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
         <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-results" class="stack"><p id="usage-period-label" class="hint"></p><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time" class="stack"></div>
         <section class="card" aria-label="Usage details">
-          <details class="adv"><summary>Low-risk landings and follow-up fixes</summary><div id="usage-low-risk" class="stack"></div></details>
           <div id="insights-body"></div><div id="usage-body"><p class="empty">Loading…</p></div>
         </section></div>`;
       document.title = "Usage — Foreman";
@@ -221,7 +219,6 @@ export const usage = {
         start.setDate(start.getDate() - this.days);
         q.set("previousFrom", start.toISOString());
       }
-      void loadLowRiskUsage(results.querySelector("#usage-low-risk"), q);
       try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ ...Object.fromEntries(q), dashboard: "1", days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
       if (!results.isConnected) return;
       if (this.filtersPending) {

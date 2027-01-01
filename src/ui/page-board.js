@@ -4,7 +4,6 @@ import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, paintNav, finishedRow, bind, go } from "./app.js";
 import { boardWaiting, boardRow, waitingSince, snoozed } from "./needs-row.js";
 import { api, esc, section } from "./view-helpers.js";
-import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
 function projectOrder(id, beforeId) {
   const list = [...store.overview.projects], from = list.findIndex(p => p.id === id);
@@ -153,7 +152,6 @@ export const home = {
           ${info.map(x => `<div class="card notice"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
             '<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p><button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}</details>` : ""}
         ${applied ? `<details class="adv" data-key="board-updates"><summary>Foreman updates</summary>${applied}</details>` : ""}
-        ${lowRiskBoard(o.low_risk)}
         ${boardBacklogs(o.projects, this.jiraCounts)}
         <details class="adv" data-key="recently-finished"><summary>Recently finished (${recent.length} shown)</summary>${recent.length ? `<ul class="rows">${recent.map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
         ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
@@ -182,7 +180,6 @@ export const home = {
         await loadOverview(true);
         this.paint(true);
       });
-      bindLowRiskUndo(host, go);
       const landed = document.getElementById("landed-today");
       if (landed) landed.ontoggle = () => {
         try { localStorage.setItem("foreman-landed-today-open", String(landed.open)); } catch {}

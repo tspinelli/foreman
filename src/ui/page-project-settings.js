@@ -5,7 +5,6 @@ import { mountModelTable } from "./model-table.js";
 import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
 import { fullSuite } from "./ui-helpers.js";
 import { mountAndroidSigning } from "./page-release-android.js";
-import { lowRiskSettingsHost, mountLowRiskSettings } from "./low-risk.js";
 
 const sections = {
   basics: "Basics",
@@ -53,7 +52,6 @@ function projectPanels(project, branches, path, lfs) {
     panel("agents", card(`${fields.coder}
       <details class="adv"><summary>Advanced</summary><div class="form">${fields.quick}${fields.critic}
       <div><label><input type="checkbox" role="switch" id="pf-standing-spec" aria-describedby="pf-spec-hint" ${project.standing_spec ? "checked" : ""}> Keep a standing spec</label><p class="hint" id="pf-spec-hint">Save approved behaviour when tasks land. Future plans can add, change or remove spec lines. Quick changes need a review to add to the spec.</p></div><h3>Research</h3>${fields.research}</div></details>`)
-      + lowRiskSettingsHost
       + '<section class="card form" id="project-model-table"><p class="empty">Loading model overrides…</p></section><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>'),
     panel("preparation", `<div class="card"><details class="adv" id="pf-setup-review"><summary>Check this project’s setup</summary><div class="form" id="project-setup"></div></details></div>
       <div class="card form"><details class="adv" id="pf-adv"><summary><h3>Prepare a task copy</h3></summary><div class="form">${fields.preparation}
@@ -86,7 +84,6 @@ export const projectSettings = {
       root.innerHTML = `${settingsNav(sections, "Project settings sections")}
         <form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path, lfs)}</form>`;
       mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
-      void mountLowRiskSettings(root.querySelector("#low-risk-settings"), p);
       const form = root.querySelector("#pf");
       const commands = form.querySelector("#pf-checks"), patterns = form.querySelector("#check-patterns");
       const renderPatterns = (saved) => {

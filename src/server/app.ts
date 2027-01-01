@@ -9,7 +9,6 @@ import { hotFiles } from '../core/hot-files.ts';
 import { sharedFileCanHold } from '../worker/landing.ts';
 import { setupRoutes } from './setup-routes.ts';
 import { decisionRoutes } from './decisions.ts';
-import { lowRiskDigest, lowRiskRoutes } from './low-risk.ts';
 import { applyRecommended } from './first-run.ts';
 import { savePageCheckVerdict } from './page-check.ts';
 import { pictureUpdateCommand } from './picture-update.ts';
@@ -281,7 +280,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const landedReleases = cuts.filter(cut => cut && ('anchor' in cut || Date.parse(cut.at) >= today && Date.parse(cut.at) <= now));
     const battery = batteryNotice(store), nodeWarning = nodeHealthCheck.message();
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, environment: problems(store, tasks), low_risk: lowRiskDigest(tasks, new Date(now)),
+    return { ...overview, ...staged, environment: problems(store, tasks),
       scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false,
       task_notices: await taskNotices(store), model_recommendations: await recommendations.view(),
       notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
@@ -323,7 +322,6 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
     if (path.endsWith('/decisions') && await decisionRoutes(store, req, res, path, url.searchParams)) return;
-    if (path.endsWith('/low-risk') && await lowRiskRoutes(store, req, res, path, url.searchParams)) return;
     if (method === 'GET' && path === '/api/providers') {
       await models.get();
       return send(res, await providerView(store, url.searchParams.get('project')));
