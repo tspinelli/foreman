@@ -7,7 +7,7 @@ import { atomicWrite, textFile, withLock, missing, component, safePath } from '.
 import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
 import { baseFile, rulesBase } from './context-files.ts';
 import { constants } from 'node:fs';
-import { importsAgents, protectRuleLines, protectedRule, repositoryRules, sameRuleWording, sharedRules, sharedProjects } from './rules.ts';
+import { importsAgents, projectRuleBytes, protectRuleLines, protectedRule, repositoryRules, sameRuleWording, sharedRules, sharedProjects, wholeRuleLines } from './rules.ts';
 import { git } from './repositories.ts';
 import { skillFiles, fileHash } from './skill-files.ts';
 import type { SkillFile } from './skill-files.ts';
@@ -19,7 +19,7 @@ export interface Proposal {
   id: string; project: string; kind: 'project-check' | 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
   status: 'open' | 'applying' | 'approved' | 'rejected' | 'closed'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
-  moved_rules?: string;
+  moved_rules?: string | { title: string; text: string }[];
   claude_link?: true;
   resolution?: string;
   refresh_of?: string;
@@ -88,8 +88,7 @@ function validateProjectCheck(command: string | null): asserts command is string
 
 /** The rules must fit the project budget once a new rule and its named cuts are in place. */
 async function checkRuleBudget(project: Project, source: string, next: string, tree?: string) {
-  const files = (await repositoryRules(project, tree, true)).slice(1).filter(file => file.included);
-  const size = [project.rules, ...files.map(file => file.content)].reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  const size = projectRuleBytes(project, await repositoryRules(project, tree, true));
   const growth = Buffer.byteLength(next) - Buffer.byteLength(source);
   // Applying a rule that is already there changes nothing.
   if (next !== source && size + growth > (project.rule_budget_kb?.project ?? 8) * 1024) {
@@ -99,7 +98,7 @@ async function checkRuleBudget(project: Project, source: string, next: string, t
 
 export async function proposeReviewedRule(store: ForemanStore, project: Project, item: ProposalInput & {
   check?: unknown; no_check?: unknown; make_room?: unknown;
-}, summary: TaskSummary[], prior: Proposal[], reviewedSource: string) {
+}, summary: TaskSummary[], prior: Proposal[], reviewedSource: string, singleRulesChange = false) {
   if (typeof item.after !== 'string' || !item.after.trim() || /[\r\n]/.test(item.after.trim())) {
     throw new ForemanError('Send one new rule line.');
   }
@@ -133,13 +132,13 @@ export async function proposeReviewedRule(store: ForemanStore, project: Project,
   const retryRejected = prior.some(p => p.status === 'rejected' && p.kind === 'rule-add' && p.key === verified.key);
   return propose(store, project.id, { ...verified, kind: 'rule-add', title: item.title,
     why: item.why + ' No automatic check can enforce this. ' + item.no_check.trim().slice(0, 600), before, after, retryRejected,
-    reviewed_rules: true });
+    reviewed_rules: true, singleRulesChange });
 }
 
 export async function propose(store: ForemanStore, projectId: string, input: {
   kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean;
-  before?: string; moved_rules?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean;
-} & ProposalEvidence & Pick<Proposal, 'reviewed_rules'>): Promise<Proposal> {
+  before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean; singleRulesChange?: boolean;
+} & ProposalEvidence & Pick<Proposal, 'reviewed_rules' | 'moved_rules'>): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -206,12 +205,21 @@ export async function propose(store: ForemanStore, projectId: string, input: {
     }
   }
   if (input.moved_rules !== undefined) {
-    const section = input.moved_rules, at = before?.indexOf(section) ?? -1;
-    const end = at + section.length;
-    if (!['rules-file', 'shared-rules-file'].includes(input.kind) || !section.trim() || /foreman:/i.test(section) || at < 0 ||
-        at > 0 && before![at - 1] !== "\n" || end < before!.length && !section.endsWith("\n") && before![end] !== "\n" ||
-        before!.indexOf(section, at + 1) >= 0 || input.after !== before!.slice(0, at) + before!.slice(at + section.length)) {
-      throw new ForemanError('A move must preserve one exact rules section in a note.');
+    const legacy = typeof input.moved_rules === 'string';
+    const sections = legacy ? [{ text: input.moved_rules as string, title: input.title }] : input.moved_rules;
+    const source = before ?? '';
+    let boundary = source.length;
+    if (!['rules-file', 'shared-rules-file'].includes(input.kind) || typeof input.after !== 'string' || !Array.isArray(sections) || !sections.length ||
+        !sections.every(section => typeof section?.text === 'string' && typeof section.title === 'string' && section.title.trim())) {
+      throw new ForemanError('Each move must preserve an exact rules section in its own note.');
+    }
+    for (const { text, at } of sections.map(({ text }) => ({ text, at: source.indexOf(text) })).sort((a, b) => b.at - a.at)) {
+      if (!text.trim() || /foreman:/i.test(text) || text.split(/\r?\n/).some(protectedRule) || !wholeRuleLines(source, at, text) ||
+          at + text.length > boundary || source.indexOf(text, at + 1) >= 0 || input.after.includes(text) ||
+          legacy && input.after !== source.slice(0, at) + source.slice(at + text.length)) {
+        throw new ForemanError('Each move must preserve an exact rules section in its own note.');
+      }
+      boundary = at;
     }
   }
   const after = ['skill-remove', 'skill-promote', 'agent-remove'].includes(input.kind) ? null : input.after;
@@ -220,9 +228,14 @@ export async function propose(store: ForemanStore, projectId: string, input: {
   if (before === after && (!files || files.every(f => f.before_sha256 === f.sha256 && f.before_mode === f.mode))) throw new ForemanError('There is no change to propose.', 409);
   return withLock(input.kind === 'shared-rules-file' ? store.root + '/shared-rules/' + path : store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
-    const previous = (await listProposals(store, projectId)).find(p => (!input.retryRejected || p.status !== 'rejected')
+    const prior = await listProposals(store, projectId);
+    if (input.singleRulesChange && prior.some(p => p.path === path && ['open', 'applying'].includes(p.status))) {
+      throw new ForemanError('This rules file already has a change waiting or being applied.', 409);
+    }
+    const previous = prior.find(p => (!input.retryRejected || p.status !== 'rejected')
       && (!input.reviewed_rules || p.reviewed_rules && p.status !== 'closed')
-      && p.kind === input.kind && p.path === path && p.after === after && p.moved_rules === input.moved_rules && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode })))
+      && (!input.singleRulesChange || (p.before ?? '') === (before ?? ''))
+      && p.kind === input.kind && p.path === path && p.after === after && JSON.stringify(p.moved_rules) === JSON.stringify(input.moved_rules) && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode })))
       === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
     if (previous) return previous;
     const id = randomUUID();
@@ -265,12 +278,15 @@ export async function requestImprovement(store: ForemanStore, id: string) {
 }
 async function saveMovedRules(store: ForemanStore, proposal: Proposal, users: string[]) {
   if (!proposal.moved_rules) return;
-  const file = `rules-${proposal.id}.md`;
-  const description = proposal.title.replace(/\s+/g, ' ').slice(0, 180);
-  const content = `---\ndescription: ${JSON.stringify(description)}\n---\n\n${proposal.moved_rules}`;
-  for (const project of users) {
-    const existing = await textFile(await store.path('projects', project, 'notes', file), '');
-    if (existing !== content) await store.writeNote(project, file, content, '');
+  const sections = typeof proposal.moved_rules === 'string' ? [{ title: proposal.title, text: proposal.moved_rules }] : proposal.moved_rules;
+  for (const [index, section] of sections.entries()) {
+    const file = `rules-${proposal.id}${sections.length > 1 ? '-' + (index + 1) : ''}.md`;
+    const description = section.title.replace(/\s+/g, ' ').slice(0, 180);
+    const content = `---\ndescription: ${JSON.stringify(description)}\n---\n\n${section.text}`;
+    for (const project of users) {
+      const existing = await textFile(await store.path('projects', project, 'notes', file), '');
+      if (existing !== content) await store.writeNote(project, file, content, '');
+    }
   }
 }
 
@@ -361,6 +377,7 @@ async function applySharedRules(store: ForemanStore, proposal: Proposal) {
   if (!shared || shared.path !== proposal.path || shared.content !== proposal.before) throw new ForemanError('The shared rules file changed since this proposal.', 409);
   if (typeof proposal.after !== 'string' || Buffer.byteLength(proposal.after) > 200 * 1024) throw new ForemanError('Keep shared rules within 200 KB.');
   protectMarkers(shared.content, proposal.after);
+  if (proposal.reviewed_rules) protectRuleLines(shared.content, proposal.after);
   const folder = dirname(shared.path);
   let repo: string | null = null;
   try { repo = await git(folder, 'rev-parse', '--show-toplevel'); }

@@ -64,11 +64,11 @@ export async function sharedProjects(projects: Project[], path: string) {
 }
 export interface RuleFile { label: string; path: string; content: string; note: string; included: boolean }
 /** Read the tracked base once, or use an explicitly selected checkout. */
-export async function repositoryRules(project: Project, root?: string, strict = false): Promise<RuleFile[]> {
-  const shared = await sharedRules(project);
+export async function repositoryRules(project: Project, root?: string, strict = false, ref?: string, shared?: Awaited<ReturnType<typeof sharedRules>>): Promise<RuleFile[]> {
+  if (shared === undefined) shared = await sharedRules(project);
   const result: RuleFile[] = [{ label: 'Shared rules', path: shared?.path ?? (project.shared_rules ?? join(dirname(project.repo), 'AGENTS.md')), content: shared?.content ?? '', included: Boolean(shared), note: shared ? 'Included first, read-only.' : project.shared_rules === '' ? 'Turned off for this project.' : 'No shared rules file found.' }];
   const unavailable = () => new ForemanError(`Could not read repository rules from the tracked base branch "${project.base}". Check that the branch is available locally.`);
-  const commit = root ? undefined : await rulesBase(project).catch(() => {
+  const commit = root ? undefined : ref ?? await rulesBase(project).catch(() => {
     if (strict) throw unavailable();
     return undefined;
   });
@@ -88,4 +88,17 @@ export async function repositoryRulesPrompt(project: Project, root: string, file
   return `${agentBoundaries}\n\nProject rules:\n${entries.filter(f => f.included).map(f => `${f.label} (${f.path})${f.label === 'Shared rules' ? ' (read-only)' : ''}:\n${f.content}`).join('\n\n')}\n\nYour Foreman rules:\n${project.rules}`;
 }
 
-export const rulesReviewPath = (store: ForemanStore, path: string) => store.path('context', 'rules-reviews', createHash('sha256').update(path).digest('hex') + '.json');
+export function projectRuleBytes(project: Project, files: RuleFile[]) {
+  return files.slice(1).filter(file => file.included).reduce((sum, file) => sum + Buffer.byteLength(file.content), Buffer.byteLength(project.rules));
+}
+
+export const projectRulesPath = async (project: Project) => join(await realpath(project.repo).catch(() => project.repo), project.subdir, 'AGENTS.md');
+export const rulesReviewPath = (store: ForemanStore, path: string, attempt = false) => store.path('context', 'rules-reviews', createHash('sha256').update(path).digest('hex') + (attempt ? '-attempt.json' : '.json'));
+export async function rulesAttempt(store: ForemanStore, path: string): Promise<{ started: string; failed?: true } | null> {
+  return JSON.parse(await textFile(await rulesReviewPath(store, path, true), 'null'));
+}
+
+export function wholeRuleLines(before: string, at: number, section: string) {
+  const end = at + section.length;
+  return at >= 0 && (!at || before[at - 1] === '\n') && (end === before.length || section.endsWith('\n') || /^\r?\n/.test(before.slice(end)));
+}

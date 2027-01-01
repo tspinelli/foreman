@@ -67,7 +67,7 @@ export class LiveStream {
       else if (event && this.#activity.get(id)?.wait_kind && (event.type === 'stage-command-start' || typeof event.data.to === 'string')) this.#showActivity(id, '');
       else if (change.external && path.endsWith('/events.jsonl')) void this.#readActivity(id);
       else if (this.#activity.get(id)?.wait_kind && /^projects\/[^/]+\/tasks\/[^/]+\/runs\/\d+\/receipt\.json$/.test(file)) void this.#readActivity(id);
-    } else if (/^(?:projects\/[^/]+\/notes\/.*\.md|skills\/[^/]+(?:\/SKILL\.md)?)$/.test(relative(this.#store.root, path))) {
+    } else if (/^(?:projects\/[^/]+\/notes\/.*\.md|skills\/[^/]+(?:\/SKILL\.md)?|context\/rules-reviews\/[a-f0-9]+(?:-attempt)?\.json)$/.test(relative(this.#store.root, path))) {
       this.#broadcast('overview', { project, context: true });
     } else if (/\/(?:(?:foreman|health|self-update|models|map|cli-updates|build-speed)\.json|project\.md)$|\/proposals(?:\/|$)|\/projects(?:\/[a-z0-9-]+)?$/.test(path)) {
       this.#broadcast('overview', /\/(?:project\.md|build-speed\.json)$/.test(path) ? { project } : {});

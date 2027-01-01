@@ -9,7 +9,7 @@ import { decisionLogNote } from './decision-log.ts';
 import { git } from './repositories.ts';
 import { listProposals } from './proposals.ts';
 import { baseFile, baseFiles, rulesBase } from './context-files.ts';
-import { repositoryRules, sharedProjects, importsAgents, ruleLines, rulesReviewPath } from './rules.ts';
+import { repositoryRules, sharedProjects, importsAgents, ruleLines, rulesAttempt, rulesReviewPath, projectRulesPath } from './rules.ts';
 import { noteRetiringSoon, noteSettings, noteUsage, retiredNote } from './note-usage.ts';
 import { taskNote } from './topic-notes.ts';
 import { searchKnowledge } from './knowledge.ts';
@@ -381,7 +381,12 @@ export async function projectContext(store: ForemanStore, id: string) {
     row('notes_index', 'Notes index', ruleLines(notesIndex), join(store.root, 'projects', id, 'notes'), 'Names, descriptions and paths. Agents open notes when relevant.'),
     row('skills_index', 'Skills index', ruleLines(skills_index), 'Project and Foreman skill folders', 'Enabled skill names, descriptions and paths.')];
   const shared_rules = shared ? { path: shared.path, content: shared.content, lines: ruleLines(shared.content), projects: (await sharedProjects(await store.listProjects(), shared.path)).map(({ id, name }) => ({ id, name })) } : null;
-  const rules_review = JSON.parse(await textFile(await rulesReviewPath(store, shared?.path ?? `project:${id}`), 'null'));
+  const reviewFiles = await Promise.all([await projectRulesPath(project), shared?.path ?? `project:${id}`].map(async path => ({
+    review: JSON.parse(await textFile(await rulesReviewPath(store, path), 'null')), attempt: await rulesAttempt(store, path),
+  })));
+  const reviews = reviewFiles.map(file => file.review).filter(Boolean).sort((a, b) => b.date.localeCompare(a.date));
+  const rules_review = reviews.length ? { ...reviews[0], notes: [...new Set(reviews.map(review => review.notes).filter(Boolean))].join(' ') } : null;
+  const rules_review_warning = reviewFiles.some(({ review, attempt }) => attempt?.failed && attempt.started > (review?.date ?? ''));
   const [noteHistory, notePrefs, allNotes] = await Promise.all([noteUsage(store, id), noteSettings(store, id), store.listNotes(id)]);
   const now = Date.now();
   const note_activity = allNotes.map(n => {
@@ -393,7 +398,7 @@ export async function projectContext(store: ForemanStore, id: string) {
   const suggestion_impact = await readSuggestionImpact(store, id, await listProposals(store, id));
   return { standing_spec: project.standing_spec ? await specSummary(store, id, 'status') : undefined, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
     receives, context_trend,
-    rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents,
+    rule_budget_kb: project.rule_budget_kb ?? { shared: 8, project: 8 }, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules_review_warning, rules: rulesData, agents,
     skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length,
     lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard, suggestion_impact };
 }

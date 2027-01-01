@@ -7,6 +7,7 @@ import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { sharedRules, agentBoundaries } from '../core/rules.ts';
 import { fileURLToPath } from 'node:url';
 import { proposeStuckFixes, proposeLaneTightening } from '../server/rework.ts';
+import { reviewRules } from '../server/rules-review.ts';
 import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -129,7 +130,7 @@ Use the plan model to review project context READ ONLY. Smallest change that wor
 "name":"skill name or agent filename without .md, when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id"],"after":"new rule line, revised managed rules for rule removal, SKILL.md or agent file, or null for skill/agent removal or promotion",
 "expected":"what should change","procedure":"short procedure name for skill-new","defect_class":"one sentence for agent-new","look_at":["file, folder or symbol for agent-new"]}]}
 Merge single-task facts into one top-level note per topic, up to 15 task notes. Supply the full merged topic note and name it in merge_into on each task note deletion.
-Check facts against the code and newer notes; remove contradicted facts. Leave pinned notes, sources and rules-<proposal-id>.md alone. Propose at most five rule, skill or agent changes.
+Check facts against the code and newer notes; remove contradicted facts. Leave pinned notes, sources and moved rules notes (rules-<proposal-id>*.md) alone. Propose at most five rule, skill or agent changes.
 For each new rule, skill or reviewer, cite finished tasks from the summary below that back its exact subject. Fill expected. Repeat a rejected suggestion only with newer supporting finished work. Omit role or expertise claims, including language and seniority personas.
 For rule-add, cite at least three finished tasks with a correction or blocking review signal about the same convention. Send just the new instruction in after.
 Supply check (one enforcing command) if possible, otherwise no_check (why a check cannot enforce it). Prefer an existing read-only check. Never propose a command that needs network, installs, writes, credentials or a running app.
@@ -242,5 +243,8 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
         last_pass: finished, lesson_count: lessons.length, pending: false, running: false, size_readings }, null, 2)));
       store.changes.emit('change', { path, project: project.id });
     } finally { await removeCopy(store, project, { worktree: tree, force: true }); }
+    if (!parentSignal.aborted) await reviewRules(store, project.id, { automatic: true, background: weight('improvement').background, slot, signal: parentSignal }).catch(() => {
+      if (!parentSignal.aborted) store.changes.emit('warning', `Automatic rules review for ${project.name} stopped. Use Suggest rule moves and checks on the Context page to try again sooner.`);
+    });
   }
 }

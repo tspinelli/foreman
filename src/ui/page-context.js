@@ -211,7 +211,7 @@ export const context = {
           this.notice = action === "keep-note" ? "The note will stay eligible for prompts for another 60 days." : action === "restore-note" ? "The note can appear in prompts again." : "The note was deleted.";
         } else if (action === "rules-review") {
           const result = await api("/api/context/rules-review", { method: "POST", action: feedback, body: { project: this.p } });
-          this.notice = `${result.proposals.length} rules changes waiting for approval. ${result.dropped} invalid proposals dropped.`;
+          this.notice = [`${result.proposals.length} changes from this review. ${result.dropped} invalid edits or suggestions skipped.`, ...(result.skipped ?? [])].join(" ");
         } else if (action === "review") {
           await api(`/api/projects/${p}/improve`, { method: "POST", action: feedback, body: {} });
           this.notice = "Review requested. It will start as soon as a worker is free.";
@@ -322,7 +322,7 @@ export const context = {
             ${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}
             ${p.after == null ? `<p class="hint">${p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."}</p>` : ""}
             <div data-diff-host></div>`}
-          ${p.moved_rules ? `<p class="hint">Approval saves the removed text as an on-demand note ${p.kind === "shared-rules-file" ? "in each project currently using these shared rules" : "in this project"}.</p>` : ""}
+          ${p.moved_rules ? `<p class="hint">Approval saves each moved section as its own on-demand note ${p.kind === "shared-rules-file" ? "in each project using these shared rules" : "in this project"}.</p>` : ""}
           ${!p.evidence_tasks?.length && p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
           ${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}
           ${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
@@ -348,8 +348,9 @@ export const context = {
       </details>`;
       const sharedDetails = `<details class="adv context-row-detail" id="context-shared-rules" ${(saving && editing === "shared") || this.busy === "rules-review" ? "data-loading" : ""}><summary>Shared rules and review tools</summary>
         ${shared_rules ? `<p>Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval saves this file in place. If it is in a Git repository, Foreman makes a local commit.</p>` : `<p class="empty">No shared rules are loaded. Choose a file in <a href="/p/${esc(this.p)}/settings?section=preparation">Preparation and shared files in Project settings</a>.</p>`}
-        <h3>Rules review</h3><p class="hint">Ask for rules to move, checks to add, and new project rules supported by finished tasks. Each change waits for approval.</p>
+        <h3>Rules review</h3><p class="hint">Project reviews look for cuts when rules exceed their budget. Use this button to review sooner or ask for new rules and checks. Edits are combined into one change to approve per file.</p>
         <button data-context-action="rules-review" ${this.busy ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules…" : "Suggest rule moves and checks"}</button>
+        ${this.data.rules_review_warning ? '<p class="hint">An automatic rules review stopped. Use Suggest rule moves and checks to try again sooner.</p>' : ""}
         ${rules_review ? `<p>Last rules review ${esc(ago(rules_review.date))}. ${esc(rules_review.proposed)} proposed, ${esc(rules_review.dropped)} invalid.</p><p>${esc(rules_review.notes)}</p>` : ""}
       </details>`;
       const names = skills.filter(skill => skill.enabled).map(skill => esc(skill.name));
@@ -369,7 +370,7 @@ export const context = {
         <ul class="rows flat context-rows">${receives.map(r => {
           const budget = r.label === "Shared rules" ? rule_budget_kb.shared : r.label === "Project rules" ? rule_budget_kb.project : null;
           return `<li data-key="${esc(r.label)}"><strong>${esc(r.label.replace(" index", " list"))}</strong><span class="meta">${budget === null ? `About ${Math.round(r.bytes / 4).toLocaleString()} tokens` : `${r.bytes.toLocaleString()} bytes / ${budget} KB budget`}</span>
-          ${budget !== null && r.bytes > budget * 1024 ? '<p class="hint">Over budget. Open Shared rules and review tools to look for sections you can move or check.</p>' : ""}
+          ${budget !== null && r.bytes > budget * 1024 ? '<p class="hint">Over budget. Open Shared rules and review tools to look for cuts now.</p>' : ""}
           <span class="sub">${esc(r.note)}</span><span class="sub"><code>${esc(r.path || "Turned off")}</code>, ${esc(r.lines)} lines${r.avg_bytes_30d == null ? "" : `, about ${Math.round(r.avg_bytes_30d / 4).toLocaleString()} tokens per run over the last 30 days`}</span>
           ${extras[r.label] || ""}</li>`; }).join("")}
           <li><strong>Hand-off files blocked</strong><span class="meta">0 tokens</span><span class="sub">Foreman keeps personal hand-off files out of agent prompts.</span></li>

@@ -68,7 +68,7 @@ export async function noteSettings(store: ForemanStore, project: string): Promis
 
 // Approved moves already use this filename. Match case-insensitive filesystem aliases too.
 export function isMovedRuleNote(file: string) {
-  return /^rules-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.md$/i.test(file);
+  return /^rules-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-[1-9]\d*)?\.md$/i.test(file);
 }
 
 type NoteAge = Pick<Note, 'file' | 'updated' | 'first_saved'>;

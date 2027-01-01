@@ -5,14 +5,15 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fixture } from './context-fixture.ts';
 import { promptFor } from '../src/worker/prompts.ts';
-import { propose, decideProposal, approveProposals, listProposals } from '../src/core/proposals.ts';
+import { propose, decideProposal, approveProposals, listProposals, applyProposalFile } from '../src/core/proposals.ts';
 import { storyProject } from '../src/core/types.ts';
-import { repositoryRules } from '../src/core/rules.ts';
+import { repositoryRules, rulesReviewPath } from '../src/core/rules.ts';
 import { projectContext } from '../src/core/context.ts';
 import { rulesBase } from '../src/core/context-files.ts';
 import { changeRetiredNote } from '../src/core/note-usage.ts';
 import { createServer } from '../src/server/app.ts';
 import { memoryAgent, httpFetch } from './http-fixture.ts';
+import { reviewRules } from '../src/server/rules-review.ts';
 
 // Catch duplicated pointer content, wrong checkout selection and shared rules leaking through off.
 test('prompts load workspace then worktree rules, skip CLAUDE imports, and retain legacy rules', async t => {
@@ -281,4 +282,164 @@ test('one rules review turn creates valid proposals and drops nonunique and mark
   assert.equal(before.shared_rules, Buffer.byteLength('General rule.\n'));
   assert.equal(after.shared_rules, 0);
   const context = await projectContext(f.store, 'trial'); assert.equal(context.rules_review.notes, 'Review notes.'); assert.ok(context.rules_review.date);
+});
+
+const ruleEdit = (target: string, find: string, replace = '', title = 'Retire old guidance') =>
+  ({ target, title, why: 'This guidance has been superseded.', evidence: [], edits: [{ find, replace }] });
+
+async function rulesReply(f: Awaited<ReturnType<typeof fixture>>, proposals: unknown[] | null, expectedPaths?: string[]) {
+  const fake = join(f.root, 'trim.mjs');
+  const answer = proposals === null ? 'Invalid JSON' : JSON.stringify({ proposals, notes: '' });
+  await writeFile(fake, `
+    let prompt = ''; for await (const chunk of process.stdin) prompt += chunk;
+    if (${JSON.stringify(expectedPaths ?? [])}.some(path => !prompt.includes(path))) process.exit(2);
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(answer)}}}));
+    console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:12,output_tokens:8}}));
+  `);
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: {
+    executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } },
+  } });
+}
+
+test('automatic trims share one attempt per file and respect unfinished work, rejection and review dates', async t => {
+  const f = await fixture(t), path = join(f.root, 'AGENTS.md'), oldRule = 'Use the old layout.\n';
+  const project = { ...await f.store.getProject('trial'), rule_budget_kb: { shared: 1, project: 1 } };
+  await f.store.writeProject(project);
+  await f.store.writeProject({ ...project, id: 'second', name: 'Second' });
+  await rulesReply(f, [ruleEdit('shared', oldRule)]);
+  const auto = (id = 'trial') => reviewRules(f.store, id, { automatic: true });
+  const runs = async () => (await f.store.readUsage()).filter(u => u.task.startsWith('rules-review:')).length;
+  const expire = () => writeFile(attempt, JSON.stringify({ started: new Date(Date.now() - 31 * 86400000).toISOString() }));
+  await writeFile(path, oldRule);
+  const attempt = await rulesReviewPath(f.store, await realpath(path), true);
+  assert.equal((await auto()).proposed, 0);
+  const agents = join(f.repo, 'AGENTS.md');
+  let source = oldRule + 'x'.repeat(1600) + '\n';
+  await writeFile(agents, source);
+  f.git('add', 'AGENTS.md'); f.git('commit', '-qm', 'Oversized project rules');
+  const task = await f.store.createTask('second', { title: 'Editing rules', request: '' });
+  await f.store.updateTask(task.id, t => ({ ...t, files: ['AGENTS.md'] }));
+  assert.equal((await auto()).proposed, 0);
+  assert.equal(await runs(), 0);
+  await f.store.transition(task.id, 'cancel');
+  await writeFile(agents, oldRule);
+  f.git('add', 'AGENTS.md'); f.git('commit', '-qm', 'Smaller project rules');
+  await writeFile(path, source);
+  const overlapping = await Promise.all([auto(), auto('second')]);
+  const [first] = overlapping.flatMap(r => r.proposals);
+  assert.equal(overlapping.reduce((total, r) => total + r.proposed, 0), 1);
+  assert.equal(await runs(), 1);
+  assert.equal((await auto()).proposed, 0);
+  await expire();
+  assert.equal((await auto()).proposed, 0);
+  assert.equal(await runs(), 1);
+  const manualWhileWaiting = await reviewRules(f.store, 'trial');
+  assert.equal(manualWhileWaiting.proposed, 0);
+  assert.match(manualWhileWaiting.skipped.join(' '), /Shared rules file already has a change waiting/);
+
+  await decideProposal(f.store, first.id, false);
+  const afterManual = await runs();
+  assert.equal((await auto()).proposed, 0);
+  source += 'x'.repeat(2047);
+  await writeFile(path, source);
+  assert.equal((await auto()).proposed, 0);
+  assert.equal(await runs(), afterManual);
+  source += 'x';
+  await writeFile(path, source);
+  const [second] = (await auto()).proposals;
+  assert.ok(second);
+  await decideProposal(f.store, second.id, false);
+
+  source += 'y'.repeat(2048);
+  await writeFile(path, source);
+  await expire();
+  await rulesReply(f, null);
+  await assert.rejects(auto(), /did not return valid rules review JSON/);
+  assert.equal((await projectContext(f.store, 'trial')).rules_review_warning, true);
+  const afterFailure = await runs();
+  assert.equal((await auto()).proposed, 0);
+  assert.equal(await runs(), afterFailure);
+  await rulesReply(f, [ruleEdit('shared', oldRule)]);
+  const [manual] = (await reviewRules(f.store, 'trial')).proposals;
+  assert.ok(manual);
+  assert.equal((await projectContext(f.store, 'trial')).rules_review_warning, false);
+  await decideProposal(f.store, manual.id, false);
+  await writeFile(path, source + 'z'.repeat(2048));
+  await expire();
+  assert.equal((await auto()).proposed, 0);
+  assert.equal(await runs(), afterFailure + 1);
+});
+
+test('a combined trim preserves protected rules and saves each moved section before applying it', async t => {
+  const f = await fixture(t), project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, rules: 'Owner guidance.\n' + 'x'.repeat(1100), rule_budget_kb: { shared: 8, project: 1 } });
+  const first = '## Layout\nOpen the preview for layout.\n\n', second = '## Formatting\nOpen the formatter when editing prose.\n\n';
+  const protectedLine = 'Keep test data in a temporary directory.\n';
+  const kept = 'Use the current format.\n';
+  const duplicate = 'Check the preview on a phone in the app before sending the final changes.\n';
+  const preview = 'Check the preview on a phone.', longer = 'Check the preview on a phone before sending.';
+  const original = 'Check the screen on a phone before sending.', shorter = 'Check the screen on a phone.';
+  const source = first + second + protectedLine + kept + duplicate + preview + '\n' + original + '\n';
+  const trimmed = protectedLine + kept + longer + '\n' + shorter + '\n';
+  const path = join(f.repo, 'AGENTS.md');
+  await writeFile(path, source);
+  f.git('add', '.'); f.git('commit', '-qm', 'Rules');
+  await rulesReply(f, [
+    { ...ruleEdit('trial', first, '', 'Layout preview'), move_to_note: true },
+    { ...ruleEdit('trial', second, '', 'Prose formatting'), move_to_note: true },
+    { ...ruleEdit('trial', kept), edits: [{ find: kept, replace: '' }, { find: protectedLine, replace: '' }] },
+    { ...ruleEdit('trial', duplicate), why: 'Combine the preview instructions.',
+      edits: [{ find: preview, replace: longer }, { find: duplicate, replace: '' }] },
+    ruleEdit('trial', original, shorter), ruleEdit('trial', original),
+  ]);
+  const { proposals: [proposal], proposed, dropped } = await reviewRules(f.store, 'trial', { automatic: true });
+  assert.equal(proposed, 1);
+  assert.equal(dropped, 2);
+  assert.equal(proposal.after, trimmed);
+  assert.match(proposal.title, /KB to .*KB.*1 removed.*1 shortened.*1 reworded.*2 moved to notes/);
+  assert.match(proposal.why, /reaches .* bytes.*protected.*rules outside this file/);
+  const evidence = proposal.evidence!.join('\n');
+  assert.match(evidence, /Moved to an on-demand note, Layout preview/);
+  assert.match(evidence, /Moved to an on-demand note, Prose formatting/);
+  assert.match(evidence, /Removed: Check the preview/);
+  assert.match(evidence, /Reworded: Check the preview/);
+  assert.match(evidence, /Shortened: Check the screen/);
+  assert.doesNotMatch(evidence, /Use the current format/);
+  assert.equal((await f.store.listNotes('trial')).length, 0);
+  assert.equal(await readFile(path, 'utf8'), source);
+  const applying = await decideProposal(f.store, proposal.id, true);
+  assert.equal(applying.status, 'applying');
+  assert.match((await f.store.readNote('trial', `rules-${proposal.id}-1.md`)).content, /Layout[\s\S]*Open the preview/);
+  assert.match((await f.store.readNote('trial', `rules-${proposal.id}-2.md`)).content, /Formatting[\s\S]*Open the formatter/);
+  assert.equal(await readFile(path, 'utf8'), source);
+  await applyProposalFile(f.store, applying, f.repo);
+  assert.equal(await readFile(path, 'utf8'), trimmed);
+});
+
+test('rules reviews report missing references from the reviewed commit and accept untracked files', async t => {
+  const f = await fixture(t), stale = 'Use the old example.\n';
+  await f.store.writeProject({ ...await f.store.getProject('trial'), rules: 'x'.repeat(1200), rule_budget_kb: { shared: 8, project: 1 } });
+  const source = stale + [
+    '[Guide](docs/missing.md#start)', '[Base](base.txt)', '[Draft](docs/draft.md)',
+    '[Local only](checkout-only.md)', '[Site](https://example.com/absent.md)', '[Pattern](docs/*.md)', '[Outside](../outside.md)',
+  ].join('\n') + '\n';
+  await writeFile(join(f.repo, 'AGENTS.md'), source);
+  f.git('add', '.'); f.git('commit', '-qm', 'Rules');
+  f.git('remote', 'add', 'origin', join(f.root, 'unused-remote'));
+  f.git('update-ref', 'refs/remotes/origin/main', f.git('rev-parse', 'HEAD'));
+  await writeFile(join(f.repo, 'checkout-only.md'), 'Only tracked on the local branch.\n');
+  f.git('add', 'checkout-only.md'); f.git('commit', '-qm', 'Local file');
+  await mkdir(join(f.repo, 'docs')); await writeFile(join(f.repo, 'docs/draft.md'), 'Untracked.\n');
+  const expected = ['docs/missing.md#start', 'checkout-only.md'];
+  await rulesReply(f, [], expected);
+  const noChange = await reviewRules(f.store, 'trial');
+  assert.equal(noChange.proposed, 0);
+  const notes = (await projectContext(f.store, 'trial')).rules_review.notes;
+  assert.match(notes, /reaches .* bytes.*1,200 bytes belong to rules outside this file/);
+  assert.deepEqual(new Set(notes.match(/was not found: \S+/g)?.map((entry: string) => entry.slice(15))), new Set(expected));
+
+  await rulesReply(f, [ruleEdit('trial', stale)], expected);
+  const [proposal] = (await reviewRules(f.store, 'trial')).proposals;
+  assert.deepEqual(new Set(proposal.cautions?.map(entry => entry.split('was not found: ')[1])), new Set(expected));
 });

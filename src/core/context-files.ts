@@ -55,7 +55,14 @@ export async function baseFile(project: Project, path: string, root?: string, co
   if (!/^100[0-7]{3} blob /.test(listing)) throw new Error('Context files must be regular files.');
   return git(root ?? project.repo, 'show', `${ref}:${file}`);
 }
-export async function baseFiles(project: Project, folder: string, root?: string): Promise<string[]> {
-  const ref = await contextBase(project, root);
+export async function baseFiles(project: Project, folder: string, root?: string, commit?: string): Promise<string[]> {
+  const ref = commit ?? await contextBase(project, root);
   return (await git(root ?? project.repo, 'ls-tree', '-r', '--name-only', '-z', ref, '--', join(project.subdir, folder))).split('\0').filter(Boolean).map(p => p.slice(project.subdir ? project.subdir.length + 1 : 0));
+}
+
+export async function untrackedFiles(project: Project, paths: string[]): Promise<string[]> {
+  if (!paths.length) return [];
+  // Check only the named paths, including ignored files, without reading their contents.
+  return (await git(project.repo, '--literal-pathspecs', 'ls-files', '--others', '--directory', '-z', '--', ...paths))
+    .split('\0').filter(Boolean).map(path => path.replace(/\/$/, ''));
 }
