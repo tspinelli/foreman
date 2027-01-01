@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { planSection } from '../core/owner-checks.ts';
 import type { Project, Task } from '../core/types.ts';
 import { ownChange } from './acceptance.ts';
 import { sensitivePath, testPath } from './config.ts';
@@ -54,9 +55,22 @@ type Plan = {
   plan_markdown: string; done_when: string; approval_concerns?: string[]; sensitive_operations?: string[]; size: string;
 };
 
+function approvalItems(section: string) {
+  return section.split('\n').map(line => line.trim().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, '')
+    .replace(/^#{1,6}(?=[ \t]|$)(.*?)(?:[ \t]+#+)?$/, '$1').trim().replace(/\s+/g, ' '))
+    .filter(line => line && !/^(?:\*{1,2}|_{1,2})?none\.?(?:\*{1,2}|_{1,2})?\.?$/i.test(line));
+}
+
 export function planHasApprovalConcerns(plan: Plan): boolean {
-  return Boolean(plan.approval_concerns?.length) ||
-    /^ {0,3}#{1,6}[ \t]+Before you approve[: \t]*(?:#+[ \t]*)?$/im.test(plan.plan_markdown);
+  return Boolean(plan.approval_concerns?.length || approvalItems(planSection(plan.plan_markdown, 'Before you approve')).length);
+}
+
+export function planMustWait(plan: Plan, approvedPlan = ''): boolean {
+  const approvedOperations = approvalItems(planSection(approvedPlan, 'Sensitive operations'));
+  const approvedConcerns = [...approvalItems(planSection(approvedPlan, 'Before you approve')), ...approvedOperations];
+  return Boolean(plan.approval_concerns?.some(item => !approvedConcerns.includes(item.trim().replace(/\s+/g, ' '))) ||
+    approvalItems(planSection(plan.plan_markdown, 'Before you approve')).some(item => !approvedConcerns.includes(item)) ||
+    plan.sensitive_operations?.some(item => !approvedOperations.includes(item.trim().replace(/\s+/g, ' '))));
 }
 
 export function estimatePlanRisk(project: Project, plan: Plan, concerns: boolean): Risk {

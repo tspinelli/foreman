@@ -285,15 +285,18 @@ if (prompt.startsWith('Probe background sleep')) {
   if (request.includes('ibird-0039')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Upgrade the PostHog package.\n\n## Native dependencies\n\n- PostHog: 3.92.7 → 3.98.1, required by the upgraded package.', done_when: 'The dependency check passes.' }); process.exit(0); }
   if (request.includes('ibird-0038')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Bump Expo in package.json.', done_when: 'The dependency bump passes checks.' }); process.exit(0); }
   if (request.includes('foreman-0134')) { done({ outcome: 'decision', size: 'small', steps: [], plan_markdown: 'Return the pilot report.', done_when: 'The owner has four pilot choices.' }); process.exit(0); }
+  if (request.includes('plan-research-notes')) { done({ outcome: 'research', size: 'small', steps: [], plan_markdown: 'Inspect answer.js.\n\n## Good to know\n- The report uses demo data.', done_when: 'The result explains the answer.' }); process.exit(0); }
   const dependency = request.match(/report-dependency ([a-z0-9]+-\d{4})/);
   if (dependency) {
     for (let i = 0; i < 600 && !existsSync('.fake-dependency-ready'); i++) await new Promise(resolve => setTimeout(resolve, 50));
   }
+  const planNote = request.includes('plan-question') ? '\n\n## Before you approve\n- Which answer should we show?'
+    : request.includes('plan-good-to-know') ? '\n\n## Good to know\n- The answer test uses demo data.' : '';
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}),
     ...(request.includes('sensitive-operation') ? { files: ['answer.js'], sensitive_operations: ['Delete saved answers'] } : {}),
     ...(request.includes('plan-risk-escalates') ? { files: ['README.md'] }
-      : request.includes('normal-risk-plan') ? { files: ['answer.js'] }
-      : request.includes('plan-files') ? { files: ['planned.js'], category: 'data' } : {}), size: /approval-needed|normal-risk-plan/.test(request) ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
+      : request.includes('normal-risk-plan') || planNote ? { files: ['answer.js'] }
+      : request.includes('plan-files') ? { files: ['planned.js'], category: 'data' } : {}), size: /approval-needed|normal-risk-plan/.test(request) ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: (prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.') + planNote, done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
   if (step === 'review' && request.includes('db-0008') && prompt.includes('Compare each updated screenshot')) {
     for (const [, path] of prompt.matchAll(/^(?:Before|After): (.+\.png)$/gm)) {

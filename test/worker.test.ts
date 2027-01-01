@@ -597,9 +597,9 @@ test('scenario: db-0080 registry recovery with a sensitive operation still queue
   const f = await fixture(t, 'registry-recovery sensitive-operation', true);
   await f.store.updateTask(f.task.id, task => ({ ...task, lane: 'fast', lane_source: 'auto' }));
   await f.start();
-  const queued = async () => (await f.store.readEvents(f.task.id)).find(event => event.data.action === 'plan-ready');
-  assert.equal((await until(queued, 15000)).data.to, 'queued');
-  assert.equal((await f.store.getTask(f.task.id)).plan_risk, 'high');
+  const task = await f.state('plan-ready');
+  assert.equal(task.plan_risk, 'high');
+  assert.equal(task.plan_risk_approved, undefined);
 });
 
 test('scenario: an owner-chosen quick change can replan an npm registry block into a decision', async t => {
@@ -1856,15 +1856,32 @@ test('scenario: a sensitive operation on a normal path waits for approval', asyn
 test('scenario: a small plan with a sensitive operation still queues', async t => {
   const f = await fixture(t, 'Fix answer.js sensitive-operation');
   await f.start();
-  const stopped = await f.state('stuck');
-  assert.equal(stopped.plan_risk, 'high');
-  assert.equal(stopped.plan_risk_approved, 'normal');
-  assert.equal(stopped.plan_risk_pending, 'high');
-  assert.match(stopped.needs_you_reason, /Approve to continue/);
-  const approved = transition(stopped, 'retry');
-  assert.ok(approved.ok);
-  assert.equal(approved.task.plan_risk_approved, 'high');
-  assert.ok((await f.store.readEvents(f.task.id)).some(event => event.type === 'queued' && event.data.action === 'plan-ready'));
+  const task = await f.state('plan-ready');
+  assert.equal(task.plan_risk, 'high');
+  assert.equal(task.plan_risk_approved, undefined);
+});
+
+test('scenario: a small plan waits for a question and shows informational notes at Ready', async t => {
+  const withQuestion = await fixture(t, 'Fix answer.js plan-question');
+  await withQuestion.store.updateTask(withQuestion.task.id, task => ({ ...task, auto_plan: true }));
+  await withQuestion.start();
+  const held = await withQuestion.state('plan-ready');
+  assert.equal(held.plan_risk, 'high');
+  assert.equal(held.plan_risk_approved, undefined);
+
+  const withNotes = await fixture(t, 'Fix answer.js plan-good-to-know');
+  await withNotes.start();
+  const ready = await withNotes.state('ready');
+  assert.equal(ready.plan_risk, 'normal');
+  assert.match(ready.result, /## Good to know from the plan\n\n- The answer test uses demo data\.\n\nHow to check it:/);
+  assert.equal(ready.result.split('The answer test uses demo data.').length, 2);
+
+  const research = await fixture(t, 'Inspect answer.js plan-research-notes');
+  await research.start();
+  const report = await research.state('ready');
+  assert.equal(report.kind, 'research');
+  assert.match(report.result, /## Good to know from the plan\n\n- The report uses demo data\./);
+  assert.equal(report.result.split('The report uses demo data.').length, 2);
 });
 
 test('scenario: normal plans queue automatically and a risk increase waits before review', async t => {

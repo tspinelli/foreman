@@ -9,7 +9,7 @@ import { transition } from '../src/core/transitions.ts';
 import type { Project, Task } from '../src/core/types.ts';
 import { ownChange, sinceAccepted } from '../src/worker/acceptance.ts';
 import { requiredGates } from '../src/worker/config.ts';
-import { planHasApprovalConcerns, planRiskForDiff, reviewRisk, riskIncreased, taskDiffRisk, taskReviewRisk } from '../src/worker/review-risk.ts';
+import { estimatePlanRisk, planHasApprovalConcerns, planMustWait, planRiskForDiff, reviewRisk, riskIncreased, taskDiffRisk, taskReviewRisk } from '../src/worker/review-risk.ts';
 
 async function fixture(t: TestContext, text: string) {
   const repo = await mkdtemp(join(tmpdir(), 'foreman-acceptance-'));
@@ -257,11 +257,34 @@ test('review risk follows the actual Git diff and enforces the corresponding rev
 });
 
 test('plan approval concerns distinguish ordinary wording from explicit concerns', () => {
-  const plan = { size: 'medium', done_when: 'No open questions.', approval_concerns: [],
+  const project = { subdir: '' } as Project;
+  const plan = { size: 'small', files: ['answer.js'], done_when: 'No open questions.', approval_concerns: [],
     plan_markdown: 'No data migration is needed. Changing the settings page is out of scope.' };
   assert.equal(planHasApprovalConcerns(plan), false);
+  const notes = '## Good to know\n- The test uses demo data.';
+  for (const prefix of ['', '## Before you approve\n\n', '## Before you approve\n- None.\n\n', '## Before you approve\n### None ###\n\n']) {
+    const info = { ...plan, plan_markdown: prefix + notes };
+    assert.equal(planMustWait(info), false);
+    assert.equal(estimatePlanRisk(project, info, planHasApprovalConcerns(info)).level, 'normal');
+  }
+  for (const details of [{ category: 'native' }, { category: 'deps' }, { category: 'data' }, { files: ['package.json'] }])
+    assert.equal(planMustWait({ ...plan, ...details }), false);
+  const question = { ...plan, plan_markdown: '## Before you approve\n### Data migration\n- Confirm the migration' };
+  const operation = { ...question, sensitive_operations: ['Delete saved answers'] };
+  assert.equal(planHasApprovalConcerns(question), true);
   assert.equal(planHasApprovalConcerns({ ...plan, approval_concerns: ['Confirm the migration'] }), true);
-  assert.equal(planHasApprovalConcerns({ ...plan, plan_markdown: '## Before you approve\n- Confirm the migration' }), true);
+  assert.equal(planMustWait(question), true);
+  const headingQuestion = { ...plan, plan_markdown: '## Before you approve\n### May I remove offline access?' };
+  assert.equal(planHasApprovalConcerns(headingQuestion), true);
+  assert.equal(planMustWait(headingQuestion), true);
+  assert.equal(planMustWait({ ...plan, sensitive_operations: operation.sensitive_operations }), true);
+  const approved = question.plan_markdown + '\n\n## Sensitive operations\n- Delete saved answers';
+  const refreshed = { ...operation, plan_markdown: question.plan_markdown + '\n- Delete saved answers',
+    approval_concerns: ['Confirm the migration', 'Delete saved answers'] };
+  assert.equal(planMustWait(refreshed, approved), false);
+  assert.equal(planMustWait(headingQuestion, approved), true);
+  assert.equal(planMustWait({ ...question, approval_concerns: ['Confirm the backup'] }, approved), true);
+  assert.equal(planMustWait({ ...plan, sensitive_operations: ['Delete all answers'] }, approved), true);
 });
 
 test('sending back a high-risk replan keeps the last approved tier for the existing changes', async t => {

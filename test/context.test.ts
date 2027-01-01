@@ -25,7 +25,7 @@ test('page check screenshot guidance is limited to projects that serve Try it pa
       const prompt = await promptFor(store, configured, task, step, '', [], undefined, independence);
       assert.equal(/Foreman takes before and after screenshots.*shows them on the task page.*list the pages and states to capture without asking the owner to take or attach screenshots/.test(prompt),
         web && step !== 'review', step);
-      assert.equal(prompt.includes('name those pages under “Before you approve”'), web && (step === 'plan' || step === 'critic'), step);
+      assert.equal(prompt.includes('name those pages under “Good to know”'), web && (step === 'plan' || step === 'critic'), step);
     }
   }
 });

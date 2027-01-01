@@ -3,7 +3,7 @@ import { codexFixPrompt, codexFixSession, codexFixTokens, removeCodexFixSessions
 import { captureCodeSpec, planSpec, specInstructions, specResult, stageSpecs } from '../core/standing-spec.ts';
 import { clearEnvironmentRetry, Environment, preflight, repeated, taskFolder, waiting as waitingOnMac } from './environment.ts';
 import { NodeRuntimeRemoved } from '../core/node-runtime.ts';
-import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
+import { withGoodToKnow, ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
 import { checkLane, recordWeakening, retireWaitingReviewExplanations, verify, verificationFiles, unrunNote } from './verify.ts';
 import { researchTurns, withResearchProbes, type ResearchTurn } from './research-probes.ts';
 import { saveRemainingChanges } from './save-changes.ts';
@@ -72,7 +72,7 @@ import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
-import { estimatePlanRisk, planCheckNeeded, planHasApprovalConcerns, planRiskForDiff } from './review-risk.ts';
+import { estimatePlanRisk, planCheckNeeded, planHasApprovalConcerns, planMustWait, planRiskForDiff } from './review-risk.ts';
 import { allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, highRiskCodexReview, modelRule } from './config.ts';
 import { pairedResearch, pairedResearchChoice, saveReport, researchRule } from './second-opinion.ts';
 import { AutomaticSourceTidy, automaticTidyStart, sourceTidyWaits } from './size-tidy.ts';
@@ -1068,7 +1068,8 @@ export class Worker {
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
       }
       if (await fixAgainStop(this.#landingHost(), ctx, value, attempts)) return;
-      const concerns = [...(value.approval_concerns ?? []), ...findings.map(f => `${f.problem} — Suggested fix: ${f.suggestion}`)];
+      const concerns = [...(value.approval_concerns ?? []).map((item: string) => item.trim().replace(/\s+/g, ' ')),
+        ...findings.map(f => `${f.problem} — Suggested fix: ${f.suggestion}`)];
       const beforeApproval = concerns.length ? '## Before you approve\n\n' + concerns.map(item => '- ' + item).join('\n') + '\n\n' : '';
       const outcome = value.outcome;
       const spec = specs.get(value);
@@ -1095,13 +1096,14 @@ export class Worker {
         steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined,
         plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${opsSection}${factSection}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}`
       }));
+      const approvedPlan = !changes.length && task.plan_risk_approved === 'high' ? task.replan?.plan : undefined;
       const requirePlanApproval = keepPlanApproval || !(packageFact && !task.replan) && (project.approve_plans_automatically === false || changes.length > 0) ||
-        Boolean(findings.length || hints.length || value.approval_concerns?.length);
+        Boolean(findings.length || hints.length || planMustWait(value, approvedPlan));
       if (changes.length && requirePlanApproval) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
       const hasConcerns = planHasApprovalConcerns(value) || Boolean(findings.length || changes.length || hints.length);
       const risk = estimatePlanRisk(project, value, hasConcerns);
       // Automatic queueing cannot approve an increase based solely on the planner's warning.
-      const baseline = operations.length ? estimatePlanRisk(project, { ...value, sensitive_operations: [] }, hasConcerns) : risk;
+      const baseline = operations.length && !approvedPlan ? estimatePlanRisk(project, { ...value, sensitive_operations: [] }, hasConcerns) : risk;
       const autoPlanRisk = await planRiskForDiff(project, task, baseline.level, ctx.controller.signal);
       const planRisk = operations.length ? risk.level : autoPlanRisk;
       task = await this.#save(ctx, current => ({ ...current, plan_risk: planRisk, plan_risk_pending: undefined,
@@ -1263,7 +1265,7 @@ export class Worker {
     const specNotes = project.standing_spec ? await specResult(this.store, checked) : '';
     const screen_proof = await runScreenProof(this.store, project, checked, ctx.controller.signal);
     if (screen_proof || checked.screen_proof) await this.#save(ctx, t => ({ ...t, screen_proof }));
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}${unrunNote(task)}${specNotes}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
+    await this.#save(ctx, task => ({ ...task, result: `${withGoodToKnow(task.plan, result.summary + pods + unrunNote(task) + specNotes)}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await carry(this.#landingHost(), ctx, stop);
   }
   #prepareProposal(ctx: Context, project: Project, task: Task, fetched?: string): Promise<Task> {

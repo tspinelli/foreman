@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { ForemanError, type ForemanStore, type Project } from '../core/index.ts';
 import { frontMatter, withLock } from '../core/files.ts';
+import { withGoodToKnow } from '../core/owner-checks.ts';
 import type { Budget, ModelRule, ResearchReport, Task } from '../core/types.ts';
 import { InvalidResearchReport, researchReport } from '../core/validation.ts';
 import type { ProviderAvailability } from './providers.ts';
@@ -60,7 +61,7 @@ export async function saveReport(store: ForemanStore, project: Project, task: Ta
     if (existing && frontMatter(existing.content).header.task !== task.id) name = `${base}-${task.id}.md`;
     const previous = researchFollowUpBase(task, existing?.content);
     const content = previous && task.research?.follow_up ? previous + `\n## Follow-up: ${task.research.follow_up.trimEnd()} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
-    return store.writeNote(project.id, name, content);
+    return store.writeNote(project.id, name, task.kind === 'research' ? withGoodToKnow(task.plan, content) : content);
   });
 }
 

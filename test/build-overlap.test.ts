@@ -136,7 +136,7 @@ test('planning and critic prompts use the remaining bytes from the task copy cei
     assert.doesNotMatch(prompt, /Room left under file size ceilings/i);
     assert.doesNotMatch(prompt, /base\.txt: [\d,]+ bytes left/i);
     if (step === 'plan') assert.deepEqual(prompt.split('\n').filter(line => line.startsWith('Refresh the approved plan')), [
-      'Refresh the approved plan against the current code. Keep the approved choices and deliverables, and drop work that has already landed. Include same_scope (boolean) in the completed plan, true only if it keeps the approved deliverables.',
+      'Refresh the approved plan against the current code. Keep approved choices and deliverables and drop work that has landed. Repeat an approval item only if newer code changes its answer. Include same_scope (boolean), true only if the approved deliverables are kept.',
     ]);
     if (step === 'critic') assert.match(prompt, /accepted by the owner/);
   }
