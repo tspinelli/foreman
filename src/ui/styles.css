@@ -1090,6 +1090,7 @@ ul.try-checks > li { display: block; padding-block: 0; }
 .board-projects { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--s2); }
 @media (max-width: 36rem) { .board-projects { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .board-projects > * { min-width: 0; min-height: 44px; padding-inline: var(--s2); justify-content: center; }
+.board-projects > h2 { grid-column: 1 / -1; min-height: 0; margin: 0; padding: 0; font-size: var(--fs-2); font-weight: 400; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .board-projects [data-key] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; }
 .board-projects .soft { grid-column: 2 / -1; font-size: var(--fs-2); font-weight: 400; }
 .board-projects .count { padding-block: 0; }
@@ -1334,15 +1335,18 @@ details.setup-step { border-bottom: 1px solid var(--line); border-radius: 0; }
   @keyframes bar-grow { from { scale: var(--from, 1 0); } }
   @keyframes line-draw { from { stroke-dashoffset: 1; } }
 
-  .machine-live { animation: pulse calc(5 * var(--dur-3)) var(--ease-in-out) infinite; }
+  .btn.board-active > .pdot, .machine-live { animation: pulse calc(5 * var(--dur-3)) var(--ease-in-out) infinite; }
+  .board-row.board-active { position: relative; }
+  .board-row.board-active::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: var(--running); opacity: .5; }
   .stage-button[aria-current=step][data-stage-state=progress]::before,
   .stage-rail [data-state="in progress"]::after { animation: sweep var(--dur-3) var(--ease-in-out) infinite alternate; }
+  .board-row.board-active::after { animation: sweep calc(6 * var(--dur-3)) var(--ease-in-out) infinite alternate; }
   .stage-check-status { transition: color var(--dur-2), background var(--dur-2); }
   .stage-check-status::before { transition: background var(--dur-2); }
   .stage-check-status.just-passed::before { line-height: .5; content: "✓" / ""; background: none; color: var(--done); animation: check-tick var(--dur-2) var(--ease-out); }
   .action-area.just-turned > :not(.action-bar), .saved.just-in, .roll { animation: count-roll var(--dur-3) var(--ease-out); }
   .just-in, .stage-check-status.just-passed { animation: cue-in var(--dur-2) var(--ease-out); }
-  .needs-row.just-in { animation-name: owner-wash; }
+  [data-key="needs-you"] .board-rows > li.just-in { animation-name: owner-wash; }
   .just-landed .stage-button::before { transform-origin: left; animation: land-fill var(--dur-2) var(--ease-out) backwards; animation-delay: calc(var(--step, 0) * var(--dur-1)); }
   .stage-button:nth-child(2) { --step: 1; }
   .stage-button:nth-child(3) { --step: 2; }
@@ -1372,6 +1376,7 @@ details.setup-step { border-bottom: 1px solid var(--line); border-radius: 0; }
 }
 
 [data-motion-quiet] *, [data-motion-quiet] ::before, [data-motion-quiet] ::after, [data-motion-quiet] details::details-content { transition: none !important; }
+[data-motion-quiet] .btn.board-active > .pdot, [data-motion-quiet] .board-row.board-active::after { animation-play-state: paused; }
 [data-motion-quiet] .machine-live, [data-motion-quiet] .stage-button::before, [data-motion-quiet] .stage-rail span::after { animation: none; }
 
 #release-status, #feature-release-status, #android-release-status { scroll-margin-top: var(--rail-h, 3.3rem); }

@@ -103,10 +103,11 @@ export const home = {
       if (ends.length) this.snoozeTimer = setTimeout(() => { this.paint(true); paintNav(); }, Math.max(0, Math.min(...ends) - Date.now()));
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const needsCount = id => waiting.filter(t => t.project === id && !snoozed(t, now)).length;
+      const activeProjects = new Set();
       const projectButton = p => {
         const needs = needsCount(p.id);
         const running = ["planning", "running", "checking", "landing"].reduce((sum, state) => sum + (p.counts[state] || 0), 0);
-        return `<a class="btn" href="/p/${encodeURIComponent(p.id)}" data-key="project-${esc(p.id)}" title="${esc(p.name)}">
+        return `<a class="btn${activeProjects.has(p.id) ? " board-active" : ""}" href="/p/${encodeURIComponent(p.id)}" data-key="project-${esc(p.id)}" title="${esc(p.name)}">
           ${pdot(p.id)}<span class="project-name">${esc(p.name)}</span>${needs ? `<span class="count">${needs}<span class="sr"> waiting for you</span></span>` : ""}
           ${running ? `<span class="soft">${running} running</span>` : ""}</a>`;
       };
@@ -118,13 +119,18 @@ export const home = {
       const folderDisabled = this.projectSave ? "disabled" : "";
       const orderError = this.orderError ? `<p class="inline-error" role="alert">${esc(this.orderError)} Try changing the projects or folders again.</p>` : "";
       const toggle = `<button type="button" class="quiet" id="edit-projects" aria-expanded="${!!this.editing}" title="Arrange projects and folders">${this.editing ? "Done" : "Edit"}</button>`;
-      const projects = this.editing ? section("Projects", null, `${orderError}${this.projectSave ? `<p class="hint" role="status">${esc(this.projectSave)}</p>` : ""}<div class="actions folder-actions">${toggle}<button id="new-folder" ${folderDisabled}>New folder</button></div>${folders.map((f) =>
+      const projects = () => this.editing ? section("Projects", null, `${orderError}${this.projectSave ? `<p class="hint" role="status">${esc(this.projectSave)}</p>` : ""}<div class="actions folder-actions">${toggle}<button id="new-folder" ${folderDisabled}>New folder</button></div>${folders.map((f) =>
           `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span></div><details class="adv" data-key="edit-${esc(f.name)}"><summary>Edit folder</summary><div class="actions"><button data-rename-folder="${esc(f.name)}" ${folderDisabled}>Rename</button>${!f.projects.length ?
             `<button class="quiet" data-delete-folder="${esc(f.name)}" ${folderDisabled}>Delete folder</button>` : ""}</div>${f.projects.length ? `<ul class="rows">${o.projects.filter((p) => f.projects.includes(p.id)).map(p =>
             `<li class="action-row"><span>${esc(p.name)}</span><button data-unfolder="${esc(p.id)}" ${folderDisabled} aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></li>`).join("")}</ul>` : ""}</details><div class="grid">${
             o.projects.filter((p) => f.projects.includes(p.id)).map(card).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}
           <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group") : `<nav class="board-projects" aria-label="Projects">
-        ${o.projects.map(projectButton).join("")}<a class="btn" href="/projects/new">Add a project</a>${toggle}</nav>`;
+        ${folders.map(f => {
+          const members = o.projects.filter(p => f.projects.includes(p.id));
+          return members.length ? `<h2>${esc(f.name)}</h2>${members.map(projectButton).join("")}` : "";
+        }).join("")}
+        ${folders.length ? "<h2>Other projects</h2>" : ""}
+        ${o.projects.filter(p => !foldered.has(p.id)).map(projectButton).join("")}<a class="btn" href="/projects/new">Add a project</a>${toggle}</nav>`;
       const notices = o.notices || [];
       const info = notices.filter(x => x.kind !== "node-upgrade");
       const update = o.self_update;
@@ -139,9 +145,10 @@ export const home = {
         ${notices.filter(x => x.kind === "node-upgrade").map(x => `<section class="card notice tone-wait" role="status"><a href="/machine">${esc(x.text)}</a><button type="button" data-self-update="restart">Restart</button></section>`).join("")}
         ${Object.entries(o.cli_updates?.agents || {}).filter(([, row]) => row.state === "available").map(([agent, row]) => `<section class="card notice"><a href="/settings">${esc(row.message)}</a> <button data-cli-action="update" data-agent="${esc(agent)}">Update</button><span class="hint" role="status"></span></section>`).join("")}
         ${updateAction ? selfUpdateCard(update) + restart : ""}`.trim();
+      const sections = boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), alerts, activeProjects }, now);
       patch(host, `<h1 class="sr">Board</h1>
-        ${projects}
-        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), alerts }, now)}
+        ${projects()}
+        ${sections}
         ${info.length ? `<details class="adv" data-key="board-notices"><summary>Notices (${info.length})</summary>
           ${info.map(x => `<div class="card notice"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
             '<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p><button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}</details>` : ""}
@@ -271,7 +278,7 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
-export function boardSections(o, { esc, pdot, projectName, activity, alerts = "" }, now = Date.now()) {
+export function boardSections(o, { esc, pdot, projectName, activity, activeProjects, alerts = "" }, now = Date.now()) {
   const waiting = boardWaiting(o).sort((a, b) => (waitingSince(b) || 0) - (waitingSince(a) || 0));
   const waitingIds = new Set(waiting.map(t => t.id));
   const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
@@ -281,7 +288,7 @@ export function boardSections(o, { esc, pdot, projectName, activity, alerts = ""
     else if (waitingSince(item) < now - 7 * 86400000) older.push(item);
     else fresh.push(item);
   }
-  const row = (task, motion) => boardRow(task, { pdot, projectName }, now, motion);
+  const row = (task, motion, active) => boardRow(task, { pdot, projectName, active }, now, motion);
   const list = rendered => `<ul class="rows board-rows">${rendered.join("")}</ul>`;
   const rows = items => list(items.map(t => row(t)));
   const fold = (id, summary, rendered) => `<details class="adv" id="${id}" data-live${foldOpen(id) ? " open" : ""}>
@@ -313,7 +320,9 @@ export function boardSections(o, { esc, pdot, projectName, activity, alerts = ""
       detail = esc(label) + (live && Number.isFinite(stage.working_ms) ? ` <span data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "");
     }
     const group = wait?.startsWith("Starts after ") ? waitingToStart : moving;
-    group.push(row(t, prefix + detail));
+    const active = stage?.state === "in progress" && !stage.waiting_reason && !(ahead > 0);
+    if (active) activeProjects?.add(t.project);
+    group.push(row(t, prefix + detail, active));
   }
   const notices = boardNotices(o.task_notices || [], now, o.model_recommendations);
   const empty = older.length ? "Nothing new is waiting. Open older tasks below."

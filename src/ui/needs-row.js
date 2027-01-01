@@ -43,11 +43,11 @@ function waitingLine(item, merge, now) {
   return `${label}, ${age}${sleeping}`;
 }
 
-export function boardRow(item, { pdot, projectName }, now, motion) {
+export function boardRow(item, { pdot, projectName, active = false }, now, motion) {
   const merge = mergeReady(item);
   const href = item.href || "/t/" + encodeURIComponent(item.id) + (merge ? "#merge-review" : "");
   const name = esc(projectName(item.project));
-  return `<li data-key="${esc(item.id)}"><a class="board-row" href="${esc(href)}" title="${name}: ${esc(item.title)}">
+  return `<li data-key="${esc(item.id)}"><a class="board-row${active ? " board-active" : ""}" href="${esc(href)}" title="${name}: ${esc(item.title)}">
     ${pdot(item.project)}<span class="sr">${name}: </span><strong>${esc(item.title)}</strong>
     <span class="soft">${motion || waitingLine(item, merge, now)}</span></a></li>`;
 }

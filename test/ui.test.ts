@@ -1323,6 +1323,8 @@ test('board and project render statuses, actions and backlog from task summaries
     projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
+    'store.overview.projects.push({ id: "last", name: "Last", counts: {} }, { id: "loose", name: "Loose", counts: {} });',
+    'store.overview.folders = [{ name: "Work", projects: ["last", "demo"] }, { name: "Empty", projects: [] }, { name: "Apps", projects: ["other"] }];',
     'featuresModule = { showFeatures() {} };',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired, trial] } }).paint();',
   ].join('\n'), {
@@ -1362,7 +1364,10 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /aria-expanded="true"[^>]*>Done<\/button>[\s\S]*New folder[\s\S]*data-proj="demo"[\s\S]*data-folder-drop-msg/);
   edit.click();
   assert.equal(edit.focused, 2);
-  assert.match(nodes.get('home')!.innerHTML, /class="board-projects"[\s\S]*>Edit<\/button>/);
+  assert.doesNotMatch(buttons, /<h2>/);
+  const grouped = nodes.get('home')!.innerHTML.split('</nav>')[0];
+  assert.doesNotMatch(grouped, />Empty</);
+  assert.match(grouped, /class="board-projects".*>Work<.*project-demo.*project-last.*>Apps<.*project-other.*>Other projects<.*project-loose.*Add a project.*>Edit<\/button>/s);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
   const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
@@ -1704,11 +1709,13 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
       { ...task, id: 'demo-4', title: 'Wait for checks', stages: [{ name: 'Verify', state: 'in progress', current: true, waiting_reason: 'Waiting its turn: 2 jobs ahead', queue_ahead: 2, expected_ms: 240000 }] },
       { ...task, id: 'demo-5', title: 'Finish checks', stages: [{ ...stages[2], label: 'Tests, less than a minute left', remaining_ms: 30000 }] }],
   };
-  const html = boardSections(overview, deps, now);
+  const activeProjects = new Set<string>();
+  const html = boardSections(overview, { ...deps, activeProjects }, now);
+  assert.deepEqual([...activeProjects], ["Demo"]);
   const blocked = { ...task, stages: [{ ...stages[2], waiting_reason: 'Waiting for the test copy for db-0112 to stop.' }] };
   const held = boardSections({ ...overview, running: [blocked], scheduler_waiting: [blocked.id] }, deps, now);
   assert.match(held, /href="\/t\/demo-1"[\s\S]*Waiting for the test copy/);
-  assert.doesNotMatch(held, /Move to front|#try-it|db-0112/);
+  assert.doesNotMatch(held, /board-active|Move to front|#try-it|db-0112/);
   const [needed, moving] = ['needs-you', 'now'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
   assert.ok(html.indexOf(needed) < html.indexOf(moving));
   const rows: string[] = needed.match(/<li .*?<\/li>/gs) || [];
@@ -1724,9 +1731,10 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
     if (row !== rows[1]) assert.match(row, /Result ready, waiting/);
   }
   assert.doesNotMatch(moving, /Review first|Review flagged|Review stage-wait|Deep review/);
-  assert.equal(moving.match(/class="board-row"/g)?.length, 4);
+  assert.equal(moving.match(/class="board-row(?: board-active)?"/g)?.length, 4);
   assert.match(moving, /In motion<\/h2><span class="n">4<\/span>.*Estimated queue time/);
-  assert.match(moving, /class="board-row" href="\/t\/demo-1"/);
+  assert.match(moving, /class="board-row board-active" href="\/t\/demo-1"/);
+  assert.match(moving, /class="board-row" href="\/t\/demo-2"/);
   assert.match(moving, /Verify: <span[^>]*>Tests, about 4 min left/);
   assert.match(moving, /Ship: Waiting for other tasks to land first, 2 ahead<\/span>/);
   assert.match(moving, /Tests, less than a minute left<\/span>/);
