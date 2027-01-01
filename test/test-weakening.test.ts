@@ -314,6 +314,33 @@ test('a removal must match the plan or the deleted code used by that case', asyn
   assert.ok(risks.find(r => r.kind === 'Check command removed' && r.line.includes('sh scripts/check.sh'))?.blocking);
 });
 
+test('a removal list in the approved plan excuses only the tests it names', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const file = 'answer.test.js';
+  await writeFile(join(f.repo, file), "test('keep the first answer', () => assert.ok(true));\n" +
+    "test('checks the second answer', () => assert.ok(true));\n");
+  f.git('add', file); f.git('commit', '-qm', 'Add two answer tests');
+  f.git('switch', '-qc', 'task-copy');
+  await unlink(join(f.repo, file));
+  const heading = '- Tests removed with the feature:';
+  const list = `  - \`${file}\`\n\n    - \`keep the first answer\``;
+  const both = ['checks the second answer', 'keep the first answer'];
+  for (const [plan, expected] of [
+    [`${heading}\n${list}\n- \`checks the second answer\``, both.slice(0, 1)],
+    [`Tests removed with the feature:\n- \`keep the first answer\``, both.slice(0, 1)],
+    [`${heading}\n  - \`${file}\``, both],
+    [`${heading}\n  - \`${file}\` (whole file)`, []],
+    [`- No tests are removed:\n${list}`, both],
+    [`- Update these tests (about 20 lines added, 5 removed):\n${list}`, both],
+    [`${heading}\n  - Keep \`${file}\`\n    - \`keep the first answer\``, both],
+    [`${heading}\n  - \`different.test.js\`: \`keep the first answer\``, both],
+  ] as const) {
+    const risks = await testRisks({ ...f.task, worktree: f.repo, plan }, project, new AbortController().signal);
+    assert.deepEqual(risks.filter(r => r.file === file && r.blocking).map(r => r.test).sort(), expected, plan);
+  }
+});
+
 test('a task without a plan excuses a removed test named in its request', async t => {
   const f = await fixture(t, 'Remove answer.test.js.');
   const project = { ...await f.store.getProject('trial'), base: 'main' };

@@ -37,6 +37,32 @@ function checkTargets(project: Project) {
   return { scripts, paths, commands };
 }
 
+const outsideCode = (text: string) => text.replace(/`+[^`]*`+/g, ' ');
+
+function listedTestRemovals(plan: string) {
+  const items: string[] = [];
+  const listItem = /^(\s*)(?:[-+*]|\d+[.)])\s+(.+)$/;
+  const removalHeading = /\b(?:tests?\s+(?:(?:that\s+)?(?:is|are|will\s+be)\s+)?(?:removed|deleted|dropped|retired)|tests?\s+to\s+(?:remove|delete|drop|retire)|(?:remove|delete|drop|retire)\s+(?:(?:the|these|those)\s+)?tests?)\b/i;
+  const negated = /\b(?:no|not|none|never|without|keep|keeps|keeping|kept|retain(?:ed)?|don['’]t)\b/i;
+  let headingIndent = Infinity, keptIndent = Infinity;
+  for (const line of plan.split('\n')) {
+    if (!line.trim()) continue;
+    const item = listItem.exec(line);
+    const indent = /^\s*/.exec(line)![0].length;
+    const prose = outsideCode(item?.[2] ?? line);
+    if (item && indent > headingIndent) {
+      if (indent > keptIndent) continue;
+      keptIndent = negated.test(prose) ? indent : Infinity;
+      if (keptIndent === Infinity) items.push(item[2]);
+      continue;
+    }
+    keptIndent = Infinity;
+    headingIndent = /:\s*$/.test(prose) && removalHeading.test(prose) && !negated.test(prose)
+      ? indent - Number(!item) : Infinity;
+  }
+  return items;
+}
+
 export async function testRisks(task: Task, project: Project, signal: AbortSignal) {
   const patch = await diff(task, project.base, signal);
   const { scripts, paths, commands } = checkTargets(project);
@@ -70,6 +96,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
   const planExcuse = 'The approved plan names this removal.';
   const useRequest = !task.plan.trim() || task.plan.startsWith('Quick change: no separate plan.');
   const testRemovalLines = useRequest ? removalLines(task.request) : plan;
+  const listedRemovals = useRequest ? [] : listedTestRemovals(task.plan);
   const testRemovalExcuse = useRequest ? 'The request names this removal.' : planExcuse;
   const plannedScripts = new Set<string>();
   for (const f of findings) {
@@ -111,6 +138,12 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       if (location && location[1] !== file) return false;
       const prefix = name && fixedPrefix(sourceLine, name);
       return Boolean(name && (named(action, name) || prefix && named(action, prefix, true))) || wholeFile && !location && named(action, file);
+    }) || listedRemovals.some(item => {
+      const paths = (item.match(/`[^`]+`|[^\s`,;:()]+/g) ?? [])
+        .map(part => part.replace(/^`|`$|\.$/g, '')).filter(part => testFile.test(part));
+      if (paths.length && !paths.includes(file)) return false;
+      return Boolean(name && named(item, name)) || deleted.has(file) && paths.includes(file) &&
+        /\b(?:whole|entire) file\b/i.test(outsideCode(item));
     });
     for (const f of remaining) if (planned(f.line, f.test)) f.excused = testRemovalExcuse;
     const losses = remaining.filter(f => f.kind === 'Fewer assertions');
