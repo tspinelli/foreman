@@ -43,13 +43,16 @@ function waitingLine(item, merge, now) {
   return `${label}, ${age}${sleeping}`;
 }
 
-export function boardRow(item, { pdot, projectName, active = false }, now, motion) {
+export function boardRow(item, { pdot, projectName, active = false, step = "", landed = false }, now, motion) {
+  const name = esc(projectName(item.project));
+  const title = `${pdot(item.project)}<span class="sr">${name}: </span><strong>${esc(item.title)}</strong>`;
+  if (landed) return `<li data-key="${esc(item.id)}" class="board-landed"><div class="board-row">${title}
+    <span class="soft"><span aria-hidden="true">✓</span> Landed</span></div></li>`;
   const merge = mergeReady(item);
   const href = item.href || "/t/" + encodeURIComponent(item.id) + (merge ? "#merge-review" : "");
-  const name = esc(projectName(item.project));
   return `<li data-key="${esc(item.id)}"><a class="board-row${active ? " board-active" : ""}" href="${esc(href)}" title="${name}: ${esc(item.title)}">
-    ${pdot(item.project)}<span class="sr">${name}: </span><strong>${esc(item.title)}</strong>
-    <span class="soft">${motion || waitingLine(item, merge, now)}</span></a></li>`;
+    ${title}
+    <span class="soft"${step ? ` data-step="${esc(step)}"` : ""}>${motion || waitingLine(item, merge, now)}</span></a></li>`;
 }
 
 export function needsRow(item, { advice, now = Date.now(), snooze = false }) {

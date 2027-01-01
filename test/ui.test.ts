@@ -128,7 +128,15 @@ test('release rail shows the App Store and command stages with selectable status
   const names = (markup: string) => [...markup.matchAll(/<strong>([^<]+)<\/strong>/g)].map(match => match[1]);
   assert.deepEqual(names(html), ['Checks', 'Build', 'Upload', 'Apple processing', 'Out']);
   assert.match(html, /Upload<\/strong> <span class="state tone-bad">failed/);
-  assert.doesNotMatch(html, /Latest build output/);
+  assert.doesNotMatch(html, /Latest build output|board-active/);
+  const live = releaseProgress(true, { running: true, since, build: '42', tasks: [], output: '' });
+  for (const replaced of [null, { build: '41' }]) {
+    assert.doesNotMatch(releaseStepper(live, true, '', replaced), /board-active/);
+  }
+  const started = releaseStepper(live, true, '');
+  assert.equal(started.match(/board-active/g)?.length, 1);
+  assert.match(started, /<li class="board-active"[^>]*><strong>Checks<\/strong>/);
+  assert.doesNotMatch(releaseStepper(live, false, ''), /board-active/);
   const deploy = releaseStepper(releaseProgress(false), false, '');
   assert.deepEqual(names(deploy), ['Checks', 'Run the release command', 'Out']);
   assert.match(deploy, /Run the release command<\/strong> <span class="state tone-quiet">not started/);
@@ -1416,8 +1424,8 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
   assert.deepEqual(calls, [['/api/projects/demo/backlog', { method: 'PUT', body: { order: ['b', 'c', 'a', 'hidden'] } }]]);
 });
 
-function readBoardSections(source: string, localStorage?: { getItem(key: string): string | null }) {
-  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { boardWaiting, boardNotices, boardRow, waitingSince, snoozed, localStorage });
+function readBoardSections(source: string, localStorage?: { getItem(key: string): string | null }, still = () => false) {
+  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { boardWaiting, boardNotices, boardRow, waitingSince, snoozed, localStorage, still });
 }
 
 test('running check and board times advance without another overview or progress event', async () => {
@@ -1685,7 +1693,9 @@ test('task page offers Snooze, Wake, Mac queue priority and the action that free
 });
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
-  const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  let still = false;
+  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
+  const boardSections = readBoardSections(source, undefined, () => still);
   const now = Date.parse('2026-11-23T12:00:00Z');
   const stages = ['Plan', 'Build', 'Verify', 'You', 'Ship'].map((name, index) => ({
     name, state: index < 2 ? 'done' : index === 2 ? 'in progress' : 'not started',
@@ -1733,9 +1743,59 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   assert.match(moving, /class="board-row board-active" href="\/t\/demo-1"/);
   assert.match(moving, /class="board-row" href="\/t\/demo-2"/);
   assert.match(moving, /Verify: <span[^>]*>Tests, about 4 min left/);
-  assert.match(moving, /Ship: Waiting for other tasks to land first, 2 ahead<\/span>/);
+  assert.match(moving, /data-step="Ship">Ship: Waiting for other tasks to land first, 2 ahead<\/span>/);
   assert.match(moving, /Tests, less than a minute left<\/span>/);
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
+  let displayed = '', time = now, deferred = false, delay = 0;
+  const host = {
+    querySelectorAll(selector: string) {
+      if (!selector.includes('.board-rows')) return [];
+      const list = displayed.split('data-key="now">')[1].split(/<details|<\/section>/)[0];
+      return [...list.matchAll(/<li data-key="([^"]+)"([^>]*)>/g)].map(([, key, attrs]) =>
+        ({ dataset: { key }, classList: { contains: (name: string) => attrs.includes(name) } }));
+    },
+  };
+  const store = { overview: {}, activity: new Map() };
+  const home = runInNewContext(source.slice(source.indexOf('function boardBacklogs'), source.indexOf('const duration')).replace('export ', '') + '\nhome', {
+    ...deps, store, boardSections, boardWaiting, snoozed, overviewError: null, Date: { now: () => time, parse: Date.parse },
+    document: { getElementById: (id: string) => id === 'home' ? host : null, querySelectorAll: () => [] },
+    remember() {}, bind() {}, bindModelCards() {}, api() {}, upgradeNotices, landedToday: () => '', landedTodayOpen: () => false,
+    clearTimeout() {}, setTimeout(_fn: Function, ms: number) { delay = ms; },
+    patch(_host: unknown, html: string) { if (deferred) throw new Error('Open fold'); displayed = html; },
+  });
+  home.motionRows = new Map();
+  const paint = (overview: object, at: number) => {
+    store.overview = { projects: [], recent: [], ...overview };
+    time = at;
+    home.paint();
+    return displayed;
+  };
+  const next = { ...task, id: 'next', title: 'Next task', created: '2026-11-23T11:01:00Z' };
+  const waiting = { ...next, stages: [{ ...stages[2], waiting_reason: 'Starts after Run checks lands.' }] };
+  const active = { needs_you: [], running: [task, waiting, owner('cancelled', 0), owner('review', 0)] };
+  assert.match(paint(active, now), /data-step="Verify">Verify: <span[^>]*>Tests, about 4 min left/);
+  const ticking = { ...task, stages: [{ ...stages[2], remaining_ms: 180000 }] };
+  assert.match(paint({ ...active, running: [ticking, ...active.running.slice(1)] }, now + 1000),
+    /data-step="Verify">Verify: <span[^>]*>Tests, about 3 min left/);
+  const after = { needs_you: [owner('review', 0)], running: [next], landed: [task] };
+  assert.doesNotMatch(boardSections(after, { ...deps, motionRows: new Map() }, now), /board-landed|Run checks/);
+  deferred = true;
+  assert.throws(() => paint(after, now + 2000), /Open fold/);
+  assert.match(displayed, /waiting-to-start/);
+  assert.equal(delay, 0);
+  deferred = false;
+  const landed = paint(after, now + 5000);
+  assert.equal(delay, 2320);
+  assert.match(landed, /In motion<\/h2><span class="n">1<\/span>.*Estimated queue time: 8 min/);
+  assert.match(landed, /Run checks[\s\S]*✓<\/span> Landed[\s\S]*href="\/t\/next"/);
+  assert.doesNotMatch(landed, /href="\/t\/demo-1"|cancelled/);
+  assert.equal(landed.match(/board-landed/g)?.length, 1);
+  assert.equal(paint(after, now + 6900).match(/board-landed/g)?.length, 1);
+  assert.doesNotMatch(paint(after, now + 7400), /board-landed|Run checks/);
+  assert.doesNotMatch(paint(after, now + 8000), /board-landed|Run checks/);
+  still = true;
+  paint(active, now + 9000);
+  assert.doesNotMatch(paint(after, now + 10000), /board-landed|Run checks/);
   assert.doesNotMatch(html, /Next for you|Stage rail:|stage-rail|<button/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
 
@@ -2906,7 +2966,8 @@ test('jump results rank tasks before pages and the status chip describes Mac act
   assert.equal(statusLabels({ tests: 1 }, { running: 3, waiting: 2 }).full, '1 test running, 2 waiting');
   assert.equal(statusLabels({}, { waiting: 2 }).full, '2 waiting for the Mac');
   assert.equal(statusLabels({}, { running: 1 }).full, '1 job running');
-  assert.deepEqual(statusLabels({}, { running: 2, waiting: 1 }), { full: '2 jobs running, 1 waiting', short: '2 running' });
+  assert.deepEqual(statusLabels({}, { running: 2, waiting: 1 }), { running: 2, full: '2 jobs running, 1 waiting', short: '2 running' });
+  assert.equal(statusLabels({}, { waiting: 1 }).running, 0);
   assert.equal(statusLabels({}).full, 'Idle');
 });
 

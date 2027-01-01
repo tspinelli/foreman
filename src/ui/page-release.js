@@ -175,7 +175,7 @@ export const release = {
     const [status, tone] = baseLive ? ["Building", "info"] : failed ? ["Checks failed", "bad"]
       : s?.ok === false ? ["Last build failed", "bad"]
       : !listed.length ? ["Nothing to send", "quiet"] : ["Ready", "good"];
-    const stepper = releaseStepper(progress, !!baseLive, s?.output);
+    const stepper = releaseStepper(progress, !!baseLive, s?.output, s?.replaced);
     const summary = `<section class="card stack"><div class="sec-head"><h2 id="release-status" tabindex="-1">${esc(label)}</h2><span class="n">${listed.length} ${listed.length === 1 ? "task" : "tasks"} ${baseLive ? "in this release" : "ready to go out"}</span>
       <span class="state tone-${tone}">${status}</span></div><p class="hint">Usually about ${duration(progress.total_ms)}.</p>
       ${releaseProgress}${baseLive ? `${this.releaseAction ? "" : stepper}<div class="actions">${stop}</div>` : ""}
@@ -238,7 +238,7 @@ export const release = {
         <div class="prose">${md(s.result || "Review the build log for details.")}</div>${stepper}${log}<div><button data-release-ask>Ask an agent what went wrong</button></div></section>` : baseLive ? log : "";
     const baseHtml = `${summary}${last}${preflight}${previous}${history}`;
     const featureHtml = featuresModule.featureReleaseSection(this.data, { ...this, busy: this.busy || this.data.android_state?.running }, failed, warned, esc,
-      feature ? releaseStepper(this.data.feature_progress, feature.running, feature.output) : "");
+      feature ? releaseStepper(this.data.feature_progress, feature.running, feature.output, feature.replaced) : "");
     const [leadPart, basePart] = featuresModule.releaseOrder(this.lead, featureHtml, baseHtml, esc(base));
     patch(leadEl, leadPart);
     patch(el, basePart + jira + share + storage);

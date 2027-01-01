@@ -3,6 +3,7 @@ import { boardNotices } from "./notice-row.js";
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
 import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, paintNav, finishedRow, bind, go } from "./app.js";
 import { boardWaiting, boardRow, waitingSince, snoozed } from "./needs-row.js";
+import { still } from "./motion.js";
 import { api, esc, section } from "./view-helpers.js";
 
 function projectOrder(id, beforeId) {
@@ -85,6 +86,7 @@ function boardBacklogs(projects, jiraCounts) {
 export const home = {
     async load() {
       this.editing = false;
+      this.motionRows = new Map();
       this.jiraCounts = new Map();
       view.innerHTML = `<div id="home" class="stack">${loadingLine}</div>`; document.title = "Foreman";
       if (overviewDirty || overviewRequest) await loadOverview();
@@ -144,7 +146,7 @@ export const home = {
         ${notices.filter(x => x.kind === "node-upgrade").map(x => `<section class="card notice tone-wait" role="status"><a href="/machine">${esc(x.text)}</a><button type="button" data-self-update="restart">Restart</button></section>`).join("")}
         ${Object.entries(o.cli_updates?.agents || {}).filter(([, row]) => row.state === "available").map(([agent, row]) => `<section class="card notice"><a href="/settings">${esc(row.message)}</a> <button data-cli-action="update" data-agent="${esc(agent)}">Update</button><span class="hint" role="status"></span></section>`).join("")}
         ${updateAction ? selfUpdateCard(update) + restart : ""}`.trim();
-      const sections = boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), alerts, activeProjects }, now);
+      const sections = boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), alerts, activeProjects, motionRows: this.motionRows }, now);
       patch(host, `<h1 class="sr">Board</h1>
         ${projects()}
         ${sections}
@@ -155,6 +157,22 @@ export const home = {
         ${boardBacklogs(o.projects, this.jiraCounts)}
         <details class="adv" data-key="recently-finished"><summary>Recently finished (${recent.length} shown)</summary>${recent.length ? `<ul class="rows">${recent.map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
         ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
+      // Open sections can defer all or part of a patch. Only time rows actually shown.
+      const shown = new Map(), running = new Map(o.running.map(t => [t.id, t]));
+      const painted = Date.now();
+      let deadline = Infinity;
+      for (const el of host.querySelectorAll('[data-key="now"] > .board-rows > li[data-key]')) {
+        const id = el.dataset.key, previous = this.motionRows.get(id);
+        const task = running.get(id) || previous?.task;
+        if (!task) continue;
+        // Two seconds for the label, then --dur-3 for the close.
+        const until = el.classList.contains("board-landed") ? previous?.until ?? painted + 2320 : undefined;
+        shown.set(id, { task, until });
+        if (until > painted) deadline = Math.min(deadline, until);
+      }
+      this.motionRows = shown;
+      clearTimeout(this.landedTimer);
+      if (deadline < Infinity) this.landedTimer = setTimeout(() => this.paint(), deadline - painted);
       bind(document.getElementById("edit-projects"), "click", () => {
         this.editing = !this.editing;
         this.paint(true);
@@ -275,17 +293,17 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
-export function boardSections(o, { esc, pdot, projectName, activity, activeProjects, alerts = "" }, now = Date.now()) {
+export function boardSections(o, { esc, pdot, projectName, activity, activeProjects, motionRows, alerts = "" }, now = Date.now()) {
   const waiting = boardWaiting(o).sort((a, b) => (waitingSince(b) || 0) - (waitingSince(a) || 0));
   const waitingIds = new Set(waiting.map(t => t.id));
-  const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
+  const running = o.running.filter(t => !waitingIds.has(t.id));
   const fresh = [], older = [], sleeping = [];
   for (const item of waiting) {
     if (snoozed(item, now)) sleeping.push(item);
     else if (waitingSince(item) < now - 7 * 86400000) older.push(item);
     else fresh.push(item);
   }
-  const row = (task, motion, active) => boardRow(task, { pdot, projectName, active }, now, motion);
+  const row = (task, motion, active, step) => boardRow(task, { pdot, projectName, active, step }, now, motion);
   const list = rendered => `<ul class="rows board-rows">${rendered.join("")}</ul>`;
   const rows = items => list(items.map(t => row(t)));
   const fold = (id, summary, rendered) => `<details class="adv" id="${id}" data-live${foldOpen(id) ? " open" : ""}>
@@ -295,7 +313,21 @@ export function boardSections(o, { esc, pdot, projectName, activity, activeProje
   const total = estimated && pending.flat().reduce((ms, stage) => ms + (stage.remaining_ms ?? stage.expected_ms), 0);
   const clear = estimated ? `Estimated queue time: ${duration(total)} of work, plus any waits.` : "A queue estimate will appear when there is enough timing history.";
   const moving = [], waitingToStart = [];
-  for (const t of running) {
+  const landed = new Set();
+  if (motionRows?.size) {
+    for (const { id } of o.landed || []) {
+      const row = motionRows.get(id);
+      if (!row || waitingIds.has(id) || row.until <= now || still()) continue;
+      landed.add(id);
+      running.push(row.task);
+    }
+  }
+  let count = 0;
+  for (const t of running.sort((a, b) => String(a.created).localeCompare(String(b.created)))) {
+    if (landed.has(t.id)) {
+      moving.push(boardRow(t, { pdot, projectName, landed: true }, now));
+      continue;
+    }
     const stage = t.stages?.find(stage => stage.current);
     const step = stage?.name || "Starting";
     const wait = stage?.waiting_reason?.replace(/ \([a-z0-9-]+-\d{4,}\)/gi, "").replace(/test copy for [a-z0-9-]+-\d+ to stop/i, "test copy to stop");
@@ -319,7 +351,8 @@ export function boardSections(o, { esc, pdot, projectName, activity, activeProje
     const group = wait?.startsWith("Starts after ") ? waitingToStart : moving;
     const active = stage?.state === "in progress" && !stage.waiting_reason && !(ahead > 0);
     if (active) activeProjects?.add(t.project);
-    group.push(row(t, prefix + detail, active));
+    if (group === moving) count++;
+    group.push(row(t, prefix + detail, active, step));
   }
   const notices = boardNotices(o.task_notices || [], now, o.model_recommendations);
   const empty = older.length ? "Nothing new is waiting. Open older tasks below."
@@ -328,7 +361,7 @@ export function boardSections(o, { esc, pdot, projectName, activity, activeProje
   return `<section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
       ${fresh.length ? rows(fresh) : `<p class="empty">${empty}</p>`}
       ${older.length ? fold("older-tasks", plural(older.length, "older task") + ". Waiting more than a week", rows(older)) : ""}</section>
-    <section data-key="now"><div class="sec-head"><h2>In motion</h2><span class="n">${moving.length}</span>${moving.length ? `<p class="hint">${clear}</p>` : ""}</div>
+    <section data-key="now"><div class="sec-head"><h2>In motion</h2><span class="n">${count}</span>${count ? `<p class="hint">${clear}</p>` : ""}</div>
       ${moving.length ? list(moving) : `<p class="empty">${waitingToStart.length ? "Nothing has started yet. Open the list below to see why." : "Nothing is in motion. Open a project above to start work."}</p>`}
       ${waitingToStart.length ? fold("waiting-to-start", waitingToStart.length + " waiting to start", list(waitingToStart)) : ""}</section>
     ${notices.waiting}${alerts}

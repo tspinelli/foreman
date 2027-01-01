@@ -26,7 +26,11 @@ The board starts with project buttons in your saved order within each folder. Em
 
 **Needs you** lists the newest waits first. Open the last row for tasks waiting more than seven days. Open a task for the full reason, **Snooze** or **Wake**.
 
-**In motion** counts tasks that have started, including those waiting for a free slot, a check or the Mac. Each row shows the current step and time left or reason for waiting. While work runs, a thin line moves under the row and the project dot pulses. Waiting tasks stay still. Reduced motion and quiet mode stop both animations. Open **waiting to start** at the end to see which tasks are waiting on a **Starts after** dependency. Your browser remembers whether you left **older tasks** and **waiting to start** open independently. A task queued for the Mac offers **Move to front** on its page. Notices that need action appear below **In motion**. Other notices and finished work are folded.
+The status chip in the top bar shows a softly pulsing dot while an agent, test or job runs.
+
+**In motion** counts tasks that have started, including those waiting for a free slot, a check or the Mac. Each row shows the current step and time left or reason for waiting. The words roll once when the step changes. While work runs, a thin line moves under the row and the project dot pulses. Waiting tasks stay still. A task that lands drops out of the count and estimate immediately. Its row shows a green check and **Landed** for about two seconds, then fades and closes. Reduced motion and quiet mode stop the animations and remove landed rows immediately.
+
+Open **waiting to start** at the end to see which tasks are waiting on a **Starts after** dependency. Your browser remembers whether you left **older tasks** and **waiting to start** open independently. A task queued for the Mac offers **Move to front** on its page. Notices that need action appear below **In motion**. Other notices and finished work are folded.
 
 Open **Backlog by project** on the board to see each project’s local backlog count and, for linked projects, the number of tickets shown in **From Jira**.
 
@@ -134,7 +138,7 @@ Each project can run one release or make one shared file at a time. When a relea
 
 Configure the release command and any release checks in **Project settings**. Open **Release** to see landed tasks waiting for a build and the checks before you cut. For base-branch releases, finished tasks without a recorded landing commit stay out of the list, count and draft notes. Foreman can draft tester-facing notes from the listed tasks. Review and edit the notes before choosing **Cut**. When no base tasks are waiting, Release says there is nothing new to send and keeps Cut available as a secondary action.
 
-The Release page shows when the full test suite is running. If Foreman can safely identify every failed file, it repeats just those files once in the same copy. If every file passes on repeat, the release continues and names those files in its log and in **Project settings → Checks → Tests that failed under load**. A repeat failure or an unidentified failure stops the release. A pass from a clean test copy is reused for the same commit and test command while it remains in the 50-entry per-project cache shared with landing.
+Once a release starts, a thin line moves slowly under the step in progress on the Release page. The page shows when the full test suite is running. If Foreman can safely identify every failed file, it repeats just those files once in the same copy. If every file passes on repeat, the release continues and names those files in its log and in **Project settings → Checks → Tests that failed under load**. A repeat failure or an unidentified failure stops the release. A pass from a clean test copy is reused for the same commit and test command while it remains in the 50-entry per-project cache shared with landing.
 
 Foreman runs the configured command in a separate release copy. It passes the notes file, branch and build number as `FOREMAN_NOTES`, `FOREMAN_BRANCH` and `FOREMAN_BUILD`. The command performs the project's build or upload. If it makes a version commit, Foreman pushes that commit. For a base-branch release, Foreman records the build against landed tasks whose commits are included and updates eligible Jira tickets.
 

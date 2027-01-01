@@ -11,6 +11,7 @@ const changes = [
   { kind: 'land', before: 'Merging and pushing', after: 'Done', cue: 'just-landed' },
   { kind: 'count', before: '1', after: '2', cue: 'roll' },
   { kind: 'state', before: 'Working', after: 'Checking the work', cue: 'roll' },
+  { kind: 'state', before: 'Plan', after: 'Build', cue: 'roll' },
   { kind: 'tile', before: '8K', after: '12K', periodChanged: true, cue: 'roll' },
   { kind: 'trend', before: 'M0 2 L1 1', after: 'M0 2 L1 4', cue: 'grow' },
   { kind: 'bar', before: undefined, after: 'height:20%', cue: 'grow' },

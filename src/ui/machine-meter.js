@@ -4,11 +4,12 @@ export function statusLabels({ agents = 0, tests = 0 } = {}, { running: jobs = 0
   const running = agents || tests || jobs;
   const kind = agents ? "agent" : tests ? "test" : "job";
   if (running) return {
+    running,
     full: `${running} ${kind}${running === 1 ? "" : "s"} running${waiting ? ", " + waiting + " waiting" : ""}`,
     short: running + " running",
   };
-  if (waiting) return { full: waiting + " waiting for the Mac", short: waiting + " waiting" };
-  return { full: "Idle", short: "Idle" };
+  if (waiting) return { running, full: waiting + " waiting for the Mac", short: waiting + " waiting" };
+  return { running, full: "Idle", short: "Idle" };
 }
 
 export function paintMachineMeter(reading, mac) {
@@ -16,8 +17,9 @@ export function paintMachineMeter(reading, mac) {
   if (location.pathname === "/machine") link.setAttribute("aria-current", "page");
   else link.removeAttribute("aria-current");
   link.onclick = () => document.getElementById("status-pop").hidePopover();
-  const { full, short } = statusLabels(mac, reading);
+  const { full, short, running } = statusLabels(mac, reading);
   const chip = document.getElementById("status-chip");
+  chip.classList.toggle("running", running > 0);
   chip.setAttribute("aria-label", full);
   chip.firstElementChild.textContent = full;
   chip.querySelector(".short").textContent = short;

@@ -15,6 +15,10 @@ export function quiet() {
   };
 }
 
+export function still() {
+  return muted || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export function cueFor({ kind, before, after, periodChanged = false }, { quiet, reduced }) {
   if (quiet || before === after) return "";
   if (kind === "turn" && after) return "just-turned";
@@ -139,6 +143,10 @@ export function installMotion({ view, nav }) {
     }
     const needs = view.querySelector('[data-key="needs-you"]');
     if (needs) {
+      for (const el of view.querySelectorAll(".board-row [data-step]")) {
+        const step = el.dataset.step, old = remember("step:" + el.closest("li").dataset.key, step);
+        if (old) show(el, "state", old, step);
+      }
       const ready = remember("board", true);
       for (const row of needs.querySelectorAll(".board-rows > li[data-key]")) {
         const old = remember("needs:" + row.dataset.key, true);
@@ -212,7 +220,7 @@ export function installMotion({ view, nav }) {
     else refresh();
   });
   const options = { subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ["data-turn", "data-check-status", "datetime", "d", "data-period", "data-tick", "class", "aria-pressed"] };
+    attributeFilter: ["data-turn", "data-check-status", "datetime", "d", "data-period", "data-tick", "data-step", "class", "aria-pressed"] };
   for (const root of [view, nav, chip]) {
     observer.observe(root, options);
     const finished = event => {

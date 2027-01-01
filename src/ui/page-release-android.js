@@ -62,7 +62,7 @@ export function mountAndroidRelease(host, page) {
       ${setup?.version && setup.code ? `<p>${running && state.build ? "Building" : "Next build"} ${esc(running && state.build ? state.build : setup.code)}, version ${esc(running ? state.android.version : setup.version)}</p>` : ""}
       ${acting ? `<p class="hint" role="status">${esc(acting)}</p>` : ""}
       ${!acting && state?.result ? `<div class="${resultClass} prose" role="status">${md(state.result)}</div>` : ""}
-      ${state && !acting ? releaseStepper(page.data.android_progress, running, state.output) : ""}
+      ${state && !acting ? releaseStepper(page.data.android_progress, running, state.output, state.replaced) : ""}
       ${state?.output && !running ? `<details class="adv" id="android-release-log"><summary>Android build log</summary><pre class="log" data-log="android-release">${esc(state.output)}</pre></details>` : ""}
       ${checklist || ""}
       ${running && state.notes ? `<details class="adv" id="android-sent-notes"><summary>Reviewed Android tester notes</summary>
