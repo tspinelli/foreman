@@ -1703,6 +1703,13 @@ test('task page offers Snooze, Wake, Mac queue priority and the action that free
   assert.match(taskWaiting(task, { ...overview, scheduler_waiting: [task.id] }), /id="task-front"[^>]*>Move to front/);
   const start_blocker = { id: 'demo-2', state: 'questions', title: 'Layout & colours' };
   assert.match(taskWaiting(task, { running: [{ ...task, start_blocker }] }), /answer questions on <a class="t" href="\/t\/demo-2">Layout &amp; colours<\/a>/);
+  const waits = taskWaiting(task, overview, {}, [
+    { id: 'demo-2', title: 'Menu', state: 'ready', hint: 'Menu stays where it is.' },
+    { id: 'demo-3', title: 'List', state: 'queued', backlog: true, hint: 'List will then wait for this one.' },
+  ]);
+  assert.match(waits, /href="\/t\/demo-2">Menu<\/a> lands. That task is ready for you.[\s\S]*Do this one first[\s\S]*Menu stays/);
+  assert.match(waits, /href="\/t\/demo-3">List<\/a> lands. That task is in the backlog.[\s\S]*Do this one first[\s\S]*Start it[\s\S]*List will then wait/);
+  assert.equal(waits.match(/Start it/g)?.length, 1);
 });
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {

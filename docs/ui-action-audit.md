@@ -82,7 +82,7 @@ This source audit lists API-backed controls by file under `src/ui/`. Each row de
 | app.js | Move to backlog | Defer task | Moving to backlog… | Backlog |
 | app.js | Stop and move to backlog | Pause work | Moving to backlog… | Preserved work |
 | app.js | Start it | Start dependency | Starting… | Updated dependency |
-| app.js | Stop waiting for it | Remove dependency | Removing dependency… | Updated dependencies |
+| page-task-waiting.js | Do this one first | Remove or reverse a wait | Changing order… | Sentence confirming the change |
 | app.js | Ask an agent to diagnose | Diagnose build | Working… | Diagnosis |
 | app.js | Finish without the agent's build | Finish intervention | Working… | Updated task |
 | app.js | Install this copy's dependencies again | Repair dependencies | Working… | Build details |

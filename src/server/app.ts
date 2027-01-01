@@ -1,3 +1,4 @@
+import { doFirst, taskWaits } from '../core/task-waits.ts';
 import { requestTidy } from '../worker/size-tidy.ts';
 import { recordReviewOutcomes } from '../core/review-outcomes.ts';
 import { classifySpec, cleanSpec } from '../worker/spec-seed.ts';
@@ -1030,7 +1031,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'PUT') {
       const id = match[1];
-      return send(res, { task: await store.editTask(id, await body(req), () => taskStepRunning(id)) });
+      const input = await body(req);
+      if (input.do_first !== undefined) return send(res, await doFirst(store, id, input.do_first));
+      return send(res, { task: await store.editTask(id, input, () => taskStepRunning(id)) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/backlog$/)) && method === 'PUT') {
       await store.orderBacklog(match[1], (await body(req)).order); return send(res, { ok: true });
@@ -1109,7 +1112,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         }
       }
       const research_title = task.from_research ? await store.getTaskSummary(task.from_research, t => t.title).catch(error => { if (error.status !== 404) throw error; }) : undefined;
-      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews,
+      return send(res, { task: { ...task, ...staged }, waits: await taskWaits(store, task), landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews,
         launch_check, launch_waiting, picture_update, research_title });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {

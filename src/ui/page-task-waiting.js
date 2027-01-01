@@ -1,7 +1,23 @@
 import { api, esc } from "./view-helpers.js";
 import { snoozed, snoozeControls } from "./needs-row.js";
 
-export function taskWaiting(task, overview, front = {}) {
+const waitStates = {
+  inbox: "is waiting to start", queued: "is in line", planning: "is being planned", "plan-ready": "has a plan for you to approve",
+  questions: "has questions for you", decision: "needs your decision", running: "is in progress", checking: "is being checked",
+  ready: "is ready for you", landing: "is landing", stuck: "is stuck", done: "is done", cancelled: "was cancelled",
+};
+
+export function taskWaiting(task, overview, front = {}, waits = [], message = "") {
+  const dependencies = waits.map(other => {
+    const start = other.backlog && ["inbox", "queued"].includes(other.state);
+    const link = `<a class="t" href="/t/${encodeURIComponent(other.id)}">${esc(other.title)}</a>`;
+    const when = other.kind === "research" ? `Starts when the report for ${link} is ready.` : `Starts after ${link} lands.`;
+    return `<div><p>${when} That task ${start ? "is in the backlog" : waitStates[other.state]}.</p>
+      <div class="actions"><button type="button" class="quiet" data-do-first="${esc(other.id)}" aria-describedby="wait-${esc(other.id)}">Do this one first</button>
+      ${start ? `<button type="button" class="quiet" data-start-dependency="${esc(other.id)}" data-task="${esc(task.id)}">Start it</button>` : ""}</div>
+      <p class="hint" id="wait-${esc(other.id)}">${esc(other.hint)}</p></div>`;
+  }).join("");
+  const reply = message ? `<p class="hint" role="status">${esc(message)}</p>` : "";
   const blocker = overview.running.find(row => row.id === task.id)?.start_blocker;
   const queued = overview.scheduler_waiting?.includes(task.id);
   let held = "";
@@ -15,13 +31,23 @@ export function taskWaiting(task, overview, front = {}) {
   const move = queued ? `<button type="button" id="task-front" ${front.busy ? "disabled" : ""}>Move to front</button>` : "";
   const feedback = front.error ? `<p class="inline-error" role="alert">${esc(front.error)} Try Move to front again.</p>`
     : front.status || queued ? `<p class="hint" role="status">${esc(front.status || "Move this task to the front of the Mac queue. It starts when its resources are free.")}</p>` : "";
-  return held || snooze || move || feedback ? `<div id="task-waiting">${held}${snooze}${move}${feedback}</div>` : "";
+  return reply || dependencies || held || snooze || move || feedback ? `<div id="task-waiting">${reply}${dependencies}${held}${snooze}${move}${feedback}</div>` : "";
 }
 
 export function bindTaskWaiting(root, page, { bind, loadOverview, active }) {
   const area = root.querySelector("#task-waiting");
   if (!area) return;
   const id = page.id;
+  area.querySelectorAll("[data-do-first]").forEach(button => bind(button, "click", async () => {
+    try {
+      const result = await api(`/api/tasks/${encodeURIComponent(id)}`, {
+        method: "PUT", body: { do_first: button.dataset.doFirst }, action: { control: button, busy: "Changing order…" },
+      });
+      if (!active()) return;
+      page.waitMessage = result.message;
+      await page.refresh(false, false, true);
+    } catch {}
+  }));
   area.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
     try {
       const result = await api(`/api/tasks/${encodeURIComponent(id)}/snooze`, {

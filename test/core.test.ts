@@ -1,3 +1,4 @@
+import { doFirst, taskWaits } from '../src/core/task-waits.ts';
 import { addSampleProject } from './server-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -322,6 +323,36 @@ test('bare task numbers resolve to the project’s old and new IDs in dependenci
   assert.deepEqual(dependent.after, [old.id, latest.id]);
   assert.equal((await store.getTask(old.id)).project, 'ibird-react');
   assert.deepEqual(mentionedWaits('after 1 lands and after 2 lands', 'ibird-react', await store.listTasks()), dependent.after);
+
+  await store.editTask(latest.id, { after: [old.id] });
+  assert.match((await taskWaits(store, dependent)).find(w => w.id === old.id)!.hint, /stays where it is/);
+  assert.deepEqual((await doFirst(store, dependent.id, old.id)).task.after, [latest.id]);
+  assert.equal((await store.getTask(old.id)).after, undefined);
+  assert.match((await doFirst(store, dependent.id, latest.id)).message, /now waits/);
+  assert.deepEqual((await store.getTask(latest.id)).after, [old.id, dependent.id]);
+  for (const id of [dependent.id, latest.id]) assert.match((await store.readEvents(id)).at(-1)!.text, /now waits/);
+  await assert.rejects(doFirst(store, dependent.id, latest.id), /no longer/);
+
+  await store.updateTask(old.id, task => ({ ...task, state: 'queued' }));
+  const release = Promise.withResolvers<void>();
+  const held = withLock(join(store.root, old.id), () => release.promise);
+  const start = store.transition(old.id, 'start');
+  const change = doFirst(store, latest.id, old.id);
+  release.resolve();
+  await held;
+  assert.ok((await start).ok);
+  assert.match((await change).message, /stays where it is/);
+  const backlog = await store.createTask('ibird-react', { ...input, backlog: true });
+  await store.updateTask(old.id, task => ({ ...task, after: [backlog.id] }));
+  assert.ok((await store.transition(old.id, 'wait-for')).ok);
+  assert.equal((await taskWaits(store, await store.getTask(old.id)))[0]?.backlog, true);
+  assert.equal((await doFirst(store, old.id, backlog.id)).task.after, undefined);
+  assert.deepEqual((await store.getTask(backlog.id)).after, [old.id]);
+
+  await store.updateTask(old.id, task => ({ ...task, started_at: undefined }));
+  await store.editTask(dependent.id, { after: [old.id] });
+  assert.match((await doFirst(store, dependent.id, old.id)).message, /stays where it is/);
+  assert.equal((await store.getTask(old.id)).after, undefined);
 });
 
 test('saving a project rejects invalid task prefixes and clashes involving an explicit prefix', async t => {

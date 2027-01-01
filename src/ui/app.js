@@ -957,8 +957,7 @@ function backlogAction(t, hint = false, { card } = {}) {
   return `<button class="quiet" data-to-backlog="${esc(t.id)}" ${stop ? "data-stop" : ""}${card ? ` data-card title="${tip}"` : ""}>${stop && !card ? "Stop and move to backlog" : "Move to backlog"}</button>${hint && !card ? `<p class="hint">${tip}</p>` : ""}`;
 }
 function backlogControls(t, options) {
-  const action = t.backlog && ["inbox", "queued"].includes(t.state) ? '<button class="primary" data-start-backlog>Start now</button>' : backlogAction(t, true, options);
-  return action + backlogWaits(t).map(id => `<div class="actions"><span>${esc(id)}</span><button class="quiet" data-start-dependency="${esc(id)}" data-task="${esc(t.id)}">Start it</button><button class="quiet" data-drop-dependency="${esc(id)}" data-task="${esc(t.id)}">Stop waiting for it</button></div>`).join("");
+  return t.backlog && ["inbox", "queued"].includes(t.state) ? '<button class="primary" data-start-backlog>Start now</button>' : backlogAction(t, true, options);
 }
 
 let knownTasks = new Map(); // id -> task, for whatever is on screen
@@ -1051,15 +1050,15 @@ async function act(taskId, key, note, trigger = document.activeElement) {
 }
 
 document.addEventListener("click", async (e) => {
-  const backlog = e.target.closest("[data-to-backlog], [data-start-dependency], [data-drop-dependency]");
+  const backlog = e.target.closest("[data-to-backlog], [data-start-dependency]");
   if (backlog) {
-    const { toBacklog, startDependency, dropDependency, task } = backlog.dataset;
+    const { toBacklog, startDependency, task } = backlog.dataset;
     if (backlog.hasAttribute("data-stop") && !(await confirmAction({ action: "Move to backlog", message: "Foreman stops this run but keeps the work on its branch, so you can start it again later." }, backlog))) return;
     const id = toBacklog || task;
-    const body = dropDependency ? { after: knownTasks.get(id).after.filter(dep => dep !== dropDependency) } : toBacklog ? { backlog: true, stop_running: backlog.hasAttribute("data-stop") } : { backlog: false };
+    const body = toBacklog ? { backlog: true, stop_running: backlog.hasAttribute("data-stop") } : { backlog: false };
     const label = backlog.textContent;
     backlog.disabled = true;
-    backlog.textContent = dropDependency ? "Removing dependency…" : toBacklog ? "Moving to backlog…" : "Starting…";
+    backlog.textContent = toBacklog ? "Moving to backlog…" : "Starting…";
     store.errors.delete(id);
     try { await api(`/api/tasks/${encodeURIComponent(startDependency || id)}`, { method: "PUT", body, action: { control: backlog, managed: true } }); }
     catch (error) { store.errors.set(id, error.message); }
