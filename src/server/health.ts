@@ -35,6 +35,8 @@ async function addPressureWarning(store: ForemanStore, items: Item[]) {
 export async function readHealth(store: ForemanStore, waiting?: Awaited<ReturnType<typeof waitingItems>>): Promise<Result> {
   const result: Result = JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
   const settings = await store.readSettings();
+  const projects = new Set(['', ...(await store.listProjects()).map(project => project.id)]);
+  result.items = result.items.filter(({ project, id }) => projects.has(project ?? /^project-backup-([a-z0-9-]+)-\//.exec(id)?.[1] ?? ''));
   result.items = result.items.filter(item => item.id !== 'machine-pressure' && (item.group !== 'cli' || !item.agent || !settings.providers?.[item.agent]?.off && item.status !== 'info'));
   await addPressureWarning(store, result.items);
   for (const agent of ['claude', 'codex'] as const) if (settings.providers?.[agent]?.off) result.items.push(offItem(agent));

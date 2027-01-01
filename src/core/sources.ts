@@ -1,5 +1,5 @@
 import { withheldPaths } from './secrets.ts';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -136,7 +136,6 @@ export async function addSources(store: ForemanStore, p: Project, { files = [], 
     const key = await store.path('projects', p.id, 'sources', slug), now = new Date().toISOString();
     const header = { title, original: name, kind: url ? 'web' : 'file', ...(url && { url, fetched: now }), added: now, agents: true, summary: 'pending', description: '', tags: [] };
     const text = capped(extract(name, bytes));
-    await mkdir(key, { recursive: true });
     try {
       await atomicWrite(join(key, name), bytes);
       await store.writeNote(p.id, filename(slug), render(header, text), '', 'You');

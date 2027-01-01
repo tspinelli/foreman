@@ -629,10 +629,12 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
 export async function sweep(store: ForemanStore, projectId?: string, selected?: string, alreadyFreed: Record<string, number> = {}) {
   return withLock(await store.path('cleanup'), async () => {
     const projects = await store.listProjects(), settings = await store.readSettings();
+    const removedProjects = await store.removedProjectIds();
     const ids = projectId ? [projectId] : [...new Set([...projects.map(p => p.id), ...(await children(worktreeRoot(settings))).map(p => basename(p)), ...(await children(await store.path('cache', 'prepared'))).map(p => basename(p))])];
     const previous = await lastSweep(store), failures: NonNullable<SweepReport['failures']> = Object.assign(Object.create(null), projectId ? previous.failures : undefined);
     const totals: Record<string, number> = Object.assign(Object.create(null), alreadyFreed);
     for (const id of ids) {
+      if (removedProjects.has(id)) continue;
       if (!selected || !failures[id]) failures[id] = Object.create(null);
       try {
         if (!selected) {

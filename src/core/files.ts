@@ -1,4 +1,4 @@
-import { mkdir, writeFile, rename, rm, readFile, lstat, realpath } from 'node:fs/promises';
+import { mkdir, writeFile, rename, rm, readFile, lstat, realpath, readdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
@@ -7,6 +7,10 @@ import { ForemanError } from './types.ts';
 export const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 const locks = new Map<string, Promise<void>>();
+const projectDataRoots = new Set<string>();
+export const registerProjectData = (data: string) => projectDataRoots.add(join(data, 'projects'));
+export const projectUnavailable = () => new ForemanError('This project is no longer on the board. Look in Settings under Removed projects.', 404, 'NOT_FOUND');
+export const pathExists = (path: string) => lstat(path).then(() => true, error => { if (!missing(error)) throw error; return false; });
 
 /** Shared across store instances in this process. Always lock before reading for an update. */
 export async function withLock<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -19,14 +23,36 @@ export async function withLock<T>(key: string, work: () => Promise<T>): Promise<
   finally { release(); if (locks.get(key) === current) locks.delete(key); }
 }
 
+export async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
+export async function removedFolders(data: string) {
+  return (await entries(await safePath(data, 'removed-projects'))).flatMap(entry => {
+    const match = entry.isDirectory() && /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d{4}-\d{2}-\d{2})$/.exec(entry.name);
+    return match ? [{ folder: entry.name, id: match[1], date: match[2] }] : [];
+  });
+}
+
 export async function atomicWrite(path: string, content: string | Uint8Array, beforeReplace?: (temporary: string) => Promise<void>): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+  const projects = [...projectDataRoots].find(dir => path.startsWith(dir + sep));
+  const [id, file] = projects ? relative(projects, path).split(sep) : [], root = projects && file && join(projects, id);
   const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
+    if (root && await pathExists(join(root, 'project.md'))) {
+      // Only create descendants so a concurrent move cannot recreate the project.
+      const dirs: string[] = [];
+      for (let dir = dirname(path); dir !== root && !await pathExists(dir); dir = dirname(dir)) dirs.unshift(dir);
+      for (const dir of dirs) await mkdir(dir).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    } else {
+      if (root) {
+        const data = dirname(dirname(root)), settings = JSON.parse(await textFile(join(data, 'foreman.json'), '{"projects":[]}'));
+        if (settings.projects.includes(id) || (await removedFolders(data)).some(row => row.id === id)) throw projectUnavailable();
+      }
+      await mkdir(dirname(path), { recursive: true });
+    }
     await writeFile(temporary, content, { flag: 'wx' });
     if (beforeReplace) await beforeReplace(temporary);
     await rename(temporary, path);
-  } finally { await rm(temporary, { force: true }); }
+  } catch (error) { throw root && missing(error) ? projectUnavailable() : error; }
+  finally { await rm(temporary, { force: true }); }
 }
 
 export const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';

@@ -582,6 +582,11 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Plain task' && task.project === 'second'));
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.startsWith('<b>Saved to the backlog. Start when you’re ready</b>\n\nPlain task')));
   assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Fix it'));
+  for (const task of await f.store.listTasks('second')) if (!task.backlog || !['inbox', 'queued'].includes(task.state)) await f.store.transition(task.id, 'cancel');
+  assert.equal((await f.json('/api/projects/second/remove', 'DELETE')).data.removed, true);
+  f.push(f.message('/new Still in this chat'));
+  await until(async () => (await f.store.listTasks('ibird-react')).some(task => task.title === 'Still in this chat'));
+  await f.store.moveProject({ folder: (await f.store.removedProjects())[0].folder });
   await f.json('/api/projects/second/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
   await f.json('/api/projects/ibird-react/telegram', 'DELETE');

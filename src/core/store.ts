@@ -30,7 +30,7 @@ import { defaultCodingModel, initialCodexModels, modelCatalog, type ModelCatalog
 import { EventEmitter } from 'node:events';
 import { lstatSync, watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
-import { mkdir, readdir, readFile, stat, lstat, realpath, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, lstat, realpath, rename, rm } from 'node:fs/promises';
 import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative, isAbsolute, dirname, basename, extname } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -38,7 +38,7 @@ import { promisify } from 'node:util';
 import { TaskIndex } from './task-index.ts';
 import { WatchedReads } from './watched-reads.ts';
 import { needsStopAdvice, recordedStopAdvice } from './stop-advice.ts';
-import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
+import { atomicWrite, registerProjectData, entries, removedFolders, projectUnavailable, pathExists, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { landingCheckStop, landingNetworkRecovered, taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
@@ -50,7 +50,6 @@ export const defaultSettings = { projects: [], model_rules: { plan: { agent: 'cl
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const dataFileReason = 'Wrong project: this work belongs in Foreman’s data folder.';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
-async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
 
 function planDependencyEdit(task: Task) {
   if (task.lane !== 'fast' || task.lane_source !== 'auto' || task.started_at || !['inbox', 'queued'].includes(task.state) ||
@@ -129,7 +128,7 @@ export class ForemanStore {
   #pendingChats = new WatchedReads<ChatMessage[]>();
   #recoveryUsage?: { stamp: string; runs: Set<string>; text?: string };
   #lastActivity = new Map<string, ActivityLine>();
-  constructor(root: string) { this.root = resolve(root); }
+  constructor(root: string) { this.root = resolve(root); registerProjectData(this.root); }
 
   static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean; cache?: string; discoverCodingDefault?: boolean } = {}): Promise<ForemanStore> {
     const store = new ForemanStore(root);
@@ -139,6 +138,7 @@ export class ForemanStore {
   }
   async init(cache?: string, discoverCodingDefault = false): Promise<void> {
     await mkdir(this.root, { recursive: true }); this.root = await realpath(this.root);
+    registerProjectData(this.root);
     await withLock(join(this.root, '.init'), async () => {
       const existing = await entries(this.root);
       // launchd needs its log directory before it can start the first server process.
@@ -234,6 +234,7 @@ export class ForemanStore {
   }
   async #parsedFile<T>(path: string, parse: (source: string, stamp: string) => T, fallback?: string): Promise<T> {
     const info = await lstat(path).catch(error => { if (!missing(error)) throw error; });
+    if (!info && basename(path) === 'project.md') throw projectUnavailable();
     if (info?.isSymbolicLink()) throw new ForemanError('Symbolic links are not allowed inside the data folder.');
     const stamp = info ? `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}` : 'missing';
     const cached = this.#parsed.get(path);
@@ -402,8 +403,9 @@ export class ForemanStore {
   async getProject(id: string): Promise<Project> {
     return this.#readProject(projectId(id), await modelCatalog(this, true));
   }
-  async #readProject(id: string, catalog: ModelCatalog): Promise<Project> {
-    const project = await this.#parsedFile(await this.path('projects', id, 'project.md'), source => {
+  async projectExists(id: string) { return pathExists(await this.path('projects', projectId(id), 'project.md')); }
+  async #readProject(id: string, catalog: ModelCatalog, archive?: string): Promise<Project> {
+    const project = await this.#parsedFile(await this.path(archive ? 'removed-projects' : 'projects', archive ?? id, 'project.md'), source => {
       const { header, body } = frontMatter(source);
       delete header.auto_tune;
       return { ...header, id, rules: body.replace(/^\n/, '').replace(/\n$/, '') } as Project;
@@ -423,6 +425,38 @@ export class ForemanStore {
       if (!settings.projects.includes(id)) { settings.projects.push(id); await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); }
       return project;
     });
+  }
+  async removedProjectIds() { return new Set((await removedFolders(this.root)).map(row => row.id)); }
+  async #archives() {
+    const folders = await removedFolders(this.root), catalog = await modelCatalog(this, true);
+    return Promise.all(folders.map(async row => ({ ...row, project: await this.#readProject(row.id, catalog, row.folder).catch(() => undefined) })));
+  }
+  async removedProjects() {
+    return (await this.#archives()).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)).map(({ project, ...row }) => ({ ...row, name: project?.name ?? row.id }));
+  }
+  moveProject(input: { folder: string } | { id: string; check: (project: Project) => Promise<{ message: string; href?: string } | undefined> }) {
+    return withLock(join(this.root, 'task-ids'), () => withLock(join(this.root, 'project-input'), () => withLock(join(this.root, 'settings'), async () => {
+      const settings = await this.readSettings(), restoring = 'folder' in input;
+      const row = restoring ? (await this.#archives()).find(row => row.folder === input.folder)
+        : { id: input.id, folder: input.id + '-' + new Date().toISOString().slice(0, 10), project: await this.getProject(input.id) };
+      if (!row) throw new ForemanError('This removed project could not be found. Reload Settings and choose a project.', 404);
+      const { id, project } = row, active = await this.path('projects', id), archive = await this.path('removed-projects', row.folder);
+      const [from, to] = restoring ? [archive, active] : [active, archive];
+      if (await pathExists(to)) throw new ForemanError(restoring ? `The project id ${id} is already in use. The removed project is still saved.` : 'A removed project already has this folder for today. Put it back first.', 409);
+      if (!project) throw new ForemanError('Foreman could not read the saved project settings. Check the project record before putting it back.', 409);
+      settings.projects = settings.projects.filter(p => p !== id).concat(restoring ? [id] : []);
+      if (restoring) this.#checkTaskPrefix(project, await this.listProjects());
+      else {
+        await mkdir(dirname(archive), { recursive: true });
+        const blocked = await input.check(project); if (blocked) return { blocked };
+      }
+      try { await rename(from, to); }
+      catch (error) { this.changes.emit('warning', String(error)); throw new ForemanError('Foreman could not move the project records. Check that the data folder is writable and try again.', 409); }
+      this.#invalidateReads(active, true);
+      try { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); }
+      catch (error) { await rename(to, from); this.#invalidateReads(active, true); throw error; }
+      this.#notify(active); return restoring ? { id } : { removed: true };
+    })));
   }
   async recordTestIsolation(id: string, evidence: IsolationEvidence[]) {
     return withLock(join(this.root, 'project-input'), async () => {
@@ -510,7 +544,7 @@ export class ForemanStore {
         await sharedRules(candidate);
       }
       await checkShares(candidate);
-      const projects = await this.listProjects();
+      const projects = [...await this.listProjects(), ...(await this.#archives()).map(row => row.project ?? { id: row.id, name: row.id })];
       if (!id) {
         if (candidate.gates?.tests && !candidate.gates.tests_full && !candidate.gates.tests.includes('{files}')) {
           const commands = await relatedTestCommands(resolve(candidate.repo, candidate.subdir), candidate.gates.tests);
@@ -520,11 +554,14 @@ export class ForemanStore {
         const initial = slug(candidate.name); id = initial; let suffix = 2;
         while (ids.has(id)) id = `${initial}-${suffix++}`;
       }
-      const prefix = candidate.task_prefix ?? id.split('-')[0];
-      const clash = projects.find(p => p.id !== id && (candidate.task_prefix || p.task_prefix) && (p.task_prefix ?? p.id.split('-')[0]) === prefix);
-      if (clash) throw new ForemanError(`${clash.name} already uses the task prefix "${prefix}". Choose a different one.`);
+      this.#checkTaskPrefix(candidate, projects, id);
       candidate.id = id; return this.writeProject(candidate);
     });
+  }
+  #checkTaskPrefix(candidate: Project, projects: Pick<Project, 'id' | 'name' | 'task_prefix'>[], id = candidate.id) {
+    const prefix = candidate.task_prefix ?? id.split('-')[0];
+    const clash = projects.find(p => p.id !== id && (candidate.task_prefix || p.task_prefix) && (p.task_prefix ?? p.id.split('-')[0]) === prefix);
+    if (clash) throw new ForemanError(`${clash.name} already uses the task prefix "${prefix}". Choose a different one.`);
   }
   #taskDirs(project: string) {
     const parent = join(this.root, 'projects', project, 'tasks');
@@ -747,6 +784,10 @@ export class ForemanStore {
       const all = await this.listTasks();
       beforeCreate?.(all);
       const reserved = [...this.#unreadable].map(([dir, id]) => ({ id, project: basename(dirname(dirname(dir))) }));
+      for (const row of await removedFolders(this.root)) for (const entry of await entries(await this.path('removed-projects', row.folder, 'tasks'))) {
+        const id = entry.isDirectory() && entry.name.match(/^([a-z0-9]+-\d{4})(?:-|$)/)?.[1];
+        if (id) reserved.push({ id, project: row.id });
+      }
       const counter = Math.max(0, ...[...all, ...reserved].filter(task => task.project === project || task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();

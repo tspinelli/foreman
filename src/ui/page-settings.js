@@ -258,7 +258,11 @@ export const settings = {
           ${settingRow("self-update-auto", "Update Foreman automatically", "Update after this project’s tasks land.", toggle("self-update-auto", d.self_update_auto !== false))}
           ${settingRow("check-update", "Foreman version", "See whether a newer Foreman is available.", '<button type="button" id="check-update" aria-describedby="check-update-help" data-self-update="check">Check now</button>')}
           <div id="settings-cli">${cliUpdatesCard(d.cli_updates)}</div></div><div id="settings-update-state">${selfUpdateCard(d.self_update)}</div>`)}
-        ${panel("data", healthCard(d.health))}
+        ${panel("data", healthCard(d.health) + (d.removed_projects?.length ? `<section class="card" id="removed-projects" aria-labelledby="removed-title">
+          <div class="sec-head"><h3 id="removed-title">Removed projects</h3></div><p class="hint">Put a project back on the board with its tasks and notes.</p>
+          <ul class="rows">${d.removed_projects.map(({ name, date, folder }) => `<li><div><strong class="file">${esc(name)}</strong><div class="meta"><time>${esc(date)}</time></div></div>
+            <button type="button" class="quiet" aria-label="Put it back (${esc(name)})" id="restore-${esc(folder)}">Put it back</button>
+            <p class="sub hint" role="status"></p></li>`).join("")}</ul></section>` : ""))}
       </div></div>`;
     this.root = view.querySelector("#settings-layout");
     const root = this.root;
@@ -296,6 +300,15 @@ export const settings = {
       };
     };
     function saveStatus(id) { return el(id).closest(".settings-panel").querySelector("[data-save-status]"); }
+    for (const { folder } of this.data.removed_projects ?? []) {
+      const control = el("restore-" + folder), row = control.closest("li"), error = row.querySelector("[role=status]");
+      action(control.id, async () => {
+        await api("/api/settings/restore-project", { method: "POST", body: { folder }, action: { control, busy: "Restoring…", error } });
+        row.remove(); void loadOverview(true);
+        const next = el("removed-projects").querySelector("button");
+        if (next) next.focus(); else { el("removed-projects").remove(); root.querySelector("[data-section=data]").focus(); }
+      }, error);
+    }
     const atRow = (panel, input) => {
       const feedback = el("settings-" + panel).querySelector(".setting-feedback");
       const row = input?.closest(".setting-row");

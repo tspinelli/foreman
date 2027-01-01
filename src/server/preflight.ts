@@ -238,7 +238,7 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
       const result = held ? await run(held) : await withHeavy(store, cutting ? 'release' : 'task-check', 'release check for ' + project.name, admission.signal, run, async () => {
         // A release may have started since the initial check. Let Cut show the wait and offer Stop.
         if (releases.busy(id) || (await releases.otherBuild(id))?.building) admission.abort();
-      });
+      }, undefined, id);
       stdout('\n'); stderr('\n');
       if (result.exit && startup.failure) {
         const { message } = await checkEnvironment(store, startup.failure);

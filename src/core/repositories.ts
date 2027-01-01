@@ -176,7 +176,12 @@ export async function tryPort() {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   return port;
 }
-export async function repoCheck(path: unknown): Promise<any> {
+async function originAddress(repo: string) {
+  const address = await git(repo, 'remote', 'get-url', 'origin').catch(() => '');
+  const url = URL.parse(address.replace(/^[^@/:]+@([^/:]+):([^?#]+)$/, 'ssh://$1/$2'));
+  if (url?.hostname && ['https:', 'ssh:'].includes(url.protocol) && url.pathname.length > 1) return url.hostname.toLowerCase() + url.pathname.replace(/(?:\.git)?\/?$/i, '');
+}
+export async function repoCheck(path: unknown, projects: { repo: string; name: string }[] = []): Promise<any> {
   if (typeof path !== 'string' || !path.trim()) return { ok: false, error: 'Enter a folder path.' };
   let folder: string;
   try { folder = await realpath(resolve(expandHome(path))); if (!(await stat(folder)).isDirectory()) throw new Error(); }
@@ -359,7 +364,9 @@ export async function repoCheck(path: unknown): Promise<any> {
   const buildGate = await detectBuildGate(folder, inventory, pkg);
   if (buildGate && 'note' in buildGate && buildGate.note) notes.push(buildGate.note);
   const build_gate = buildGate && { enabled: buildGate.enabled, command: buildGate.command };
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, test_files: inventory.filter(testFile), share, prepare, build_gate, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
+  const origin = projects.length ? await originAddress(repo) : undefined;
+  const same_repository = origin ? (await Promise.all(projects.map(async p => await originAddress(p.repo) === origin ? [p.name] : []))).flat() : [];
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, same_repository, suggestion: { setup, checks, gates, test_files: inventory.filter(testFile), share, prepare, build_gate, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

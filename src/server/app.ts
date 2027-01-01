@@ -73,6 +73,7 @@ import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck, pickFolder, repoInit, findFolder } from '../core/repositories.ts';
 import { ProjectDownload } from './project-download.ts';
+import { isForemanProject, removalBlock } from './project-removal.ts';
 import { createProxySecret, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { ModelRecommendations } from './model-recommendations.ts';
 import { Models } from '../core/models.ts';
@@ -279,7 +280,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     const { checked_at, items } = healthView;
     return { ...overview, ...staged, environment: problems(store, tasks),
       scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false,
-      task_notices: await taskNotices(store), model_recommendations: await recommendations.view(),
+      task_notices: (await taskNotices(store)).filter(notice => overview.projects.some(project => project.id === notice.project)), model_recommendations: await recommendations.view(),
       notices: [...(nodeWarning ? [{ kind: 'node-upgrade', text: nodeWarning, href: '/machine' }] : []), ...(battery ? [battery] : []), ...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
@@ -374,7 +375,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/find-folder' && method === 'POST') return send(res, await findFolder(await body(req)));
     if (path === '/api/pick-folder' && method === 'POST') return send(res, await pickFolder());
     if (path === '/api/repo-init' && method === 'POST') return send(res, await repoInit((await body(req)).path));
-    if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
+    if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path, await store.listProjects()));
     if (path === '/api/project-download' && method === 'GET') return send(res, download.view());
     if (path === '/api/project-download' && method === 'POST') {
       const input = await body(req);
@@ -437,8 +438,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     if (path === '/api/setup/defaults' && method === 'POST') return send(res, await applyRecommended(store));
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
-      return send(res, { ...settings, proxy_status: await proxy.status(), health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+      return send(res, { ...settings, removed_projects: await store.removedProjects(), proxy_status: await proxy.status(), health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
     }
+    if (method === 'POST' && path === '/api/settings/restore-project') return send(res, await store.moveProject({ folder: (await body(req)).folder }));
     if (method === 'POST' && path === '/api/settings/login-item') return setup.login(req, res);
     if (method === 'POST' && path === '/api/setup/restart') return setup.restart(req, res);
     if (method === 'POST' && path === '/api/setup/sign-in') return setup.signIn(req, res);
@@ -717,6 +719,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       if (method === 'GET') return send(res, { learned: learnedIsolation(await store.getProject(match[1])) });
       if (method === 'POST') return send(res, { learned: await store.undoTestIsolation(match[1], (await body(req)).file) });
     }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/remove$/)) && (method === 'GET' || method === 'DELETE')) {
+      if (method === 'DELETE') return send(res, await store.moveProject({ id: match[1], check: p => removalBlock(store, p, releases, download, options.worker) }));
+      const project = await store.getProject(match[1]), blocked = await removalBlock(store, project, releases, download, options.worker);
+      return send(res, blocked ? { blocked } : { name: project.name, tasks: (await store.listTaskRecordsForDisplay(project.id)).length, notes: (await store.listNotes(project.id)).length });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') {
       const project = await store.saveProject(await body(req), match[1]);
       return send(res, { project, ...await checkWebTry(project) });
@@ -777,7 +784,7 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         view === 'settings' ? undefined : releases.nextBuild(id),
         view === 'settings' ? undefined : listFeatures(store, project),
       ]);
-      return send(res, { project, branches, share_access, local_base, build_speed, shared_rules_default: shared?.path ?? null, tasks: taskRows, next_build, features });
+      return send(res, { project, branches, share_access, local_base, build_speed, shared_rules_default: shared?.path ?? null, tasks: taskRows, next_build, features, is_foreman: view === 'settings' ? await isForemanProject(project) : undefined });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
@@ -1101,8 +1108,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
           }
         }
       }
+      const research_title = task.from_research ? await store.getTaskSummary(task.from_research, t => t.title).catch(error => { if (error.status !== 404) throw error; }) : undefined;
       return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, review_notes, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, ...taskActivity(events, history), runs: history ? runs : [], reviews: visibleReviews,
-        launch_check, launch_waiting, picture_update, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+        launch_check, launch_waiting, picture_update, research_title });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

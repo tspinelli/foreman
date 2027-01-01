@@ -1,10 +1,11 @@
-import { view, store, patch, trail, projectNav, projectName, loadOverview, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
+import { view, store, patch, trail, projectNav, projectName, loadOverview, go, mountDiff, setupModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, setModelFields, routingRows } from "./app.js";
 import { api, esc, folderPath } from "./view-helpers.js";
 import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
 import { mountModelTable } from "./model-table.js";
 import { projectFieldGroups, syncReleaseTargets } from "./project-fields.js";
 import { fullSuite } from "./ui-helpers.js";
 import { mountAndroidSigning } from "./page-release-android.js";
+import { confirmAction } from "./confirm-dialog.js";
 
 const sections = {
   basics: "Basics",
@@ -81,7 +82,23 @@ export const projectSettings = {
       const lfs = health?.items?.find(item => item.id === `lfs-${p}`);
       root.className = "settings-layout";
       root.innerHTML = `${settingsNav(sections, "Project settings sections")}
-        <form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path, lfs)}</form>`;
+        <div class="stack"><form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path, lfs)}</form>
+          ${data.is_foreman ? "" : `<section class="card"><button id="project-removal" class="quiet danger" type="button" aria-describedby="removal-help">Remove this project</button>
+            <p class="hint" id="removal-help">Takes it off the board. Your folder, its git history and GitHub are not touched.</p>
+            <p class="hint" role="status" id="removal-status"></p></section>`}</div>`;
+      const control = root.querySelector("#project-removal"), status = root.querySelector("#removal-status");
+      if (control) control.onclick = async () => {
+        try {
+          const action = { control, error: status, busy: "Checking…" };
+          const { name, tasks, notes, blocked } = await api(`/api/projects/${encodeURIComponent(p)}/remove`, { method: "GET", action });
+          if (blocked) throw blocked;
+          const message = `Remove ${name} from the board with ${tasks} task${tasks === 1 ? "" : "s"} and ${notes} note${notes === 1 ? "" : "s"}? You can put it back from Settings.`;
+          if (!root.isConnected || !await confirmAction({ action: "Remove " + name, message }, control) || !root.isConnected) return;
+          const result = await api(`/api/projects/${encodeURIComponent(p)}/remove`, { method: "DELETE", action: { ...action, busy: "Removing…" } });
+          if (result.blocked) throw result.blocked;
+          await loadOverview(true); if (root.isConnected) go("/");
+        } catch (error) { status.innerHTML = esc(error.message) + (error.href ? ` <a href="${esc(error.href)}">See what’s blocking removal</a>` : ""); }
+      };
       mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
       const form = root.querySelector("#pf");
       const commands = form.querySelector("#pf-checks"), patterns = form.querySelector("#check-patterns");

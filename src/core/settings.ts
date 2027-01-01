@@ -230,6 +230,6 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
       if (key === 'model_rules' && object(input[key]) && Object.hasOwn(input[key], 'execute')) delete settings.coding_default_pending;
       settings[key] = mergeModelRules(key === 'model_rules' ? (await publicSettings(store)).model_rules : settings[key], input[key], catalog);
     }
-    await store.writeSettings(settings); return publicSettings(store);
+    await store.writeSettings(current => ({ ...settings, projects: current.projects })); return publicSettings(store);
   });
 }

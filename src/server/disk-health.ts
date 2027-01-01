@@ -27,7 +27,7 @@ export async function dataFolderChecks(root: string, options: Partial<typeof dat
   const { bytes: byteLimit, files: fileLimit } = { ...dataLimits, ...options };
   const items = [];
   for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (entry.isDirectory() && ['projects', 'features'].includes(entry.name) || entry.isFile() && settingsFiles.has(entry.name)) continue;
+    if (entry.isDirectory() && ['projects', 'removed-projects', 'features'].includes(entry.name) || entry.isFile() && settingsFiles.has(entry.name)) continue;
     const path = join(root, entry.name);
     const row = { group: 'disk' as const, id: 'data-size-' + entry.name, title: entry.name, detail: path };
     try {
@@ -69,7 +69,7 @@ export function timeMachineAdvice(path: string) {
 }
 
 export async function projectBackupChecks(project: Project, signal: AbortSignal) {
-  const items: { group: 'disk'; id: string; title: string; status: 'warn'; message: string; detail: string }[] = [];
+  const items: { group: 'disk'; id: string; project: string; title: string; status: 'warn'; message: string; detail: string }[] = [];
   if (process.platform !== 'darwin') return items;
   const repo = await realpath(project.repo).catch(() => undefined);
   if (!repo) return items;
@@ -81,7 +81,7 @@ export async function projectBackupChecks(project: Project, signal: AbortSignal)
     const bytes = await measuredBytes(path, true, signal).catch(() => undefined);
     if (bytes === undefined || bytes <= dataLimits.bytes) continue;
     items.push({
-      group: 'disk' as const, id: 'project-backup-' + project.id + '-' + path, title: project.name + ' rebuildable files in Time Machine', status: 'warn' as const,
+      group: 'disk', id: 'project-backup-' + project.id + '-' + path, project: project.id, title: project.name + ' rebuildable files in Time Machine', status: 'warn',
       detail: path, message: `Time Machine includes ${(bytes / 1e6).toLocaleString('en-US', { maximumFractionDigits: 0 })} MB of rebuildable output in ${basename(path)}, which takes up backup space. To leave it out, add the folder shown in Details under System Settings › General › Time Machine › Options.`,
     });
   }

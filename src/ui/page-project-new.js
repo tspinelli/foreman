@@ -74,7 +74,7 @@ export const projectNew = {
               };
             }
           }
-          else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
+          else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "." + (r.same_repository ?? []).map(name => ` This is the same repository as ${name}.`).join(""); }
         } catch (e) { if (!input.isConnected || request !== revision) return; msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
         finally { if (request === revision) btn.disabled = false; }
         btn.classList.toggle("primary", !this.check);

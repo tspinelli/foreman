@@ -8,7 +8,7 @@ import { sharedRules, agentBoundaries } from '../core/rules.ts';
 import { fileURLToPath } from 'node:url';
 import { proposeStuckFixes, proposeLaneTightening } from '../server/rework.ts';
 import { reviewRules } from '../server/rules-review.ts';
-import { mkdir, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
@@ -88,14 +88,14 @@ export class ImprovementRunner {
       const controller = new AbortController();
       const job = { controller, promise: Promise.resolve() };
       this.active.set(project.id, job);
-      job.promise = withHeavy(this.store, 'improvement', 'improvement pass for ' + project.name, controller.signal, slot => this.#run(project, controller.signal, slot)).catch(async error => {
+      job.promise = withHeavy(this.store, 'improvement', 'improvement pass for ' + project.name, controller.signal, slot => this.#run(project, controller.signal, slot), undefined, undefined, project.id).catch(async error => {
         const path = await this.store.path('projects', project.id, 'improvement.json');
         await withLock(path, async () => {
           const latest = await passState(this.store, project.id);
           await atomicWrite(path, JSON.stringify({ ...latest, pending: true, running: false, last_finished: new Date().toISOString(), last_result: `Review stopped: ${String(error.message).slice(0, 300)}`, retry_after: Date.now() + 3600000, error: String(error.message).slice(0, 300) }, null, 2));
         });
         this.store.changes.emit('warning', `Improvement for ${project.name} will retry: ${String(error.message).slice(0, 200)}`);
-      }).finally(() => { this.active.delete(project.id); });
+      }).catch(error => { this.store.changes.emit('warning', `Could not save the improvement for ${project.name}: ${error.message}`); }).finally(() => { this.active.delete(project.id); });
     }
   }
   async #run(project: Project, parentSignal: AbortSignal, slot: BuildRelease) {
@@ -114,7 +114,7 @@ export class ImprovementRunner {
     const rulesSource = await baseFile(project, 'AGENTS.md', undefined, await rulesBase(project)) ?? '';
     const managedBefore = managedRules(rulesSource);
     const ownerRules = 'rules' in project && typeof project.rules === 'string' ? project.rules : '';
-    const runDir = await store.path('projects', project.id, 'improvements', randomUUID()); await mkdir(runDir, { recursive: true });
+    const runDir = await store.path('projects', project.id, 'improvements', randomUUID());
     const tree = await temporaryCopy(store, project, 'improvement');
     // A clean, detached tree also protects against agents accidentally changing the owner's checkout.
     try {

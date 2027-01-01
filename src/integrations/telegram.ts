@@ -502,6 +502,7 @@ export class Telegram {
     const general = !incoming.message_thread_id || incoming.message_thread_id === 1;
     let candidates: Connection[] = [];
     for (const project of Object.keys(secrets.projects ?? {})) {
+      if (!await this.store.projectExists(project)) continue;
       const c = await this.#connection(project, secrets);
       if (!c || c.bot !== botId || c.owner_id !== sender.id || c.chat_id !== chat.id) continue;
       const topic = c.thread !== undefined && c.thread === incoming.message_thread_id;
