@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { classify, normalizeReview } from '../src/core/review-rounds.ts';
 import type { Task } from '../src/core/types.ts';
-import { checkRequirements, checklist, refineRequirements, updateRequirements } from '../src/core/requirements.ts';
+import { checkRequirements, checklist, refineRequirements, updateRequirements, type Requirement } from '../src/core/requirements.ts';
 
 test('foreman-0621 lists only the six whole Done when bullets', async () => {
   const request = await readFile(new URL('fixtures/foreman-0621.txt', import.meta.url), 'utf8');
@@ -66,8 +66,8 @@ test('later owner instructions can replace a contradiction without removing or r
   ];
   const checks = checkRequirements(next.requirements!, answers);
   assert.deepEqual(checks.visual, [next.owner_notes]);
-  assert.equal(checks.blocking.length, 1);
-  assert.match(checks.blocking[0], /#2 .*covering test/);
+  assert.deepEqual(checks.blocking, []);
+  assert.deepEqual(checks.missing, []);
   answers[0].test = 'restores saved settings';
   assert.deepEqual(checkRequirements(next.requirements!, answers).blocking, []);
   answers[1].evidence = ' ';
@@ -75,23 +75,21 @@ test('later owner instructions can replace a contradiction without removing or r
 });
 
 test('missing coverage does not block a project without a test command', () => {
-  const items = [{ text: 'Save locally', note: 0 }];
+  const items: Requirement[] = [{ text: 'Save locally', note: 0 }];
   const answers = [{ id: 1, kind: 'behaviour', verdict: 'met', evidence: 'save.js:1' }];
-  assert.deepEqual(checkRequirements(items, answers, { project: { checks: ['npm run lint'] } }).blocking, []);
-  assert.match(checkRequirements(items, answers, { project: { checks: ['node --test'] } }).blocking[0], /covering test/);
+  assert.deepEqual(checkRequirements(items, answers).blocking, []);
+  assert.deepEqual(items[0].review, { verdict: 'met', evidence: 'save.js:1' });
 });
 
 test('ibird-0088 owner limits excuse missing coverage but never an unmet requirement', () => {
-  const project = { checks: [], gates: { tests: 'npm test' } };
   const items = [{ text: 'Save locally', note: 0 }, { text: 'Sync later', note: 0 }];
   const answers = [
     { id: 1, kind: 'behaviour', verdict: 'not met', evidence: 'save.js:1', test: 'owner ruled out' },
     { id: 2, kind: 'behaviour', verdict: 'met', evidence: 'sync.js:1' },
   ];
-  assert.match(checklist({ requirements: items } as Task, true), /"test":"owner ruled out"/);
-  assert.deepEqual(checkRequirements(items, answers, { project }).blocking, [
+  assert.match(checklist({ requirements: items } as Task, true), /put uncovered behaviour in notes unless an owner note rules out tests/);
+  assert.deepEqual(checkRequirements(items, answers).blocking, [
     'Requirement #1 (Save locally) is not met.',
-    'Requirement #2 (Sync later) needs a covering test. Add one and name it.',
   ]);
 });
 

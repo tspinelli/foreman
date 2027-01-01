@@ -224,7 +224,7 @@ test('project history uses finish events and associates Fix again notes with the
 test('project history prefers uncorrected review findings to standard checklist lines', async () => {
   const { blocking } = checkRequirements([{ note: 0, text: 'The approved plan covers the change (including retries)' }],
     [{ id: 1, kind: 'behaviour', verdict: 'not met', evidence: 'The change is missing.' }]);
-  assert.equal(blocking.length, 2);
+  assert.equal(blocking.length, 1);
   const findings = [...blocking, defect].map(text => ({ text }));
   const detail = findings.map(f => f.text).join('; ');
   const review = { gate: 'review', result: 'failed', findings, classified: { blocking: [...findings.slice(0, -1), { text: defect, file }] } };

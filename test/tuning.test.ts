@@ -47,6 +47,10 @@ test('independent review follows the actual author and uses only offered same-pr
   const prompt = await promptFor(store, { ...project, rules: 'PROJECT_RULE' }, { ...task, plan: 'The approved plan', result: 'AUTHOR_REASONING', owner_notes: 'OLD_DISCUSSION' }, 'review', 'The patch', [], {}, 'fresh-session');
   for (const text of ['The original request', 'The approved plan', 'The patch', 'PROJECT_RULE', 'Foreman owns preparation and builds.', 'Assume this change is wrong until the diff proves otherwise.']) assert.ok(prompt.includes(text));
   assert.doesNotMatch(prompt, /AUTHOR_REASONING|OLD_DISCUSSION/);
+  assert.match(prompt, /Block only on a fault met in normal use.*put it in notes\. Within that limit: Permanent loss.*is BLOCKING/);
+  const security = await promptFor(store, project, task, 'security', 'The patch', [], {}, 'fresh-session');
+  assert.match(security, /Permanent loss.*is BLOCKING/);
+  assert.doesNotMatch(security, /Block only on a fault met in normal use/);
 });
 
 async function evidence(store: Awaited<ReturnType<typeof fixture>>['store']) {

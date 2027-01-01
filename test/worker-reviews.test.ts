@@ -498,9 +498,8 @@ test('scenario: db-0076 keeps all five notes through a fix and requires a verdic
   const ready = await f.state('ready');
   const [failed, passed] = await f.store.readReviews(ready.id);
   assert.equal(failed.result, 'failed');
-  assert.equal(failed.findings.length, 2);
+  assert.equal(failed.findings.length, 1);
   assert.match(failed.findings[0].text, /Requirement #3 .*not met/);
-  assert.match(failed.findings[1].text, /Requirement #4 .*covering test/);
   assert.ok(failed.notes.some(note => /Tony, no reviewer verdict was available for Requirement #2/.test(note)));
   assert.equal(passed.result, 'passed');
   const fix = (await f.store.readRuns(ready.id)).filter(run => run.step === 'code')[1];
