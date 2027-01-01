@@ -76,7 +76,7 @@ function featureProgress(stories) {
 }
 
 function projectNeedsRow(t, now) {
-  return t.stale ? waitingRow(t, true) : needsRow(t, { advice: boardStopAdvice(t), now, showProject: false, snooze: true });
+  return t.stale ? waitingRow(t, true) : needsRow(t, { advice: boardStopAdvice(t), now, snooze: true });
 }
 
 export const project = {

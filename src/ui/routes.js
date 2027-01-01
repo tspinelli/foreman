@@ -36,6 +36,7 @@ export const pageFiles = {
   "src/ui/page-settings.js": "settings",
   "src/ui/page-task-changes.js": "task",
   "src/ui/page-task-stop.js": "task",
+  "src/ui/page-task-waiting.js": "task",
   "src/ui/page-task.js": "task",
   "src/ui/page-tickets.js": "tickets",
   "src/ui/page-try.js": "task",

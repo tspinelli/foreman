@@ -11,7 +11,7 @@ export function lowRiskBoard(digest) {
   const visible = new Set(groups.flatMap(([, rows]) => rows.map(row => row.id)));
   for (const id of undoStates.keys()) if (!visible.has(id)) undoStates.delete(id);
   if (!visible.size) return "";
-  return `<section class="card stack" id="low-risk-digest"><h2>Landed without waiting for you</h2>
+  return `<details class="adv stack" id="low-risk-digest" data-live><summary>Landed without waiting for you</summary>
     ${groups.filter(([, rows]) => rows.length).map(([day, rows]) => `<section><div class="sec-head"><h3>${day}</h3></div>
       <ul class="rows flat">${rows.map(row => {
         const state = undoStates.get(row.id);
@@ -22,7 +22,7 @@ export function lowRiskBoard(digest) {
               aria-label="Undo ${esc(row.title)}" ${state?.busy ? "disabled" : ""}>Undo</button>`}
           <p class="sub">${row.change === row.title ? "" : esc(row.change) + " "}${esc(row.why)}</p>
           <p class="sub" data-low-risk-feedback role="status">${row.undone ? "" : undoNote(state)}</p></li>`;
-      }).join("")}</ul></section>`).join("")}</section>`;
+      }).join("")}</ul></section>`).join("")}</details>`;
 }
 
 export function bindLowRiskUndo(host, go) {

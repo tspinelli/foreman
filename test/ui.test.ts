@@ -26,7 +26,7 @@ import { planApproval, planApprovalActions, planFindings, planQuestion, planRisk
 import { planQuestions } from '../src/worker/plan-answer.ts';
 import { decisionRows } from '../src/ui/decision-options.js';
 import { tick } from '../src/ui/motion.js';
-import { checkList, bindStageRail, compactStageRail, duration, mergeReady, stageText, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
+import { checkList, bindStageRail, duration, mergeReady, stageText, stageRail, stageReceipt, stageTimeBar, taskTop, unverifiedNote } from '../src/ui/stage-rail.js';
 import { fullSuite } from '../src/worker/config.ts';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { releaseStepper } from '../src/ui/release-stepper.js';
@@ -37,8 +37,9 @@ import { insightsHtml, stepName } from '../src/ui/insights.js';
 import { bindSetting, confirmLoginOff, confirmRegenerate, mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { adoptedSuggestions, suggestionEvidence, suggestionForFile } from '../src/ui/context-suggestions.js';
-import { boardWaiting, needsRow, snoozed } from "../src/ui/needs-row.js";
-import { cacheUsage, deepReviewLabel, esc, friendlyTime, md, tokens, tryWaitLink, when } from '../src/ui/view-helpers.js';
+import { bindTaskWaiting, taskWaiting } from '../src/ui/page-task-waiting.js';
+import { boardRow, boardWaiting, waitingSince, needsRow, snoozed } from "../src/ui/needs-row.js";
+import { cacheUsage, esc, friendlyTime, md, tokens, when } from '../src/ui/view-helpers.js';
 import { launchCheckCard } from '../src/ui/page-task-changes.js';
 import { bindLowRiskUndo, lowRiskBoard, lowRiskSettingsHost } from '../src/ui/low-risk.js';
 import { boardNotices, boardOwnerNotices } from '../src/ui/notice-row.js';
@@ -520,7 +521,7 @@ test("the owner's turn shows one action area under the stepper", async () => {
   for (const html of [ready, stuck, decision, questions]) {
     assert.match(html, /<p class="stage-current hint">Waiting on you for 9 days\.<\/p>\s*<div class="card stage-detail" hidden>/);
   }
-  assert.match(stuck, /Stopped and needs you<\/h2><div class="prose"><p>Build failed\.<\/p>[\s\S]*?class="primary" data-act="retry"/);
+  assert.match(stuck, /Why it is stuck<\/h2><div class="prose"><p>Build failed\.<\/p>[\s\S]*?class="primary" data-act="retry"/);
   assert.match(decision, /Your decision is needed[\s\S]*?class="rows decision-options"[\s\S]*?data-act="choose-0"[\s\S]*?<details class="adv" id="decision-checks"><summary>Checks so far<\/summary>[\s\S]*?Report check/);
   assert.equal(decision.split('Keep this report?').length - 1, 1);
   assert.doesNotMatch(decision, /class="primary" data-act=/);
@@ -1159,7 +1160,7 @@ test('page modules are imported by the shell and use exported helpers', async ()
         const source = await readFile(new URL(owner, ui), 'utf8');
         assert.match(source, /import\(["']\.\/page-models\.js["']\)/, `${owner} must import ${file} on demand`);
       }
-    } else if (['page-task-stop.js', 'page-check-verdicts.js', 'page-check-speed.js', 'page-check-compare.js'].includes(file)) {
+    } else if (['page-task-stop.js', 'page-task-waiting.js', 'page-check-verdicts.js', 'page-check-speed.js', 'page-check-compare.js'].includes(file)) {
       const taskPage = await readFile(new URL('page-task.js', ui), 'utf8');
       assert.ok(imports.includes('page-task.js'), 'app.js must import page-task.js on demand');
       assert.ok(taskPage.split('\n').some(line => line.startsWith('import ') && line.endsWith(` from "./${file}";`)), `page-task.js must import ${file}`);
@@ -1201,15 +1202,15 @@ test('a saved update has its own board strip and adds nothing to either decision
   ].join('\n'), {
     clearTimeout, snoozed, boardWaiting, boardOwnerNotices, bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{ id: 'a' }, { id: 'b', snooze: {} }], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : { querySelectorAll: () => [] }, querySelectorAll: () => [] }, location: { pathname: '/' },
-    landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
+    landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: (_: unknown, { alerts }: { alerts: string }) => '<p>Waiting task</p>' + alerts, boardMac,
     lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
     paintMachineMeter() {}, api() {},
   });
   paint();
-  assert.match(board, /<h1>Board<\/h1>/);
+  assert.match(board, /<h1 class="sr">Board<\/h1>/);
   assert.match(nav.innerHTML, /aria-label="1 need you">1</);
-  assert.match(board, /Waiting task<\/p>\s*<section[^>]+aria-label="Updates"/);
+  assert.match(board, /Waiting task<\/p>\s*<details class="adv" data-key="board-updates"><summary>Foreman updates<\/summary><section[^>]+aria-label="Updates"/);
   assert.match(board, /Foreman updated at [^<]+, 14 tasks\.<\/span>/);
   assert.doesNotMatch(board.split('<details')[0], /<li>|Rough|abcdef/);
   assert.match(board, /<summary>What changed<\/summary>[\s\S]*Rough, title 0[\s\S]*Version abcdef1, previous abcdef0<\/p><\/details>\s*<button data-self-update="go-back">Go back to the previous version<\/button>/);
@@ -1305,7 +1306,9 @@ test('board and project render statuses, actions and backlog from task summaries
   const node = { innerHTML: '', dataset: {}, querySelector: () => ({}), querySelectorAll: () => [], dispatchEvent() {} };
   const featureSelect = { ...node, value: '', options: [{ value: '' }] };
   const nodes = new Map<string, typeof node>();
+  const edit = { click() {}, focused: 0, focus() { this.focused++; } };
   const getElementById = (id: string) => {
+    if (id === 'edit-projects') return edit;
     if (id === 'c-feature') return featureSelect;
     if (!nodes.has(id)) nodes.set(id, { ...node, dataset: {} });
     return nodes.get(id);
@@ -1324,9 +1327,11 @@ test('board and project render statuses, actions and backlog from task summaries
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done, sleeping, expired, trial] } }).paint();',
   ].join('\n'), {
     stopAdvice,
-    store: { overview: { projects: [], waiting: [map], running: [], needs_you: [needs, stuck, update], recent: [done], low_risk, cli_updates }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    store: { overview: { projects: [{ id: 'other', name: 'Other', counts: {} }, { id: 'demo', name: 'Demo', counts: { running: 1, checking: 1, queued: 1 } }],
+      waiting: [map], running: [], needs_you: [needs, stuck, update, sleeping], recent: [done], low_risk, cli_updates, notices: [{ kind: 'battery', text: 'Low battery' }] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     projectTabs, clearTimeout, snoozed, boardWaiting, needsRow, stageText, boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, sleeping, expired, trial, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    api() {}, installSuggestionLists() {}, bind() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    bind(control: unknown, event: string, handler: () => void) { if (control === edit && event === 'click') edit.click = handler; },
+    pc: () => '', api() {}, installSuggestionLists() {}, featuresModule: undefined, retryNote, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     lowRiskBoard, bindLowRiskUndo, bindModelCards() {}, upgradeNotices, testUpgrade, go() {},
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
@@ -1345,10 +1350,19 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /Rollback command <code>claude install 2\.1\.348<\/code>/);
   assert.match(nodes.get('home')!.innerHTML, /data-upgrade-test="claude">Test again/);
   assert.match(nodes.get('home')!.innerHTML, /Landed without waiting for you[\s\S]*Today[\s\S]*data-low-risk-undo="demo-0008"[\s\S]*Reads fewer fields\. All checks passed\./);
-  assert.match(nodes.get('home')!.innerHTML, /<strong>Try again<\/strong>: Runs the merge and the full checks again\. If they pass, Foreman lands the update by itself\./);
-  assert.match(nodes.get('home')!.innerHTML, /Press Try again with a note because the failed check needs a correction/);
-  assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><div class="prose"><p>Tests failed\.<\/p>/);
+  const home = nodes.get('home')!.innerHTML;
+  const buttons = home.split('</nav>')[0];
+  assert.match(buttons, /href="\/p\/other"[\s\S]*href="\/p\/demo"[\s\S]*class="count">4<[\s\S]*2 running[\s\S]*Add a project[\s\S]*>Edit<\/button>/);
+  assert.equal(buttons.match(/class="count"/g)?.length, 1);
+  assert.match(home, /<\/nav>\s*<section data-key="needs-you"[\s\S]*Stuck<\/strong>, waiting [^<]+: Tests failed\./);
+  assert.doesNotMatch(home, /Why it is stuck|Press Try again|data-proj=|data-folder-drop-msg/);
+  assert.match(home, /In motion[\s\S]*Test again[\s\S]*<details class="adv" data-key="board-notices">[\s\S]*class="card notice"><a [^>]*>Low battery/);
   assert.match(nodes.get('home')!.innerHTML, /<h2>In motion<\/h2><span class="n">0<\/span><\/div>/);
+  edit.click();
+  assert.match(nodes.get('home')!.innerHTML, /aria-expanded="true"[^>]*>Done<\/button>[\s\S]*New folder[\s\S]*data-proj="demo"[\s\S]*data-folder-drop-msg/);
+  edit.click();
+  assert.equal(edit.focused, 2);
+  assert.match(nodes.get('home')!.innerHTML, /class="board-projects"[\s\S]*>Edit<\/button>/);
   assert.match(nodes.get('p-body')!.innerHTML, /<a class="btn" href="\/t\/demo-0001" aria-label="Review plan for Approve the plan"/);
   assert.match(nodes.get('p-body')!.innerHTML, /Agents are not using it yet\.[\s\S]*Waiting [^<]+<\/span>[\s\S]*Open for review for Review the map/);
   const [awakeRows, snoozedGroup] = nodes.get('p-body')!.innerHTML.split('<details class="adv" data-key="snoozed">');
@@ -1400,8 +1414,8 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
   assert.deepEqual(calls, [['/api/projects/demo/backlog', { method: 'PUT', body: { order: ['b', 'c', 'a', 'hidden'] } }]]);
 });
 
-function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { boardWaiting, boardNotices, compactStageRail, deepReviewLabel, tryWaitLink, mergeReady, needsRow, snoozed, stageText, boardStopAdvice: stopAdvice });
+function readBoardSections(source: string, localStorage?: { getItem(key: string): string | null }) {
+  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { boardWaiting, boardNotices, boardRow, waitingSince, snoozed, localStorage });
 }
 
 test('running check and board times advance without another overview or progress event', async () => {
@@ -1571,7 +1585,7 @@ test('board keeps a feature update in Needs you with its start action', async ()
   const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
   const html = board({ needs_you: [], running: [], task_notices: [{ ...boardNotice('sync', 'Update feature'), sync: {} }] }, { esc });
   const [waiting] = html.split('data-key="board-suggestions"');
-  assert.match(waiting, /data-key="needs-you"[\s\S]*data-create-notice="sync">Start the update/);
+  assert.match(waiting, /data-key="needs-you"[\s\S]*No tasks are waiting for you\. See the notices below In motion\.[\s\S]*<h2>In motion<\/h2>[\s\S]*<\/section>\s*<ul class="rows">[\s\S]*data-create-notice="sync">Start the update/);
   assert.doesNotMatch(waiting, /Nothing is waiting for you/);
 });
 
@@ -1607,14 +1621,65 @@ test('a board drop saves folder membership and order together and preserves queu
   await save;
   assert.equal(page.projectSave, '');
 
-  const board = readBoardSections(source);
-  const overview = { needs_you: [], running: [], scheduler_waiting: [] };
-  assert.match(board(overview, { esc, front: { frontStatus: 'Moving to the front…', frontBusy: true } }), /role="status">Moving to the front…/);
-  assert.match(board(overview, { esc, front: { frontStatus: 'Moved to the front of the queue.' } }), /role="status">Moved to the front of the queue/);
+  const overview = { running: [], scheduler_waiting: [] };
+  assert.match(taskWaiting({ id: 'a' }, overview, { status: 'Moving to the front…', busy: true }), /role="status">Moving to the front…/);
+  assert.match(taskWaiting({ id: 'a' }, overview, { status: 'Moved to the front of the queue.' }), /role="status">Moved to the front of the queue/);
 });
 
 test('board omits the suggestions card when there are no notices', () => {
   assert.equal(boardNotices([]).suggestions, '');
+});
+
+test('board folds only waits over a week and orders both lists newest first', async () => {
+  const now = Date.parse('2026-12-31T12:00:00Z'), day = 86400000;
+  const open = new Set<string>();
+  const board = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'), {
+    getItem: key => open.has(key) ? 'true' : null,
+  });
+  const waits = Array.from({ length: 16 }, (_, i) => ({
+    id: 'task-' + i, project: 'demo', title: 'Change ' + i, state: i === 0 ? 'stuck' : 'plan-ready',
+    stage_since: new Date(now - (i ? 6 + i : 3) * day).toISOString(),
+    gates: [{ status: 'failed', name: 'Tests' }], needs_you_reason: 'Long log\nMore output',
+  })).reverse();
+  const render = (needs_you = waits) => board({ needs_you, running: [] }, { esc, pdot: () => '', projectName: String }, now);
+  const html = render();
+  const [fresh, older] = html.split('<details class="adv" id="older-tasks" data-live>');
+  assert.equal((fresh.match(/class="board-row"/g) || []).length, 2);
+  assert.match(fresh, /Change 0[\s\S]*class="board-failed">Stuck<\/strong>, waiting 3 days: Tests failed[\s\S]*Change 1[\s\S]*Plan ready, waiting 7 days/);
+  assert.doesNotMatch(html.replace(/<[^>]+>/g, ''), /task-\d+|Long log|More output/);
+  assert.doesNotMatch(html, /<button|stage-rail|class="tnum"/);
+  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.board-row > :is\(strong, \.soft\)\s*\{[^}]*-webkit-line-clamp: 1;/);
+  assert.match(older, /<summary>14 older tasks\. Waiting more than a week<\/summary>[\s\S]*Change 2[\s\S]*Change 15/);
+  assert.equal((older.match(/class="board-row"/g) || []).length, 14);
+  assert.match(render(waits.slice(0, 14)), /Nothing new is waiting[\s\S]*data-live>\s*<summary>14 older tasks/);
+  open.add('foreman-older-tasks-open');
+  assert.match(render(), /id="older-tasks" data-live open>/);
+
+  const task = (id: string, waiting_reason: string) => ({
+    id, title: id, project: 'demo', stages: [{ name: 'Build', current: true, waiting_reason }],
+  });
+  const after = Array.from({ length: 7 }, (_, i) => task('Later ' + i, 'Starts after Search (demo-0001) lands.'));
+  const motion = (running: typeof after) => board({ needs_you: waits, running }, { esc, pdot: () => '', projectName: String }, now);
+  const mixed = motion([...after, task('Slot', 'Waiting for a free heavy slot.'), task('Check', 'Waiting for a check.'), task('Mac', 'Waiting because the Mac is busy.')]);
+  const [started, folded] = mixed.split('<details class="adv" id="waiting-to-start" data-live>');
+  assert.match(started, /In motion<\/h2><span class="n">3<\/span>[\s\S]*>Slot<[\s\S]*>Check<[\s\S]*>Mac</);
+  assert.doesNotMatch(started, /Starts after/);
+  assert.match(folded, /<summary>7 waiting to start<\/summary>[\s\S]*>Later 0<[\s\S]*Build: Starts after Search lands\.[\s\S]*>Later 6<[\s\S]*<\/details><\/section>/);
+  assert.equal(folded.match(/class="board-row"/g)?.length, 7);
+  open.add('foreman-waiting-to-start-open');
+  assert.match(motion(after), /In motion<\/h2><span class="n">0<\/span>[\s\S]*Nothing has started yet[\s\S]*id="waiting-to-start" data-live open>\s*<summary>7 waiting to start/);
+  assert.doesNotMatch(render(), /waiting to start/);
+});
+
+test('task page offers Snooze, Wake, Mac queue priority and the action that frees a hold', () => {
+  const task = { id: 'demo-1' }, overview = { running: [] };
+  assert.equal(taskWaiting(task, overview), '');
+  assert.match(taskWaiting({ ...task, needs_you: true }, overview), /<summary>Snooze<\/summary>[\s\S]*data-snooze="day"[\s\S]*data-snooze="week"[\s\S]*data-snooze="reopen"/);
+  assert.match(taskWaiting({ ...task, needs_you: true, snooze: {} }, overview), /data-snooze="wake">Wake/);
+  assert.match(taskWaiting(task, { ...overview, scheduler_waiting: [task.id] }), /id="task-front"[^>]*>Move to front/);
+  const start_blocker = { id: 'demo-2', state: 'questions', title: 'Layout & colours' };
+  assert.match(taskWaiting(task, { running: [{ ...task, start_blocker }] }), /answer questions on <a class="t" href="\/t\/demo-2">Layout &amp; colours<\/a>/);
 });
 
 test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
@@ -1641,58 +1706,59 @@ test('board prioritizes the oldest owner wait and renders moving rows from summa
   };
   const html = boardSections(overview, deps, now);
   const blocked = { ...task, stages: [{ ...stages[2], waiting_reason: 'Waiting for the test copy for db-0112 to stop.' }] };
-  assert.match(boardSections({ ...overview, running: [blocked], scheduler_waiting: [blocked.id] }, deps, now), /class="row-actions"> <a href="\/t\/db-0112#try-it">Open test copy controls<\/a><button [^>]*data-board-front=[^>]*>Move to front<\/button><\/div>/);
+  const held = boardSections({ ...overview, running: [blocked], scheduler_waiting: [blocked.id] }, deps, now);
+  assert.match(held, /href="\/t\/demo-1"[\s\S]*Waiting for the test copy/);
+  assert.doesNotMatch(held, /Move to front|#try-it|db-0112/);
   const [needed, moving] = ['needs-you', 'now'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
   assert.ok(html.indexOf(needed) < html.indexOf(moving));
-  assert.match(needed, /href="\/p\/Demo"><span class="pdot"><\/span>Demo<\/a> <span class="count">4<\/span>[\s\S]*Review first[\s\S]*Waiting 30 min[\s\S]*Review later[\s\S]*Review flagged[\s\S]*Review stage-wait[\s\S]*href="\/p\/Other%20project"><span class="pdot"><\/span>Other project<\/a> <span class="count">2<\/span>[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*Review a skill/);
-  const rows = needed.match(/<li .*?<\/li>/gs) || [];
-  assert.equal(rows.length, 6);
-  assert.match(rows[4], /<a class="t" href="\/t\/other">Review other<\/a>[\s\S]*<span>other<\/span><span>Waiting 10 min<\/span>[\s\S]*<a class="btn" href="\/t\/other" aria-label="Review result for Review other">Review result<\/a>/);
-  assert.match(rows[1], /<a class="t" href="\/t\/later">Review later<\/a>[\s\S]*<span>Waiting 5 min<\/span>/);
-  assert.match(rows[5], /<a class="btn" href="\/context" aria-label="Open for review for Review a skill">Open for review<\/a>/);
+  const rows: string[] = needed.match(/<li .*?<\/li>/gs) || [];
+  assert.equal(needed.match(/<ul /g)?.length, 1);
+  assert.doesNotMatch(needed, /<h3|class="needs-project"|class="btn"/);
+  assert.deepEqual(rows.map(row => row.match(/data-key="([^"]+)/)![1]), ['stage-wait', 'skill', 'flagged', 'later', 'other', 'first']);
+  assert.match(rows[4], /href="\/t\/other" title="Other project: Review other"[\s\S]*class="sr">Other project: [\s\S]*Result ready, waiting 10 min/);
+  assert.match(rows[3], /Review later[\s\S]*waiting 5 min/);
+  assert.match(rows[1], /href="\/context"[\s\S]*Ready for review, waiting 2 min/);
   for (const row of rows) {
-    assert.doesNotMatch(row, /class="pdot"/);
-    assert.equal(row.match(/<a class="btn" /g)?.length, 1);
-    if (row !== rows[5]) assert.match(row, /Result ready: check it, then accept and land or ask for changes/);
+    assert.match(row, /class="pdot"/);
+    assert.equal(row.match(/<a /g)?.length, 1);
+    if (row !== rows[1]) assert.match(row, /Result ready, waiting/);
   }
-  assert.doesNotMatch(moving, /Review first|Review flagged|Review stage-wait/);
-  assert.match(moving, /Verify, 3 of 5/);
-  assert.match(needed, /Verify, 3 of 5/);
+  assert.doesNotMatch(moving, /Review first|Review flagged|Review stage-wait|Deep review/);
+  assert.equal(moving.match(/class="board-row"/g)?.length, 4);
   assert.match(moving, /In motion<\/h2><span class="n">4<\/span>.*Estimated queue time/);
   assert.match(moving, /class="board-row" href="\/t\/demo-1"/);
-  assert.match(moving, /class="board-activity">Tests, about 4 min left/);
-  assert.match(moving, /Deep review with claude fable, up to 4 h and 10M tokens/);
-  assert.match(moving, /class="board-activity">Waiting for other tasks to land first, 2 ahead<\/span>/);
-  assert.match(moving, /class="board-activity">Tests, less than a minute left<\/span>/);
+  assert.match(moving, /Verify: <span[^>]*>Tests, about 4 min left/);
+  assert.match(moving, /Ship: Waiting for other tasks to land first, 2 ahead<\/span>/);
+  assert.match(moving, /Tests, less than a minute left<\/span>/);
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
-  assert.doesNotMatch(html, /Next for you|Stage rail:/);
+  assert.doesNotMatch(html, /Next for you|Stage rail:|stage-rail|<button/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
 
   const sleeping = { ...owner('sleeping', 40), state: 'stuck', needs_you: true, snooze: { until: new Date(now + 1000).toISOString() } };
   const renderWait = (at: number) => boardSections({ needs_you: [sleeping], running: [sleeping] }, deps, at);
   const [awake, group] = renderWait(now).split('<details class="adv" data-key="snoozed">');
   assert.doesNotMatch(awake, /Review sleeping/);
-  assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*Snoozed until [^<\d]+\d{1,2}[^<\d:]+\d{1,2}:\d{2}(?: [^<\d:]+)?<\/span>[\s\S]*data-snooze="wake"/);
-  assert.match(group, /In motion<\/h2><span class="n">0<\/span><\/div>/);
-  assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*class="snooze-meta"><span>Waiting [^<]+<\/span><details class="adv snooze-control"><summary>Snooze<\/summary>[\s\S]*data-snooze="day"/);
+  assert.match(group, /^<summary>Snoozed: 1<\/summary>[\s\S]*Review sleeping[\s\S]*snoozed until [^<\d]+\d{1,2}[^<\d:]+\d{1,2}:\d{2}/);
+  assert.doesNotMatch(group, /data-snooze/);
+  assert.match(awake, /In motion<\/h2><span class="n">0<\/span><\/div>/);
+  assert.match(renderWait(now + 1000), /Needs you[\s\S]*Review sleeping[\s\S]*waiting 40 min/);
   assert.match(renderWait(now + 1000), /In motion<\/h2><span class="n">0<\/span><\/div>/);
   assert.doesNotMatch(renderWait(now + 1000), /data-key="snoozed"/);
   assert.doesNotMatch(renderWait(now + 1000), /class="needs-project"/);
 
-  const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);
+  const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.\nVerbose log', stages: [] }], running: [] }, deps, now);
   assert.doesNotMatch(stuck, /class="stage-rail"|class="stage-text"/);
   const projectStages = stageSummary({ state: 'stuck', started_at: '2026-12-22T12:00:00Z', needs_you: true } as Task).stages;
   assert.match(needsRow({ id: 'stuck', title: 'Review stuck', state: 'stuck', stages: projectStages },
-    { advice: '', pdot: () => '', projectName: String }),
+    { advice: '' }),
     /class="stage-text">[\s\S]*?Build, 2 of 5[\s\S]*?class="stage-failure">Stuck:/);
-  assert.match(stuck, /class="stage-failure">Stuck: The check stopped\.<\/p>/);
-  assert.match(stuck, /<details class="adv board-stuck"><summary>Why it is stuck<\/summary><div class="prose"><p>The check stopped\.<\/p><\/div><\/details>/);
-  assert.match(stuck, /<a class="btn" href="\/t\/stuck" aria-label="Review issue for Review stuck">Review issue<\/a>/);
+  assert.match(stuck, /href="\/t\/stuck"[\s\S]*class="board-failed">Stuck<\/strong>, waiting 40 min: The check stopped\./);
+  assert.doesNotMatch(stuck, /Why it is stuck|Review issue|Verbose log/);
   const merge = { ...owner('merge', 40), state: 'stuck', stop_advice: 'Press Accept and land because the merge passed its checks.', merge_review: { checks: { passed: ['Tests'] } } };
   const checked = boardSections({ needs_you: [merge, { ...merge, id: 'other-merge' }], running: [] }, deps, now);
-  assert.equal((checked.match(/Press Accept and land because the merge passed its checks/g) || []).length, 2);
-  assert.match(checked, /data-state="waiting on you"/);
-  assert.match(checked, /<a class="btn" href="\/t\/merge#merge-review" aria-label="Merge review for Review merge">Merge review<\/a>/);
+  assert.equal((checked.match(/Merge ready, waiting 40 min/g) || []).length, 2);
+  assert.match(checked, /href="\/t\/merge#merge-review"/);
+  assert.doesNotMatch(checked, /Press Accept and land|data-state=/);
   assert.doesNotMatch(checked, /board-failed|Stuck/);
 
   const empty = boardSections({ needs_you: [], running: [] }, deps, now);
@@ -2274,7 +2340,8 @@ test('research page uses task styling, live history and usage without note metad
     + source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
     bind() {}, api() {}, taskRequirements, researchModule: { researchPage, wireTeamChoice }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature, taskFeatureName, taskFeatureStatus, taskFeatureControls }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, friendlyTime, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
-    LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
+    taskWaiting, bindTaskWaiting, loadOverview() {},
+    LIVE: new Set(['running']), store: { overview: { running: [] }, activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: ([href, name]: string[]) => `<nav><a href="${href}">${name}</a></nav>`, projectName: (id: string) => id === 'other' ? 'Other project' : 'Trial',
     stateClass: () => 'tone-info', stateWord: (t: { state: string }) => t.state === 'ready' ? 'Report ready' : 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml, backlogControls: () => '',
@@ -2497,13 +2564,13 @@ test('stuck research shows the reason and recommendation alongside the original 
   const reason = 'The research source could not be reached.';
   const recommendation = { key: 'retry', recovered: 2, total: 3 };
   const task = {
-    kind: 'research', stop_advice: 'Press Try again with a note because the source needs clarification.', title: 'Which version?', request: 'Compare support dates.', project: 'trial',
+    kind: 'research', needs_you: true, stop_advice: 'Press Try again with a note because the source needs clarification.', title: 'Which version?', request: 'Compare support dates.', project: 'trial',
     attachments: [{ name: 'context.txt', url: '/attachment' }], state: 'stuck', current_stage: 'Research',
     stages: [{ name: 'Research', state: 'in progress', label: 'Researching' }],
   };
   let rendered = '';
   const render = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n(function (immediate = false) {\n' + source.slice(start, end) + '\n}})', {
-    t: task, live: null, howTo: '', stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
+    t: task, live: null, waiting: taskWaiting(task, { running: [] }), howTo: '', stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
     tnum: (id: string) => id + ' ',
     categoryControls: '', trialBadge: '', stateClass: () => 'tone-bad', wireTaskControls() {}, bindStageRail() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial',
@@ -2513,7 +2580,7 @@ test('stuck research shows the reason and recommendation alongside the original 
   });
   render.call({ data: { task } });
   assert.match(rendered, /data-stage-state="failed"/);
-  assert.match(rendered, /The research source could not be reached/);
+  assert.match(rendered, /Why it is stuck[\s\S]*The research source could not be reached[\s\S]*<summary>Snooze<\/summary>/);
   assert.doesNotMatch(rendered, /Choose an option below/);
   assert.match(rendered, /Press Try again with a note because/);
   assert.match(rendered, /Your question and details/);
@@ -3283,7 +3350,7 @@ test('repeated stops omit the old recommendation on the board and task', () => {
   const reason = 'The Mac stayed too busy to retry the check. Recommended: choose Try again if you want to continue, or cancel the task.';
   const task = { state: 'stuck', needs_you_reason: reason, stop_advice: 'Press Try again because the Mac was too busy earlier.' };
   const advice = stopAdvice(task);
-  const row = needsRow(task, { advice, pdot: () => '', projectName: String });
+  const row = needsRow(task, { advice });
   assert.match(row, /Press Try again because/);
   assert.doesNotMatch(row, /Recommended:/);
   assert.doesNotMatch(JSON.stringify(taskStop(task, null, reason)), /Recommended:/);

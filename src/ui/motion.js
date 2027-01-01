@@ -140,7 +140,7 @@ export function installMotion({ view, nav }) {
     const needs = view.querySelector('[data-key="needs-you"]');
     if (needs) {
       const ready = remember("board", true);
-      for (const row of needs.querySelectorAll("li.needs-row[data-key]")) {
+      for (const row of needs.querySelectorAll(".board-rows > li[data-key]")) {
         const old = remember("needs:" + row.dataset.key, true);
         if (ready) show(row, "needs", old, true);
       }

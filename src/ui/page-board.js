@@ -1,10 +1,9 @@
 import { bindModelCards } from "./model-recommendation.js";
 import { boardNotices } from "./notice-row.js";
 import { upgradeNotices, testUpgrade } from "./upgrade-notice.js";
-import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, boardStopAdvice, paintNav, finishedRow, bind, go } from "./app.js";
-import { compactStageRail, stageText } from "./stage-rail.js";
-import { boardWaiting, needsRow, snoozed } from "./needs-row.js";
-import { api, esc, section, deepReviewLabel, tryWaitLink } from "./view-helpers.js";
+import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, paintNav, finishedRow, bind, go } from "./app.js";
+import { boardWaiting, boardRow, waitingSince, snoozed } from "./needs-row.js";
+import { api, esc, section } from "./view-helpers.js";
 import { lowRiskBoard, bindLowRiskUndo } from "./low-risk.js";
 
 function projectOrder(id, beforeId) {
@@ -81,11 +80,12 @@ function boardBacklogs(projects, jiraCounts) {
         : jiraCount === null ? "Jira count unavailable. Reopen this section to try again." : "Loading Jira count…";
       return `<li><a href="/p/${encodeURIComponent(p.id)}/tickets">${pdot(p.id)}${esc(p.name)} backlog</a>
         <div class="hint">Local backlog (${p.backlog_count})${jiraLabel ? `, ${jiraLabel}` : ""}</div></li>`;
-    }).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>`;
+    }).join("")}</ul>` : '<p class="empty">Add a project above to start saving tasks.</p>'}</details>`;
 }
 
 export const home = {
     async load() {
+      this.editing = false;
       this.jiraCounts = new Map();
       view.innerHTML = `<div id="home" class="stack">${loadingLine}</div>`; document.title = "Foreman";
       if (overviewDirty || overviewRequest) await loadOverview();
@@ -97,41 +97,70 @@ export const home = {
       if (!host) return;
       if (overviewError) return patch(host, `<p class="empty" role="alert">${esc(overviewError)} Reload the page to try again.</p>`);
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
-      const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
       const now = Date.now(), waiting = boardWaiting(o);
       clearTimeout(this.snoozeTimer);
       const ends = [...waiting, ...(o.task_notices || [])].map(t => Date.parse(t.snooze?.until)).filter(end => end > now);
       if (ends.length) this.snoozeTimer = setTimeout(() => { this.paint(true); paintNav(); }, Math.max(0, Math.min(...ends) - Date.now()));
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
+      const needsCount = id => waiting.filter(t => t.project === id && !snoozed(t, now)).length;
+      const projectButton = p => {
+        const needs = needsCount(p.id);
+        const running = ["planning", "running", "checking", "landing"].reduce((sum, state) => sum + (p.counts[state] || 0), 0);
+        return `<a class="btn" href="/p/${encodeURIComponent(p.id)}" data-key="project-${esc(p.id)}" title="${esc(p.name)}">
+          ${pdot(p.id)}<span class="project-name">${esc(p.name)}</span>${needs ? `<span class="count">${needs}<span class="sr"> waiting for you</span></span>` : ""}
+          ${running ? `<span class="soft">${running} running</span>` : ""}</a>`;
+      };
       const card = (p) => {
-        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = waiting.filter((t) => t.project === p.id && !snoozed(t, now)).length;
+        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = needsCount(p.id);
         return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in motion` : "Nothing in motion"}, ${p.counts.done || 0} done</span></span></a>`;
       };
       const recent = [...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))];
       const folderDisabled = this.projectSave ? "disabled" : "";
       const orderError = this.orderError ? `<p class="inline-error" role="alert">${esc(this.orderError)} Try changing the projects or folders again.</p>` : "";
-      patch(host, `
-        ${o.task_warning ? `<div class="card notice tone-wait" role="status">${esc(o.task_warning)}</div>` : ""}
-        ${o.environment?.length ? `<div class="card notice" role="status"><a href="/machine">Waiting on the Mac: ${esc([...new Set(o.environment.map(row => row.message))].join(" "))} Open Machine for fixes.</a></div>` : ""}
-        ${upgradeNotices(o.cli_updates)}
-        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), front: this }, now)}
-        ${lowRiskBoard(o.low_risk)}
-        ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
-        ${(o.notices || []).map((x) => x.kind === "node-upgrade" ? `<section class="card notice tone-wait" role="status"><a href="/machine">${esc(x.text)}</a><button type="button" data-self-update="restart">Restart</button></section>` : `<div class="card notice${x.kind === "battery" ? " tone-wait" : ""}"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
-          `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
-        ${Object.entries(o.cli_updates?.agents || {}).filter(([, row]) => row.state === "available").map(([agent, row]) => `<section class="card notice"><a href="/settings">${esc(row.message)}</a> <button data-cli-action="update" data-agent="${esc(agent)}">Update</button><span class="hint" role="status"></span></section>`).join("")}
-        ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
-        ${o.self_update?.restart_notice && !o.self_update.dismissed ? `<p class="hint" role="status">${esc(o.self_update.restart_notice)}</p>` : ""}
-        ${!updateNeedsRecovery && ["applied", "available", "restart-pending"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
-        ${boardBacklogs(o.projects, this.jiraCounts)}
-        ${section("Projects", null, `${orderError}${this.projectSave ? `<p class="hint" role="status">${esc(this.projectSave)}</p>` : ""}<div class="actions folder-actions"><button id="new-folder" ${folderDisabled}>New folder</button></div>${folders.map((f) =>
+      const toggle = `<button type="button" class="quiet" id="edit-projects" aria-expanded="${!!this.editing}" title="Arrange projects and folders">${this.editing ? "Done" : "Edit"}</button>`;
+      const projects = this.editing ? section("Projects", null, `${orderError}${this.projectSave ? `<p class="hint" role="status">${esc(this.projectSave)}</p>` : ""}<div class="actions folder-actions">${toggle}<button id="new-folder" ${folderDisabled}>New folder</button></div>${folders.map((f) =>
           `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span></div><details class="adv" data-key="edit-${esc(f.name)}"><summary>Edit folder</summary><div class="actions"><button data-rename-folder="${esc(f.name)}" ${folderDisabled}>Rename</button>${!f.projects.length ?
             `<button class="quiet" data-delete-folder="${esc(f.name)}" ${folderDisabled}>Delete folder</button>` : ""}</div>${f.projects.length ? `<ul class="rows">${o.projects.filter((p) => f.projects.includes(p.id)).map(p =>
             `<li class="action-row"><span>${esc(p.name)}</span><button data-unfolder="${esc(p.id)}" ${folderDisabled} aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></li>`).join("")}</ul>` : ""}</details><div class="grid">${
             o.projects.filter((p) => f.projects.includes(p.id)).map(card).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}
-          <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
+          <div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group") : `<nav class="board-projects" aria-label="Projects">
+        ${o.projects.map(projectButton).join("")}<a class="btn" href="/projects/new">Add a project</a>${toggle}</nav>`;
+      const notices = o.notices || [];
+      const info = notices.filter(x => x.kind !== "node-upgrade");
+      const update = o.self_update;
+      const restart = update?.restart_notice && !update.dismissed ? `<p class="hint" role="status">${esc(update.restart_notice)}</p>` : "";
+      const updateAction = ["blocked", "rolled-back", "available", "restart-pending"].includes(update?.state);
+      const applied = updateAction ? "" : restart + (update?.state === "applied" ? selfUpdateCard(update) : "");
+      const alerts = `
+        ${o.task_warning ? `<div class="card notice tone-wait" role="status">${esc(o.task_warning)}</div>` : ""}
+        ${o.environment?.length ? `<div class="card notice" role="status"><a href="/machine">Waiting on the Mac: ${esc([...new Set(o.environment.map(row => row.message))].join(" "))} Open Machine for fixes.</a></div>` : ""}
+        ${upgradeNotices(o.cli_updates)}
+        ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
+        ${notices.filter(x => x.kind === "node-upgrade").map(x => `<section class="card notice tone-wait" role="status"><a href="/machine">${esc(x.text)}</a><button type="button" data-self-update="restart">Restart</button></section>`).join("")}
+        ${Object.entries(o.cli_updates?.agents || {}).filter(([, row]) => row.state === "available").map(([agent, row]) => `<section class="card notice"><a href="/settings">${esc(row.message)}</a> <button data-cli-action="update" data-agent="${esc(agent)}">Update</button><span class="hint" role="status"></span></section>`).join("")}
+        ${updateAction ? selfUpdateCard(update) + restart : ""}`.trim();
+      patch(host, `<h1 class="sr">Board</h1>
+        ${projects}
+        ${boardSections(o, { esc, pdot, projectName, activity: id => store.activity.get(id), alerts }, now)}
+        ${info.length ? `<details class="adv" data-key="board-notices"><summary>Notices (${info.length})</summary>
+          ${info.map(x => `<div class="card notice"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ?
+            '<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p><button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}</details>` : ""}
+        ${applied ? `<details class="adv" data-key="board-updates"><summary>Foreman updates</summary>${applied}</details>` : ""}
+        ${lowRiskBoard(o.low_risk)}
+        ${boardBacklogs(o.projects, this.jiraCounts)}
         <details class="adv" data-key="recently-finished"><summary>Recently finished (${recent.length} shown)</summary>${recent.length ? `<ul class="rows">${recent.map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
         ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`, undefined, immediate);
+      bind(document.getElementById("edit-projects"), "click", () => {
+        this.editing = !this.editing;
+        this.paint(true);
+        document.getElementById("edit-projects")?.focus();
+      });
+      for (const id of ["older-tasks", "waiting-to-start"]) {
+        const fold = document.getElementById(id);
+        if (fold) fold.ontoggle = () => {
+          try { localStorage.setItem(`foreman-${id}-open`, String(fold.open)); } catch {}
+        };
+      }
       const backlogs = document.getElementById("board-backlogs");
       if (backlogs) backlogs.ontoggle = () => {
         if (!backlogs.open) return;
@@ -156,30 +185,15 @@ export const home = {
         this.showAllLanded = button.getAttribute("aria-expanded") !== "true";
         button.setAttribute("aria-expanded", String(this.showAllLanded));
       });
-      host.querySelectorAll("[data-board-front]").forEach(button => bind(button, "click", async () => {
-        if (this.frontBusy) { this.frontStatus = "Wait for the queue change to finish."; this.paint(true); return; }
-        this.frontBusy = true;
-        this.frontStatus = "Moving to the front…";
-        this.frontError = "";
-        this.paint(true);
-        try {
-          await api("/api/machine/front", { method: "POST", body: { id: button.dataset.boardFront }, action: { control: button, managed: true } });
-          await loadOverview(true);
-          this.frontStatus = "Moved to the front of the queue.";
-        } catch (error) { this.frontError = error.message; this.frontStatus = ""; }
-        finally { this.frontBusy = false; if (current === this) this.paint(true); }
-      }));
       host.querySelectorAll("[data-snooze]").forEach(button => bind(button, "click", async () => {
-        const row = button.closest("li"), notice = row.dataset.snoozeNotice, id = notice || row.dataset.key;
+        const row = button.closest("li"), id = row.dataset.snoozeNotice;
         const errorLine = row.querySelector('[role="alert"]');
         errorLine.textContent = "";
         button.disabled = true;
         try {
-          const result = await api(`/api/${notice ? "task-notices" : "tasks"}/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze }, action: { control: button, busy: "Saving snooze…", error: errorLine } });
-          const latest = store.overview;
-          for (const task of notice ? latest.task_notices || [] : [...latest.needs_you, ...latest.running]) {
-            if (task.id === id) task.snooze = result.snooze;
-          }
+          const result = await api(`/api/task-notices/${encodeURIComponent(id)}/snooze`, { method: "POST", body: { for: button.dataset.snooze }, action: { control: button, busy: "Saving snooze…", error: errorLine } });
+          const notice = store.overview.task_notices?.find(n => n.id === id);
+          if (notice) notice.snooze = result.snooze;
           this.paint(true); paintNav();
         } catch {}
         finally { button.disabled = false; }
@@ -257,60 +271,67 @@ const time = value => {
   return Number.isFinite(parsed) ? parsed : Infinity;
 };
 
-export function boardSections(o, { esc, pdot, projectName, activity, front }, now = Date.now()) {
-  const href = t => esc(t.href || "/t/" + encodeURIComponent(t.id));
-  const project = id => pdot(id) + esc(projectName(id));
-  const id = t => t.href ? "" : `<span class="tnum">${esc(t.id)}</span>`;
-  const since = t => t.since || t.stage_since || t.updated || t.created;
-  const waiting = boardWaiting(o).sort((a, b) => time(since(a)) - time(since(b)));
+export function boardSections(o, { esc, pdot, projectName, activity, alerts = "" }, now = Date.now()) {
+  const waiting = boardWaiting(o).sort((a, b) => (waitingSince(b) || 0) - (waitingSince(a) || 0));
   const waitingIds = new Set(waiting.map(t => t.id));
   const running = o.running.filter(t => !waitingIds.has(t.id)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
-  const awake = waiting.filter(t => !snoozed(t, now)), sleeping = waiting.filter(t => snoozed(t, now));
-  const rows = (items, showProject = true) => `<ul class="rows">${items.map(t => needsRow(t, { advice: boardStopAdvice(t), now, snooze: true, showProject, pdot, projectName })).join("")}</ul>`;
-  // First appearance in the sorted list gives each project its oldest awake wait.
-  const groups = new Map();
-  for (const item of awake) {
-    if (!groups.has(item.project)) groups.set(item.project, []);
-    groups.get(item.project).push(item);
+  const fresh = [], older = [], sleeping = [];
+  for (const item of waiting) {
+    if (snoozed(item, now)) sleeping.push(item);
+    else if (waitingSince(item) < now - 7 * 86400000) older.push(item);
+    else fresh.push(item);
   }
-  const grouped = groups.size > 1 ? `<div class="stack">${[...groups].map(([id, items]) => `
-    <div data-key="needs-project-${esc(id)}"><h3 class="needs-project">
-      <a href="/p/${encodeURIComponent(id)}">${project(id)}</a> <span class="count">${items.length}</span>
-    </h3>${rows(items, false)}</div>`).join("")}</div>` : rows(awake);
-  const active = t => t?.stages?.find(stage => stage.current);
+  const row = (task, motion) => boardRow(task, { pdot, projectName }, now, motion);
+  const list = rendered => `<ul class="rows board-rows">${rendered.join("")}</ul>`;
+  const rows = items => list(items.map(t => row(t)));
+  const fold = (id, summary, rendered) => `<details class="adv" id="${id}" data-live${foldOpen(id) ? " open" : ""}>
+    <summary>${summary}</summary>${rendered}</details>`;
   const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
   const estimated = pending.length && pending.every(stages => stages.length && stages.every(stage => Number.isFinite(stage.remaining_ms ?? stage.expected_ms)));
   const total = estimated && pending.flat().reduce((ms, stage) => ms + (stage.remaining_ms ?? stage.expected_ms), 0);
   const clear = estimated ? `Estimated queue time: ${duration(total)} of work, plus any waits.` : "A queue estimate will appear when there is enough timing history.";
-  const moving = running.map(t => {
-    const stage = active(t);
-    const label = stage?.waiting_reason || (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
+  const moving = [], waitingToStart = [];
+  for (const t of running) {
+    const stage = t.stages?.find(stage => stage.current);
+    const step = stage?.name || "Starting";
+    const wait = stage?.waiting_reason?.replace(/ \([a-z0-9-]+-\d{4,}\)/gi, "").replace(/test copy for [a-z0-9-]+-\d+ to stop/i, "test copy to stop");
     const left = stage?.remaining_ms;
     const ahead = stage?.queue_ahead;
-    const showAhead = ahead > 0 && !/\bahead\b/i.test(label);
-    const status = showAhead ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
-      : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
-    const elapsed = stage?.state === "in progress" && Number.isFinite(stage.working_ms) && stage.timing_live !== false && !stage.waiting_reason
-      ? `<span class="hint" data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "";
-    const base = stage?.is_testing ? label.replace(/, (?:less than a minute|\d+ min) left$/, "") : label;
-    const countdown = elapsed && !showAhead && left > 0 && (status !== label || base !== label)
-      ? ` data-tick="${esc(left)}" data-tick-board="${esc(base)}"` : "";
-    const actions = tryWaitLink(label) + (o.scheduler_waiting?.includes(t.id) ? `<button type="button" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}" ${front?.frontBusy ? "disabled" : ""}>Move to front</button>` : "");
-    return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}"><span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)} ${id(t)}</span></span>
-      <span class="stage-text">${compactStageRail(t.stages, esc)}${esc(stageText(t.stages) || stage?.name || "Starting")}${elapsed}</span><span${countdown} class="board-activity">${esc(status)}</span>${t.deep_review ? `<span class="sub hint">${esc(deepReviewLabel(t))}</span>` : ""}</a>${actions ? `<div class="row-actions">${actions}</div>` : ""}</li>`;
-  }).join("");
+    const live = stage?.state === "in progress" && stage.timing_live !== false;
+    let detail, prefix = esc(step) + ": ";
+    if (wait || ahead > 0) {
+      const reason = wait || "Waiting its turn";
+      detail = esc(ahead > 0 && !/\bahead\b/i.test(reason) ? `${reason.replace(/\.$/, "")}, ${ahead} ahead` : reason);
+    } else if (left > 0) {
+      const label = stage.label?.replace(/, (?:less than a minute|\d+ min) left$/, "") || step;
+      if (label === step || label === step + " in progress") prefix = "";
+      const tick = live ? ` data-tick="${esc(left)}" data-tick-board="${esc(label)}"` : "";
+      detail = `<span${tick}>${esc(label)}, ${left < 60000 ? "less than a minute" : "about " + duration(left)} left</span>`;
+    } else {
+      const label = (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
+      if (label === step || label === step + " in progress") prefix = "";
+      detail = esc(label) + (live && Number.isFinite(stage.working_ms) ? ` <span data-tick="${stage.working_ms}">${duration(stage.working_ms)} elapsed</span>` : "");
+    }
+    const group = wait?.startsWith("Starts after ") ? waitingToStart : moving;
+    group.push(row(t, prefix + detail));
+  }
   const notices = boardNotices(o.task_notices || [], now, o.model_recommendations);
-  return `<h1>Board</h1>
-    <section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
-      <div class="stack">${notices.waiting}
-      ${awake.length ? grouped : notices.waiting ? ""
-        : '<p class="empty">Nothing is waiting for you. New plans, questions and results will appear here.</p>'}</div></section>
-    ${notices.suggestions}
+  const empty = older.length ? "Nothing new is waiting. Open older tasks below."
+    : notices.waiting || alerts ? "No tasks are waiting for you. See the notices below In motion."
+    : "Nothing is waiting for you. New plans, questions and results will appear here.";
+  return `<section data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
+      ${fresh.length ? rows(fresh) : `<p class="empty">${empty}</p>`}
+      ${older.length ? fold("older-tasks", plural(older.length, "older task") + ". Waiting more than a week", rows(older)) : ""}</section>
+    <section data-key="now"><div class="sec-head"><h2>In motion</h2><span class="n">${moving.length}</span>${moving.length ? `<p class="hint">${clear}</p>` : ""}</div>
+      ${moving.length ? list(moving) : `<p class="empty">${waitingToStart.length ? "Nothing has started yet. Open the list below to see why." : "Nothing is in motion. Open a project above to start work."}</p>`}
+      ${waitingToStart.length ? fold("waiting-to-start", waitingToStart.length + " waiting to start", list(waitingToStart)) : ""}</section>
+    ${notices.waiting}${alerts}
     ${sleeping.length ? `<details class="adv" data-key="snoozed"><summary>Snoozed: ${sleeping.length}</summary>${rows(sleeping)}</details>` : ""}
-    <section class="card" data-key="now"><div class="sec-head"><h2>In motion</h2><span class="n">${running.length}</span>${running.length ? `<p class="hint">${clear}</p>` : ""}</div>
-      ${front?.frontError ? `<p id="board-front-status" class="inline-error" role="alert">${esc(front.frontError)} Try Move to front again.</p>`
-        : o.scheduler_waiting?.length || front?.frontStatus ? `<p id="board-front-status" class="hint" role="status">${esc(front?.frontStatus || "Move a waiting task to the front. It starts when its resources are free.")}</p>` : ""}
-      ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>`;
+    ${notices.suggestions}`;
+}
+
+function foldOpen(id) {
+  try { return localStorage.getItem(`foreman-${id}-open`) === "true"; } catch { return false; }
 }
 
 function landedTodayOpen() {

@@ -5,7 +5,8 @@ import type { Project, RunReceipt, Task, TaskEvent, Usage } from '../src/core/ty
 import { completedStageTimes, estimates, stageHistory, stageSummary, taskStages, TaskStages } from '../src/server/task-stages.ts';
 import { periodFigures } from '../src/server/usage-trends.ts';
 import { usageHeadlines } from '../src/server/usage-summary.ts';
-import { boardWaiting, needsRow } from '../src/ui/needs-row.js';
+import { taskWaiting } from '../src/ui/page-task-waiting.js';
+import { boardWaiting, boardRow } from '../src/ui/needs-row.js';
 import { watchAdmission } from '../src/worker/machine-jobs.ts';
 
 const minute = 60_000;
@@ -96,8 +97,11 @@ test('Needs you links a Ready dependency of an approved task but skips running w
   const view = new TaskStages(store, () => false);
   const waiting = async () => boardWaiting(await view.board({ needs_you: [], recent: [] }, t => t, [row, other], 0))
     .find(item => item.id === row.id);
-  const html = needsRow(await waiting(), { advice: '', pdot: () => '', projectName: String });
-  assert.match(html, /Stage example.*choose Accept and land on <a class="t" href="\/t\/trial-0002">Update search<\/a>/s);
+  const held = await waiting();
+  const html = boardRow(held, { pdot: () => '', projectName: String }, Date.now());
+  assert.match(html, /href="\/t\/trial-0001".*Stage example.*Waiting on another task/s);
+  assert.doesNotMatch(html, /trial-0002/);
+  assert.match(taskWaiting(row, { running: [held] }), /choose Accept and land on <a class="t" href="\/t\/trial-0002">Update search<\/a>/s);
   other.state = 'running';
   assert.equal(await waiting(), undefined);
 });
@@ -114,7 +118,7 @@ test('Needs you shows a Ready capacity blocker only when ongoing landings cannot
     observe('wait', `Waiting: 2 tasks are built and not yet landed, and the limit is ${gates.landing_limit}. On a Ready task, choose Accept and land or Ask for changes to free a slot.`);
     return boardWaiting(await view.board({ needs_you: [], recent: [] }, t => t, records, 0)).find(item => item.id === row.id);
   };
-  assert.match(needsRow(await waiting(), { advice: '', pdot: () => '', projectName: String }),
+  assert.match(taskWaiting(row, { running: [await waiting()] }),
     /choose Accept and land or Ask for changes on <a class="t" href="\/t\/trial-0002">Update search<\/a>/);
   gates.landing_limit = 2;
   assert.equal(await waiting(), undefined);

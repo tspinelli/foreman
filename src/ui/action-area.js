@@ -15,7 +15,7 @@ export function checkInstructions(task) {
 
 export function turnCopy(task, { stop, reason, mergeTitle, hasTarget, pictureStop } = {}) {
   if (task.state === "stuck") return {
-    title: mergeTitle || "Stopped and needs you",
+    title: mergeTitle || "Why it is stuck",
     why: mergeTitle ? task.merge_review?.checks?.passed?.length > 0 && "The proposed merge passed its checks." : stop?.reason || reason,
     todo: task.stop_advice ?? (mergeTitle ? "Open Merge review to check the result and choose how to land it."
       : stop?.explanation?.replace("See the check statuses below.", "Open the current step to see its checks.") || "Choose the next step below."),

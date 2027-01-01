@@ -1,6 +1,7 @@
 import { checkInstructions, ownerTurn } from "./action-area.js";
-import { readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsFor, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsFor, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, loadOverview, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
 import { taskRequirements } from "./task-requirements.js";
+import { taskWaiting, bindTaskWaiting } from "./page-task-waiting.js";
 import { snoozed } from "./needs-row.js";
 import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
@@ -219,7 +220,9 @@ export const task = {
       this.conflictPanel = panel;
       this.paint();
     },
-    async load({ id }) { this.id = id; this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><div id="task-rest" class="stack"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) {
+      this.front = undefined; this.id = id;
+      this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><div id="task-rest" class="stack"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     landingPriorityControl(task, disabled) { return task.id === this.id ? landingPriorityControl(task, disabled) : ""; },
     async refresh(taskOnly = false, tabOnly = false, immediate = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
@@ -294,7 +297,9 @@ export const task = {
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
       const categoryControls = this.data.category_info ? `<div class="meta-line task-category"><label for="task-category">Kind of task</label><select id="task-category" ${this.data.category_info.source === "guess" ? 'aria-describedby="category-hint"' : ""} ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint" id="category-hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
       const trialBadge = t.trial_arm ? `<span class="state">Model comparison (${t.trial_arm.arm ? "candidate" : "control"}): ${esc(insightsModule.ruleText(t.trial_arm.rule))}</span>` : "";
+      const waiting = taskWaiting(t, store.overview, this.front);
       const wireTaskControls = () => {
+        bindTaskWaiting(root, this, { bind, loadOverview, active: () => current === this && this.id === t.id });
         featuresModule.bindTaskFeature(root, bind, api, t.id, move => {
           if (current !== this || this.id !== move.id) return;
           this.featureMove = move;
@@ -350,7 +355,8 @@ export const task = {
         const title = id => child(id)?.title || id;
         patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1>${categoryControls}${trialBadge}
           ${t.also_read?.length ? `<p class="soft">Can also read: ${esc(t.also_read.map(projectName).join(", "))}</p>` : ""}</div>${taskBar}
-          ${stopRail}
+          ${t.state === "stuck" ? '<div class="sec-head"><h2>Why it is stuck</h2></div>' : ""}
+          ${stopRail}${stopRail ? waiting : ""}
           <section class="card stack">${stopRail ? "<h2>Batch items</h2>" : `<h2>${esc(stateWord(t))}</h2><p class="hint">${ready ? "Untick items to leave them in the backlog. Move kept items into your preferred order, then approve once." : esc(statusSentence(t))}</p>`}
           <ol class="stack">${order.map((id, i) => {
             const p = b.plans?.find(p => p.task === id);
@@ -359,7 +365,7 @@ export const task = {
               ${ready ? `<div class="actions"><label class="pick"><input type="checkbox" data-keep-item="${esc(id)}" aria-label="Keep ${esc(title(id))}" ${this.batchDrops.has(id) ? "" : "checked"}> Keep</label>${[-1, 1].map(d => `<button class="quiet" data-move="${i}" data-by="${d}" aria-label="Move ${esc(title(id))} ${d < 0 ? "up" : "down"}" ${!order[i+d] ? "disabled" : ""}>Move ${d < 0 ? "up" : "down"}</button>`).join("")}</div>` : ""}</li>`;
           }).join("")}</ol>
           ${b.notes ? `<details class="adv" id="batch-notes"><summary>Planning notes</summary><div class="prose">${md(b.notes)}</div></details>` : ""}
-          ${ready ? '<button class="primary" id="approve-batch">Approve batch</button>' : ""}${stopRail ? "" : actionsHtml(t, { quiet: ready })}
+          ${ready ? '<button class="primary" id="approve-batch">Approve batch</button>' : ""}${stopRail ? "" : actionsHtml(t, { quiet: ready }) + waiting}
           ${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>`);
         if (stopRail) bindStageRail(root, this);
         wireTaskControls();
@@ -407,7 +413,7 @@ export const task = {
         const running = !stop && LIVE.has(t.state) && t.stages?.some(stage => stage.name === t.current_stage && stage.state === "in progress");
         patch(root, researchModule.researchPage(this, {
           esc, md, trail, projectName, categoryControls, trialBadge, statusSentence, stateClass,
-          agentNote, actionsHtml, stop, howTo,
+          agentNote, actionsHtml, stop, howTo: waiting + howTo,
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, stateWord, activity: live, live: running,
         }) + (running ? consoleDetail : ""), undefined, immediate);
         bindStageRail(root, this);
@@ -491,7 +497,7 @@ export const task = {
         ${taskTop(this, { esc, md, projectName, stateWord, stateClass, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc, this.featureMove),
           latestRetry, reviewGate, activeRounds, missingShareEvents, updateHint: updateHint + baseHint + missingShareHint, activity: live, live: LIVE.has(t.state), statusSentence, folderPath,
-          reviewFindings, agentNote, actionsHtml: railActions, afterStatus: (finished ? "" : result) + howTo + findings, finishedStatus, detailSections: consoleDetail + reviewRisk(t) + taskDecisions(this.decisions?.task === t.id ? this.decisions.entries : []) + pageCheck(t), tryArea: featureTry ? trySection : "",
+          reviewFindings, agentNote, actionsHtml: railActions, afterStatus: waiting + (finished ? "" : result) + howTo + findings, finishedStatus, detailSections: consoleDetail + reviewRisk(t) + taskDecisions(this.decisions?.task === t.id ? this.decisions.entries : []) + pageCheck(t), tryArea: featureTry ? trySection : "",
           backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview && !finished ? "</details>" : ""}
         ${lowRiskTask(t)}
