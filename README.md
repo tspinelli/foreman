@@ -16,7 +16,7 @@ Foreman compares first runs for the same kind and step in the last 30 days. Each
 
 Any lead in unchanged acceptance wins, then a lower stuck rate, then fewer fix rounds per task. Median duration and then median new tokens only separate alternatives that already beat the current settings. A lower model in the retry order, an unfamiliar model change or lower effort requires 25 tasks per side and at least 15 percentage points more unchanged acceptance. The stricter rule also applies if switching to or from automatic could lower effort. Automatic can reach high on every step and can go as low as medium for planning or low for coding. Default effort counts as medium.
 
-After a Foreman update, an idle tab reloads and returns to the same page, tab and scroll position. While you have edits, an open dialog or a request in progress, a pinned notice explains that live updates are paused. Save or copy your edits before reloading.
+After a Foreman update, an idle tab reloads and returns to the same page, tab and scroll position. While you have edits, an open dialog or a request in progress, the tab keeps updating without losing your edits and waits to reload. If an update fails, timers stop and a notice at the top and beside the running action shows when updates stopped. Copy unsent edits before pressing Reload.
 
 During an install, Connected devices shows the latest output alongside the step and elapsed time. The build commit appears once Foreman knows which copy it is building.
 

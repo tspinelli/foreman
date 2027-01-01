@@ -1,5 +1,5 @@
 import { checkInstructions, ownerTurn } from "./action-area.js";
-import { readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsFor, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, loadOverview, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { stopStaleUpdates, readChatStorage, bind, store, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsFor, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, loadOverview, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
 import { taskRequirements } from "./task-requirements.js";
 import { taskWaiting, bindTaskWaiting } from "./page-task-waiting.js";
 import { snoozed } from "./needs-row.js";
@@ -237,6 +237,7 @@ export const task = {
         if (decided) this.paint(true);
       } catch (e) {
         if (current !== this || this.detailRequest !== request) return;
+        if (stopStaleUpdates()) return;
         if (tabOnly) this.tabError = e.message;
         else this.error = e.message;
       }

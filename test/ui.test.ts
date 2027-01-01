@@ -1873,7 +1873,7 @@ test('live task changes update the shared overview without refreshing unrelated 
       const callback = scheduled;
       scheduled = undefined;
       return callback?.();
-    }, scrollWait: () => 0, uiStale: () => false,
+    }, scrollWait: () => 0, stoppedNotice: null,
     loadOverview: () => calls.push('overview'),
     setTimeout(callback: () => Promise<void>) { scheduled = callback; return 1; },
   });
@@ -2993,6 +2993,80 @@ test('reopening Search or jump finds a task created since the last search', asyn
   assert.match(list.innerHTML, /demo-0002 Repair the fence/);
 });
 
+async function staleTaskPage(fail = false) {
+  const { tryHtml } = await import('../src/ui/page-try.js');
+  const app = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const taskPage = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
+  const helpers = app.slice(app.indexOf('function uiStale()'), app.indexOf('addEventListener("unhandledrejection", showStale)'));
+  const live = app.slice(app.indexOf('let refreshTimer;'), app.indexOf('function connect()'));
+  const refresh = taskPage.slice(taskPage.indexOf('async refresh(taskOnly'), taskPage.indexOf('    paint(immediate = false)'));
+  const note = { value: 'Check Duo', defaultValue: '', matches: () => false };
+  const notice = { innerHTML: '', hidden: true };
+  const timers = ['data-elapsed', 'data-tick'].map(attr => ({ outerHTML: `<span ${attr}></span>`, closest: () => null }));
+  const view = { innerHTML: 'Try it', querySelectorAll: (selector: string) => selector.includes('data-elapsed') ? timers : [] };
+  const store = { overview: { ui_version: 'first' }, pending: new Map(), drafts: new Map(), answers: new Map() };
+  const project = { try: [{ name: 'Duo' }] };
+  const building = { target: 'Duo', running: true, since: '2027-01-01T04:02:32Z' };
+  const task = { id: 'react-0370', project: 'react', state: 'ready', trying: building };
+  let requests = 0;
+  const callbacks: Function[] = [];
+  const update = runInNewContext(`let loadedUi = "first";
+    ${helpers}
+    ${live}
+    const current = views.task = { id: task.id, data: { task }, paint, ${refresh} };
+    liveReady = true;
+    store.overview.ui_version = "next"; showStale();
+    current.paint();
+    () => { liveTasks.set(task.id, { id: task.id }); refreshSoon(); }`, {
+    task, store, view, views: {}, URLSearchParams, scrollWait: () => 0, loadOverview: () => {},
+    rememberDependencies: () => {}, readTaskDecisions: async () => ({}),
+    document: { querySelectorAll: () => [note], getElementById: () => notice },
+    holdAnchor: (write: Function) => write(), activeRequests: 0, diffModule: null, openChats: [],
+    setTimeout: (fn: Function) => callbacks.push(fn),
+    paint(this: any) {
+      if (this.error) { note.value = ''; return; }
+      view.innerHTML = tryHtml(this.data.task, project, { esc, webLinks: String, folderPath: String, pending: false });
+    },
+    api: async (url: string) => {
+      if (url.startsWith('/api/projects/')) return { project };
+      requests++;
+      if (fail) throw new Error('Cannot load task');
+      return { task: { ...task, trying: { ...building, confirmed_at: '2027-01-01T04:04:22Z', step: 'The app is open and ready to test' } } };
+    },
+  });
+  callbacks.shift()!(); // The unsent note delays the automatic reload.
+  assert.match(view.innerHTML, /Building…[\s\S]*data-elapsed/);
+  return { view, note, notice, timers, requests: () => requests, async change() {
+    const index = callbacks.length;
+    update();
+    await callbacks[index]?.();
+  } };
+}
+
+test('a stale task page with an unsent note shows Try it finishing', async () => {
+  const page = await staleTaskPage();
+  await page.change();
+  assert.equal(page.requests(), 1, 'the live update fetches the finished task before painting');
+  assert.match(page.view.innerHTML, /Confirmed[\s\S]*The app is open and ready to test/);
+  assert.doesNotMatch(page.view.innerHTML, /data-elapsed/);
+  assert.match(page.view.innerHTML, /data-keep="try-note-react-0370"/);
+  assert.equal(page.note.value, 'Check Duo');
+});
+
+test('a stale task page stops clocks and keeps the note when the task cannot refresh', async () => {
+  const page = await staleTaskPage(true);
+  await page.change();
+  assert.equal(page.notice.hidden, false);
+  assert.match(page.notice.innerHTML, /This page stopped updating at .+\. Reload to see the latest\..*data-reload>Reload/);
+  for (const timer of page.timers) {
+    assert.ok(timer.outerHTML.includes(page.notice.innerHTML));
+    assert.doesNotMatch(timer.outerHTML, /data-elapsed|data-tick/);
+  }
+  assert.equal(page.note.value, 'Check Duo');
+  await page.change();
+  assert.equal(page.requests(), 1);
+});
+
 test('a stale tab reloads in place only after requests, dialogs and typed text are clear', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const helpers = source.slice(source.indexOf('function uiStale()'), source.indexOf('addEventListener("unhandledrejection", showStale)'));
@@ -3042,7 +3116,7 @@ test('a stale tab reloads in place only after requests, dialogs and typed text a
   assert.equal(reloads, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(saved)), { uiReturn: { tab: 'checks', y: 820 } });
   assert.match(await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8'), /#update-notice\s*\{[^}]*position: sticky/);
-  assert.match(await readFile(new URL('../src/ui/index.html', import.meta.url), 'utf8'), /Live updates are paused until you reload/);
+  assert.match(await readFile(new URL('../src/ui/index.html', import.meta.url), 'utf8'), /This page still updates, and reloads by itself once your edits are sent or cleared/);
 });
 
 test('restoring Changes waits for the diff before scrolling', async () => {

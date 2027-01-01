@@ -1573,8 +1573,12 @@ async function render() {
   const commit = () => {
     if (current !== page) return;
     paintingPage = page;
-    try { paint.call(page); } catch (error) { if (error !== blockedPaint) throw error; }
-    finally { paintingPage = null; }
+    try { paint.call(page); }
+    catch (error) { if (error !== blockedPaint && !stopStaleUpdates()) throw error; }
+    finally {
+      paintingPage = null;
+      if (stoppedNotice) replaceStoppedClocks();
+    }
   };
   page.paint = (ownerAction = false) => {
     if (current !== page) return;
@@ -1740,6 +1744,33 @@ function setReplyAlerts(on) {
 // ---------- live updates ----------
 let loadedUi = /^\/assets\/([a-f0-9]{12})\/app\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
 function uiStale() { return !!loadedUi && !!store.overview.ui_version && store.overview.ui_version !== loadedUi; }
+let stoppedNotice;
+function stopStaleUpdates() {
+  if (!uiStale()) return false;
+  if (!stoppedNotice) {
+    const time = new Date().toLocaleTimeString();
+    stoppedNotice = `<span>This page stopped updating at ${time}. Reload to see the latest.</span> <button type="button" class="primary" data-reload>Reload</button>`;
+    const notice = document.getElementById("update-notice");
+    notice.innerHTML = stoppedNotice;
+    notice.hidden = false;
+  }
+  replaceStoppedClocks();
+  return true;
+}
+function replaceStoppedClocks() {
+  const message = `<span class="meta-line" role="status">${stoppedNotice}</span>`;
+  for (const timer of view.querySelectorAll("[data-elapsed], [data-tick]")) {
+    const link = timer.closest("a");
+    if (link) {
+      timer.remove();
+      link.insertAdjacentHTML("afterend", message);
+    } else {
+      const suffix = timer.nextSibling;
+      if (suffix?.nodeType === 3) suffix.data = suffix.data.replace(/^ elapsed\./, "");
+      timer.outerHTML = message;
+    }
+  }
+}
 const staleHtml = () => '<div class="card notice meta-line" role="status"><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>';
 let reloadTimer;
 const editedFields = new WeakSet();
@@ -1748,7 +1779,7 @@ function rememberEdit({ target }) {
 }
 function reloadWhenSafe() {
   reloadTimer = null;
-  if (!uiStale()) return;
+  if (stoppedNotice || !uiStale()) return;
   const edited = [...document.querySelectorAll("textarea, input, [contenteditable]")].some(field => {
     if (field.matches("[type=checkbox],[type=radio],[type=range],[type=color],#jump:not([open]) input")) return false;
     if (field.isContentEditable) return editedFields.has(field);
@@ -1763,7 +1794,7 @@ function reloadWhenSafe() {
   location.reload();
 }
 function showStale() {
-  if (!uiStale()) return;
+  if (stoppedNotice || !uiStale()) return;
   holdAnchor(showStaleNotice);
   reloadTimer ??= setTimeout(reloadWhenSafe, 0);
 }
@@ -1816,6 +1847,7 @@ async function loadOverview(afterWrite = false) {
     }).catch(error => {
       if (overviewRequest !== request) return;
       overviewDirty = true; overviewError = error.message;
+      stopStaleUpdates();
     }).finally(() => { if (overviewRequest === request) overviewRequest = null; });
   }
   await overviewRequest;
@@ -1826,6 +1858,7 @@ async function loadOverview(afterWrite = false) {
 let refreshTimer;
 let refreshing = false, again = false;
 async function refreshAll() {
+  if (stoppedNotice) return;
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
@@ -1833,9 +1866,11 @@ async function refreshAll() {
       again = false;
       const page = current;
       await loadOverview();
-      if (!uiStale() && current === page) await page.refresh();
+      if (!stoppedNotice && current === page) await page.refresh();
       showStale();
-    } while (again);
+    } while (again && !stoppedNotice);
+  } catch (error) {
+    if (!stopStaleUpdates()) throw error;
   } finally { refreshing = false; }
 }
 const liveTasks = new Map();
@@ -1843,10 +1878,10 @@ const liveProjects = new Set();
 let liveOverview = false, liveReconnect = false, liveRunning = false, liveReady = false, liveLast = 0;
 function refreshOnReconnect() { liveReconnect = true; }
 function refreshSoon() {
-  if (!liveReady || refreshTimer || liveRunning || document.hidden) return;
+  if (stoppedNotice || !liveReady || refreshTimer || liveRunning || document.hidden) return;
   refreshTimer = setTimeout(async () => {
     refreshTimer = null;
-    if (document.hidden) return;
+    if (stoppedNotice || document.hidden) return;
     const wait = scrollWait();
     if (wait) { refreshTimer = setTimeout(() => { refreshTimer = null; refreshSoon(); }, wait); return; }
     const page = current, changes = [...liveTasks.values()], projects = new Set(liveProjects), overview = liveOverview, reconnect = liveReconnect;
@@ -1856,7 +1891,7 @@ function refreshSoon() {
       const listChanges = changes.filter(change => !change.detail_only);
       const refreshOverview = reconnect || overview || listChanges.length > 0;
       if (refreshOverview) await loadOverview();
-      if (uiStale() || current !== page) return;
+      if (stoppedNotice || current !== page) return;
       if (document.hidden) { liveReconnect = true; return; }
       if (page === views.home) {
         if (!refreshOverview) return;
@@ -1875,6 +1910,8 @@ function refreshSoon() {
       } else if (reconnect || overview || (page === views.release || page === views.tickets) && page.p && listChanges.some(({ project }) => project === page.p)) {
         await page.refresh();
       }
+    } catch (error) {
+      if (!stopStaleUpdates()) throw error;
     } finally {
       liveRunning = false;
       if (liveTasks.size || liveOverview || liveReconnect) refreshSoon();
@@ -1971,7 +2008,7 @@ async function start() {
 const started = start();
 
 export {
-  boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, projectNav, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
+  stopStaleUpdates, boardStopAdvice, paintNav, started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, projectNav, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, cliUpdatesCard, selfUpdateCard, theme, setTheme,
   alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles,
   loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateList, overviewError, remember, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll,
   chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsFor, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render,
