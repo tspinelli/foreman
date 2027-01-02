@@ -936,6 +936,12 @@ test('planning, coding, fixing and research leave preparation and builds to Fore
     assert.match(prompt, /must not build, run, install or launch apps, simulators, emulators or dev servers/);
     assert.match(prompt, /Never call build\/simulator MCP tools/);
     assert.match(prompt, /Foreman's job and is already approved/);
+    if (step === 'code' || step === 'fix') {
+      assert.match(prompt, /regenerates and commits lockfiles after your turn, except for Swift Package\.resolved/);
+      assert.match(prompt, /Never hand-edit other lockfiles or ask the owner to approve or list their entries/);
+      assert.match(prompt, /when the approved plan lists the file and gives an exact version and revision, edit only that package entry and preserve every other entry and originHash/);
+      assert.match(prompt, /If either the exact version or revision is missing, ask the owner for it before editing/);
+    }
     assert.match(prompt, /Needs a device check/);
     assert.match(prompt, /You will check/);
     assert.doesNotMatch(prompt, /run the same build step again|derivedDataPath|switch to a folder/);
