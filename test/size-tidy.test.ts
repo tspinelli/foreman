@@ -73,13 +73,15 @@ test('source scan finds unused JavaScript names, unimported exports and cross-fi
   }));
   const block = Array.from({ length: 8 }, (_, index) => `console.log(${index});`).join('\n');
   await writeFile(join(repo, 'src/a.js'), `export function unusedExport(unusedParam) {\n  const unusedLocal = 1;\n}\nexport const used = true;\n${block}\n`);
-  await writeFile(join(repo, 'src/b.js'), block);
+  await writeFile(join(repo, 'src/b.js'), `${block}\nimport('./x.js').then(m => m.page);`);
+  await writeFile(join(repo, 'src/x.js'), 'export const page = true;');
   await writeFile(join(repo, 'test/a.js'), "import { used as alias } from '../src/a.js';\nconsole.log(alias);");
   const script = new URL('../scripts/scan-source-tidy.ts', import.meta.url);
   const findings = JSON.parse(execFileSync(process.execPath, [fileURLToPath(script), repo,
-    JSON.stringify({ targets: ['src/a.js'], files: ['src/a.js', 'src/b.js', 'test/a.js'] })], { encoding: 'utf8' }));
+    JSON.stringify({ targets: ['src/a.js', 'src/x.js'], files: ['src/a.js', 'src/b.js', 'src/x.js', 'test/a.js'] })], { encoding: 'utf8' }));
   assert.match(findings['src/a.js'].join('\n'), /unusedParam/);
   assert.match(findings['src/a.js'].join('\n'), /unusedLocal/);
+  assert.ok(!findings['src/x.js'].includes('No import found for export page.'));
   assert.ok(findings['src/a.js'].includes('No import found for export unusedExport.'));
   assert.ok(!findings['src/a.js'].includes('No import found for export used.'));
   assert.match(findings['src/a.js'].join('\n'), /8 duplicate lines with src\/b.js at line 1/);

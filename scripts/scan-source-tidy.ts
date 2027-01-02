@@ -47,8 +47,8 @@ for (const [file, source] of sources) {
     if (/^[\w$]/.test(bindings)) names.push('default');
     record(specifier, names);
   }
-  for (const [, specifier, name] of source.matchAll(/\b(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)(?:\.([\w$]+))?/g)) {
-    record(specifier, [name ?? '*']);
+  for (const [, loader, specifier, name] of source.matchAll(/\b(import|require)\(\s*['"]([^'"]+)['"]\s*\)(?:\.([\w$]+))?/g)) {
+    record(specifier, [loader === 'require' && name || '*']);
   }
 }
 
